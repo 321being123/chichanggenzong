@@ -227,7 +227,7 @@ async function unreadCounts(db, username, subjectId) {
       GROUP BY n.type`,
     params
   );
-  const byType = { feedback: 0, system: 0, comment: 0 };
+  const byType = { feedback: 0, system: 0, comment: 0, article: 0 };
   let total = 0;
   rows.forEach(function (r) {
     if (byType[r.type] === undefined) byType[r.type] = 0;
@@ -236,7 +236,7 @@ async function unreadCounts(db, username, subjectId) {
   });
   return {
     total: total, feedback: byType.feedback || 0, system: byType.system || 0,
-    comment: byType.comment || 0, byType: byType,
+    comment: byType.comment || 0, article: byType.article || 0, byType: byType,
   };
 }
 
@@ -588,13 +588,69 @@ async function invalidateCommentNotificationsByArticle(db, articleId, reason) {
   return rowCount;
 }
 
-// ---------- 提醒偏好（四项独立开关，按账号主体单行） ----------
+// 文章级「关注标的新文章」通知失效：文章撤回/改草稿/删除时与业务写入同事务调用。
+async function invalidateArticleNotifications(db, articleId, reason) {
+  const { rowCount } = await db.query(
+    `UPDATE public.notifications
+        SET invalidated_at = COALESCE(invalidated_at, now()), invalidation_reason = $2
+      WHERE target_kind = 'article'
+        AND target_id = $1::text
+        AND invalidated_at IS NULL`,
+    [String(articleId), String(reason || '').slice(0, 200)]
+  );
+  return rowCount;
+}
+
+// 关注标的的候选收件人：活跃账号中持有（数量>0）或自选了任一目标证券的人。
+// canonicalCodes 用于自选（stock_watchlist 存完整标准代码）；bareCodes 用于持仓（positions.code 多为裸代码，也兼容带后缀）。
+async function listWatcherAccountsForCodes(db, params) {
+  const canonical = (params.canonicalCodes || []).filter(Boolean);
+  const bare = (params.bareCodes || []).filter(Boolean);
+  if (!canonical.length && !bare.length) return [];
+  const { rows } = await db.query(
+    `SELECT ${ACCOUNT_SUBJECT_SQL}
+       FROM public.users u
+      WHERE u.status = 'active' AND u.subject_id IS NOT NULL
+        AND ($3::uuid IS NULL OR u.subject_id <> $3::uuid)
+        AND (
+          EXISTS (SELECT 1 FROM public.stock_watchlist w
+                   WHERE w.username = u.username AND upper(w.ts_code) = ANY($1::text[]))
+          OR EXISTS (SELECT 1 FROM public.positions p
+                      WHERE p.username = u.username AND p.quantity > 0
+                        AND (upper(p.code) = ANY($1::text[])
+                             OR upper(split_part(p.code, '.', 1)) = ANY($2::text[])))
+        )
+      ORDER BY u.subject_id ASC`,
+    [canonical.map(function (c) { return String(c).toUpperCase(); }),
+      bare.map(function (c) { return String(c).toUpperCase(); }),
+      params.excludeSubjectId || null]
+  );
+  return rows;
+}
+
+// 套利导航红点开关：按用户名读取当前活跃账号的偏好（无行视为默认开启）
+async function readArbitrageBadgePreference(db, username) {
+  if (!username) return false;
+  const { rows } = await db.query(
+    `SELECT np.arbitrage_unread_badge AS enabled
+       FROM public.users u
+       LEFT JOIN public.notification_preferences np ON np.subject_id = u.subject_id
+      WHERE u.username = $1 AND u.status = 'active'`,
+    [username]
+  );
+  if (!rows[0]) return false;
+  return rows[0].enabled !== false;
+}
+
+// ---------- 提醒偏好（按账号主体单行） ----------
 const PREFERENCE_COLUMNS = `
   subject_id::text AS "subjectId",
   article_comment AS "articleComment",
   comment_reply AS "commentReply",
   comment_mention AS "commentMention",
   feedback_implemented AS "feedbackImplemented",
+  watched_security_article AS "watchedSecurityArticle",
+  arbitrage_unread_badge AS "arbitrageUnreadBadge",
   version::text AS version,
   updated_at AS "updatedAt"`;
 
@@ -627,15 +683,21 @@ async function lockPreferences(db, subjectIds) {
 }
 
 // 条件更新：版本不匹配返回 null（调用方按 409 处理，要求重新获取，避免覆盖其他设备改动）
+// 新增两项开关允许旧客户端不传（null）：COALESCE 保留库内现值，不被静默重置。
 async function updatePreferences(db, subjectId, values, expectedVersion) {
   const { rows } = await db.query(
     `UPDATE public.notification_preferences
         SET article_comment = $2, comment_reply = $3, comment_mention = $4,
-            feedback_implemented = $5, version = version + 1, updated_at = now()
+            feedback_implemented = $5,
+            watched_security_article = COALESCE($7::boolean, watched_security_article),
+            arbitrage_unread_badge = COALESCE($8::boolean, arbitrage_unread_badge),
+            version = version + 1, updated_at = now()
       WHERE subject_id = $1 AND version = $6
       RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
-      values.feedbackImplemented, expectedVersion]
+      values.feedbackImplemented, expectedVersion,
+      typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
   );
   return rows[0] || null;
 }
@@ -643,12 +705,15 @@ async function updatePreferences(db, subjectId, values, expectedVersion) {
 async function insertPreferences(db, subjectId, values) {
   const { rows } = await db.query(
     `INSERT INTO public.notification_preferences
-       (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented)
-     VALUES ($1,$2,$3,$4,$5)
+       (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented,
+        watched_security_article, arbitrage_unread_badge)
+     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, TRUE))
      ON CONFLICT (subject_id) DO NOTHING
      RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
-      values.feedbackImplemented]
+      values.feedbackImplemented,
+      typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
   );
   return rows[0] || null;
 }
@@ -740,6 +805,7 @@ module.exports = {
   findOperation, insertOperation, listActiveUsernames,
   searchUsers, listAudience, insertRecipientsBulk, listActiveAccounts,
   invalidateCommentNotificationsByComments, invalidateCommentNotificationsByArticle,
+  invalidateArticleNotifications, listWatcherAccountsForCodes, readArbitrageBadgePreference,
   readPreferences, lockPreferences, updatePreferences, insertPreferences,
   findCommentRequest, insertCommentRequest,
   listAccountsByUsernames, listAccountsBySubjects, readAccountByUsername, listMentionCandidates,

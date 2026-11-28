@@ -7,13 +7,17 @@
 const store = require('../db/notifications');
 const repository = require('../repositories/notificationServiceRepository.js');
 
-const CATEGORIES = ['all', 'feedback', 'system', 'comment'];
+const CATEGORIES = ['all', 'feedback', 'system', 'comment', 'article'];
 const PAGE_LIMIT_DEFAULT = 20;
 const PAGE_LIMIT_MAX = 50;
 // 反馈完成通知的唯一收件槽位：作者删号也保留一行，不能改投同名新账号
 const FEEDBACK_AUTHOR_SLOT = 'feedback_author';
 // 评论通知：每个收件人一条通知，槽位固定（一条通知只有一个收件人）
 const COMMENT_RECIPIENT_SLOT = 'comment_recipient';
+// 关注标的新文章通知：每个收件人一条通知，槽位固定
+const ARTICLE_WATCHER_SLOT = 'article_watcher';
+// 单篇文章最多通知的关注者数量（防止热门标的一次写入过多行拖长事务）
+const ARTICLE_WATCHER_MAX = 500;
 const SYSTEM_TITLE_MAX = 100;
 const SYSTEM_BODY_MAX = 2000;
 // 评论通知的原因与展示优先级：@ ＞ 回复 ＞ 文章评论
@@ -67,6 +71,15 @@ function buildTarget(row) {
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }
+  if (row.targetKind === 'article' && row.targetId) {
+    return {
+      kind: 'article',
+      articleId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=knowledge&article=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
   if (row.type === 'system') {
     return {
       kind: 'notification',
@@ -81,7 +94,7 @@ function projectInboxItem(row) {
   const invalidated = row.invalidated === true;
   // 评论通知的正文含文章标题：失效（评论/文章已删或撤回）后不再回传正文与跳转目标，
   // 只保留「内容已不可用」的结论，避免用已失效标题泄露原内容。
-  const isComment = row.targetKind === 'article_comment';
+  const isComment = row.targetKind === 'article_comment' || row.targetKind === 'article';
   const hideContent = invalidated && isComment;
   return {
     id: row.notificationId,
@@ -293,6 +306,61 @@ function commentBody(topReason, articleTitle) {
   return '你的文章' + title + '收到了新评论';
 }
 
+// ---------- 关注标的新文章通知（文章首次发布，同事务写入） ----------
+// 收件人：持有（数量>0）或自选了文章关联证券/同公司股债/关联套利目标与合并方证券的其他活跃账号。
+// 偏好 watchedSecurityArticle 关闭则跳过；去重键按「文章+收件主体」，重复发布/撤回再发布不重复生成。
+function articleDedupeKey(articleId, subjectId) {
+  return 'article.pub:' + String(articleId) + ':' + String(subjectId);
+}
+
+async function createArticlePublishedNotices(client, ctx) {
+  const context = ctx || {};
+  const articleId = String(context.articleId || '');
+  if (!articleId) throw createError(400, '生成文章通知缺少文章编号');
+  const codes = Array.from(new Set((context.canonicalCodes || []).filter(Boolean)));
+  if (!codes.length) return { notified: 0, recipients: [] };
+  const bare = Array.from(new Set(codes.map(function (c) { return String(c).split('.')[0]; })));
+  const accounts = await store.listWatcherAccountsForCodes(client, {
+    canonicalCodes: codes, bareCodes: bare, excludeSubjectId: context.authorSubjectId || null,
+  });
+  const candidates = accounts
+    .filter(function (a) { return a && a.subjectId && a.username && a.status === 'active'; })
+    .slice(0, ARTICLE_WATCHER_MAX);
+  if (!candidates.length) return { notified: 0, recipients: [] };
+  const prefs = await store.lockPreferences(client, candidates.map(function (a) { return a.subjectId; }));
+  const prefBySubject = new Map();
+  prefs.forEach(function (p) { prefBySubject.set(p.subjectId, p); });
+  const title = cleanText(context.articleTitle, 60);
+  const label = cleanText(context.entityLabel, 40);
+  const results = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const account = candidates[i];
+    const pref = prefBySubject.get(account.subjectId);
+    if (pref && pref.watchedSecurityArticle === false) continue;
+    const notice = await store.insertNotification(client, {
+      type: 'article',
+      title: '你关注的标的有新分析文章',
+      body: (label ? '「' + label + '」' : '你持仓或自选的标的') + '有新分析文章' + (title ? '：《' + title + '》' : ''),
+      targetKind: 'article',
+      targetId: articleId,
+      dedupeKey: articleDedupeKey(articleId, account.subjectId),
+      payload: { articleId: articleId, codes: codes.slice(0, 20) },
+    });
+    if (!notice) continue;
+    if (notice.inserted === false) continue;          // 已通知过（撤回后再发布不重复）
+    const recipient = await store.insertRecipient(client, {
+      notificationId: notice.id,
+      recipientSlotKey: ARTICLE_WATCHER_SLOT,
+      recipientUsername: account.username,
+      recipientIdentity: account.identity || '',
+      recipientSubjectId: account.subjectId,
+      status: 'delivered',
+    });
+    results.push({ subjectId: account.subjectId, notificationId: notice.id, recipientId: recipient ? recipient.id : null });
+  }
+  return { notified: results.length, recipients: results };
+}
+
 // ---------- 本人收件箱 ----------
 async function listInbox(username, query, subjectId) {
   if (!username) throw createError(401, '请先登录');
@@ -354,5 +422,6 @@ module.exports = {
   createError, cleanText, clampLimit, normalizeCategory, buildTarget, projectInboxItem,
   feedbackDedupeKey, createFeedbackImplementedNotice, invalidateFeedbackNotifications,
   commentDedupeKey, createCommentNotices,
+  ARTICLE_WATCHER_SLOT, articleDedupeKey, createArticlePublishedNotices,
   listInbox, unreadCountSummary, detail, markRead, markAllRead,
 };

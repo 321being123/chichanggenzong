@@ -22,6 +22,11 @@ let ksState = {
   draggedCategoryId: null,
   draggedArticleId: null,
   articleDragOriginalOrder: [],
+  editingEntityLinks: [],
+  entityFilter: '',
+  returnTarget: null,
+  snapshotMarkdown: '',
+  linkSearchSeq: 0,
 };
 
 // 写操作失败的统一友好提示（不回显服务器内部错误）
@@ -77,6 +82,7 @@ async function ksLoadArticles() {
     if (query.status) params.push('status=' + query.status);
   }
   if (query.q) params.push('q=' + encodeURIComponent(query.q));
+  if (query.entityCode) params.push('instrument_code=' + encodeURIComponent(query.entityCode));
   if (params.length) url += '?' + params.join('&');
   try {
     const r = await window.siteApi.get(url);
@@ -635,6 +641,26 @@ async function ksSubmitComment(parentId, textInput, boxKey) {
 }
 
 // ---------- 编辑器 ----------
+async function ksSearchLinkTargets(q) {
+  var keyword = String(q || '').trim();
+  if (!keyword) {
+    if (typeof window.ksRenderEntitySuggestions === 'function') window.ksRenderEntitySuggestions([]);
+    return;
+  }
+  var seq = ++ksState.linkSearchSeq;
+  try {
+    var r = await window.siteApi.get('/api/knowledge/link-targets?q=' + encodeURIComponent(keyword));
+    if (seq !== ksState.linkSearchSeq) return;
+    if (typeof window.ksRenderEntitySuggestions === 'function') {
+      window.ksRenderEntitySuggestions(r.ok && r.payload && Array.isArray(r.payload.data) ? r.payload.data : []);
+    }
+  } catch (_) {
+    if (seq === ksState.linkSearchSeq && typeof window.ksRenderEntitySuggestions === 'function') {
+      window.ksRenderEntitySuggestions([]);
+    }
+  }
+}
+
 async function ksOpenEditor(id) {
   if (!ksState.canWrite) { showToast('你暂无写文章权限'); return; }
   let article = null;
@@ -651,6 +677,13 @@ async function ksOpenEditor(id) {
   }
   ksState.editingId = article ? article.id : null;
   ksState.editingStatus = article ? article.status : 'draft';
+  var draft = (!article && window.__ksContextualDraft) ? window.__ksContextualDraft : null;
+  window.__ksContextualDraft = null;
+  ksState.editingEntityLinks = article && Array.isArray(article.entity_links)
+    ? article.entity_links.slice()
+    : (draft && Array.isArray(draft.entityLinks) ? draft.entityLinks.slice() : []);
+  ksState.snapshotMarkdown = draft && draft.snapshotMarkdown ? draft.snapshotMarkdown : '';
+  ksState.returnTarget = draft && draft.returnTarget ? draft.returnTarget : null;
   await window.ksPaintEditor(article);
 }
 
@@ -662,7 +695,20 @@ async function ksSave(status) {
   }
   const content = form.content;
   const summary = content.replace(/[#>*`\-\s]/g, ' ').slice(0, 120).trim();
-  const body = JSON.stringify({ title: form.title || '无标题', content: content, html_content: form.html, summary: summary, category_id: form.categoryId, status: status });
+  const entityLinksPayload = (ksState.editingEntityLinks || []).map(function (l) {
+    return l.entity_type === 'arbitrage_case'
+      ? { entity_type: 'arbitrage_case', case_id: String(l.case_id) }
+      : { entity_type: 'instrument', code: String(l.code || '') };
+  });
+  const body = JSON.stringify({
+    title: form.title || '无标题',
+    content: content,
+    html_content: form.html,
+    summary: summary,
+    category_id: form.categoryId,
+    status: status,
+    entity_links: entityLinksPayload,
+  });
   // body 已是序列化好的 JSON 串：这里透传，不再二次序列化。
   const r = ksState.editingId
     ? await window.siteApi.request('/api/knowledge/articles/' + ksState.editingId, { method: 'PUT', headers: window.siteApi.jsonHeaders(), body: body })

@@ -119,6 +119,7 @@ async function bondAnalysisLoad(refresh, ctx) {
   var p = ctx === 'bond' ? 'bond-analysis-' : 'stock-analysis-';
   bondAnalysisSetRefreshButton(p, true, '刷新中...');
   stockAnalysisSetMessage(refresh ? '正在更新可转债数据...' : '正在读取可转债分析结果...', false, ctx);
+  if (window.securityHubPresenter) window.securityHubPresenter.loadSecurityHubContext(code);
   try {
     var path='/api/bond-analysis/'+encodeURIComponent(code)+(refresh?'/refresh':'');
     var res=await window.siteApi.request(path, refresh?{method:'POST'}:{});

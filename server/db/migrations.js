@@ -238,6 +238,7 @@ const MIGRATIONS = [
         WHERE close > 0
     `),
   },
+  { version: '213_security_hub_articles_preferences', up: () => require('./migrations/era18SecurityHub').migration213SecurityHubArticlesPreferences(pool) },
 ];
 
 async function ensureMigrationsTable() {

@@ -27,6 +27,7 @@ function switchMain(main, noPushState, bondSub) {
       if (main !== 'feedback') params.delete('feedback');
       if (main !== 'notifications') params.delete('notification');
       if (main !== 'notifications') params.delete('unread');
+      if (main !== 'stock-analysis' && main !== 'bond-safety') params.delete('code');
     }
     if (main !== 'arbitrage') { params.delete('case'); params.delete('arb_type'); }
     var newUrl = params.toString() ? '/?' + params.toString() : '/';
@@ -106,14 +107,53 @@ function setupMainNav() {
   window.addEventListener('popstate', function () {
     var params = new URLSearchParams(window.location.search);
     var main = params.get('main') || 'home';
-    // 前进/后退回到评论通知深链时，按地址栏重新打开文章并定位评论（失败即「内容已不可用」）
+    // 前进/后退回到评论通知深链或证券分析深链时，按地址栏重新恢复目标
     switchMain(main, true).then(function () {
+      if (main === 'stock-analysis') {
+        var code = params.get('code');
+        if (code && typeof securityAnalysisSelect === 'function') {
+          securityAnalysisSelect(code);
+        }
+        return;
+      }
       if (main !== 'knowledge') return;
       var article = parseInt(params.get('article'), 10);
       if (article > 0 && typeof ksOpenArticle === 'function') {
         ksOpenArticle(article, params.get('comment'));
       }
     });
+  });
+}
+
+// 统一跨模块证券分析跳转：先确保懒加载栏目就绪再执行查询，彻底消除 setTimeout(..., 150) 竞态，并同步地址栏
+function openSecurityAnalysis(code, options) {
+  var targetCode = String(code || '').trim().toUpperCase();
+  if (!targetCode) return Promise.resolve();
+  var opts = options || {};
+  return Promise.resolve(switchMain('stock-analysis', true)).then(function () {
+    if (opts.pushUrl !== false) {
+      var params = new URLSearchParams(window.location.search);
+      params.set('main', 'stock-analysis');
+      params.set('code', targetCode);
+      params.delete('sub');
+      params.delete('case');
+      params.delete('arb_type');
+      params.delete('feedback');
+      params.delete('notification');
+      params.delete('unread');
+      var newUrl = '/?' + params.toString();
+      if (window.location.pathname + window.location.search !== newUrl) {
+        history.pushState(null, '', newUrl);
+      }
+    }
+    if (typeof securityAnalysisSelect === 'function') {
+      securityAnalysisSelect(targetCode);
+    } else if (typeof securityAnalysisSubmit === 'function') {
+      securityAnalysisSubmit(targetCode);
+    }
+    if (opts.view && typeof stockAnalysisSwitchView === 'function') {
+      stockAnalysisSwitchView(opts.view);
+    }
   });
 }
 
@@ -124,4 +164,5 @@ function goHoldings(page) {
   if (tab) tab.click();
 }
 
-window.AppNav = { switchMain: switchMain, goHoldings: goHoldings };
+window.openSecurityAnalysis = openSecurityAnalysis;
+window.AppNav = { switchMain: switchMain, goHoldings: goHoldings, openSecurityAnalysis: openSecurityAnalysis };

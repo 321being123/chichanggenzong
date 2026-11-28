@@ -15,6 +15,7 @@ const { sanitizeJobError } = require('./jobErrorSanitizer');
 const { enqueueManualJob } = require('./jobScheduleSlots');
 const { getCandidates, getCaseDetail } = require('../repositories/arbitrageServiceRepository.js');
 const CoreDate = require('../../public/shared/core-date.js');
+const notificationStore = require('../db/notifications');
 
 const FORMULA_VERSION = 'v2.0';
 
@@ -126,7 +127,7 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
     stale: enrichedRows.some(r => r.stale),
     formulaVersion: FORMULA_VERSION,
     canMarkSeen: Boolean(username),
-    unreadCount: await getArbitrageUnreadCount(username),
+    ...(await getArbitrageBadgeState(username)),
   };
 }
 
@@ -486,10 +487,18 @@ function round(n) {
   return Math.round(n * 100) / 100;
 }
 
-async function getArbitrageUnreadCount(username) {
-  if (!username) return 0;
+// 导航红点状态：游客或本人在提醒设置里关闭「套利机会导航小红点」时直接短路为 0，不扫描已看集合。
+// 关闭只影响导航红点；页内「新」标签与「标记已看」照常（由列表 is_new / canMarkSeen 承担）。
+async function getArbitrageBadgeState(username) {
+  if (!username) return { unreadCount: 0, badgeEnabled: false };
+  const enabled = await notificationStore.readArbitrageBadgePreference(pool, username);
+  if (!enabled) return { unreadCount: 0, badgeEnabled: false };
   const { rows } = await repository.countUnreadArbitrages({ username, buyerOfferPattern: BUYER_OFFER_TITLE_PATTERN });
-  return rows[0].count;
+  return { unreadCount: rows[0].count, badgeEnabled: true };
+}
+
+async function getArbitrageUnreadCount(username) {
+  return (await getArbitrageBadgeState(username)).unreadCount;
 }
 
 async function markArbitrageSeen(username, caseId) {
@@ -499,6 +508,7 @@ async function markArbitrageSeen(username, caseId) {
 
 module.exports = {
   PUBLIC_CASE_FILTER,
+  getArbitrageBadgeState,
   getArbitrageUnreadCount,
   markArbitrageSeen,
   getArbitrageList,

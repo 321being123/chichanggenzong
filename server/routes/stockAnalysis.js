@@ -13,6 +13,7 @@ const { getHkStockStatements, getHkStockStatementVersions } = require('../servic
 const { enqueueStockAnalysisSync } = require('../services/companyFinancialIncrementalSync');
 const { getStockStatements } = require('../services/stockStatements');
 const { getDatasetMetadata } = require('../services/datasetPartitions');
+const { normalizeBondCode } = require('../services/convertibleBondAnalysis');
 const { recordServerEvent } = require('../services/siteAnalytics');
 
 // A 股沿用原同步准入；港股走统一身份服务核对主档与证券类型，不以代码前缀猜市场。
@@ -62,11 +63,24 @@ router.get('/watchlist', requireLogin, asyncHandler(async (req, res) => {
 router.post('/watchlist', requireLogin, rateLimit({ prefix: 'stock-watchlist', windowMs: 60000, max: 10,
   getKey: req => req.session.user, message: '自选股操作过于频繁，请稍后再试' }), asyncHandler(async (req, res) => {
   const raw = req.body && req.body.ts_code;
+  const bondCode = normalizeBondCode(raw);
+  if (bondCode) {
+    const meta = await stockAnalysisRepository.readInstrumentMeta({ tsCode: bondCode });
+    if (!meta) return res.status(404).json({ error: '未找到该可转债主档' });
+    const watchlistInsert = await stockAnalysisRepository.insertWatchlist({ username: req.session.user, tsCode: bondCode });
+    await stockAnalysisRepository.updateWatchlistName({ username: req.session.user, tsCode: bondCode, name: meta.name || '' });
+    if (watchlistInsert.rowCount > 0) {
+      recordServerEvent('watchlist_add_success', {
+        pageKey: 'stock.analysis', module: 'bond',
+      }, { req, username: req.session.user, dedupeKey: `watchlist:${req.session.user}:${bondCode}:${Math.floor(Date.now() / 60000)}` }).catch(() => {});
+    }
+    return res.json({ ok: true, stock: { ts_code: bondCode, name: meta.name || '', type: 'bond' } });
+  }
   const cnCode = normalizeStockCode(raw);
   let tsCode = cnCode, market = 'CN';
   if (!cnCode || !isOrdinaryAStock(cnCode)) {
     const resolved = await resolveAnalysisSecurity(raw);
-    if (!resolved.ok) return res.status(resolved.status || 400).json({ error: resolved.error || '请输入有效的股票代码' });
+    if (!resolved.ok) return res.status(resolved.status || 400).json({ error: resolved.error || '请输入有效的股票或可转债代码' });
     tsCode = resolved.security.code;
     market = resolved.security.market;
   }
@@ -94,8 +108,10 @@ router.post('/watchlist', requireLogin, rateLimit({ prefix: 'stock-watchlist', w
 }));
 
 router.delete('/watchlist/:ts_code', requireLogin, asyncHandler(async (req, res) => {
-  const tsCode = normalizeStockCode(req.params.ts_code) || normalizeAnalyzableStockCode(req.params.ts_code);
-  if (!tsCode) return res.status(400).json({ error: '股票代码无效' });
+  const tsCode = normalizeBondCode(req.params.ts_code)
+    || normalizeStockCode(req.params.ts_code)
+    || normalizeAnalyzableStockCode(req.params.ts_code);
+  if (!tsCode) return res.status(400).json({ error: '证券代码无效' });
   await stockAnalysisRepository.deleteWatchlist({ username: req.session.user, tsCode });
   res.json({ ok: true });
 }));

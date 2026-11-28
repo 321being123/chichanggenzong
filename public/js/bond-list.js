@@ -26,6 +26,7 @@ function bondListSafety(value) {
 }
 function bondListCell(row, key) {
   if (key === 'bond_code' || key === 'bond_name') return '<span class="bond-list-link" data-act="bondListJump" data-arg1="' + escapeHtml(row.ts_code || row.bond_code) + '">' + escapeHtml(bondListText(row[key])) + '</span>' + (key === 'bond_name' ? bondLifecycleMark(row) : '');
+  if (key === 'stock_name' && row.stock_code) return '<span class="bond-list-link" data-act="bondListJump" data-arg1="' + escapeHtml(row.stock_code) + '" title="查看正股证券分析">' + escapeHtml(bondListText(row[key])) + '</span>';
   if (key === 'rating') return escapeHtml(bondListText(row[key]));
   if (key === 'safety') return bondListSafety(row[key]);
   if (key.indexOf('date') >= 0) return escapeHtml(bondListDate(row[key]));
@@ -227,7 +228,7 @@ function bondListRender() {
   });
   if (window.BusinessTable) window.BusinessTable.attach(el, { page: '#sub-bond-list', top: '#main-bond-safety > .bond-header' });
 }
-function bondListJump(code) { if (typeof switchMain === 'function') { switchMain('stock-analysis'); setTimeout(function() { if (typeof securityAnalysisSelect === 'function') securityAnalysisSelect(code); }, 150); } }
+function bondListJump(code) { if (typeof openSecurityAnalysis === 'function') openSecurityAnalysis(code); else if (typeof switchMain === 'function') switchMain('stock-analysis'); }
 function bondListSetRefreshButton(refreshing) {
   var button = document.getElementById('bond-list-refresh');
   if (!button) return;

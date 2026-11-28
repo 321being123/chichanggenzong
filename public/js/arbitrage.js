@@ -118,11 +118,28 @@ function renderArbUnreadCount(count) {
   badge.style.height = size;
 }
 
+function arbPaintBadgePrefButton(enabled) {
+  var btn = document.getElementById('arb-badge-pref-btn');
+  if (!btn) return;
+  var loggedIn = typeof username !== 'undefined' && !!username;
+  btn.hidden = !loggedIn;
+  if (!loggedIn) return;
+  btn.textContent = enabled !== false ? '红点提醒：开' : '红点提醒：关';
+  btn.setAttribute('aria-pressed', enabled !== false ? 'true' : 'false');
+  btn.classList.toggle('active', enabled !== false);
+}
+
 function initArbUnreadBadge() {
+  arbPaintBadgePrefButton(arbState.badgeEnabled !== false);
   if (arbState.unreadTimer) return;
   loadArbUnreadCount();
-  arbState.unreadTimer = setInterval(loadArbUnreadCount, 60000);
-  document.addEventListener('visibilitychange', loadArbUnreadCount);
+  if (arbState.badgeEnabled !== false) {
+    arbState.unreadTimer = setInterval(loadArbUnreadCount, 60000);
+  }
+  if (!window.__arbVisibilityBound) {
+    window.__arbVisibilityBound = true;
+    document.addEventListener('visibilitychange', loadArbUnreadCount);
+  }
 }
 
 function arbSeenControl(row) {
@@ -298,9 +315,15 @@ function renderArbDetail(d) {
   var detail = document.getElementById('arb-detail');
   if (!detail) return;
 
-  var html = '<div class="table-wrap"><div class="table-header"><h3>\u5957\u5229\u8be6\u60c5</h3>';
+  var html = '<div class="table-wrap"><div class="table-header"><h3>\u5957\u5229\u8be6\u60c5</h3><div class="arb-detail-actions">';
   html += arbSeenControl(d);
-  html += '<button class="btn btn-outline btn-sm" data-act="closeArbDetail">\u2190 \u8fd4\u56de\u5957\u5229\u5217\u8868</button></div>';
+  if (d.canonical_code) {
+    html += '<button type="button" class="btn btn-outline btn-sm" data-act="openSecurityAnalysis" data-arg1="' + esc(d.canonical_code) + '">目标股分析</button>';
+  }
+  if (d.ref_code) {
+    html += '<button type="button" class="btn btn-outline btn-sm" data-act="openSecurityAnalysis" data-arg1="' + esc(d.ref_code) + '">合并方分析</button>';
+  }
+  html += '<button type="button" class="btn btn-outline btn-sm" data-act="closeArbDetail">\u2190 \u8fd4\u56de\u5957\u5229\u5217\u8868</button></div></div>';
   html += '<div class="u-pad-16">';
 
   // 列表字段完整同步到详情
@@ -406,6 +429,9 @@ function renderArbDetail(d) {
     });
     html += '</div>';
   }
+
+  // 套利分析文章与评论讨论区（由 securityHub 懒加载或即时填充）
+  html += '<div id="arb-detail-articles" class="hub-arb-articles"></div>';
 
   // 计算口径
   html += '<div class="u-fs-12 u-c-muted u-mt-8">';

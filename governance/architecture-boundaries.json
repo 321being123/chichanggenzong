@@ -1880,6 +1880,48 @@
       "batch": 7,
       "status": "registered",
       "note": "模拟股市页面视图：手机半屏滚轮面板、SSE 状态同步、历史报告与教师控制台"
+    },
+    {
+      "path": "server/db/migrations/era18SecurityHub.js",
+      "role": "migration",
+      "batch": 7,
+      "status": "registered",
+      "note": "迁移 213：文章关联证券/套利表、通知类型 article、提醒偏好两项新开关（纯结构增量）"
+    },
+    {
+      "path": "server/repositories/securityHubRepository.js",
+      "role": "repository",
+      "batch": 7,
+      "status": "registered",
+      "note": "证券分析全景只读聚合：同公司谱系、旗下转债状态、关联套利、选股状态、关联文章与本人持仓（SQL 只在此）"
+    },
+    {
+      "path": "server/services/securityHubService.js",
+      "role": "application",
+      "batch": 7,
+      "status": "registered",
+      "note": "证券分析全景用例编排：身份解析、角色标注、A/H 比价与游客/登录裁剪；0 SQL/0 联网/0 DOM"
+    },
+    {
+      "path": "server/routes/securityHub.js",
+      "role": "route",
+      "batch": 7,
+      "status": "registered",
+      "note": "GET /api/security-hub/:code/context（optionalLogin，私有不缓存）"
+    },
+    {
+      "path": "public/js/presenters/security-hub-presenter.js",
+      "role": "presenter",
+      "batch": 7,
+      "status": "registered",
+      "note": "证券全景与关联文章 Presenter：响应序号、自选切换、写分析上下文与跨栏目跳转；不操作 DOM"
+    },
+    {
+      "path": "public/js/security-hub.js",
+      "role": "view",
+      "batch": 7,
+      "status": "registered",
+      "note": "证券全景视图：谱系关系条、转债联动卡、套利卡、选股徽标、持仓条、关联文章与页内评论；取数经 presenter"
     }
   ],
   "globalContracts": {

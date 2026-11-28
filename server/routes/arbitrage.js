@@ -14,9 +14,9 @@ router.get('/', optionalLogin, asyncHandler(async (req, res) => {
 }));
 
 router.get('/unread-count', optionalLogin, asyncHandler(async (req, res) => {
-  const count = await svc.getArbitrageUnreadCount(req.authUser && req.authUser.username);
+  const state = await svc.getArbitrageBadgeState(req.authUser && req.authUser.username);
   res.set('Cache-Control', 'private, no-store');
-  res.json({ unreadCount: count });
+  res.json(state);
 }));
 
 // 详情
@@ -27,7 +27,7 @@ router.post('/:caseId/seen', requireLogin, asyncHandler(async (req, res) => {
   }
   const saved = await svc.markArbitrageSeen(req.authUser.username, caseId);
   if (!saved) return res.status(404).json({ error: '未找到该套利机会' });
-  res.json({ ok: true, unreadCount: await svc.getArbitrageUnreadCount(req.authUser.username) });
+  res.json(Object.assign({ ok: true }, await svc.getArbitrageBadgeState(req.authUser.username)));
 }));
 
 router.get('/:caseId', optionalLogin, asyncHandler(async (req, res) => {

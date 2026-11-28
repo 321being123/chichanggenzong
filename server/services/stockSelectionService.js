@@ -10,8 +10,9 @@ const RULES_V2 = require('../domain/stockSelectionRulesV2');
 const GRAHAM_RULES = require('../domain/stockSelectionGrahamRules');
 const PORTFOLIO = require('../domain/stockSelectionPortfolio');
 const PERIODS = require('./stockSelectionPeriods');
+const readinessService = require('./stockSelectionReadiness');
 const repo = require('../repositories/stockSelectionRepository');
-const { withTransaction } = require('../db/transaction');
+const { withTransaction, createReadOnlyTimeoutExecutor } = require('../db/transaction');
 const CoreDate = require('../../public/shared/core-date.js');
 
 const STRATEGY_VERSION = 'v1';
@@ -32,6 +33,130 @@ const PERIOD_TYPE_OF_KIND = Object.freeze({
 });
 // 收盘可见时点：A股 15:00、港股 16:00（当地）。只有日期没有时刻的公告保守地从下一交易日视为可用。
 const CLOSE_CUTOFF = Object.freeze({ CN: 'T15:00:00+08:00', HK: 'T16:00:00+08:00' });
+
+// ===== 实时筛选：开关、并发、SQL 超时与分区水位 LRU 缓存（方案 4.6） =====
+const SCREEN_PARTITION_DATASETS = Object.freeze({
+  CN: ['stock_master', 'stock_daily', 'stock_valuation', 'stock_financial_reports', 'stock_suspend_calendar', 'stock_adj_factor', 'stock_selection_inputs_cn'],
+  HK: ['stock_master', 'stock_daily', 'stock_valuation', 'stock_financial_reports', 'hk_trade_calendar', 'hk_trade_rules', 'position_close_bars_hk', 'stock_selection_inputs_hk'],
+});
+
+function realtimeSelectionEnabled() {
+  const raw = process.env.STOCK_SELECTION_REALTIME;
+  return String(raw === undefined || raw === null || raw === '' ? '1' : raw).trim() !== '0';
+}
+
+function legacySelectionSlotsEnabled() {
+  return String(process.env.STOCK_SELECTION_LEGACY_SLOTS || '0').trim() === '1';
+}
+
+function screenStatementTimeoutMs() {
+  const value = Number(process.env.SCREEN_STATEMENT_TIMEOUT_MS || 15000);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 15000;
+}
+
+function screenMaxConcurrent() {
+  const value = Number(process.env.MAX_CONCURRENT_SCREEN_COMPUTE || 2);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 2;
+}
+
+function screenWaitMs() {
+  const value = Number(process.env.SCREEN_WAIT_MS || 25000);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 25000;
+}
+
+function screenCacheTtlMs() {
+  const value = Number(process.env.SCREEN_CACHE_TTL_MS || 5 * 60 * 1000);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 5 * 60 * 1000;
+}
+
+function screenCacheMaxKeys() {
+  const value = Number(process.env.SCREEN_CACHE_MAX_KEYS || 20);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 20;
+}
+
+function screenOverloadedError() {
+  const error = new Error('实时筛选计算繁忙，请稍后重试');
+  error.status = 503;
+  error.code = 'STOCK_SELECTION_SCREEN_BUSY';
+  return error;
+}
+
+function screenDisabledError() {
+  const error = new Error('实时筛选接口已停用，请使用历史归档快照');
+  error.status = 503;
+  error.code = 'STOCK_SELECTION_REALTIME_DISABLED';
+  return error;
+}
+
+const screenComputeState = { active: 0, waiters: [] };
+
+function releaseScreenComputeSlot() {
+  const next = screenComputeState.waiters.shift();
+  if (next) {
+    if (next.timer) clearTimeout(next.timer);
+    next.resolve();
+    return;
+  }
+  screenComputeState.active = Math.max(0, screenComputeState.active - 1);
+}
+
+function acquireScreenComputeSlot({ maxConcurrent = screenMaxConcurrent(), waitMs = screenWaitMs() } = {}) {
+  const limit = Math.max(1, Number(maxConcurrent) || 1);
+  if (screenComputeState.active < limit) {
+    screenComputeState.active += 1;
+    return Promise.resolve(releaseScreenComputeSlot);
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve: null, reject: null, timer: null };
+    const grant = () => {
+      if (waiter.timer) clearTimeout(waiter.timer);
+      // 槽位由 releaseScreenComputeSlot 直接移交，active 保持不变。
+      // 必须调用外层 Promise 的 resolve，不能误调 waiter.resolve（后者指向 grant 自身会导致栈溢出并泄漏槽位）。
+      resolve(releaseScreenComputeSlot);
+    };
+    waiter.resolve = grant;
+    waiter.reject = reject;
+    waiter.timer = setTimeout(() => {
+      const index = screenComputeState.waiters.indexOf(waiter);
+      if (index >= 0) screenComputeState.waiters.splice(index, 1);
+      reject(screenOverloadedError());
+    }, Math.max(1, Number(waitMs) || 1));
+    if (waiter.timer.unref) waiter.timer.unref();
+    screenComputeState.waiters.push(waiter);
+  });
+}
+
+const screenCache = new Map();
+const screenInflight = new Map();
+
+function pruneScreenCache(now = Date.now()) {
+  for (const [key, item] of screenCache) {
+    if (!item || item.expiresAt <= now) screenCache.delete(key);
+  }
+  while (screenCache.size > screenCacheMaxKeys()) {
+    const oldest = screenCache.keys().next().value;
+    if (oldest === undefined) break;
+    screenCache.delete(oldest);
+  }
+}
+
+function readScreenCache(key, now = Date.now()) {
+  const item = screenCache.get(key);
+  if (!item || item.expiresAt <= now) {
+    if (item) screenCache.delete(key);
+    return null;
+  }
+  // Map 重新插入保持 LRU 顺序。
+  screenCache.delete(key);
+  screenCache.set(key, item);
+  return item.entry;
+}
+
+function writeScreenCache(key, entry) {
+  screenCache.delete(key);
+  screenCache.set(key, { entry, expiresAt: Date.now() + screenCacheTtlMs() });
+  pruneScreenCache();
+}
 
 function pad2(value) { return String(value).padStart(2, '0'); }
 
@@ -76,13 +201,45 @@ function hashOf(value) {
 }
 
 /**
- * 批量取数执行器：事务连接上不允许并发发送查询（pg 会告警并可能错序），
- * 因此在事务内按顺序执行；无事务（只读预览）时并行，减少往返。
+ * 键顺序无关的稳定哈希（用于比对经 JSONB 往返的对象）：JSONB 会重排对象键，
+ * 直接 JSON.stringify 会把"内容相同、键序不同"误判为不一致。比较参数等冻结输入时使用本函数。
+ */
+function stableHashOf(value) {
+  const normalize = input => {
+    if (Array.isArray(input)) return input.map(normalize);
+    if (input && typeof input === 'object') {
+      const out = {};
+      Object.keys(input).sort().forEach(key => { out[key] = normalize(input[key]); });
+      return out;
+    }
+    return input;
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(normalize(value))).digest('hex');
+}
+
+/**
+ * 批量取数执行器：单连接事务内不允许并发发送查询（pg 会告警并可能错序），
+ * 因此按顺序执行；无事务或并行只读超时执行器时受控并发（默认 4），大幅缩短墙钟且不打爆连接池。
  */
 async function runBatched(tasks, tx) {
-  if (tx) {
+  if (tx && !tx.isParallelReadPool) {
     const results = [];
     for (const task of tasks) results.push(await task());
+    return results;
+  }
+  if (tx && tx.isParallelReadPool) {
+    const limit = 4;
+    const results = new Array(tasks.length);
+    let cursor = 0;
+    const worker = async () => {
+      for (;;) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= tasks.length) return;
+        results[idx] = await tasks[idx]();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
     return results;
   }
   return Promise.all(tasks.map(task => task()));
@@ -456,7 +613,23 @@ function buildRuleFacts(row, ctx) {
  *   绝不用今天的主档替换已经固化的历史名单，也不把重建说成"当时真实可见"；
  * - 固化成员在新主档里完全找不到（或取不到任何行）时返回 universe_not_recoverable，回测据此判不可还原。
  */
-async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true }, tx) {
+async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true, restrictCodes = null }, tx) {
+  // 续批定点复核（B1-1）：只重读本批对象，不读/不写当日 artifact。
+  // artifact 是"全市场冻结名单"的证据，用 20 只子集读写它会把名单偷换成子集。
+  if (Array.isArray(restrictCodes) && restrictCodes.length) {
+    const rows = await repo.loadUniverse({ market, asOfDate, availableBefore: knowledgeCutoff, codes: restrictCodes }, tx);
+    return {
+      rows,
+      artifact: null,
+      drift: null,
+      evidence: {
+        restricted: true,
+        memberCount: rows.length,
+        poolDefinition: 'restricted_reaudit',
+        requestedCodes: restrictCodes.length,
+      },
+    };
+  }
   // C0：先定"名单"（生命周期 + 市场/交易所准入，不含行情），再单独判断"能不能交易"。
   // 不能因为今天没行情就把证券从历史名单里抹掉，也不能用今天有行情的子集冒充目标池。
   const roster = await repo.loadUniverseRoster({ market, asOfDate }, tx);
@@ -579,10 +752,14 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
   const gate = RULES_V2.evaluateMarketGateV2(valuation);
   const universe = universeLoad.rows;
   const companyIds = Array.from(new Set(universe.map(row => row.company_id).filter(id => id !== null && id !== undefined)));
-  const [balances, industries] = await runBatched([
+  const [balances, industries, equityFacts] = await runBatched([
     () => repo.loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
     () => repo.loadIndustries({ companyIds, market, asOfDate }, tx),
+    // B4-1B：格雷厄姆也走 loadUniverse，PB 空值回退同样复用批量净资产事实，
+    // 保证 currentPb 等展示口径与投资要义路径一致、不因移除 LATERAL 而回归为 NULL。
+    () => repo.loadEquityFacts({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
   ], tx);
+  applyEquityPbFallback(universe, equityFacts);
 
   const targetCurrency = market === 'HK' ? 'HKD' : 'CNY';
   const fxPairs = [];
@@ -674,11 +851,17 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
 
   const excludedCodes = new Set((input.excludedCodes || []).map(c => String(c || '').trim().toUpperCase()).filter(Boolean));
   const excludedIndustries = new Set((input.excludedIndustryCodes || []).map(c => String(c || '').trim()).filter(Boolean));
+  const excludedInstrumentIds = new Set((input.excludedInstrumentIds || []).map(id => Number(id)));
+  const excludedIndustryKeys = new Set((input.excludedIndustryKeys || []).map(key => String(key)));
   const selected = [];
   for (const item of ranked) {
     if (selected.length >= params.slotsPerMarket) break;
     if (excludedCodes.has(String(item.code || '').toUpperCase())) continue;
-    if (item.industry && excludedIndustries.has(String(item.industry.code || ''))) continue;
+    if (excludedInstrumentIds.has(Number(item.instrumentId))) continue;
+    if (item.industry && item.industry.code) {
+      if (excludedIndustries.has(String(item.industry.code))) continue;
+      if (excludedIndustryKeys.has(PORTFOLIO.industryIdentityKey(item.industry))) continue;
+    }
     selected.push(item);
   }
   // 席位与权重一律走共享构造器（buildSelectedPortfolio）：members 表的 slot_no /
@@ -744,10 +927,26 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
       withPrice: evaluated.filter(i => i.detail.price !== null).length,
       withEquity: evaluated.filter(i => i.detail.graham !== null).length,
       withIndustry: evaluated.filter(i => i.industry !== null).length,
+      // B2-1：格雷厄姆按自身 G01 合同独立收窄（FAIL/NOT_APPLICABLE 不再要求行业）。
+      industryRequiredCount: evaluated.filter(i => industryRequiredOf(i)).length,
+      withIndustryRequired: evaluated.filter(i => industryRequiredOf(i) && i.industry !== null).length,
       pbWindow: null,
     },
     universeEvidence: universeLoad.evidence,
   };
+}
+
+/**
+ * 纯计算参数解析（B4-1A / F-13）：computeSelection 与周度受控复用的「跑前预判」共用同一份口径，
+ * 避免两处参数漂移导致同一输入得到不同哈希。internalParams 只给回测/审计的阶梯对照使用。
+ */
+function resolveSelectionParams(input) {
+  const strategyCode = normalizeStrategyCode(input && input.strategyCode);
+  const isV2 = strategyCode === RULES_V2.STRATEGY_CODE_V2;
+  const params = isV2
+    ? Object.assign({}, RULES_V2.V2_PARAMS, sanitizeV2Overrides(input && input.params), (input && input.internalParams) || {})
+    : Object.assign({}, RULES.DEFAULT_PARAMS, (input && input.params) || {}, (input && input.internalParams) || {});
+  return { strategyCode, isV2, params };
 }
 
 async function computeSelection(input, tx) {
@@ -760,12 +959,8 @@ async function computeSelection(input, tx) {
   }
   // 策略分派（方案 27.2）：V1 与 V2 各自登记参数/公式，服务不能写死 V1 常量。
   // V2 的阈值与比较方式固化在公式版本里，不接受浏览器请求覆盖公共策略。
-  const strategyCode = normalizeStrategyCode(input.strategyCode);
-  const isV2 = strategyCode === RULES_V2.STRATEGY_CODE_V2;
-  // internalParams 只给回测/审计的阶梯对照使用（不经 HTTP 入口），保证浏览器仍不能覆盖公共策略。
-  const params = isV2
-    ? Object.assign({}, RULES_V2.V2_PARAMS, sanitizeV2Overrides(input.params), input.internalParams || {})
-    : Object.assign({}, RULES.DEFAULT_PARAMS, input.params || {}, input.internalParams || {});
+  // 抽成 resolveSelectionParams，供周度受控复用在跑全市场计算之前取得同一份参数。
+  const { strategyCode, isV2, params } = resolveSelectionParams(input);
   const positionRatio = PORTFOLIO.clampRatio(input.positionRatio, 1);
   const valuation = await repo.loadMarketValuation({ market, asOfDate }, tx);
   // V2 取消市场指数 PB 配置门槛（方案 27.3）：指数估值只做可选展示，缺失/异常不阻断计算与发布。
@@ -780,6 +975,8 @@ async function computeSelection(input, tx) {
   const knowledgeCutoff = knowledgeCutoffFor(market, asOfDate);
   const universeLoad = await loadUniverseWithArtifact({
     market, asOfDate, knowledgeCutoff,
+    // 续批定点复核只重读本批代码；全市场审计/发布路径保持原行为。
+    restrictCodes: Array.isArray(input.restrictCodes) && input.restrictCodes.length ? input.restrictCodes : null,
     // 只读审计（G0）传 false：不固化 artifact，也不写业务表。
     writeArtifact: input.writeUniverseArtifact !== false,
   }, tx);
@@ -811,11 +1008,13 @@ async function computeSelection(input, tx) {
 
   const companyIds = Array.from(new Set(universe.map(row => row.company_id).filter(id => id !== null && id !== undefined)));
   const instrumentIds = universe.map(row => row.instrument_id);
+  // 续批定点复核才把 PB 窗口收窄到本批证券；全市场计算保持原查询。
+  const restrictedInstrumentIds = Array.isArray(input.restrictCodes) && input.restrictCodes.length ? instrumentIds : null;
   const windowStart = shiftYears(asOfDate, params.pbLookbackYears);
   const dividendWindowStart = shiftMonths(asOfDate, params.dividendWindowMonths);
   // 信息可见截止（knowledgeCutoff）已在宇宙查询前算好：同一批计算共用同一个截止时刻。
   const [pbWindow, equity, profits, dividends, annualDividends, industries, ttmReports] = await runBatched([
-    () => repo.loadPbWindow({ market, windowStart, asOfDate }, tx),
+    () => repo.loadPbWindow({ market, windowStart, asOfDate, instrumentIds: restrictedInstrumentIds }, tx),
     () => repo.loadEquityFacts({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
     () => repo.loadAnnualProfits({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
     () => repo.loadDividendWindow({ instrumentIds, windowStart: dividendWindowStart, asOfDate, market }, tx),
@@ -826,6 +1025,9 @@ async function computeSelection(input, tx) {
     // 自算 TTM 的三段报表：与权益/年度利润同一可见截止，不用今天的最新投影补历史。
     () => repo.loadTtmInputs({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
   ], tx);
+  // B4-1B：loadUniverse 只返回源站 PB，空值回退在这里复用刚加载的批量净资产事实完成，
+  // 与原先逐股 COALESCE(v.pb, 总市值/归母权益) 同币种闭合口径一致；负净资产如实为负 PB。
+  applyEquityPbFallback(universe, equity);
   // 逐公司先算一次 TTM，供 buildRuleFacts 直接取用（不在每只股票里重复算）。
   const ttm = new Map();
   companyIds.forEach(companyId => {
@@ -880,6 +1082,7 @@ async function computeSelection(input, tx) {
     params,
     excludedInstrumentIds: input.excludedInstrumentIds || null,
     excludedIndustryCodes: input.excludedIndustryCodes || null,
+    excludedIndustryKeys: input.excludedIndustryKeys || null,
   });
 
   // 质量裁决：PENDING 表示"未知"，FAIL 是"明确不符合"，RISK 是"当期风险暂缓"。
@@ -940,12 +1143,17 @@ async function computeSelection(input, tx) {
     passed: evaluated.filter(item => item.filterStatus === RULES.STATUS.PASS).length,
   };
 
+  // B2-1：覆盖率同时给「全市场分母」与「必需候选分母」——后者只含未淘汰、可能进入排名池的标的，
+  // 避免把已确定淘汰（A 类）与 RISK 的行业缺失算进必须补齐率。
+  const industryRequired = evaluated.filter(item => industryRequiredOf(item));
   const coverage = {
     universeCount: universe.length,
     withValuation: universe.filter(row => row.pb !== null && row.pb !== undefined).length,
     withPrice: universe.filter(row => row.price !== null && row.price !== undefined).length,
     withEquity: evaluated.filter(item => item.equityCny !== null).length,
     withIndustry: evaluated.filter(item => !!item.industry).length,
+    industryRequiredCount: industryRequired.length,
+    withIndustryRequired: industryRequired.filter(item => !!item.industry).length,
     withAnnualHistory: Array.from(profits.values()).filter(list => list.length >= params.requiredFiscalYears).length,
     companies: companyIds.length,
     pbWindow: { marketDays: pbWindow.marketDays, calendarDays: pbWindow.calendarDays, windowStart },
@@ -1008,6 +1216,80 @@ function inputsDigestOf(computed) {
   return hashOf(rows);
 }
 
+/**
+ * 十进制除法（B4-1B）：把两个 NUMERIC 文本/数值按定点小数相除，返回规范化字符串。
+ * 用 BigInt 保留原文精度，避免 JS 浮点把 `总市值 ÷ 归母净资产` 的末位算偏；
+ * 无法解析或除数为 0 时返回 null（与原 SQL 的 NULL 语义一致，绝不猜）。
+ */
+function decimalRatio(numerator, denominator, scale = 16) {
+  const parse = value => {
+    const text = String(value == null ? '' : value).trim();
+    if (!/^[-+]?\d+(?:\.\d+)?$/.test(text)) return null;
+    const negative = text.startsWith('-');
+    const body = text.replace(/^[-+]/, '');
+    const [intPart, fracPart = ''] = body.split('.');
+    const digits = BigInt((intPart || '0') + fracPart);
+    return { digits: negative ? -digits : digits, scale: fracPart.length };
+  };
+  const left = parse(numerator);
+  const right = parse(denominator);
+  if (!left || !right || right.digits === 0n) return null;
+  const commonScale = Math.max(left.scale, right.scale);
+  const leftInt = left.digits * (10n ** BigInt(commonScale - left.scale));
+  const rightInt = right.digits * (10n ** BigInt(commonScale - right.scale));
+  const multiplier = 10n ** BigInt(scale);
+  const scaledNumerator = leftInt * multiplier;
+  let quotient = scaledNumerator / rightInt;
+  const remainder = scaledNumerator % rightInt;
+  if (remainder !== 0n) {
+    const absRemainder = remainder < 0n ? -remainder : remainder;
+    const absDenominator = rightInt < 0n ? -rightInt : rightInt;
+    if (absRemainder * 2n >= absDenominator) {
+      quotient += (leftInt < 0n) === (rightInt < 0n) ? 1n : -1n;
+    }
+  }
+  const negative = quotient < 0n;
+  let digits = (negative ? -quotient : quotient).toString();
+  if (scale > 0) {
+    if (digits.length <= scale) digits = '0'.repeat(scale - digits.length + 1) + digits;
+    digits = `${digits.slice(0, digits.length - scale)}.${digits.slice(digits.length - scale)}`;
+    digits = digits.replace(/0+$/, '').replace(/\.$/, '');
+  }
+  if (!digits || digits === '-0') digits = '0';
+  return `${negative && digits !== '0' ? '-' : ''}${digits}`;
+}
+
+/**
+ * PB 空值回退（B4-1B）：loadUniverse 只返回源站原值，这里复用随后加载的 `loadEquityFacts`
+ * 批量结果，在内存完成与原 COALESCE 表达式等价的同币种闭合回退，不再逐股跑财报 LATERAL。
+ *
+ * 红线（对齐 fdb52bb3）：
+ * - 使用 loadEquityFacts 已撤销 `report_kind='balance'` 限制后的完整净资产事实，不漏非 balance 净资产；
+ * - 仅当「总市值非空、归母权益非空且非零、权益币种与估值币种相同」时才相除，否则留 NULL；
+ * - 负净资产如实得到负 PB；币种不一致（如 HKD 报表对 CNY 估值）不闭合，保持缺失；
+ * - 只覆盖源站 PB 为空的行；源站已有 PB 一律不动。
+ */
+function applyEquityPbFallback(rows, equityByCompany) {
+  const list = Array.isArray(rows) ? rows : [];
+  const equityMap = equityByCompany instanceof Map ? equityByCompany : new Map();
+  for (const row of list) {
+    const companyKey = row && row.company_id !== null && row.company_id !== undefined
+      ? String(row.company_id) : null;
+    const equity = companyKey ? equityMap.get(companyKey) || null : null;
+    if (!equity) continue;
+    // 证据字段与原 eq LATERAL 一致：即使权益数值不可用，币种也随事实返回。
+    if (equity.currency) row.equity_currency = equity.currency;
+    if (row.pb !== null && row.pb !== undefined) continue;
+    if (row.total_market_cap === null || row.total_market_cap === undefined) continue;
+    if (equity.amount === null || equity.amount === undefined) continue;
+    if (!equity.currency || !row.valuation_currency) continue;
+    if (String(equity.currency).toUpperCase() !== String(row.valuation_currency).toUpperCase()) continue;
+    const ratio = decimalRatio(row.total_market_cap, equity.amount);
+    if (ratio !== null) row.pb = ratio;
+  }
+  return list;
+}
+
 function manifestOf(computed, extra) {
   return Object.assign({
     market: computed.market,
@@ -1034,6 +1316,74 @@ function manifestOf(computed, extra) {
     } : null,
     inputsDigest: inputsDigestOf(computed),
   }, extra || {});
+}
+
+/**
+ * 纯计算输入清单（B4-1A，严格沿用原方案 27.6）：
+ * 只包含纯计算语义与全部冻结事实——市场、目标日、策略代码/版本、参数/公式版本、基础仓位/
+ * 行业约束、证券集合、股票池 artifact、逐股输入指纹（PB/权益/年度利润/分红/行业/FX/覆盖证据）。
+ * **明确排除** run_kind、period_type/period_key、owner/sourceRunId/settingsHash 等渠道与用途封装，
+ * 因此同一目标日的 daily 与 weekly 在同一批事实下会得到相同的 computationInputHash。
+ */
+function computationInputManifestOf(computed, strategyVersion) {
+  return {
+    market: computed.market,
+    asOfDate: computed.asOfDate,
+    strategyCode: computed.strategyCode,
+    strategyVersion: strategyVersion || null,
+    params: computed.params,
+    positionRatio: computed.positionRatio,
+    benchmarkCode: computed.valuation.benchmarkCode,
+    valuationMethod: computed.valuation.valuationMethod,
+    marketPb: computed.valuation.pb,
+    marketPe: computed.valuation.pe,
+    universeDigest: hashOf(computed.evaluated.map(item => item.code).sort()),
+    universeArtifact: computed.universeEvidence ? {
+      contentHash: computed.universeEvidence.contentHash,
+      memberCount: computed.universeEvidence.memberCount,
+      replayType: computed.universeEvidence.replayType,
+    } : null,
+    inputsDigest: inputsDigestOf(computed),
+  };
+}
+
+function computationInputHashOf(computed, strategyVersion) {
+  return hashOf(computationInputManifestOf(computed, strategyVersion));
+}
+
+/**
+ * 纯计算产物证据哈希（B4-1A）：候选逐股决策、排名、组合成员席位/权重与质量裁决。
+ * 用于证明复用的 daily 输出与本次 weekly 重算结果一致；不含任何渠道元数据。
+ */
+function computationOutputHashOf(computed) {
+  const evaluated = (computed.evaluated || []).map(item => [
+    item.instrumentId, item.code, item.filterStatus, item.dataQualityStatus,
+    item.currentPb, item.currentPe, item.dividendYield, item.equityCny, item.rankReady === true,
+  ]).sort((a, b) => Number(a[0]) - Number(b[0]));
+  const ranked = (computed.ranked || []).map(item => [
+    item.instrumentId, item.totalScore, item.pbRank, item.peRank, item.dividendRank, item.selectionOrder,
+  ]).sort((a, b) => Number(a[0]) - Number(b[0]));
+  const members = (computed.portfolio.members || []).map(member => [
+    member.instrumentId, member.slotNo, member.weightInMarketBudget,
+    member.weightInEquityTarget, member.weightInInvestedEquity,
+  ]).sort((a, b) => Number(a[0]) - Number(b[0]));
+  const quality = computed.quality || {};
+  return hashOf({
+    evaluated,
+    ranked,
+    members,
+    quality: {
+      publishable: quality.publishable === true,
+      reasons: quality.reasons || [],
+      universeCount: quality.universeCount,
+      poolSize: quality.poolSize,
+      pendingCount: quality.pendingCount,
+      passed: quality.passed,
+      failures: quality.failures,
+      notEvaluableCount: quality.notEvaluableCount,
+      riskHeldCount: quality.riskHeldCount,
+    },
+  });
 }
 
 function businessStatusOf(computed, quality) {
@@ -1085,12 +1435,113 @@ async function publishPartitionInTransaction({ input, tx, runId, computed, quali
   return publication;
 }
 
+function sameNumberish(left, right) {
+  if (left === null || left === undefined || right === null || right === undefined) {
+    return (left === null || left === undefined) && (right === null || right === undefined);
+  }
+  return Number(left) === Number(right);
+}
+
+/**
+ * 周度受控复用判定（B4-1A / F-13）：**在调用 computeSelection 之前**执行，
+ * 只有源 daily 与当前实时轻量水印 100% 相等、策略参数/版本/基础仓位一致、
+ * 且源候选与成员完整存在时才命中，从而真正跳过十年 PB 窗口与全池四规则重算。
+ * 返回 `{ matched, candidate, currentWatermark, strategyId }`；
+ * 未命中时带 `reason` 供 computationReuse 证据使用。
+ */
+async function resolveWeeklyReuse({ market, asOfDate, strategyCode, params, positionRatio, strategyVersion }, tx) {
+  const strategyId = await repo.findStrategyId({ market, strategyCode }, tx);
+  if (!strategyId) return { matched: false, reason: 'no_qualified_daily', strategyId: null };
+  const knowledgeCutoff = knowledgeCutoffFor(market, asOfDate);
+  const candidates = await repo.listReusableDailyRuns(tx, { market, strategyId, asOfDate, knowledgeCutoff });
+  if (!candidates.length) return { matched: false, reason: 'no_qualified_daily', strategyId };
+  const currentWatermark = await repo.loadComputationInputWatermark({ market, asOfDate, knowledgeCutoff }, tx);
+  const currentWatermarkHash = hashOf(currentWatermark);
+  const paramsHash = stableHashOf(params || {});
+  let sawWatermarkMatch = false;
+  let mismatchReason = null;
+  for (const candidate of candidates) {
+    const manifest = candidate.inputManifest || {};
+    // 用 daily 落库时的水印哈希与本次实时重算哈希比对：哈希在两次都由同一序列化函数生成，
+    // 不受 JSONB 键顺序影响；缺失水印哈希的旧批次不参与复用。
+    const dailyWatermarkHash = manifest.computationInputWatermarkHash || null;
+    if (!dailyWatermarkHash || dailyWatermarkHash !== currentWatermarkHash) continue;
+    sawWatermarkMatch = true;
+    // 同策略代码/版本/参数/基础仓位：任一不符都不能拿源输出冒充本次输入。
+    if (manifest.strategyCode && String(manifest.strategyCode) !== strategyCode) {
+      mismatchReason = 'strategy_or_position_mismatch'; continue;
+    }
+    if (manifest.strategyVersion && String(manifest.strategyVersion) !== String(strategyVersion || '')) {
+      mismatchReason = 'strategy_or_position_mismatch'; continue;
+    }
+    if (stableHashOf(manifest.params || {}) !== paramsHash) { mismatchReason = 'strategy_or_position_mismatch'; continue; }
+    if (!sameNumberish(candidate.positionRatio, positionRatio)) { mismatchReason = 'strategy_or_position_mismatch'; continue; }
+    if (!candidate.computationInputHash || !candidate.computationOutputHash) {
+      mismatchReason = 'source_hash_missing'; continue;
+    }
+    // 源 daily 的候选与成员必须完整存在：候选为空或成员数与 selected_count 不符都不能复用。
+    if (!candidate.candidateCount || candidate.candidateCount <= 0) {
+      mismatchReason = 'source_daily_incomplete'; continue;
+    }
+    if (candidate.memberCount !== candidate.selectedCount) {
+      mismatchReason = 'source_daily_incomplete'; continue;
+    }
+    return {
+      matched: true, candidate, currentWatermark, strategyId,
+      knowledgeCutoff,
+    };
+  }
+  return {
+    matched: false,
+    reason: sawWatermarkMatch ? (mismatchReason || 'source_daily_incomplete') : 'input_watermark_mismatch',
+    currentWatermark,
+    strategyId,
+  };
+}
+
+/** 命中共用时构造最小 computed 形状：只提供建 run/manifest/分区所需字段，不伪造候选或规则结论。 */
+function hydrateReusedWeeklyComputed(candidate, { market, asOfDate, strategyCode, params, positionRatio }) {
+  const manifest = candidate.inputManifest || {};
+  const members = Array.from({ length: Math.max(0, Number(candidate.selectedCount) || 0) }, (_, index) => ({ slotNo: index + 1 }));
+  const coverage = Object.assign({}, (manifest.coverage && typeof manifest.coverage === 'object') ? manifest.coverage : {}, {
+    universeCount: candidate.universeCount === null || candidate.universeCount === undefined
+      ? ((manifest.coverage && manifest.coverage.universeCount) || 0) : candidate.universeCount,
+  });
+  const quality = Object.assign({}, (manifest.quality && typeof manifest.quality === 'object') ? manifest.quality : {}, {
+    pendingCount: candidate.pendingCount,
+    universeCount: coverage.universeCount,
+    selectedCount: candidate.selectedCount,
+  });
+  return {
+    market,
+    asOfDate,
+    strategyCode: manifest.strategyCode || strategyCode,
+    params: (manifest.params && typeof manifest.params === 'object') ? manifest.params : params,
+    positionRatio: candidate.positionRatio === null || candidate.positionRatio === undefined ? positionRatio : candidate.positionRatio,
+    valuation: {
+      benchmarkCode: candidate.benchmarkCode || manifest.benchmarkCode || null,
+      valuationMethod: candidate.valuationMethod || manifest.valuationMethod || null,
+      pb: candidate.marketPb,
+      pe: candidate.marketPe,
+    },
+    coverage,
+    quality,
+    portfolio: { members },
+    evaluated: [],
+    ranked: [],
+    anomalyById: {},
+    gate: { eligible: true, status: 'ok' },
+    universeEvidence: null,
+    reusedFromDailyRunId: candidate.runId,
+  };
+}
+
 /**
  * 计算并落库（正式季度/每日/每周 / 预览 / 个人测算共用一条路径）。
  * 只有共享非影子且质量通过的 quarterly/daily/weekly 才移动对应渠道的正式发布指针；
  * 影子只保存影子批次（分区由 Runner 另行发布），个人与预览永不发布。
  */
-async function computeAndPersist(input) {
+async function computeAndPersist(input, options = {}) {
   const runKind = input.runKind || 'preview';
   if (!['quarterly', 'daily', 'weekly', 'preview', 'personal'].includes(runKind)) {
     const error = new Error('运行类型不合法');
@@ -1109,47 +1560,165 @@ async function computeAndPersist(input) {
     throw error;
   }
   return withTransaction(async tx => {
+    const market = normalizeMarket(input.market);
+    const asOfDate = String(input.asOfDate || '');
+    const resolved = resolveSelectionParams(input);
+    const strategyVersion = input.strategyVersion || (resolved.isV2 ? 'v2' : STRATEGY_VERSION);
+    const positionRatio = PORTFOLIO.clampRatio(input.positionRatio, 1);
+    // B4-1A / F-13：非影子 weekly 在调用 computeSelection **之前**先做受控复用判定。
+    // 只有同市场/同策略/同目标日/同信息截止/同参数与基础仓位，且实时轻量水印与源 daily 冻结水印
+    // 100% 相等、源候选/成员完整时才跳过全市场纯计算；否则完整重算。
+    let reusePlan = { matched: false, reason: null };
+    if (runKind === 'weekly' && !isShadow) {
+      reusePlan = await resolveWeeklyReuse({
+        market, asOfDate, strategyCode: resolved.strategyCode, params: resolved.params,
+        positionRatio, strategyVersion,
+      }, tx);
+    }
     // 生产/预览发布路径：名单漂移只留证、不永久阻断发布；回测与审计不经过这里，仍严格。
-    const computed = await computeSelection(Object.assign({}, input, { allowUniverseDrift: true }), tx);
+    const computed = reusePlan.matched
+      ? hydrateReusedWeeklyComputed(reusePlan.candidate, {
+        market, asOfDate, strategyCode: resolved.strategyCode, params: resolved.params, positionRatio,
+      })
+      : await computeSelection(Object.assign({}, input, { allowUniverseDrift: true }), tx);
     const isV2 = computed.strategyCode === RULES_V2.STRATEGY_CODE_V2;
-    const strategyVersion = input.strategyVersion || (isV2 ? 'v2' : STRATEGY_VERSION);
-    const strategyId = await repo.upsertStrategy(tx, {
-      strategyCode: computed.strategyCode,
-      market: computed.market,
-      version: strategyVersion,
-      formulaVersion: computed.params.formulaVersion,
-      adapterVersion: computed.params.adapterVersion,
-      riskVersion: computed.params.riskVersion,
-      industryVersion: computed.params.industryVersion,
-      effectiveFrom: computed.asOfDate,
-      parameters: computed.params,
-      contentHash: hashOf({ strategy: computed.strategyCode, params: computed.params, version: strategyVersion }),
-    });
+    const isGraham = computed.strategyCode === GRAHAM_RULES.STRATEGY_CODE_GRAHAM;
+    const strategyId = reusePlan.matched
+      ? reusePlan.strategyId
+      : await repo.upsertStrategy(tx, {
+        strategyCode: computed.strategyCode,
+        market: computed.market,
+        version: strategyVersion,
+        formulaVersion: computed.params.formulaVersion,
+        adapterVersion: computed.params.adapterVersion,
+        riskVersion: computed.params.riskVersion,
+        industryVersion: computed.params.industryVersion,
+        effectiveFrom: computed.asOfDate,
+        parameters: computed.params,
+        contentHash: hashOf({ strategy: computed.strategyCode, params: computed.params, version: strategyVersion }),
+      });
     // 周期身份：日/周/季由 run_kind 决定；预览与个人不做正式周期发布，但同样记录归属周期便于筛选。
     const periodType = input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day';
     const periodKey = input.periodKey || PERIODS.periodKeyOf(periodType, computed.asOfDate);
     const periodRange = periodKey ? PERIODS.periodRangeOf(periodType, periodKey) : null;
-    const manifestExtra = {
-      positionRatio: computed.positionRatio,
-      industryLimitRatio: computed.params.industryLimitRatio,
-      owner: input.ownerUsername || null,
-      sourceRunId: input.sourceRunId || null,
-    };
-    const isGraham = computed.strategyCode === GRAHAM_RULES.STRATEGY_CODE_GRAHAM;
-    // V1 的输入哈希保持原样（不因 V2 上线漂移）；V2 与格雷厄姆低估额外绑定策略/周期/精度/影子身份。
-    if (isV2 || isGraham) {
-      manifestExtra.strategyCode = computed.strategyCode;
-      manifestExtra.precisionPolicyVersion = computed.params.precisionPolicyVersion;
-      manifestExtra.pbExtremaPolicy = computed.params.pbExtremaPolicy;
-      if (runKind === 'daily' || runKind === 'weekly') {
+    let manifest;
+    let inputHash;
+    let computationInputHash;
+    let computationOutputHash;
+    let computationReuse = null;
+    let computationInputWatermark = null;
+    let computationInputWatermarkHash = null;
+    let resolvedSourceDailyRunId = input.sourceDailyRunId || null;
+    if (reusePlan.matched) {
+      // 命中复用：冻结源 daily 的基础清单与双向哈希，只按本次渠道身份重建 weekly manifest。
+      // 不重新计算 computationInputHash/OutputHash——命中前提就是水印 100% 相等且源输出完整。
+      const sourceManifest = reusePlan.candidate.inputManifest || {};
+      resolvedSourceDailyRunId = reusePlan.candidate.runId;
+      computationInputHash = sourceManifest.computationInputHash || reusePlan.candidate.computationInputHash;
+      computationOutputHash = sourceManifest.computationOutputHash || reusePlan.candidate.computationOutputHash;
+      computationInputWatermark = sourceManifest.computationInputWatermark || reusePlan.currentWatermark;
+      computationInputWatermarkHash = sourceManifest.computationInputWatermarkHash
+        || (reusePlan.currentWatermark ? hashOf(reusePlan.currentWatermark) : null);
+      computationReuse = {
+        reused: true,
+        skippedComputeSelection: true,
+        sourceDailyRunId: reusePlan.candidate.runId,
+        sourceComputationInputHash: computationInputHash,
+        sourceComputationOutputHash: computationOutputHash,
+        sourceKnowledgeCutoff: reusePlan.candidate.knowledgeCutoff,
+        computationInputHash,
+        computationOutputHash,
+        computationInputWatermarkHash,
+      };
+      const base = Object.assign({}, sourceManifest);
+      delete base.quality;
+      delete base.coverage;
+      delete base.computationInputHash;
+      delete base.computationOutputHash;
+      delete base.computationReuse;
+      delete base.computationInputWatermark;
+      delete base.computationInputWatermarkHash;
+      // 渠道/用途封装不继承源 daily：V2/格雷厄姆按本次 weekly 身份重建，V1 保持与常规 manifest 一致。
+      delete base.strategyCode;
+      delete base.precisionPolicyVersion;
+      delete base.pbExtremaPolicy;
+      delete base.periodType;
+      delete base.periodKey;
+      delete base.isShadow;
+      delete base.settingsHash;
+      const manifestExtra = {
+        positionRatio: computed.positionRatio,
+        industryLimitRatio: computed.params.industryLimitRatio,
+        owner: input.ownerUsername || null,
+        sourceRunId: input.sourceRunId || null,
+      };
+      if (isV2 || isGraham) {
+        manifestExtra.strategyCode = computed.strategyCode;
+        manifestExtra.precisionPolicyVersion = computed.params.precisionPolicyVersion;
+        manifestExtra.pbExtremaPolicy = computed.params.pbExtremaPolicy;
         manifestExtra.periodType = periodType;
         manifestExtra.periodKey = periodKey;
-        manifestExtra.isShadow = isShadow;
+        manifestExtra.isShadow = false;
+        if (input.settingsHash) manifestExtra.settingsHash = input.settingsHash;
       }
-      if (input.settingsHash) manifestExtra.settingsHash = input.settingsHash;
+      manifest = Object.assign(base, manifestExtra);
+      inputHash = hashOf(manifest);
+    } else {
+      const manifestExtra = {
+        positionRatio: computed.positionRatio,
+        industryLimitRatio: computed.params.industryLimitRatio,
+        owner: input.ownerUsername || null,
+        sourceRunId: input.sourceRunId || null,
+      };
+      // V1 的输入哈希保持原样（不因 V2 上线漂移）；V2 与格雷厄姆低估额外绑定策略/周期/精度/影子身份。
+      if (isV2 || isGraham) {
+        manifestExtra.strategyCode = computed.strategyCode;
+        manifestExtra.precisionPolicyVersion = computed.params.precisionPolicyVersion;
+        manifestExtra.pbExtremaPolicy = computed.params.pbExtremaPolicy;
+        if (runKind === 'daily' || runKind === 'weekly') {
+          manifestExtra.periodType = periodType;
+          manifestExtra.periodKey = periodKey;
+          manifestExtra.isShadow = isShadow;
+        }
+        if (input.settingsHash) manifestExtra.settingsHash = input.settingsHash;
+      }
+      manifest = manifestOf(computed, manifestExtra);
+      inputHash = hashOf(manifest);
+      // B4-1A：独立计算语义哈希（排除 run_kind/周期/渠道封装），并把纯计算产物证据哈希一并落库。
+      computationInputHash = computationInputHashOf(computed, strategyVersion);
+      computationOutputHash = computationOutputHashOf(computed);
+      // 轻量水印：daily/weekly 非影子批次落库，供后续 weekly 受控复用严格比对（不跑十年 PB 窗口）。
+      if (!isShadow && (runKind === 'daily' || runKind === 'weekly')) {
+        computationInputWatermark = await repo.loadComputationInputWatermark({
+          market: computed.market, asOfDate: computed.asOfDate,
+          knowledgeCutoff: knowledgeCutoffFor(computed.market, computed.asOfDate),
+        }, tx);
+        computationInputWatermarkHash = hashOf(computationInputWatermark);
+      }
+      // 周度受控复用未命中（无合格 daily / 水印不符 / 源不完整）：保留可诊断证据，本批完整重算。
+      if (runKind === 'weekly' && !isShadow) {
+        computationReuse = {
+          reused: false,
+          skippedComputeSelection: false,
+          reason: reusePlan.reason || 'no_qualified_daily',
+          computationInputHash,
+          computationOutputHash,
+          currentWatermark: reusePlan.currentWatermark || null,
+          currentWatermarkHash: reusePlan.currentWatermark ? hashOf(reusePlan.currentWatermark) : null,
+        };
+      }
     }
-    const manifest = manifestOf(computed, manifestExtra);
-    const inputHash = hashOf(manifest);
+    // 轻量归档（方案 4.4）：正式季度/每日/每周（含影子）只落入选 ≤30 席候选；
+    // 全市场行业计数摘要冻结在 manifest，读取端不再扫全市场候选表。
+    const lightArchive = ['quarterly', 'daily', 'weekly'].includes(runKind);
+    if (lightArchive) {
+      manifest.archiveMode = 'light';
+      if (!Array.isArray(manifest.industryIdentityCounts)) {
+        manifest.industryIdentityCounts = Array.isArray((reusePlan.matched && reusePlan.candidate.inputManifest || {}).industryIdentityCounts)
+          ? reusePlan.candidate.inputManifest.industryIdentityCounts
+          : industryIdentityCountsOfEvaluated(computed.evaluated);
+      }
+    }
     const quarter = input.quarter || quarterOf(computed.asOfDate);
     const ownerSubjectId = input.ownerSubjectId || null;
     // 业务身份范围锁：并发/重试必须在锁内重查内容幂等键；锁外各算一次再让随机失败者退出，
@@ -1178,8 +1747,19 @@ async function computeAndPersist(input) {
     const revision = isFormal
       ? await repo.nextRevision(tx, { market: computed.market, quarter, strategyId, periodType, periodKey, runKind })
       : 1;
-    const status = statusOf(computed, computed.quality);
-    const publishable = isFormal && computed.quality.publishable;
+    const status = reusePlan.matched
+      ? {
+        executionStatus: 'succeeded',
+        qualityStatus: reusePlan.candidate.qualityStatus,
+        businessStatus: reusePlan.candidate.businessStatus,
+      }
+      : statusOf(computed, computed.quality);
+    const qualityPublishable = reusePlan.matched
+      ? (computed.quality && computed.quality.publishable !== undefined
+        ? computed.quality.publishable === true
+        : status.qualityStatus === 'passed')
+      : computed.quality.publishable;
+    const publishable = isFormal && qualityPublishable;
     const computedAt = new Date();
     const runId = await repo.insertRun(tx, {
       strategyId, market: computed.market, runKind, ownerUsername: input.ownerUsername || null,
@@ -1188,7 +1768,15 @@ async function computeAndPersist(input) {
       executionStatus: status.executionStatus,
       qualityStatus: status.qualityStatus,
       businessStatus: status.businessStatus,
-      inputHash, inputManifest: Object.assign(manifest, { quality: computed.quality, coverage: computed.coverage }),
+      inputHash, inputManifest: Object.assign(manifest, {
+        quality: computed.quality,
+        coverage: computed.coverage,
+        computationInputHash,
+        computationOutputHash,
+        computationReuse,
+        computationInputWatermark: computationInputWatermark || null,
+        computationInputWatermarkHash: computationInputWatermarkHash || null,
+      }),
       universeCount: computed.coverage.universeCount,
       pendingCount: computed.quality.pendingCount,
       selectedCount: computed.portfolio.members.length,
@@ -1204,7 +1792,7 @@ async function computeAndPersist(input) {
       periodType, periodKey,
       periodStart: periodRange ? periodRange.periodStart : null,
       periodEnd: periodRange ? periodRange.periodEnd : null,
-      sourceDailyRunId: input.sourceDailyRunId || null,
+      sourceDailyRunId: resolvedSourceDailyRunId,
       settingsRevision: input.settingsRevision === undefined ? null : input.settingsRevision,
       settingsHash: input.settingsHash || null,
       ownerSubjectId: input.ownerSubjectId || null,
@@ -1212,23 +1800,31 @@ async function computeAndPersist(input) {
       computedAt,
       isShadow,
     });
-    // 候选要保存全市场逐项决策，不能只留最有希望的 30 只。
-    const rankedById = new Map(computed.ranked.map(item => [item.instrumentId, item]));
-    const rows = computed.evaluated.map(item => {
-      const rankedRow = rankedById.get(item.instrumentId) || {};
-      return Object.assign({}, item, {
-        anomaly: computed.anomalyById[item.instrumentId] || null,
-        totalScore: rankedRow.totalScore,
-        pbRank: rankedRow.pbRank,
-        peRank: rankedRow.peRank,
-        dividendRank: rankedRow.dividendRank,
-        selectionOrder: rankedRow.selectionOrder,
-        rankReady: item.rankReady === true,
-        rankBlockReasons: item.rankBlockReasons || [],
+    if (reusePlan.matched) {
+      // 命中复用：成员与“入选成员候选”从源 daily 原样复制到新 weekly 批次，
+      // 保证独立 run_id 且内容对账一致；不再复制全市场被淘汰行（轻量归档）。
+      await repo.copyMemberCandidates({ sourceRunId: reusePlan.candidate.runId, targetRunId: runId }, tx);
+      await repo.copyMembers({ sourceRunId: reusePlan.candidate.runId, targetRunId: runId }, tx);
+    } else {
+      const rankedById = new Map(computed.ranked.map(item => [item.instrumentId, item]));
+      const rows = computed.evaluated.map(item => {
+        const rankedRow = rankedById.get(item.instrumentId) || {};
+        return Object.assign({}, item, {
+          anomaly: computed.anomalyById[item.instrumentId] || null,
+          totalScore: rankedRow.totalScore,
+          pbRank: rankedRow.pbRank,
+          peRank: rankedRow.peRank,
+          dividendRank: rankedRow.dividendRank,
+          selectionOrder: rankedRow.selectionOrder,
+          rankReady: item.rankReady === true,
+          rankBlockReasons: item.rankBlockReasons || [],
+        });
       });
-    });
-    await repo.insertCandidates(tx, runId, rows);
-    await repo.insertMembers(tx, runId, computed.portfolio.members);
+      // 轻量归档只保存入选 ≤30 席的候选；全市场被淘汰行由实时筛选引擎按需还原。
+      const selectedIds = new Set((computed.portfolio.members || []).map(member => Number(member.instrumentId)));
+      await repo.insertCandidates(tx, runId, lightArchive ? rows.filter(row => selectedIds.has(Number(row.instrumentId))) : rows);
+      await repo.insertMembers(tx, runId, computed.portfolio.members);
+    }
     let publish = null;
     if (publishable) {
       // 指针 CAS：先读当前渠道指针并声明期望值；指针已被别的批次改写就拒绝，不能盲写（AC-04）。
@@ -1258,7 +1854,7 @@ async function computeAndPersist(input) {
     }
     const run = await repo.findRun(runId, tx);
     return { runId, reused: false, run, computed, publish, periodType, periodKey, isShadow, datasetPublication };
-  }).then(async result => {
+  }, options).then(async result => {
     // 提交成功后补"可见确认"时刻：事务内 now() 不能冒称对外可见时间（方案 27.7）。
     // 确认失败不能再被静默吞掉：events.visible_at IS NULL 即持久待补证据，调用方必须能看到。
     if (result.publish && result.publish.eventId) {
@@ -1487,6 +2083,44 @@ async function runPeriodic(input) {
     };
   }
   const runKind = periodType === 'day' ? 'daily' : 'weekly';
+  // 前置就绪检查（B1-2）：先按本市场目标日 T 的已发布上游证据判定能不能算。
+  // 未就绪时立即返回，不调用 computeSelection、不写 runs/candidates 的 partial 试算批次。
+  const readiness = await readinessService.assessPeriodReadiness({
+    market, periodType, asOfDate: target.asOfDate, periodKey: target.periodKey,
+    // 调用方显式给出的时钟必须透传（回测/回归固定"现在"）；未传时保持就绪模块默认的 new Date()。
+    now: input.now,
+  });
+  if (readiness.ready !== true) {
+    return {
+      ok: true,
+      status: 'not_ready',
+      reason: 'selection_not_ready',
+      readinessStatus: 'not_ready',
+      waitReason: 'selection_not_ready',
+      market,
+      periodType,
+      periodKey: target.periodKey,
+      periodStart: target.periodStart,
+      periodEnd: target.periodEnd,
+      asOfDate: target.asOfDate,
+      shadow,
+      runId: null,
+      reused: false,
+      qualityStatus: null,
+      businessStatus: null,
+      published: false,
+      selectedCount: 0,
+      pendingCount: 0,
+      qualityReasons: [],
+      nextCheckAt: readiness.nextCheckAt,
+      // 精确缺失分区/域清单：由就绪检查给出，不用"selection 数据集没写"这种结果倒推。
+      missingDatasets: readiness.missingDatasets || [],
+      missingDomains: readiness.missingDomains || [],
+      readinessEvidence: readiness.evidence || {},
+      strategyCode,
+      datasetPublication: null,
+    };
+  }
   const result = await computeAndPersist({
     market,
     asOfDate: target.asOfDate,
@@ -1529,6 +2163,11 @@ async function runPeriodic(input) {
     readinessStatus,
     quality,
     strategyCode,
+    // B4-1A 周度受控复用证据：命中来源 daily 与双向哈希由 input_manifest 原样回传，便于任务与验收核对。
+    sourceDailyRunId: result.run ? result.run.source_daily_run_id : null,
+    computationReuse: (result.run && result.run.input_manifest && result.run.input_manifest.computationReuse) || null,
+    computationInputHash: (result.run && result.run.input_manifest && result.run.input_manifest.computationInputHash) || null,
+    computationOutputHash: (result.run && result.run.input_manifest && result.run.input_manifest.computationOutputHash) || null,
     // 分区发布结果必须回传：Runner 用它判定 stageComplete 与失败原因，不能只报 published。
     datasetPublication: result.datasetPublication || null,
   };
@@ -1644,6 +2283,10 @@ async function getMarkets({ strategyCode, periodType } = {}) {
       // 页面名称必须写清是"市场代理"，不能标成精确全市场整体 PB（方案 3.2）。
       proxyLabel: market === 'CN' ? '中证全指PB（A股市场代理）' : '恒生指数PB（港股市场代理）',
       asOfDate: latest.tradeDate,
+      // 前端首次进入实时模式时优先使用最近可用估值日，避免盘中/周末把当天误算成 PB 缺口。
+      latestAsOfDate: latest.tradeDate,
+      latestValuationDate: latest.tradeDate,
+      latestPublishedDate: published ? (published.as_of_date || null) : null,
       pb: latest.pb,
       pe: latest.pe,
       sourceCode: latest.sourceCode,
@@ -1748,10 +2391,541 @@ function withPersonalSelection(row, context) {
   });
 }
 
+function industryIdentityCountsOfEvaluated(evaluated) {
+  const map = new Map();
+  (evaluated || []).forEach(item => {
+    const industry = item && item.industry;
+    if (!industry || !industry.code) return;
+    const key = [industry.system || '', industry.version || '', String(industry.code)].join('::');
+    const entry = map.get(key) || {
+      code: String(industry.code), name: industry.name || null,
+      system: industry.system || null, version: industry.version || null, affectedCount: 0,
+    };
+    entry.affectedCount += 1;
+    map.set(key, entry);
+  });
+  return Array.from(map.values());
+}
+
+function industryIdentityCountsOfProjectionRows(rows) {
+  const map = new Map();
+  (rows || []).forEach(row => {
+    if (!row || !row.industry_code) return;
+    const key = [row.industry_system || '', row.industry_version || '', String(row.industry_code)].join('::');
+    const entry = map.get(key) || {
+      code: String(row.industry_code), name: row.industry_name || null,
+      system: row.industry_system || null, version: row.industry_version || null, affectedCount: 0,
+    };
+    entry.affectedCount += 1;
+    map.set(key, entry);
+  });
+  return Array.from(map.values());
+}
+
+/** 把一次纯计算快照压成与仓储 listCandidates 同形的行，供实时分页/单股详情共用。 */
+function projectionRowsOfComputed(computed) {
+  const rankedById = new Map((computed.ranked || []).map(item => [Number(item.instrumentId), item]));
+  const anomalyById = computed.anomalyById || {};
+  return (computed.evaluated || []).map(item => {
+    const instrumentId = Number(item.instrumentId);
+    const rankedRow = rankedById.get(instrumentId) || {};
+    const anomaly = anomalyById[instrumentId] || item.anomaly || null;
+    const detail = repo.compactCandidateDetail(Object.assign({}, item, {
+      anomaly,
+      rankReady: item.rankReady !== false,
+      rankBlockReasons: item.rankBlockReasons || [],
+    }));
+    const pbWindow = (item.detail && item.detail.pbWindow) || {};
+    const industry = item.industry || null;
+    return {
+      instrument_id: instrumentId,
+      company_id: item.companyId === null || item.companyId === undefined ? null : Number(item.companyId),
+      code: item.code,
+      name: item.name || null,
+      industry_code: industry ? industry.code : null,
+      industry_name: industry ? industry.name : null,
+      industry_system: industry ? industry.system : null,
+      industry_version: industry ? industry.version : null,
+      current_pb: item.currentPb === undefined ? null : item.currentPb,
+      historical_pb_max: item.historicalPbMax === undefined ? null : item.historicalPbMax,
+      historical_pb_min: item.historicalPbMin === undefined ? null : item.historicalPbMin,
+      current_pe: item.currentPe === undefined ? null : item.currentPe,
+      profit_status: item.profitStatus || null,
+      dividend_yield: item.dividendYield === undefined ? null : item.dividendYield,
+      equity_amount: item.equityAmount === undefined ? null : item.equityAmount,
+      equity_currency: item.equityCurrency || null,
+      equity_cny: item.equityCny === undefined ? null : item.equityCny,
+      fx_rate: item.fxRate === undefined ? null : item.fxRate,
+      fx_date: item.fxDate || null,
+      pb_rank: rankedRow.pbRank === undefined ? (item.pbRank === undefined ? null : item.pbRank) : rankedRow.pbRank,
+      pe_rank: rankedRow.peRank === undefined ? (item.peRank === undefined ? null : item.peRank) : rankedRow.peRank,
+      dividend_rank: rankedRow.dividendRank === undefined ? (item.dividendRank === undefined ? null : item.dividendRank) : rankedRow.dividendRank,
+      total_score: rankedRow.totalScore === undefined ? (item.totalScore === undefined ? null : item.totalScore) : rankedRow.totalScore,
+      selection_order: rankedRow.selectionOrder === undefined ? (item.selectionOrder === undefined ? null : item.selectionOrder) : rankedRow.selectionOrder,
+      filter_status: item.filterStatus,
+      data_quality_status: item.dataQualityStatus || 'partial',
+      exclusion_reasons: item.exclusionReasons || [],
+      pb_positive_extrema_ratio: item.pbPositiveExtremaRatio === undefined ? null : item.pbPositiveExtremaRatio,
+      pb_pe_product: item.pbPeProduct === undefined ? null : item.pbPeProduct,
+      valuation_status: item.valuationStatus === undefined ? null : item.valuationStatus,
+      valuation_pass_reason: item.valuationPassReason === undefined ? null : item.valuationPassReason,
+      ttm_profit_status: item.ttmProfitStatus || null,
+      rank_ready: item.rankReady === undefined ? null : item.rankReady === true,
+      rank_block_reasons: item.rankBlockReasons || [],
+      pb_covered_days: pbWindow.coveredDays === undefined ? null : pbWindow.coveredDays,
+      pb_expected_days: pbWindow.expectedDays === undefined ? null : pbWindow.expectedDays,
+      pb_gap_days: pbWindow.gapDays === undefined ? null : pbWindow.gapDays,
+      pb_history_years: pbWindow.historyYears === undefined ? null : pbWindow.historyYears,
+      detail,
+    };
+  });
+}
+
+function rankedPortfolioItemOf(row) {
+  return {
+    instrumentId: Number(row.instrument_id),
+    code: row.code,
+    name: row.name || null,
+    companyId: row.company_id === null || row.company_id === undefined ? null : Number(row.company_id),
+    currentPb: row.current_pb === null || row.current_pb === undefined ? null : Number(row.current_pb),
+    currentPe: row.current_pe === null || row.current_pe === undefined ? null : Number(row.current_pe),
+    dividendYield: row.dividend_yield === null || row.dividend_yield === undefined ? null : Number(row.dividend_yield),
+    profitStatus: row.profit_status,
+    ttmProfitStatus: row.ttm_profit_status || row.profit_status,
+    filterStatus: row.filter_status,
+    rankReady: row.rank_ready === null || row.rank_ready === undefined
+      ? !(row.detail && row.detail.rankReady === false) : row.rank_ready === true,
+    selectionOrder: row.selection_order,
+    industry: row.industry_code ? {
+      code: row.industry_code, name: row.industry_name,
+      system: row.industry_system, version: row.industry_version,
+    } : null,
+  };
+}
+
+function grahamPortfolioOfEntry(entry, exclusion, positionRatio) {
+  const excludedIds = new Set((exclusion.instrumentIds || []).map(Number));
+  const excludedCodes = new Set((exclusion.industryCodes || []).map(String));
+  const excludedKeys = new Set((exclusion.industryKeys || []).map(String));
+  const ranked = entry.rows
+    .filter(row => row.filter_status === RULES.STATUS.PASS && row.total_score !== null && row.total_score !== undefined)
+    .slice()
+    .sort((a, b) => {
+      const diff = Number(b.total_score) - Number(a.total_score);
+      if (diff !== 0) return diff;
+      return String(a.code || '').localeCompare(String(b.code || ''));
+    });
+  const selected = [];
+  for (const row of ranked) {
+    if (selected.length >= Number(entry.params.slotsPerMarket || 30)) break;
+    if (excludedIds.has(Number(row.instrument_id))) continue;
+    if (row.industry_code && (excludedCodes.has(String(row.industry_code))
+      || excludedKeys.has(PORTFOLIO.industryIdentityKey({ code: row.industry_code, system: row.industry_system, version: row.industry_version })))) continue;
+    selected.push(rankedPortfolioItemOf(row));
+  }
+  return PORTFOLIO.buildSelectedPortfolio({
+    selected,
+    positionRatio,
+    slots: Number(entry.params.slotsPerMarket || 30),
+    params: entry.params,
+  });
+}
+
+function portfolioOfEntry(entry, exclusion = {}, positionRatio = 1) {
+  if (entry.strategyCode === GRAHAM_RULES.STRATEGY_CODE_GRAHAM) {
+    return grahamPortfolioOfEntry(entry, exclusion, positionRatio);
+  }
+  const ranked = entry.rows.filter(row => row.filter_status === RULES.STATUS.PASS).map(rankedPortfolioItemOf);
+  const anomalyById = {};
+  entry.rows.forEach(row => {
+    if (row.detail && row.detail.anomaly) anomalyById[Number(row.instrument_id)] = row.detail.anomaly;
+  });
+  return PORTFOLIO.buildPortfolio({
+    ranked,
+    anomalyById,
+    positionRatio,
+    slots: Number(entry.params.slotsPerMarket || 30),
+    industryLimitRatio: entry.params.industryLimitRatio,
+    params: entry.params,
+    excludedInstrumentIds: exclusion.instrumentIds || null,
+    excludedIndustryKeys: exclusion.industryKeys || null,
+    excludedIndustryCodes: exclusion.industryCodes || null,
+  });
+}
+
+function paginateScreenEntry(entry, { limit = 50, offset = 0, filterStatus = null, orderBy = 'rank' } = {}) {
+  let rows = entry.rows;
+  if (filterStatus) rows = rows.filter(row => row.filter_status === filterStatus);
+  const sorted = rows.slice().sort((a, b) => {
+    if (orderBy === 'code') return String(a.code || '').localeCompare(String(b.code || ''));
+    const left = a.selection_order === null || a.selection_order === undefined ? 100000 : Number(a.selection_order);
+    const right = b.selection_order === null || b.selection_order === undefined ? 100000 : Number(b.selection_order);
+    if (left !== right) return left - right;
+    return String(a.code || '').localeCompare(String(b.code || ''));
+  });
+  const safeLimit = Math.max(0, Number(limit) || 0);
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  return { rows: sorted.slice(safeOffset, safeOffset + safeLimit), total: sorted.length };
+}
+
+function screenCandidateEnvelope(row) {
+  return {
+    instrumentId: Number(row.instrument_id),
+    code: row.code,
+    name: row.name,
+    industry: row.industry_code ? {
+      code: row.industry_code, name: row.industry_name,
+      system: row.industry_system, version: row.industry_version,
+    } : null,
+    currentPb: row.current_pb === null || row.current_pb === undefined ? null : Number(row.current_pb),
+    historicalPbMax: row.historical_pb_max === null || row.historical_pb_max === undefined ? null : Number(row.historical_pb_max),
+    historicalPbMin: row.historical_pb_min === null || row.historical_pb_min === undefined ? null : Number(row.historical_pb_min),
+    currentPe: row.current_pe === null || row.current_pe === undefined ? null : Number(row.current_pe),
+    profitStatus: row.profit_status,
+    dividendYield: row.dividend_yield === null || row.dividend_yield === undefined ? null : Number(row.dividend_yield),
+    equityAmount: row.equity_amount === null || row.equity_amount === undefined ? null : Number(row.equity_amount),
+    equityCurrency: row.equity_currency,
+    equityCny: row.equity_cny === null || row.equity_cny === undefined ? null : Number(row.equity_cny),
+    fxRate: row.fx_rate === null || row.fx_rate === undefined ? null : Number(row.fx_rate),
+    fxDate: row.fx_date,
+    pbRank: row.pb_rank,
+    peRank: row.pe_rank,
+    dividendRank: row.dividend_rank,
+    totalScore: row.total_score === null || row.total_score === undefined ? null : Number(row.total_score),
+    selectionOrder: row.selection_order,
+    filterStatus: row.filter_status,
+    dataQualityStatus: row.data_quality_status,
+    exclusionReasons: row.exclusion_reasons || [],
+    pbPositiveExtremaRatio: row.pb_positive_extrema_ratio === null || row.pb_positive_extrema_ratio === undefined
+      ? null : Number(row.pb_positive_extrema_ratio),
+    pbPeProduct: row.pb_pe_product === null || row.pb_pe_product === undefined ? null : Number(row.pb_pe_product),
+    valuationStatus: row.valuation_status || null,
+    valuationPassReason: row.valuation_pass_reason || null,
+    ttmProfitStatus: row.ttm_profit_status || null,
+    rankReady: row.rank_ready === null || row.rank_ready === undefined ? null : row.rank_ready === true,
+    rankBlockReasons: row.rank_block_reasons || [],
+    personalExcluded: row.personalExcluded === true,
+    personalExclusionReasons: row.personalExclusionReasons || [],
+    personalSelected: row.personalSelected === true,
+    personalStatus: row.personalStatus || null,
+    personalNonSelectionReasons: row.personalNonSelectionReasons || [],
+    // 实时候选按页返回已裁剪的规则/年度证据，格雷厄姆表与单股详情复用同一 detail；
+    // 不在此复制公式，detail 仍由 compactCandidateDetail 生成。
+    detail: row.detail || null,
+    pbCoverage: {
+      coveredDays: row.pb_covered_days === undefined ? null : row.pb_covered_days,
+      expectedDays: row.pb_expected_days === undefined ? null : row.pb_expected_days,
+      gapDays: row.pb_gap_days === undefined ? null : row.pb_gap_days,
+      historyYears: row.pb_history_years === undefined || row.pb_history_years === null ? null : Number(row.pb_history_years),
+    },
+  };
+}
+
+function isLightArchiveRun(run) {
+  return !!(run && run.input_manifest && run.input_manifest.archiveMode === 'light');
+}
+
+function isRealtimeRoutedRun(run) {
+  return isLightArchiveRun(run)
+    && !(run.input_manifest && run.input_manifest.candidatesRefMode === 'source_run');
+}
+
+function exclusionFromRun(run) {
+  const manifest = (run && run.input_manifest) || {};
+  const settings = manifest.settingsSnapshot || {};
+  const exclusion = exclusionOf(settings, run.market);
+  if (Array.isArray(manifest.excludedInstrumentIds)) exclusion.instrumentIds = manifest.excludedInstrumentIds.map(Number);
+  if (Array.isArray(manifest.excludedIndustryKeys)) exclusion.industryKeys = manifest.excludedIndustryKeys.map(String);
+  const legacyIndustryCodes = !Array.isArray(manifest.excludedIndustryKeys) && Array.isArray(manifest.excludedIndustryCodes)
+    ? manifest.excludedIndustryCodes.map(String) : [];
+  return { exclusion, legacyIndustryCodes };
+}
+
+async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxConcurrent } = {}) {
+  const normalizedMarket = normalizeMarket(market);
+  const date = String(asOfDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const error = new Error('目标日参数不合法');
+    error.status = 400;
+    throw error;
+  }
+  const resolvedStrategy = normalizeStrategyCode(strategyCode);
+  const watermark = await repo.loadSelectionPartitionWatermark({
+    market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
+  });
+  const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
+  const cached = readScreenCache(cacheKey);
+  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false };
+  if (screenInflight.has(cacheKey)) {
+    const entry = await screenInflight.get(cacheKey);
+    return { entry, cacheKey, cacheHit: false, singleFlight: true };
+  }
+  const promise = (async () => {
+    const release = await acquireScreenComputeSlot({ maxConcurrent, waitMs });
+    try {
+      const timeoutMs = screenStatementTimeoutMs();
+      // 请求级硬中止 + 受控并行只读：每条 SQL 独立套用 READ ONLY 与 statement_timeout，
+      // 既不拖垮 Web 进程与连接池，又避免 7 段全市场查询在单连接上串行叠加到 70 秒。
+      const readExecutor = createReadOnlyTimeoutExecutor(timeoutMs);
+      const computed = await computeSelection({
+        market: normalizedMarket,
+        asOfDate: date,
+        strategyCode: resolvedStrategy,
+        positionRatio: 1,
+        writeUniverseArtifact: false,
+        allowUniverseDrift: true,
+      }, readExecutor);
+      const entry = {
+        market: normalizedMarket,
+        asOfDate: date,
+        strategyCode: computed.strategyCode || resolvedStrategy,
+        params: computed.params || {},
+        quality: computed.quality || {},
+        coverage: computed.coverage || {},
+        valuation: computed.valuation || null,
+        gate: computed.gate || null,
+        rows: projectionRowsOfComputed(computed),
+        industryIdentityCounts: industryIdentityCountsOfEvaluated(computed.evaluated),
+        computedAt: new Date().toISOString(),
+        cacheKey,
+      };
+      writeScreenCache(cacheKey, entry);
+      return entry;
+    } finally {
+      release();
+    }
+  })().finally(() => { screenInflight.delete(cacheKey); });
+  screenInflight.set(cacheKey, promise);
+  const entry = await promise;
+  return { entry, cacheKey, cacheHit: false, singleFlight: false };
+}
+
+function portfolioSummaryOf(portfolio) {
+  return {
+    members: (portfolio && portfolio.members) || [],
+    selectedCount: portfolio && portfolio.members ? portfolio.members.length : 0,
+    slots: portfolio && portfolio.slots !== undefined ? portfolio.slots : null,
+    positionRatio: portfolio && portfolio.positionRatio !== undefined ? portfolio.positionRatio : null,
+    industryLimitRatio: portfolio && portfolio.industryLimitRatio !== undefined ? portfolio.industryLimitRatio : null,
+    industryBreakdown: (portfolio && portfolio.industryBreakdown) || [],
+    equityWeightInMarketBudget: portfolio && portfolio.equityWeightInMarketBudget !== undefined
+      ? portfolio.equityWeightInMarketBudget : null,
+    cashWeightInMarketBudget: portfolio && portfolio.cashWeightInMarketBudget !== undefined
+      ? portfolio.cashWeightInMarketBudget : null,
+    unfilledSlots: portfolio && portfolio.unfilledSlots !== undefined ? portfolio.unfilledSlots : null,
+    excludedCount: portfolio && portfolio.excludedCount !== undefined ? portfolio.excludedCount : 0,
+    skipped: (portfolio && portfolio.skipped) || [],
+    watchlist: (portfolio && portfolio.watchlist) || [],
+    weightBasis: portfolio && portfolio.weightBasis ? portfolio.weightBasis : null,
+  };
+}
+
+/**
+ * 实时组合席位补全（P1-1）：组合成员必须与旧版 getPortfolio 展示字段一致，
+ * 但只查入选的 ≤30 家公司，不能依赖前端首屏 50 行候选反查。
+ * 公式与判定全部复用已算好的行（row），这里只做字段映射与基本面读取。
+ */
+async function enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate } = {}) {
+  const members = (portfolio && portfolio.members) || [];
+  if (!members.length) return portfolio;
+  const rowById = new Map((entry.rows || []).map(row => [Number(row.instrument_id), row]));
+  const companyIds = Array.from(new Set(members
+    .map(member => Number(member.companyId))
+    .filter(companyId => Number.isFinite(companyId) && companyId > 0)));
+  let fundamentals = new Map();
+  if (companyIds.length) {
+    fundamentals = await repo.loadMemberFundamentals({
+      companyIds,
+      asOfDate,
+      availableBefore: knowledgeCutoffFor(market, asOfDate),
+      market,
+    });
+  }
+  const num = value => (value === null || value === undefined || value === '' ? null : Number(value));
+  for (const member of members) {
+    const row = rowById.get(Number(member.instrumentId)) || {};
+    const fundamental = fundamentals.get(String(member.companyId)) || {};
+    Object.assign(member, {
+      currentPb: num(row.current_pb),
+      currentPe: num(row.current_pe),
+      dividendYield: num(row.dividend_yield),
+      totalScore: num(row.total_score),
+      pbPositiveExtremaRatio: num(row.pb_positive_extrema_ratio),
+      pbPeProduct: num(row.pb_pe_product),
+      historicalPbMin: num(row.historical_pb_min),
+      historicalPbMax: num(row.historical_pb_max),
+      valuationStatus: row.valuation_status || null,
+      valuationPassReason: row.valuation_pass_reason || null,
+      ttmProfitStatus: row.ttm_profit_status || row.profit_status || null,
+      rankReady: row.rank_ready === null || row.rank_ready === undefined
+        ? !(row.detail && row.detail.rankReady === false) : row.rank_ready === true,
+      debtToAssetRatio: num(fundamental.debtToAssetRatio),
+      debtToAssetPeriodEnd: fundamental.debtToAssetPeriodEnd || null,
+      latestProfitYoy: num(fundamental.latestProfitYoy),
+      latestProfitPeriodEnd: fundamental.latestProfitPeriodEnd || null,
+    });
+  }
+  return portfolio;
+}
+
+async function screenStocksRealtime(input = {}, options = {}) {
+  if (!realtimeSelectionEnabled()) throw screenDisabledError();
+  const market = normalizeMarket(input.market);
+  const asOfDate = String(input.asOfDate || '');
+  const strategyCode = normalizeStrategyCode(input.strategyCode);
+  const positionRatio = PORTFOLIO.clampRatio(input.positionRatio, 1);
+  const exclusion = input.exclusion || { instrumentIds: [], industryKeys: [], industryCodes: [] };
+  const load = await loadScreenDataset({
+    market, asOfDate, strategyCode, waitMs: options.waitMs, maxConcurrent: options.maxConcurrent,
+  });
+  const entry = load.entry;
+  const portfolio = portfolioOfEntry(entry, exclusion, positionRatio);
+  await enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate });
+  const page = paginateScreenEntry(entry, {
+    limit: input.limit === undefined ? 50 : input.limit,
+    offset: input.offset === undefined ? 0 : input.offset,
+    filterStatus: input.filterStatus || null,
+    orderBy: input.orderBy || 'rank',
+  });
+  let rows = page.rows;
+  if (input.personalFlags === true) {
+    const context = {
+      exclusion,
+      selected: new Set(portfolio.members.map(member => Number(member.instrumentId))),
+      outcomes: new Map(),
+      legacyIndustryCodes: input.legacyIndustryCodes || [],
+    };
+    rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
+  }
+  return {
+    market: entry.market,
+    asOfDate: entry.asOfDate,
+    strategyCode: entry.strategyCode,
+    positionRatio,
+    quality: entry.quality,
+    coverage: entry.coverage,
+    valuation: entry.valuation,
+    gate: entry.gate,
+    industryIdentityCounts: entry.industryIdentityCounts,
+    portfolio: portfolioSummaryOf(portfolio),
+    total: page.total,
+    limit: input.limit === undefined ? 50 : input.limit,
+    offset: input.offset === undefined ? 0 : input.offset,
+    candidates: rows.map(screenCandidateEnvelope),
+    cache: { key: load.cacheKey, hit: load.cacheHit, singleFlight: load.singleFlight },
+    computedAt: entry.computedAt,
+  };
+}
+
+function stockDetailEnvelope(run, candidate, historicalReplay = { required: false, verified: null, years: null, reason: 'realtime_recomputed' }, entry = null) {
+  return {
+    runId: run && run.run_id !== undefined ? Number(run.run_id) : null,
+    market: run ? run.market : (entry ? entry.market : null),
+    asOfDate: run ? run.as_of_date_text : (entry ? entry.asOfDate : null),
+    strategyVersion: run ? run.strategy_version : (entry ? entry.strategyCode : null),
+    knowledgeCutoff: run ? run.knowledge_cutoff_text : null,
+    historicalReplay,
+    historicalReplayVerified: historicalReplay.required ? historicalReplay.verified : null,
+    candidate: {
+      code: candidate.code,
+      name: candidate.name,
+      instrumentId: Number(candidate.instrument_id),
+      companyId: candidate.company_id === null || candidate.company_id === undefined ? null : Number(candidate.company_id),
+      industry: candidate.industry_code ? {
+        code: candidate.industry_code, name: candidate.industry_name,
+        system: candidate.industry_system, version: candidate.industry_version,
+      } : null,
+      currentPb: candidate.current_pb === null ? null : Number(candidate.current_pb),
+      historicalPbMax: candidate.historical_pb_max === null ? null : Number(candidate.historical_pb_max),
+      historicalPbMin: candidate.historical_pb_min === null || candidate.historical_pb_min === undefined
+        ? null : Number(candidate.historical_pb_min),
+      pbPositiveExtremaRatio: candidate.pb_positive_extrema_ratio === null || candidate.pb_positive_extrema_ratio === undefined
+        ? null : Number(candidate.pb_positive_extrema_ratio),
+      pbPeProduct: candidate.pb_pe_product === null || candidate.pb_pe_product === undefined
+        ? null : Number(candidate.pb_pe_product),
+      valuationStatus: candidate.valuation_status || null,
+      valuationPassReason: candidate.valuation_pass_reason || null,
+      ttmProfitStatus: candidate.ttm_profit_status || null,
+      rankReady: candidate.rank_ready === null || candidate.rank_ready === undefined ? null : candidate.rank_ready === true,
+      rankBlockReasons: candidate.rank_block_reasons || [],
+      pbCoverage: {
+        coveredDays: candidate.pb_covered_days === null || candidate.pb_covered_days === undefined ? null : Number(candidate.pb_covered_days),
+        expectedDays: candidate.pb_expected_days === null || candidate.pb_expected_days === undefined ? null : Number(candidate.pb_expected_days),
+        gapDays: candidate.pb_gap_days === null || candidate.pb_gap_days === undefined ? null : Number(candidate.pb_gap_days),
+        historyYears: candidate.pb_history_years === null || candidate.pb_history_years === undefined ? null : Number(candidate.pb_history_years),
+      },
+      currentPe: candidate.current_pe === null ? null : Number(candidate.current_pe),
+      profitStatus: candidate.profit_status,
+      dividendYield: candidate.dividend_yield === null ? null : Number(candidate.dividend_yield),
+      equityAmount: candidate.equity_amount === null ? null : Number(candidate.equity_amount),
+      equityCurrency: candidate.equity_currency,
+      equityCny: candidate.equity_cny === null ? null : Number(candidate.equity_cny),
+      fxRate: candidate.fx_rate === null ? null : Number(candidate.fx_rate),
+      fxDate: candidate.fx_date,
+      pbRank: candidate.pb_rank,
+      peRank: candidate.pe_rank,
+      dividendRank: candidate.dividend_rank,
+      totalScore: candidate.total_score,
+      selectionOrder: candidate.selection_order,
+      filterStatus: candidate.filter_status,
+      dataQualityStatus: candidate.data_quality_status,
+      exclusionReasons: candidate.exclusion_reasons,
+      personalExcluded: candidate.personalExcluded === true,
+      personalExclusionReasons: candidate.personalExclusionReasons || [],
+      personalSelected: candidate.personalSelected === true,
+      personalStatus: candidate.personalStatus || null,
+      personalNonSelectionReasons: candidate.personalNonSelectionReasons || [],
+      detail: candidate.detail,
+      historicalReplay,
+    },
+  };
+}
+
+async function screenStockRealtime({ market, asOfDate, strategyCode, code, run = null, exclusion = null, legacyIndustryCodes = [] } = {}, options = {}) {
+  if (!realtimeSelectionEnabled()) throw screenDisabledError();
+  const resolvedStrategy = normalizeStrategyCode(strategyCode);
+  const load = await loadScreenDataset({
+    market, asOfDate, strategyCode: resolvedStrategy, waitMs: options.waitMs, maxConcurrent: options.maxConcurrent,
+  });
+  const entry = load.entry;
+  const targetCode = String(code || '').trim();
+  let row = entry.rows.find(item => String(item.code || '').toUpperCase() === targetCode.toUpperCase());
+  if (!row) return null;
+  if (run && run.run_kind === 'personal') {
+    const context = await personalSelectionContext(run);
+    row = withPersonalSelection(Object.assign({}, row), context);
+  } else if (!run && exclusion) {
+    const portfolio = portfolioOfEntry(entry, exclusion, 1);
+    const context = {
+      exclusion,
+      selected: new Set(portfolio.members.map(member => Number(member.instrumentId))),
+      outcomes: new Map(),
+      legacyIndustryCodes,
+    };
+    row = withPersonalSelection(Object.assign({}, row), context);
+  }
+  return stockDetailEnvelope(run, row, { required: false, verified: null, years: null, reason: 'realtime_recomputed' }, entry);
+}
+
 async function getCandidates(query) {
-  const result = await repo.listCandidates(query);
   const run = await repo.findRun(query.runId);
-  if (!run || run.run_kind !== 'personal') return result;
+  if (!run) return { rows: [], total: 0 };
+  // 轻量归档批次不再保存全市场被淘汰行：候选页签按该批次冻结的
+  // (market, strategyCode, asOfDate) 自动路由实时引擎还原；旧全量批次仍查表。
+  if (realtimeSelectionEnabled() && isRealtimeRoutedRun(run)) {
+    const load = await loadScreenDataset({
+      market: run.market, strategyCode: run.strategy_code, asOfDate: run.as_of_date_text,
+    });
+    const page = paginateScreenEntry(load.entry, query);
+    let rows = page.rows;
+    if (run.run_kind === 'personal') {
+      const context = await personalSelectionContext(run);
+      rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
+    }
+    return { rows, total: page.total };
+  }
+  const result = await repo.listCandidates(query);
+  if (run.run_kind !== 'personal') return result;
   const context = await personalSelectionContext(run);
   result.rows = result.rows.map(row => withPersonalSelection(row, context));
   return result;
@@ -1771,8 +2945,9 @@ async function getPortfolio(runId, options = {}) {
   });
   const sourceRun = run.run_kind === 'personal' && run.supersedes_run_id
     ? await repo.findRun(run.supersedes_run_id) : null;
-  const sourceIndustryIdentityCounts = await repo.listIndustryIdentityCounts(
-    sourceRun ? Number(sourceRun.run_id) : Number(runId));
+  // 轻量归档把全市场一级行业计数冻结在 runs.input_manifest；仓储优先读摘要，缺失才回退查表，
+  // 因此这里按本批次读取即可（个人批次也冻结了自己的全市场计数）。
+  const sourceIndustryIdentityCounts = await repo.listIndustryIdentityCounts(Number(runId));
   let baseline;
   if (options.baselineRunId) {
     const requested = await repo.findRun(options.baselineRunId);
@@ -1940,70 +3115,69 @@ async function getPortfolio(runId, options = {}) {
   };
 }
 
+/**
+ * 淘汰详情历史回放（B3-2）：被裁剪的年度数组按该 run 的目标日与可见截止回查原表，
+ * 重算年度指纹并与写入时冻结的 `annual.yearsDigest` 比对。
+ * 只有指纹完全一致才把这些年份作为"当时事实"返回；不一致（被更正过/版本变化）时显式
+ * `verified:false` 且不返回年份，绝不拿今日修订后的报表冒充历史快照。
+ */
+async function historicalAnnualReplayOf(run, candidate, tx) {
+  const annual = candidate && candidate.detail ? candidate.detail.annual : null;
+  if (!annual || annual.yearsTrimmed !== true) {
+    return { required: false, verified: null, years: null, reason: 'frozen_detail_complete' };
+  }
+  const companyId = candidate.company_id === null || candidate.company_id === undefined
+    ? null : Number(candidate.company_id);
+  if (!Number.isFinite(companyId) || companyId <= 0) {
+    return { required: true, verified: false, years: null, reason: 'company_identity_missing' };
+  }
+  try {
+    const params = {
+      companyIds: [companyId], asOfDate: run.as_of_date_text,
+      availableBefore: run.knowledge_cutoff_text, market: run.market,
+    };
+    const [profits, dividends] = await Promise.all([
+      repo.loadAnnualProfits(params, tx),
+      repo.loadAnnualDividends(params, tx),
+    ]);
+    // 复用 annualFactsOf 这一唯一入口，保证回放与实时计算拿到的年度事实同源。
+    const rebuilt = annualFactsOf(
+      profits.get(String(companyId)) || [], dividends.get(String(companyId)) || [], candidate.code, null, null);
+    const years = rebuilt.years;
+    const matches = !!annual.yearsDigest && annual.yearsDigest === repo.annualYearsDigest(years);
+    return {
+      required: true, verified: matches,
+      years: matches ? years : null,
+      reason: matches ? 'frozen_digest_matched' : 'frozen_digest_mismatch',
+    };
+  } catch (error) {
+    // 回放查询失败不能伪造成"已验证一致"，也不能拖垮整个详情读取。
+    return { required: true, verified: false, years: null, reason: 'replay_query_failed' };
+  }
+}
+
 async function getStockDetail({ runId, code }) {
   const run = await repo.findRun(runId);
   if (!run) return null;
+  // 轻量归档批次未保存被淘汰行：单股原因按该批次冻结的 (market, strategyCode, asOfDate)
+  // 自动路由实时引擎还原；旧全量批次仍读原表，历史回放语义不变。
+  if (realtimeSelectionEnabled() && isRealtimeRoutedRun(run)) {
+    return screenStockRealtime({
+      market: run.market,
+      strategyCode: run.strategy_code,
+      asOfDate: run.as_of_date_text,
+      code,
+      run,
+      legacyIndustryCodes: exclusionFromRun(run).legacyIndustryCodes,
+    });
+  }
   const candidate = await repo.findCandidate({ runId, code });
   if (!candidate) return null;
   if (run.run_kind === 'personal') withPersonalSelection(candidate, await personalSelectionContext(run));
-  return {
-    runId: Number(runId),
-    market: run.market,
-    asOfDate: run.as_of_date_text,
-    strategyVersion: run.strategy_version,
-    knowledgeCutoff: run.knowledge_cutoff_text,
-    candidate: {
-      code: candidate.code,
-      name: candidate.name,
-      instrumentId: Number(candidate.instrument_id),
-      companyId: candidate.company_id === null ? null : Number(candidate.company_id),
-      industry: candidate.industry_code ? {
-        code: candidate.industry_code, name: candidate.industry_name,
-        system: candidate.industry_system, version: candidate.industry_version,
-      } : null,
-      currentPb: candidate.current_pb === null ? null : Number(candidate.current_pb),
-      historicalPbMax: candidate.historical_pb_max === null ? null : Number(candidate.historical_pb_max),
-      historicalPbMin: candidate.historical_pb_min === null || candidate.historical_pb_min === undefined
-        ? null : Number(candidate.historical_pb_min),
-      pbPositiveExtremaRatio: candidate.pb_positive_extrema_ratio === null || candidate.pb_positive_extrema_ratio === undefined
-        ? null : Number(candidate.pb_positive_extrema_ratio),
-      pbPeProduct: candidate.pb_pe_product === null || candidate.pb_pe_product === undefined
-        ? null : Number(candidate.pb_pe_product),
-      valuationStatus: candidate.valuation_status || null,
-      valuationPassReason: candidate.valuation_pass_reason || null,
-      ttmProfitStatus: candidate.ttm_profit_status || null,
-      rankReady: candidate.rank_ready === null || candidate.rank_ready === undefined ? null : candidate.rank_ready === true,
-      rankBlockReasons: candidate.rank_block_reasons || [],
-      pbCoverage: {
-        coveredDays: candidate.pb_covered_days === null || candidate.pb_covered_days === undefined ? null : Number(candidate.pb_covered_days),
-        expectedDays: candidate.pb_expected_days === null || candidate.pb_expected_days === undefined ? null : Number(candidate.pb_expected_days),
-        gapDays: candidate.pb_gap_days === null || candidate.pb_gap_days === undefined ? null : Number(candidate.pb_gap_days),
-        historyYears: candidate.pb_history_years === null || candidate.pb_history_years === undefined ? null : Number(candidate.pb_history_years),
-      },
-      currentPe: candidate.current_pe === null ? null : Number(candidate.current_pe),
-      profitStatus: candidate.profit_status,
-      dividendYield: candidate.dividend_yield === null ? null : Number(candidate.dividend_yield),
-      equityAmount: candidate.equity_amount === null ? null : Number(candidate.equity_amount),
-      equityCurrency: candidate.equity_currency,
-      equityCny: candidate.equity_cny === null ? null : Number(candidate.equity_cny),
-      fxRate: candidate.fx_rate === null ? null : Number(candidate.fx_rate),
-      fxDate: candidate.fx_date,
-      pbRank: candidate.pb_rank,
-      peRank: candidate.pe_rank,
-      dividendRank: candidate.dividend_rank,
-      totalScore: candidate.total_score,
-      selectionOrder: candidate.selection_order,
-      filterStatus: candidate.filter_status,
-      dataQualityStatus: candidate.data_quality_status,
-      exclusionReasons: candidate.exclusion_reasons,
-      personalExcluded: candidate.personalExcluded === true,
-      personalExclusionReasons: candidate.personalExclusionReasons || [],
-      personalSelected: candidate.personalSelected === true,
-      personalStatus: candidate.personalStatus || null,
-      personalNonSelectionReasons: candidate.personalNonSelectionReasons || [],
-      detail: candidate.detail,
-    },
-  };
+  const historicalReplay = await historicalAnnualReplayOf(run, candidate);
+  return stockDetailEnvelope(Object.assign({}, run, {
+    run_id: run.run_id === undefined ? runId : run.run_id,
+  }), candidate, historicalReplay);
 }
 
 const SETTINGS_SCHEMA_VERSION = 2;
@@ -2243,13 +3417,92 @@ function exclusionOf(settings, market) {
   return { industryFilters, industryCodes, industryKeys, instrumentIds };
 }
 
+function candidateInsertRowOfProjection(row) {
+  const detail = row.detail || {};
+  return {
+    instrumentId: Number(row.instrument_id),
+    companyId: row.company_id === null || row.company_id === undefined ? null : Number(row.company_id),
+    code: row.code,
+    name: row.name,
+    industry: row.industry_code ? {
+      code: row.industry_code, name: row.industry_name,
+      system: row.industry_system, version: row.industry_version,
+    } : null,
+    currentPb: row.current_pb,
+    historicalPbMax: row.historical_pb_max,
+    historicalPbMin: row.historical_pb_min,
+    currentPe: row.current_pe,
+    profitStatus: row.profit_status || 'unknown',
+    dividendYield: row.dividend_yield,
+    equityAmount: row.equity_amount,
+    equityCurrency: row.equity_currency,
+    equityCny: row.equity_cny,
+    fxRate: row.fx_rate,
+    fxDate: row.fx_date,
+    pbRank: row.pb_rank,
+    peRank: row.pe_rank,
+    dividendRank: row.dividend_rank,
+    totalScore: row.total_score,
+    selectionOrder: row.selection_order,
+    filterStatus: row.filter_status,
+    dataQualityStatus: row.data_quality_status || 'partial',
+    exclusionReasons: row.exclusion_reasons || [],
+    // detail 已由 compactCandidateDetail 生成；把顶层规则/异常一并带回，避免二次裁剪时被空对象覆盖。
+    rules: detail.rules || {},
+    anomaly: detail.anomaly || null,
+    rankReady: row.rank_ready,
+    rankBlockReasons: row.rank_block_reasons || [],
+    riskStatus: detail.riskStatus || null,
+    valuationStatus: row.valuation_status,
+    valuationPassReason: row.valuation_pass_reason,
+    ttmEvidenceRef: detail.ttmEvidenceRef || null,
+    ttmStatusBasis: detail.ttmStatusBasis || null,
+    detail,
+    pbPositiveExtremaRatio: row.pb_positive_extrema_ratio,
+    pbPeProduct: row.pb_pe_product,
+    ttmProfitStatus: row.ttm_profit_status,
+    pbCoverage: {
+      coveredDays: row.pb_covered_days,
+      expectedDays: row.pb_expected_days,
+      gapDays: row.pb_gap_days,
+      historyYears: row.pb_history_years,
+    },
+  };
+}
+
+/**
+ * 个人测算的冻结投影：轻量归档源批次不再保存全市场候选，必须用同一套规则引擎重建，
+ * 不能拿 ≤30 席成员冒充全市场；历史全量批次仍读自己的候选行（零迁移）。
+ */
+async function loadProjectionRowsForSource(source, tx) {
+  if (isLightArchiveRun(source)) {
+    const computed = await computeSelection({
+      market: source.market,
+      asOfDate: source.as_of_date_text,
+      strategyCode: source.strategy_code || undefined,
+      positionRatio: 1,
+      writeUniverseArtifact: false,
+      allowUniverseDrift: true,
+    }, tx);
+    return projectionRowsOfComputed(computed);
+  }
+  return repo.listCandidatesForProjection({ runId: source.run_id }, tx);
+}
+
+async function insertPersonalSelectedCandidates(tx, runId, rows, members) {
+  const selectedIds = new Set((members || []).map(member => Number(member.instrumentId)));
+  const selected = (rows || []).filter(row => selectedIds.has(Number(row.instrument_id)));
+  if (!selected.length) return;
+  await repo.insertCandidates(tx, runId, selected.map(candidateInsertRowOfProjection));
+}
+
 /**
  * 个人资金测算（方案 27.9）：个人结果是公共策略的覆盖层，不是公共组合本身。
  * - 源批次必须是**完整**质量通过的结果（daily 允许未发布但必须完整，方案 27.6）；
  * - 用完整冻结投影（游标分页，不受 5000 行限制），保留源名次与全部判定，不补 rankReady；
  * - 本人行业/证券排除 → 按原 selection_order 递补 → 席位与行业上限。
  */
-async function createSimulation({ username, sourceRunId, positionRatio, budgetRatio, clientRequestId, expectedSettingsRevision, expectedSubjectId }) {
+async function createSimulation({ username, sourceRunId, positionRatio, budgetRatio, clientRequestId, expectedSettingsRevision, expectedSubjectId }, options = {}) {
   return withTransaction(async tx => {
     const summaryOf = run => {
       const summary = run && run.input_manifest && run.input_manifest.portfolio;
@@ -2399,8 +3652,11 @@ async function createSimulation({ username, sourceRunId, positionRatio, budgetRa
       return reusedResult(existing, stored.revision);
     }
 
-    const rows = await repo.listCandidatesForProjection({ runId: sourceRunId }, tx);
+    const rows = await loadProjectionRowsForSource(source, tx);
     const portfolio = personalPortfolioOf(rows, { positionRatio: ratio, params: strategyParams, exclusion });
+    // 个人批次也轻量落库：只写入选 ≤30 席对应的候选；源批次为轻量归档时读路径必须解析到本批次，
+    // 否则个人排除递补出的股票不在源批次 ≤30 行里会 JOIN 断链。
+    const lightSource = isLightArchiveRun(source);
     const runId = await repo.insertRun(tx, {
       strategyId: Number(source.strategy_id), market: source.market, runKind: 'personal',
       ownerUsername: username, ownerSubjectId: subjectId, quarter: source.quarter,
@@ -2410,6 +3666,11 @@ async function createSimulation({ username, sourceRunId, positionRatio, budgetRa
       inputManifest: Object.assign({}, payload, {
         clientRequestId: clientRequestId || null,
         defaultPositionRatio,
+        // 轻量源批次（≤30 席候选）无法提供全市场投影，个人读端必须解析到自己的 ≤30 行；
+        // 历史全量源批次保持 source_run 兼容，仍读源批次全部候选。
+        candidatesRefMode: lightSource ? 'self' : 'source_run',
+        archiveMode: 'light',
+        industryIdentityCounts: industryIdentityCountsOfProjectionRows(rows),
         requestInputs: { positionRatio: String(ratio), budgetRatio: budget === null ? '__null__' : String(budget) },
         settingsSnapshot: settings,
         portfolio: {
@@ -2430,8 +3691,9 @@ async function createSimulation({ username, sourceRunId, positionRatio, budgetRa
       periodStart: source.period_start_text || null, periodEnd: source.period_end_text || null,
       settingsRevision: stored.revision, settingsHash, computedAt: new Date(), isShadow: false,
     });
-    await repo.copyCandidates({ sourceRunId: Number(sourceRunId), targetRunId: runId }, tx);
+    // 个人批次只写入选 ≤30 席成员与对应候选；不再调用 copyCandidates 整批复制全市场。
     await repo.insertMembers(tx, runId, portfolio.members);
+    await insertPersonalSelectedCandidates(tx, runId, rows, portfolio.members);
     if (clientRequestId) {
       const binding = await repo.bindStockSelectionRequest({ username, subjectId, requestId: clientRequestId, inputHash, runId }, tx);
       if (binding && Number(binding.run_id) !== Number(runId)) {
@@ -2439,7 +3701,7 @@ async function createSimulation({ username, sourceRunId, positionRatio, budgetRa
       }
     }
     return { runId, reused: false, run: await repo.findRun(runId, tx), portfolio, settingsRevision: stored.revision };
-  });
+  }, { tx: options.tx });
 }
 
 /** 回测入口（实现在 stockSelectionBacktest，这里只做权限与参数校验后的转发）。 */
@@ -2498,13 +3760,90 @@ function isDelistedSecurityName(name) {
 }
 
 /**
+ * 缺口的采集计划（INC-0054 第一阶段第 2 条）：把「缺证券」细化到报告期、财报种类和必需字段。
+ *
+ * 原来队列只知道"这只股票缺财报"，补采一律按 12 年 × 四类全量重拉，真正的缺口
+ * （例如只缺某一年资产负债表）被整批历史数据淹没。这里从规则原因和年度异常里
+ * 推出本次真正需要的种类与报告期；推不出来时不缩小范围（保持原来的保守行为）。
+ */
+const REPORT_KIND_BY_REASON = Object.freeze({
+  // 净资产类缺口只需要资产负债表（R05）。
+  equity_unavailable: ['balance'],
+  equity_not_evaluable_no_report: ['balance'],
+  equity_currency_unknown: ['balance'],
+  source_currency_unverified: ['balance'],
+  fx_unavailable_not_evaluable: ['balance'],
+  // 利润口径未知要补利润表与指标表。
+  profit_status_unknown: ['income', 'indicator'],
+});
+
+// 财报域的原因前缀：R05（净资产）、RANK:profit_status_unknown（利润口径）、年度异常。
+// 其余原因属于行业/估值/未分类，不参与「补哪几张表」的判断。
+const FINANCIAL_REASON_PATTERN = /^(R05:|RANK:profit_status_unknown$|annual_anomaly:)/;
+
+function collectionPlanOf({ domains = [], reasons = [], rules = null, anomaly = null } = {}) {
+  const plan = {};
+  if (!domains.includes('financial_reports')) return plan;
+  const kinds = new Set();
+  const periods = new Set();
+  // 混合原因（例如同时有 R05 净资产缺口和未映射的年度异常）不能只按能识别的那一条收窄：
+  // 把 report_kinds 误收成 ['balance'] 会让其余三表永远补不到。只要存在一个无法映射到具体
+  // 报表的财报原因，就返回空数组，交给补采端保守回退四类全量。
+  let unmapped = false;
+  reasons.forEach(reason => {
+    // reasons 是跨 domain 的扁平清单（还可能含行业/估值原因），只有财报域的原因参与收窄。
+    if (!FINANCIAL_REASON_PATTERN.test(String(reason))) return;
+    const plain = String(reason).replace(/^R\d+:/, '').replace(/^RANK:/, '').replace(/^annual_anomaly:/, '');
+    const mapped = REPORT_KIND_BY_REASON[plain];
+    if (mapped) mapped.forEach(kind => kinds.add(kind));
+    else unmapped = true;
+  });
+  (anomaly && Array.isArray(anomaly.missingYears) ? anomaly.missingYears : [])
+    .forEach(year => { if (/^\d{4}$/.test(String(year))) periods.add(String(year)); });
+  const r05 = rules && rules.R05;
+  const requiredFields = [];
+  if (r05 && /^equity_|^source_currency|^fx_unavailable/.test(String(r05.reason || ''))) {
+    requiredFields.push('total_hldr_eqy_exc_min_int');
+  }
+  plan.report_kinds = unmapped ? [] : Array.from(kinds);
+  plan.report_periods = Array.from(periods).sort();
+  plan.required_fields = requiredFields;
+  return plan;
+}
+
+/**
+ * B2-1：该标的是否已被 A 类确定性证据淘汰（任何可靠 FAIL 或白名单内客观不适用）。
+ * V1/V2 由领域层给出 deterministicElimination；格雷厄姆单规则路径没有该字段，
+ * 按其自身 G01 合同独立判断（FAIL / NOT_APPLICABLE 均属确定性不入选），不套用四项规则白名单。
+ */
+function isDeterministicallyEliminated(item) {
+  const evidence = item && item.deterministicElimination;
+  if (evidence && evidence.eliminated === true) return true;
+  if (evidence && evidence.eliminated === false) return false;
+  const rules = (item && item.rules) || {};
+  return Object.values(rules).some(rule => rule
+    && (rule.status === RULES.STATUS.FAIL || rule.status === RULES.STATUS.NOT_APPLICABLE));
+}
+
+/**
+ * B2-1 行业补采收窄：只有未淘汰且可能进入排名池的标的才需要行业外采。
+ * PASS 与未淘汰的 PENDING 可能转成可发布候选；A 类淘汰与 RISK 永远不会进池。
+ */
+function industryRequiredOf(item) {
+  if (!item || isDeterministicallyEliminated(item)) return false;
+  if (item.filterStatus === RULES.STATUS.RISK) return false;
+  return item.filterStatus === RULES.STATUS.PASS || item.filterStatus === RULES.STATUS.PENDING;
+}
+
+/**
  * 缺口的数据集归属（R2-04）：每个原因必须能落到"补什么"，
  * 补不了的（估值由共享行情任务负责）也要显式分类，不能变成"没有原因"。
  */
-function gapDomainsOf(item, anomaly) {
+function gapDomainsOf(item, anomaly, options = {}) {
   const domains = new Set();
   const reasons = [];
   const add = (domain, reason) => { domains.add(domain); reasons.push(reason); };
+  const includeIndustry = options.includeIndustry !== false;
 
   if (item.filterStatus === RULES.STATUS.PENDING) {
     RULES.RULE_CODES.forEach(code => {
@@ -2529,7 +3868,7 @@ function gapDomainsOf(item, anomaly) {
     if (unknownYears.length) add('dividends', code);
     if (!unknownYears.length || (anomaly.missingYears || []).length) add('financial_reports', code);
   }
-  if (!item.industry) add('industry', 'industry_unverified');
+  if (includeIndustry && !item.industry) add('industry', 'industry_unverified');
   // 未识别原因也保留：不允许"有缺口但 reasons 为空"。
   if (!reasons.length) {
     const fallback = Array.from(new Set((item.exclusionReasons || []).map(row => row.code))).filter(Boolean);
@@ -2549,22 +3888,36 @@ function gapDomainsOf(item, anomaly) {
  * - 因此不会出现"gapCount=1 但 reasons=[]"导致补齐任务处理 0 个还报成功；
  * - 明细全量持久化（不再按 5000 条截断），续跑队列因此完整。
  */
-async function auditInputs({ market, asOfDate, strategyCode }) {
-  const computed = await computeSelection({ market, asOfDate, positionRatio: 1, strategyCode });
+/**
+ * 从一次计算的结果提取"应补未补"清单（B1-1 定点复核复用同一套规则）：
+ * 全市场 auditInputs 与本批 auditInputsForCodes 必须用同一份缺口判定，
+ * 否则续批"同一只股票"在两次审计里会得到不同结论。
+ */
+function gapsFromComputed(computed) {
   const gaps = [];
   const excludedDelisted = [];
-  computed.evaluated.forEach(item => {
+  (computed.evaluated || []).forEach(item => {
     if (isDelistedSecurityName(item.name)) {
       excludedDelisted.push({ code: item.code, name: item.name });
       return;
     }
     const anomaly = computed.anomalyById ? computed.anomalyById[item.instrumentId] : null;
+    // B2-1：A 类确定性淘汰与 RISK 是结论，不是缺口；也不再为它们入队补行业。
+    // 单规则诊断仍留在 item.rules 里，页面/历史证据能看到每条规则自己的状态与原因码。
+    if (isDeterministicallyEliminated(item) || item.filterStatus === RULES.STATUS.RISK) return;
     const pending = item.filterStatus === RULES.STATUS.PENDING;
     const rankBlocked = item.filterStatus === RULES.STATUS.PASS && item.rankReady === false;
     const anomalyPending = item.filterStatus === RULES.STATUS.PASS && anomaly && anomaly.status === RULES.STATUS.PENDING;
     // 明确不符合(FAIL)与当期风险(RISK)是结论，不是缺口；它们不该被反复"补齐"。
-    if (!pending && !rankBlocked && !anomalyPending && item.industry) return;
-    const classified = gapDomainsOf(item, anomaly);
+    // 行业补采同样收窄：只有可能进入排名池（PASS / 未淘汰 PENDING）才需要行业。
+    const needsIndustry = industryRequiredOf(item) && !item.industry;
+    if (!pending && !rankBlocked && !anomalyPending && !needsIndustry) return;
+    const classified = gapDomainsOf(item, anomaly, {
+      includeIndustry: industryRequiredOf(item),
+    });
+    const plan = collectionPlanOf({
+      domains: classified.domains, reasons: classified.reasons, rules: item.rules, anomaly,
+    });
     gaps.push({
       code: item.code,
       name: item.name,
@@ -2572,12 +3925,24 @@ async function auditInputs({ market, asOfDate, strategyCode }) {
       filterStatus: item.filterStatus,
       domains: classified.domains,
       reasons: classified.reasons,
+      // 采集计划随队列冻结：补采只按真正缺的种类/报告期取数，不再一律 12 年 × 四类全量。
+      ...(Object.keys(plan).length ? { collection_plan: plan } : {}),
     });
   });
-  const domainCounts = gaps.reduce((acc, gap) => {
-    gap.domains.forEach(domain => { acc[domain] = (acc[domain] || 0) + 1; });
+  return { gaps, excludedDelisted };
+}
+
+function domainCountsOf(gaps) {
+  return (gaps || []).reduce((acc, gap) => {
+    (gap.domains || []).forEach(domain => { acc[domain] = (acc[domain] || 0) + 1; });
     return acc;
   }, {});
+}
+
+async function auditInputs({ market, asOfDate, strategyCode }) {
+  const computed = await computeSelection({ market, asOfDate, positionRatio: 1, strategyCode });
+  const { gaps, excludedDelisted } = gapsFromComputed(computed);
+  const domainCounts = domainCountsOf(gaps);
   const payload = {
     market: computed.market,
     asOfDate: computed.asOfDate,
@@ -2594,6 +3959,36 @@ async function auditInputs({ market, asOfDate, strategyCode }) {
   };
   const queueId = await repo.saveInputGapQueue({ market: computed.market, payload });
   return { queueId, gapCount: gaps.length, domainCounts, excludedDelisted, coverage: computed.coverage, quality: computed.quality, gaps };
+}
+
+/**
+ * 续批定点复核（B1-1）：只对本批处理过的代码重读事实并重算规则。
+ * - 不跑全市场审计、不写 artifact、不写缺口队列（队列由调用方原地合并）；
+ * - 返回 universeCodes 供调用方区分"已核实解除"与"不在可评估池、无法确认"：
+ *   后者必须保留原缺口项（例如港股尚未补到行情的标的），不能被当成已补齐。
+ */
+async function auditInputsForCodes({ market, asOfDate, strategyCode, codes = [] }) {
+  const normalized = normalizeMarket(market);
+  const list = Array.from(new Set((codes || []).map(code => String(code || '').trim().toUpperCase()).filter(Boolean)));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || '')) || !list.length) {
+    return { market: normalized, asOfDate: asOfDate || null, gaps: [], evaluatedCodes: [], universeCount: 0 };
+  }
+  const computed = await computeSelection({
+    market: normalized, asOfDate, positionRatio: 1, strategyCode,
+    restrictCodes: list,
+    // 子集计算不得固化/覆盖当日全市场 artifact，也不按名单漂移阻断（本路径只取缺口结论）。
+    writeUniverseArtifact: false,
+    allowUniverseDrift: true,
+  });
+  const { gaps } = gapsFromComputed(computed);
+  return {
+    market: normalized,
+    asOfDate,
+    codes: list,
+    gaps,
+    evaluatedCodes: (computed.evaluated || []).map(item => String(item.code || '').toUpperCase()),
+    universeCount: computed.coverage ? Number(computed.coverage.universeCount || 0) : 0,
+  };
 }
 
 /** 行业下拉：只读库内合法一级分类，不现场调用行业源（方案 27.10）。 */
@@ -2613,9 +4008,19 @@ async function listIndustries({ market }) {
   };
 }
 
+function resetScreenStateForTests() {
+  screenCache.clear();
+  screenInflight.clear();
+  screenComputeState.waiters.splice(0).forEach(waiter => {
+    if (waiter.timer) clearTimeout(waiter.timer);
+  });
+  screenComputeState.active = 0;
+}
+
 module.exports = {
   // 内部工具（导出供回归断言「两处年度事实必须同源」，不是对外契约）。
   annualFactsOf,
+  historicalAnnualReplayOf,
   STRATEGY_VERSION,
   DEFAULT_STRATEGY_CODE,
   STRATEGY_CODES,
@@ -2635,11 +4040,23 @@ module.exports = {
   knowledgeCutoffFor,
   computeSelection,
   shouldBlockUniverseDrift,
+  collectionPlanOf,
   buildAnnualYears,
   computeTtmFromReports,
   computeAndPersist,
+  computationInputHashOf,
+  computationOutputHashOf,
+  applyEquityPbFallback,
+  decimalRatio,
   runQuarterly,
   runPeriodic,
+  auditInputsForCodes,
+  gapsFromComputed,
+  gapDomainsOf,
+  isDeterministicallyEliminated,
+  industryRequiredOf,
+  assessPeriodReadiness: readinessService.assessPeriodReadiness,
+  nextDailyRecheckAt: readinessService.nextDailyRecheckAt,
   duePeriodicTargets,
   hasPeriodRun,
   pendingQuarter,
@@ -2664,4 +4081,18 @@ module.exports = {
   listIndustries,
   normalizeStrategyCode,
   runBacktest,
+  // 实时筛选与轻量归档
+  screenStocksRealtime,
+  screenStockRealtime,
+  screenCandidateEnvelope,
+  projectionRowsOfComputed,
+  industryIdentityCountsOfEvaluated,
+  industryIdentityCountsOfProjectionRows,
+  realtimeSelectionEnabled,
+  legacySelectionSlotsEnabled,
+  isLightArchiveRun,
+  isRealtimeRoutedRun,
+  screenStatementTimeoutMs,
+  screenMaxConcurrent,
+  resetScreenStateForTests,
 };

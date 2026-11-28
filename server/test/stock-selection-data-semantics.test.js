@@ -9,6 +9,7 @@
 const assert = require('assert');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+const pbProjectionRepository = require('../repositories/pbProjectionRepository');
 
 const MARK = '6098';
 const CODES = [`${MARK}01.SH`, `${MARK}02.SH`, `${MARK}03.SH`, `${MARK}04.SH`, `${MARK}05.SH`,
@@ -39,6 +40,8 @@ async function cleanup(pool) {
   const ids = rows.map(row => row.instrument_id);
   if (ids.length) {
     await pool.query(`DELETE FROM fundamental.corporate_actions WHERE instrument_id = ANY($1::bigint[])`, [ids]);
+    await pool.query(`DELETE FROM analytics.stock_daily_pb_picked WHERE instrument_id = ANY($1::bigint[])`, [ids]);
+    await pool.query(`DELETE FROM analytics.instrument_pb_monthly_summary WHERE instrument_id = ANY($1::bigint[])`, [ids]);
     await pool.query(`DELETE FROM market.daily_valuations WHERE instrument_id = ANY($1::bigint[])`, [ids]);
     await pool.query(`DELETE FROM market.daily_bars WHERE instrument_id = ANY($1::bigint[])`, [ids]);
     await pool.query(`DELETE FROM core.company_instruments WHERE instrument_id = ANY($1::bigint[])`, [ids]);
@@ -328,6 +331,15 @@ async function main() {
       status: '预案', cash: null, total: null, key: 'swi-plan',
     });
 
+    // PB 投影与 daily_valuations 同源：测试直接写标准事实后，按同一窗口重建投影，
+    // 避免 PB_PROJECTION_READ_ENABLED 默认开启时读到空投影而误判零覆盖。
+    await pbProjectionRepository.rebuildProjectionRange({
+      market: 'CN',
+      fromDate: CAL_FROM,
+      toDate: CAL_TO,
+      months: pbProjectionRepository.monthsBetween(CAL_FROM, CAL_TO),
+    });
+
     await check('送转后每股股息按官方送转比例折算到 T 日股本单位', async () => {
       const map = await repo.loadDividendWindow({ instrumentIds: [send.instrumentId], windowStart: WINDOW_START, asOfDate: AS_OF });
       const item = map.get(String(send.instrumentId));
@@ -421,9 +433,16 @@ async function main() {
     });
 
     await check('源站 PB 为空时按总市值÷归母净资产现算，负净资产如实为负 PB', async () => {
+      // B4-1B：loadUniverse 只返回源站原值，PB 空值回退改为复用 loadEquityFacts 批量结果在内存完成。
       const universe = await repo.loadUniverse({ market: 'CN', asOfDate: AS_OF });
+      const raw = universe.find(item => String(item.instrument_id) === String(negativeFromSource.instrumentId));
+      assert.ok(raw, '该证券必须在池内');
+      assert.strictEqual(raw.pb, null, '源站 PB 为空时 loadUniverse 只返回原值，不再逐股跑净资产 LATERAL');
+      const equity = await repo.loadEquityFacts({
+        companyIds: [negativeFromSource.companyId], asOfDate: AS_OF, market: 'CN',
+      });
+      require('../services/stockSelectionService').applyEquityPbFallback(universe, equity);
       const row = universe.find(item => String(item.instrument_id) === String(negativeFromSource.instrumentId));
-      assert.ok(row, '该证券必须在池内');
       assert.strictEqual(Number(row.pb), -5, '总市值 10 亿 ÷ 归母净资产 -2 亿 = -5');
     });
 
@@ -494,13 +513,18 @@ async function main() {
       assert.strictEqual(rebuilds, 1,
         'buildAnnualYears 只允许在 annualFactsOf 内调用 1 次，第二处会让登记等字段只生效一路，实际 ' + rebuilds + ' 次');
       // 两处消费者必须传同一套原始行字段（含上市日期）：任一处漏传就会重演「只生效一路」。
+      // B3-2 起追加第三处只读消费者：淘汰详情历史回放复用同一 annualFactsOf，不得另建年度数组。
       const annualCalls = (src.match(/= annualFactsOf\(/g) || []).length;
-      assert.strictEqual(annualCalls, 2,
-        '年度事实只允许两处消费（三项名次 + 年度异常），实际 ' + annualCalls + ' 处');
+      assert.strictEqual(annualCalls, 3,
+        '年度事实只允许两处计算消费（三项名次 + 年度异常）+ 一处历史回放，实际 ' + annualCalls + ' 处');
       assert.ok(src.includes('annualFactsOf(profits, annualDividends, row.code, ctx.sourceGaps, row.list_date)'),
         '三项名次必须把上市日期传进年度事实');
       assert.ok(src.includes('annualFactsOf(profitRows, dividendRows, row.code, ctx.sourceGaps, row.list_date)'),
         '年度异常必须与名次用同一套参数（含上市日期）');
+      // 历史回放只能复用同一构造器；它只消费 years，因此不要求 list_date，但绝不能再造一份年度数组。
+      const replayBlock = src.slice(src.indexOf('async function historicalAnnualReplayOf'), src.indexOf('async function getStockDetail'));
+      assert.ok(replayBlock.includes('annualFactsOf('), '历史回放必须复用 annualFactsOf');
+      assert.ok(!replayBlock.includes('buildAnnualYears('), '历史回放不得另建年度数组构造器');
       // 年度异常不得再从 evaluated 取字段：它是规则输出，V1/V2 结构不同，取一次就漏一路。
       const anomalyBlock = src.slice(src.indexOf('年度异常独立判定'), src.indexOf('const ranking = isV2'));
       assert.ok(anomalyBlock.includes('universe.forEach'),

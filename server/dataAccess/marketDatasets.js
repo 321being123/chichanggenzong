@@ -314,6 +314,15 @@ async function readCompanyProfiles({ codes = [] } = {}) {
   return [];
 }
 
+// A 股公司档案（批量：≤100 只/批）：官方 `cn/company`，只取 fsTableType 等身份字段。
+async function readCnCompanyProfiles({ codes = [] } = {}) {
+  const primary = await safeOfficial(() => official.resolveCnCompanyProfiles({ codes }), 'stock_financial_reports');
+  if (Array.isArray(primary.value) && primary.value.length) {
+    return primary.value.map(row => ({ ...row, source_code: official.SOURCE }));
+  }
+  return [];
+}
+
 async function readMutualMarketCompanies(options = {}) {
   const primary = await safeOfficial(() => official.resolveMutualMarketCompanies(options), 'mutual_market_universe');
   if (Array.isArray(primary.value) && primary.value.length) {
@@ -507,6 +516,17 @@ async function readStockDailySeries({ tsCode, startDate, endDate, market = 'cn' 
   return tsRows(data).map(row => ({ ...row, source_code: 'tushare', price_adjust: 'none' }));
 }
 
+// 单只前复权日线：官方 candlestick type=forward，仅用于港股复权因子派生。
+// 绝不用它替换 market.daily_bars 的不复权收盘价；拿不到就返回空，由调用方保持缺失。
+async function readStockForwardAdjustedSeries({ tsCode, startDate, endDate, market = 'hk' } = {}) {
+  const primary = await safeOfficial(
+    () => official.resolveStockDaily({ tsCode, startDate, endDate, market, adjustment: 'forward' }),
+    'stock_daily',
+  );
+  if (!primary.value || !primary.value.length) return [];
+  return primary.value.map(row => ({ ...row, price_adjust: 'qfq' }));
+}
+
 // 批量日线（按需求集合）：官方逐只优先，官方没覆盖的代码由 Tushare 按代码补。
 async function readStockDailyBatch({ tsCodes, tradeDate } = {}) {
   const list = Array.from(new Set((tsCodes || []).filter(Boolean)));
@@ -529,7 +549,7 @@ async function readStockDailyBatch({ tsCodes, tradeDate } = {}) {
 // 宇宙由 Tushare daily_basic 的当日代码清单确定（官方没有"按交易日列全市场"的清单接口）。
 // 业务覆盖裁决（R2-001）：官方批次部分失败时，保留已经取到的官方行，缺的代码按同口径备源补齐并标来源；
 // 官方失败证据写入日志，不能因此声称"官方采集完整"。
-async function readStockValuationRows({ tradeDate } = {}) {
+async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
   if (!tradeDate) return [];
   const universeData = await tushareQuery('daily_basic', { trade_date: String(tradeDate).replace(/-/g, '') },
     'ts_code,trade_date,pe,pe_ttm,pb,dv_ttm,total_mv,circ_mv', { failoverOnEmpty: true });
@@ -538,7 +558,11 @@ async function readStockValuationRows({ tradeDate } = {}) {
   let officialRows = [];
   if (codes.length) {
     try {
-      const detail = await official.resolveValuationRowsDetailed({ codes, tradeDate });
+      // F-11：把按代码解析的 fsTableType 透传到官方快照，供港股按适用端点分组；
+      // A 股仍走 non_financial，行为不变。
+      const detail = await official.resolveValuationRowsDetailed({
+        codes, tradeDate, options: { fsTableTypes },
+      });
       officialRows = (detail && detail.rows) || [];
       if (detail && !detail.complete) {
         console.warn(`[数据层] stock_valuation 官方快照未取全（计划 ${detail.planned} 批，失败 ${detail.failed} 批，空 ${detail.emptyBatches} 批），缺失代码按备源补齐`);
@@ -562,6 +586,18 @@ async function readStockValuationRows({ tradeDate } = {}) {
   return [...officialRows, ...fallbackRows];
 }
 
+// 单日估值快照的详细结果（F-11）：供选股补数按目标日一次性取一批证券的估值，
+// 港股按已确认的 `fsTableType` 分组路由到各自官方端点（非金融/银行/保险/证券/其他金融/REIT）。
+// 返回适配层的 rows 与 gaps（missing/dateMismatch/fieldIncomplete/unknownType），
+// 调用方逐证券核对并只把真实缺口留给续补队列，不能把"批次成功"当"业务覆盖完整"。
+async function readValuationSnapshotDetailed({ codes = [], tradeDate, fsTableTypes = null, options = {} } = {}) {
+  const list = Array.from(new Set((codes || []).filter(Boolean).map(code => String(code))));
+  if (!list.length || !tradeDate) return null;
+  return official.resolveValuationRowsDetailed({
+    codes: list, tradeDate, options: Object.assign({}, options, { fsTableTypes }),
+  });
+}
+
 // 逐只估值区间批量（历史回填专用）：按「代码批 × 日期区间」取官方估值，只回官方不回落备源。
 // 与 readStockValuationRows（单日快照）互补——后者按日调用，回填十年历史要 9000+ 次请求；
 // 本入口一次取一批代码的整段，适配层内部按官方 ≤10 年跨度限制自动分段。
@@ -570,8 +606,8 @@ async function readStockValuationRows({ tradeDate } = {}) {
 // 完整性（R2-001）：官方计划段有失败时不再返回"看起来完整"的数组——
 // 抛 PARTIAL_RESULT，错误对象带 partialRows（已取到的官方行）与 failures（逐段诊断），
 // 调用方可以保留成功部分，但必须自己决定是否续跑，不能把非空结果当成整段成功。
-async function readStockValuationSeriesBatch({ codes = [], startDate, endDate } = {}) {
-  const detail = await readStockValuationSeriesDetailed({ codes, startDate, endDate });
+async function readStockValuationSeriesBatch({ codes = [], startDate, endDate, fsTableType = null, fsTableTypes = null } = {}) {
+  const detail = await readStockValuationSeriesDetailed({ codes, startDate, endDate, fsTableType, fsTableTypes });
   if (!detail) return [];
   if (!detail.complete) {
     const error = new Error(`官方估值历史未取全：计划 ${detail.planned} 段，成功 ${detail.succeeded} 段，失败 ${detail.failed} 段`);
@@ -585,11 +621,13 @@ async function readStockValuationSeriesBatch({ codes = [], startDate, endDate } 
 
 // 逐只估值区间批量的详细结果（R2-001）：回填脚本用它同时拿到成功行与失败区间，
 // 成功行照常幂等写入，失败区间不删旧行、不推进完整水位。
-async function readStockValuationSeriesDetailed({ codes = [], startDate, endDate } = {}) {
+async function readStockValuationSeriesDetailed({ codes = [], startDate, endDate, fsTableType = null, fsTableTypes = null } = {}) {
   const list = (codes || []).filter(Boolean);
   if (!list.length || !startDate || !endDate) return null;
   const primary = await safeOfficial(
-    () => official.resolveValuationSeriesDetailed({ codes: list, startDate, endDate }),
+    () => official.resolveValuationSeriesDetailed({
+      codes: list, startDate, endDate, options: { fsTableType, fsTableTypes },
+    }),
     'stock_valuation_series',
   );
   if (!primary.value) return null;
@@ -775,7 +813,8 @@ async function readFinancialStatementSeries({ tsCode, kind, startDate, endDate, 
 // ---------- 财报与分红 ----------
 
 // 财报（按报表类型）：官方优先；官方无数据时返回 null，由调用方沿用既有批量取数链路。
-async function readFinancialReportRows({ tsCode, kinds, startDate, endDate, fsTableType } = {}) {
+// profile: 'full'（默认）走三表全量 + 原生比较值；'selection_core' 只取选股核心指标批次。
+async function readFinancialReportRows({ tsCode, kinds, startDate, endDate, fsTableType, profile = 'full' } = {}) {
   let fsTableTypeEvidence = null;
   // 港股档案由上游提供；A 股缺类型时向 cn/company 核对完整证券身份。
   if (/^\d{6}\.(SH|SZ|BJ)$/i.test(String(tsCode || '')) && !fsTableType) {
@@ -796,17 +835,41 @@ async function readFinancialReportRows({ tsCode, kinds, startDate, endDate, fsTa
     error.code = 'FINANCIAL_TYPE_UNKNOWN';
     throw error;
   }
-  const primary = await safeOfficial(() => official.resolveFinancialReports({ tsCode, startDate, endDate, kinds, options: { fsTableType, fsTableTypeEvidence } }), 'financial_reports');
+  const selectedProfile = profile === 'selection_core' ? 'selection_core' : 'full';
+  const primary = await safeOfficial(() => official.resolveFinancialReports({
+    tsCode, startDate, endDate, kinds,
+    options: { fsTableType, fsTableTypeEvidence, profile: selectedProfile },
+  }), 'financial_reports');
   if (!primary.value) return null;
-  // 一个报告只返回部分指标批次时，不能让两个既有写入入口把它当完整采集成功。
-  // 官方原始响应由 Guard 留证；本次不发布标准事实，交由调用方记录失败并重试。
-  const incomplete = Object.values(primary.value).flatMap(rows => Array.isArray(rows) ? rows : [])
-    .filter(row => row && row.__statement_coverage && row.__statement_coverage.complete === false);
-  if (incomplete.length) {
-    const error = new Error(`财报存在 ${incomplete.length} 条分批未覆盖的报告，保留历史数据并重试`);
-    error.code = 'FINANCIAL_BATCH_INCOMPLETE';
-    error.retryable = true;
-    throw error;
+  const allRows = Object.values(primary.value).flatMap(rows => Array.isArray(rows) ? rows : []);
+  if (selectedProfile === 'selection_core') {
+    // 选股轻量档：只认核心批次取齐；未取齐一律拒绝落标准层，旧数据保持不动。
+    const coreIncomplete = allRows.filter(row => row && row.__statement_coverage
+      && row.__statement_coverage.core_complete !== true);
+    if (coreIncomplete.length) {
+      const error = new Error(`选股核心财报批次未取齐（${coreIncomplete.length} 条报告），保留历史数据并重试`);
+      error.code = 'FINANCIAL_CORE_INCOMPLETE';
+      error.retryable = true;
+      throw error;
+    }
+  } else {
+    // 一个报告只返回部分指标批次时，不能让两个既有写入入口把它当完整采集成功。
+    // 官方原始响应由 Guard 留证；本次不发布标准事实，交由调用方记录失败并重试。
+    // 兼容旧行：没有 full_statements_complete 时按 complete 判断。
+    const incomplete = allRows.filter(row => {
+      const coverage = row && row.__statement_coverage;
+      if (!coverage) return false;
+      const fullComplete = coverage.full_statements_complete === undefined
+        ? coverage.complete
+        : coverage.full_statements_complete;
+      return fullComplete === false;
+    });
+    if (incomplete.length) {
+      const error = new Error(`财报存在 ${incomplete.length} 条分批未覆盖的报告，保留历史数据并重试`);
+      error.code = 'FINANCIAL_BATCH_INCOMPLETE';
+      error.retryable = true;
+      throw error;
+    }
   }
   // 历史 .t 非原币；仅允许有明确币种的港股 .t_o 原始值或既有 HKD 报告进入标准层。
   if (/^\d{5}\.HK$/i.test(String(tsCode || '')) && Object.values(primary.value)
@@ -944,12 +1007,14 @@ module.exports = {
   readConvertibleBondQuotes,
   readDividendRows,
   readDividendRowsWithCoverage,
+  readStockForwardAdjustedSeries,
   readFinancialReportRows,
   readFinancialStatementSeries,
   readIndexCloseSeries,
   readIndexConstituents,
   readMutualMarketCompanies,
   readCompanyProfiles,
+  readCnCompanyProfiles,
   readIndexValuationSeries,
   readHkDailyByTencent,
   readIndustryClassification,
@@ -964,6 +1029,7 @@ module.exports = {
   normalizeHkSecurityCode,
   readStockValuationHistory,
   readStockValuationRows,
+  readValuationSnapshotDetailed,
   readStockValuationSeriesBatch,
   readStockValuationSeriesDetailed,
   readTotalAShareMarketCap,

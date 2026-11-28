@@ -12,6 +12,7 @@
 // 后缀 `.t` 是"报告期累计"，与 Tushare 累计口径一致；`.c` 是单季，本项目不用。
 const { callEndpoint } = require('../../services/lixingerOfficial');
 const { resolveProviderIdentifier } = require('../../services/securityIdentity');
+const crypto = require('crypto');
 const reportMetrics = require('../lixingerReportMetrics');
 const {
   normalizeFinancialPeriodType, fiscalYearEndAnchors, inferFinancialPeriodType,
@@ -234,34 +235,39 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
   if (!list.length || !tradeDate) return null;
   const date = dashDate(tradeDate);
   if (!date) return null;
-  const batches = chunk(list, VALUATION_CHUNK);
+  // B2-3：请求前先冻结计划。CN 仍走 non_financial；HK 按已确认 fsTableType 分组到各自端点，
+  // 未知/未准入类型不请求，单独记为缺口（不能硬发非金融端点）。
+  const plan = [];
+  const unknownTypeCodes = [];
+  for (const batch of chunk(list, VALUATION_CHUNK)) {
+    const cnBatch = batch.filter(item => !isHkCode(item.tsCode));
+    if (cnBatch.length) {
+      plan.push({ endpoint: 'cn/company/fundamental/non_financial', items: cnBatch, metrics: VALUATION_METRICS });
+    }
+    const hkBatch = batch.filter(item => isHkCode(item.tsCode));
+    const groups = new Map();
+    for (const item of hkBatch) {
+      const endpoint = hkFundamentalEndpointOf(resolveFsTableTypeOf(item, options));
+      if (!endpoint) { unknownTypeCodes.push(item.tsCode); continue; }
+      if (!groups.has(endpoint)) groups.set(endpoint, []);
+      groups.get(endpoint).push(item);
+    }
+    for (const [endpoint, items] of groups) {
+      plan.push({ endpoint, items, metrics: HK_VALUATION_METRICS });
+    }
+  }
   const rows = [];
   const failures = [];
   let attempted = 0;
   let emptyBatches = 0;
-  for (const batch of batches) {
+  for (const group of plan) {
     attempted += 1;
     try {
-      // 同一批次里可能混有 A 股与港股：按证券代码分组后分别走对应端点，
-      // 港股走 hk/company/fundamental/non_financial 并使用 bs.* 指标。
-      const hkBatch = batch.filter(item => isHkCode(item.tsCode));
-      const cnBatch = batch.filter(item => !isHkCode(item.tsCode));
-      const resultRows = [];
-      if (cnBatch.length) {
-        const cnResult = await callEndpoint('cn/company/fundamental/non_financial', {
-          stockCodes: cnBatch.map(item => item.code), date, metricsList: VALUATION_METRICS,
-        }, { dataset: 'stock_valuation', targetDate: date, ...options });
-        resultRows.push(...cnResult.rows);
-      }
-      if (hkBatch.length) {
-        const hkResult = await callEndpoint('hk/company/fundamental/non_financial', {
-          stockCodes: hkBatch.map(item => item.code), date, metricsList: HK_VALUATION_METRICS,
-        }, { dataset: 'stock_valuation', targetDate: date, ...options });
-        resultRows.push(...hkResult.rows);
-      }
-      const result = { rows: resultRows };
+      const result = await callEndpoint(group.endpoint, {
+        stockCodes: group.items.map(item => item.code), date, metricsList: group.metrics,
+      }, { dataset: 'stock_valuation', targetDate: date, ...options });
       if (!result.rows.length) emptyBatches += 1;
-      const byCode = new Map(batch.map(item => [item.code, item.tsCode]));
+      const byCode = new Map(group.items.map(item => [item.code, item.tsCode]));
       for (const row of result.rows) {
         const tsCode = byCode.get(String(row.stockCode));
         if (!tsCode) continue;
@@ -272,11 +278,43 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
       if (isControlError(error)) throw error;
       // tsCodes 是站内代码（如 600519.SH），stockCodes 是供应商代码（如 600519）：缺口恢复按站内代码对齐，
       // 否则会出现"按供应商代码记、按站内代码查"永远匹配不上、快照缺口永不恢复。
-      failures.push(batchDiagnostic(error, { stockCodes: batch.map(item => item.code), tsCodes: batch.map(item => item.tsCode), tradeDate: date }));
+      failures.push(batchDiagnostic(error, {
+        endpoint: group.endpoint, stockCodes: group.items.map(item => item.code),
+        tsCodes: group.items.map(item => item.tsCode), tradeDate: date,
+      }));
     }
   }
-  return summarizeBatches({ rows, planned: batches.length, attempted, failures, emptyBatches,
-    scope: { kind: 'snapshot', tradeDate: date, codes: list.length } });
+  const summary = summarizeBatches({
+    rows, planned: plan.length, attempted, failures, emptyBatches,
+    scope: { kind: 'snapshot', tradeDate: date, codes: list.length },
+  });
+  // B2-3：逐证券核对 trade_date 与必需估值字段。漏返回、日期不符、字段不齐都显式留证，
+  // 供上层进入既有受控续补队列，不能把"计划批次成功"当"业务覆盖完整"。
+  const hkByCode = new Map();
+  list.filter(item => isHkCode(item.tsCode)).forEach(item => hkByCode.set(item.tsCode, item));
+  const rowByHk = new Map();
+  for (const row of rows) {
+    if (hkByCode.has(row.ts_code)) rowByHk.set(row.ts_code, row);
+  }
+  const missingCodes = [];
+  const dateMismatchCodes = [];
+  const fieldIncompleteCodes = [];
+  const unknownTypeSet = new Set(unknownTypeCodes);
+  for (const [tsCode] of hkByCode) {
+    if (unknownTypeSet.has(tsCode)) continue; // 未确认类型已单独记缺口，不重复算漏返回。
+    const row = rowByHk.get(tsCode);
+    if (!row) { missingCodes.push(tsCode); continue; }
+    if (dashDate(row.trade_date) !== date) { dateMismatchCodes.push(tsCode); continue; }
+    if (row.pb === null || row.pb === undefined || row.total_mv === null || row.total_mv === undefined) {
+      fieldIncompleteCodes.push(tsCode);
+    }
+  }
+  const gaps = { missingCodes, dateMismatchCodes, fieldIncompleteCodes, unknownTypeCodes };
+  return Object.assign(summary, {
+    gaps,
+    businessComplete: summary.complete
+      && !missingCodes.length && !dateMismatchCodes.length && !fieldIncompleteCodes.length && !unknownTypeCodes.length,
+  });
 }
 
 /**
@@ -287,6 +325,47 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
  * 合并结果，调用方不必自己关心这个限制——否则请求会整体失败并静默回退备源，等于没切源。
  */
 const MAX_RANGE_YEARS = 10;
+
+// 财报行只带本表的口径（INC-0054 第一阶段，规则见 domain/statementMetricPrefix）：
+// 三表各自只留自己那张表的科目与比较值，指标行按它实际使用的科目前缀保留。
+const statementMetricPrefix = require('../../domain/statementMetricPrefix');
+const trimByPrefix = statementMetricPrefix.trimMetricMap;
+const trimComparisonBuckets = statementMetricPrefix.trimComparisonBuckets;
+
+function allowedStatementPrefixes(kind, mapping) {
+  const used = new Set();
+  for (const value of Object.values((mapping && mapping[kind]) || {})) {
+    for (const code of (Array.isArray(value) ? value : [value])) {
+      const prefix = statementMetricPrefix.statementPrefixOf(code);
+      if (prefix) used.add(prefix);
+    }
+  }
+  return statementMetricPrefix.allowedPrefixesOf(kind, used);
+}
+
+function digestOf(values) {
+  const list = [...new Set((values || []).filter(Boolean).map(String))].sort();
+  if (!list.length) return null;
+  return crypto.createHash('sha256').update(list.join('\n')).digest('hex');
+}
+
+// 轻量审计指纹：只留去重后的端点、规模与摘要，用于把标准层一行回溯到当时的原文批次。
+// 逐条报文不在这里重复保存——原文仍按「来源＋请求键＋内容哈希」在 ops.raw_records 复用。
+function financialAuditOf({ endpoint, market, start, end, evidences }) {
+  const requests = (evidences || []).flatMap(item => (item && item.requests) || []);
+  const rawIds = [...new Set(requests.map(item => item.rawRecordId).filter(v => Number.isInteger(v)))]
+    .sort((a, b) => a - b);
+  return {
+    source: SOURCE,
+    endpoint,
+    market,
+    range: { start, end },
+    request_count: requests.length,
+    request_digest: digestOf(requests.map(item => item.requestKey)),
+    payload_digest: digestOf(requests.map(item => item.payloadHash)),
+    raw_record_ids: { count: rawIds.length, first: rawIds[0] == null ? null : rawIds[0], last: rawIds.length ? rawIds[rawIds.length - 1] : null },
+  };
+}
 
 function rangeChunks(startDate, endDate, years = MAX_RANGE_YEARS) {
   const from = dashDate(startDate), to = dashDate(endDate);
@@ -305,13 +384,24 @@ function rangeChunks(startDate, endDate, years = MAX_RANGE_YEARS) {
 }
 
 // 区间取数：按 ≤10 年分段请求并拼接原始行（分段首尾不重叠，不需要去重）。
+// 同时把每段真实响应的请求键、内容哈希与原始记录 ID 收成去重证据（evidence），
+// 供标准层写一份可复查的轻量审计指纹；不为此额外请求、不改任何取值逻辑。
 async function callEndpointRange(endpoint, params, startDate, endDate, options = {}) {
   const rows = [];
+  const evidence = { requests: [], requestCount: 0 };
   for (const [from, to] of rangeChunks(startDate, endDate)) {
     const result = await callEndpoint(endpoint, { ...params, startDate: from, endDate: to }, options);
     rows.push(...(result.rows || []));
+    evidence.requestCount += 1;
+    evidence.requests.push({
+      requestKey: result.requestKey || null,
+      payloadHash: result.payloadHash || null,
+      rawRecordId: result.rawRecordId == null ? null : Number(result.rawRecordId),
+      rangeStart: from,
+      rangeEnd: to,
+    });
   }
-  return { rows };
+  return { rows, evidence };
 }
 
 /**
@@ -348,7 +438,19 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
       attempted += 1;
       try {
         const hk = isHkCode(item.tsCode);
-        const result = await callEndpoint(hk ? 'hk/company/fundamental/non_financial' : 'cn/company/fundamental/non_financial', {
+        // B2-3：港股历史在显式提供 fsTableType 时按其路由；未提供时沿用既有 non_financial
+        // 兼容行为（单股分析等历史入口），显式类型不在目录内则留缺口，不硬发。
+        const fsType = hk ? resolveFsTableTypeOf(item, options) : null;
+        const hkEndpoint = hk ? (fsType ? hkFundamentalEndpointOf(fsType) : 'hk/company/fundamental/non_financial') : null;
+        if (hk && fsType && !hkEndpoint) {
+          failures.push({
+            code: 'HK_FS_TABLE_TYPE_UNKNOWN', retryable: false,
+            message: '港股财报类型未确认，拒绝选择估值端点',
+            tsCode: item.tsCode, from, to,
+          });
+          continue;
+        }
+        const result = await callEndpoint(hk ? hkEndpoint : 'cn/company/fundamental/non_financial', {
           stockCodes: [item.code], startDate: from, endDate: to,
           metricsList: hk ? HK_VALUATION_METRICS : VALUATION_METRICS,
         }, { dataset: 'stock_valuation', targetDate: end, ...options });
@@ -445,6 +547,34 @@ function fillStaticPe(rows, annuals) {
 // 港股没有流通市值等价字段，cmc 不请求；tsc（总股本）本链路不用。
 const HK_VALUATION_METRICS = ['pe_ttm', 'pb', 'dyr', 'mc'];
 
+// B2-3：港股估值/财报按已核实的 fsTableType 分流到各自官方端点。
+// 全部端点均已在 governance 目录准入；未确认类型或映射外类型一律留缺口，绝不硬发非金融端点。
+const HK_FUNDAMENTAL_ENDPOINTS = Object.freeze({
+  non_financial: 'hk/company/fundamental/non_financial',
+  bank: 'hk/company/fundamental/bank',
+  insurance: 'hk/company/fundamental/insurance',
+  security: 'hk/company/fundamental/security',
+  other_financial: 'hk/company/fundamental/other_financial',
+  reit: 'hk/company/fundamental/reit',
+});
+
+function hkFundamentalEndpointOf(type) {
+  const key = String(type || '').trim().toLowerCase();
+  return HK_FUNDAMENTAL_ENDPOINTS[key] || null;
+}
+
+// fsTableType 许可来自三类入口：按代码的 Map/对象、或按代码解析的函数；也兼容单值字符串。
+function resolveFsTableTypeOf(item, options = {}) {
+  const source = options.fsTableTypes !== undefined ? options.fsTableTypes : options.fsTableTypeByCode;
+  const single = options.fsTableType;
+  const code = String((item && item.code) || '').trim();
+  const tsCode = String((item && item.tsCode) || '').trim();
+  if (typeof source === 'function') return source(tsCode) || source(code) || single || null;
+  if (source instanceof Map) return source.get(tsCode) || source.get(code) || single || null;
+  if (source && typeof source === 'object') return source[tsCode] || source[code] || single || null;
+  return single || null;
+}
+
 // 港股金融类型各走自己的端点；只使用该类型的官方科目目录，禁止混发非金融类型科目。
 // 普通股专属指标仍可展示。归母合计只映射已验证的报告类型和对应原币科目。
 const HK_FINANCIAL_TABLE_TYPES = new Set(['bank', 'insurance', 'security', 'reit', 'other_financial']);
@@ -516,6 +646,12 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
   const code = stockCodeOf(tsCode);
   const start = dashDate(startDate), end = dashDate(endDate);
   if (!code || !start || !end) return null;
+  // B2-2：双态数据合同。
+  // full（默认）：既有单股刷新与公司财务同步行为完全不变（三表全量 + 原生比较值）。
+  // selection_core：只请求标准核心指标批次，跳过 extraBatches 与 comparisonBatches，
+  //   供选股补财报使用（A 股 12 年从 28 次请求降到 2 次）。
+  const profile = String((options || {}).profile || 'full') === 'selection_core' ? 'selection_core' : 'full';
+  const selectionCore = profile === 'selection_core';
   const hk = isHkCode(tsCode);
   const market = hk ? 'HK' : 'CN';
   // 港股 .t 会被来源换算；.t_o 为官方报告原始值。缺失时不得回退 .t 冒充原币。
@@ -564,7 +700,7 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
   // 因此除标准 17 项外，再按字典（A股 CAS / 港股 HKFRS 各自一套）分批发全量科目。
   // 两套准则科目不同，字典按市场取，禁止互相套用。
   const standardCodes = new Set(metrics);
-  const extraBatches = reportMetrics.requestBatchesOf(market, undefined, tableType, expression)
+  const extraBatches = selectionCore ? [] : reportMetrics.requestBatchesOf(market, undefined, tableType, expression)
     .map(batch => batch.filter(code => !standardCodes.has(code)
       && kinds.includes(reportMetrics.statementOfMetricKey(code.replace(/^q\./, '').replace(/\.t(?:_o)?$/, '')))))
     .filter(batch => batch.length);
@@ -574,10 +710,25 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
   };
   const merged = new Map();
   const batches = [metrics, ...extraBatches];
+  const responseEvidence = [];
+  // 核心批次（标准科目）是否全部成功取齐；selection_core 下这是唯一计划批次。
+  // 单批失败不静默写半份标准事实：记录 core_complete=false 后由数据层拒绝落标准层。
+  let coreBatchFailed = false;
   for (const [batchIndex, list] of batches.entries()) {
-    const { rows: batchRows } = await callEndpointRange(endpoint,
-      { stockCodes: [code], metricsList: list }, start, end,
-      { dataset: 'stock_financial_reports', targetDate: end, ...options });
+    let batchRows;
+    let evidence;
+    try {
+      ({ rows: batchRows, evidence } = await callEndpointRange(endpoint,
+        { stockCodes: [code], metricsList: list }, start, end,
+        { dataset: 'stock_financial_reports', targetDate: end, ...options }));
+    } catch (error) {
+      if (selectionCore && batchIndex === 0 && !isControlError(error)) {
+        coreBatchFailed = true;
+        continue;
+      }
+      throw error;
+    }
+    responseEvidence.push(evidence);
     for (const item of batchRows) {
       // 同一份报告分散在多批响应里，必须按"报告身份"合并，不能按响应顺序拼接。
       // 公告日、币种和财年也是报告身份的一部分；同一报告期有重述或不同币种时不能跨批混拼。
@@ -598,15 +749,17 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
     }
   }
   // 原生同比/环比与单季口径分批采集（单批严格 <=128 指标，单批失败不覆盖已有原值与旧对比值）。
-  const comparisonBatches = options.skipNativeComparisons
+  // selection_core 只保核心标准科目，不请求比较值批次。
+  const comparisonBatches = (selectionCore || options.skipNativeComparisons)
     ? []
     : reportMetrics.requestComparisonBatchesOf(market, undefined, tableType, expression, kinds);
   let comparisonReturnedBatches = 0;
   for (const list of comparisonBatches) {
     try {
-      const { rows: cmpRows } = await callEndpointRange(endpoint,
+      const { rows: cmpRows, evidence } = await callEndpointRange(endpoint,
         { stockCodes: [code], metricsList: list }, start, end,
         { dataset: 'stock_financial_reports', targetDate: end, ...options });
+      responseEvidence.push(evidence);
       if (Array.isArray(cmpRows) && cmpRows.length) {
         comparisonReturnedBatches++;
         for (const item of cmpRows) {
@@ -624,7 +777,15 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
     .map(code => String(code).replace(/^q\./, '').replace(/\.t(?:_o)?$/, '')))]
     .filter(code => /^(bs|ps|cfs)\.[a-z0-9_]+$/.test(code));
   const out = { income: [], balance: [], cashflow: [], indicator: [] };
+  // 审计指纹与「本表允许的科目前缀」都按整次采集算一次，供每份报告的四类行复用。
+  const audit = financialAuditOf({ endpoint, market, start, end, evidences: responseEvidence });
+  const allowedPrefixesByKind = new Map(kinds.map(kind => [kind, allowedStatementPrefixes(kind, mapping)]));
   for (const { item, batches: returnedBatches } of rows) {
+    // B2-2：双态覆盖合同，`complete` 旧字段保留兼容，含义等同 full_statements_complete。
+    // - core_complete：本次按计划请求的选股核心科目批次是否全部成功取齐（请求级证据）；
+    // - full_statements_complete：该报表三表全量字典科目是否完整采集（selection_core 恒为 false）。
+    const coreComplete = !coreBatchFailed;
+    const fullStatementsComplete = !selectionCore && returnedBatches.size === batches.length;
     const flat = flattenMetrics(item.q || {});
     // 三表原始科目：键形如 bs.ta.t / ps.toi.t / cfs.ncffoa.t，去掉粒度后缀后按代码交给落库层。
     // 只收 bs/ps/cfs（m.* 是衍生指标，由三表算得，不入库）。
@@ -673,23 +834,6 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
       // 官方报告类型原值留证；港股缺它就记 'unknown'，让上层按"年度未知"处理而不是按月份猜。
       report_period_label: item.reportType || null,
       fiscal_year: item.fiscalYear || item.fiscal_year || null,
-      __statement_coverage: {
-        source: SOURCE,
-        market,
-        fs_table_type: tableType,
-        fs_table_type_evidence: options.fsTableTypeEvidence || null,
-        value_basis: hk ? 'source_original_t_o' : 'source_t',
-        requested_metric_codes: requestedMetricCodes,
-        returned_metric_codes: Object.keys(statementMetrics),
-        requested_batch_count: batches.length,
-        returned_batch_count: returnedBatches.size,
-        complete: returnedBatches.size === batches.length,
-        comparison_requested: comparisonBatches.length > 0,
-        comparison_complete: comparisonBatches.length > 0 && comparisonReturnedBatches === comparisonBatches.length,
-      },
-      // 三表全量科目随行返回，落库层据此写宽表；没有科目时不挂空对象，避免污染原始留证。
-      ...(Object.keys(statementMetrics).length ? { __statement_metrics: statementMetrics } : {}),
-      ...(Object.keys(cleanComparisons).length ? { __statement_comparisons: cleanComparisons } : {}),
       period_type: reportPeriodType || 'unknown',
       currency: item.currency || null,
       // 官方响应未提供经核实的重述标志，不能人为标成未重述。
@@ -697,7 +841,40 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
       source_code: SOURCE,
     };
     for (const kind of kinds) {
-      const row = { ...base };
+      const allowed = allowedPrefixesByKind.get(kind) || new Set();
+      const kindMetrics = trimByPrefix(statementMetrics, allowed);
+      const kindComparisons = trimComparisonBuckets(cleanComparisons, allowed);
+      // 覆盖清单也只留本表实际请求的科目：读端拿它判断「请求了但未披露」，
+      // 把别的表的科目带过来会让字段状态判成错误结论，也把每行撑大一个数量级。
+      const kindRequested = requestedMetricCodes.filter(codeCode => {
+        const prefix = statementMetricPrefix.statementPrefixOf(codeCode);
+        return !prefix || allowed.has(prefix);
+      });
+      const row = {
+        ...base,
+        __statement_coverage: {
+          source: SOURCE,
+          market,
+          fs_table_type: tableType,
+          fs_table_type_evidence: options.fsTableTypeEvidence || null,
+          value_basis: hk ? 'source_original_t_o' : 'source_t',
+          requested_metric_codes: kindRequested,
+          returned_metric_codes: Object.keys(kindMetrics),
+          requested_batch_count: batches.length,
+          returned_batch_count: returnedBatches.size,
+          collection_profile: profile,
+          // 双态字段：选股核心批次是否取齐、三表全量是否完整。旧 `complete` 继续等于后者。
+          core_complete: coreComplete,
+          full_statements_complete: fullStatementsComplete,
+          complete: fullStatementsComplete,
+          comparison_requested: comparisonBatches.length > 0,
+          comparison_complete: comparisonBatches.length > 0 && comparisonReturnedBatches === comparisonBatches.length,
+          audit,
+        },
+        // 三表科目随行返回，落库层据此写宽表；没有科目时不挂空对象，避免污染原始留证。
+        ...(Object.keys(kindMetrics).length ? { __statement_metrics: kindMetrics } : {}),
+        ...(Object.keys(kindComparisons).length ? { __statement_comparisons: kindComparisons } : {}),
+      };
       let filled = 0;
       for (const [field, official] of Object.entries(mapping[kind] || {})) {
         // 候选字段按顺序取第一个非空值；全空才是真的没有这个指标。
@@ -709,7 +886,7 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
       // 基础映射全空时，仍须保留字典中已返回的三表科目，不能把部分报告当空结果丢弃。
       const hasStatementMetric = reportMetrics.STATEMENTS.includes(kind)
         && reportMetrics.metricsByStatement(market, kind)
-          .some(metric => numberOrNull(statementMetrics[metric.code]) !== null);
+          .some(metric => numberOrNull(kindMetrics[metric.code]) !== null);
       if (filled || hasStatementMetric) out[kind].push(row);
     }
   }
@@ -859,16 +1036,23 @@ async function resolveIndexValuation({ indexCode, startDate, endDate, market = '
   return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
-// 股票/港股日线（不复权）：官方 `cn|hk/company/candlestick`，type=ex_rights。
+// 股票/港股日线：官方 `cn|hk/company/candlestick`。
+// - adjustment='none'（默认）：type=ex_rights，不复权；现有收盘价链路只认这一口径。
+// - adjustment='forward'：type=forward + adjustForwardDate=end，前复权；反馈 #115/#117 用它
+//   与不复权收盘价比值生成港股复权因子，绝不写进 market.daily_bars 的收盘价列。
 // 单位换算回 Tushare 口径：官方 volume 是股 → 手(/100)，amount 是元 → 千元(/1000)。
-async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', options = {} } = {}) {
+async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', adjustment = 'none', options = {} } = {}) {
   const resolved = await officialStockCode(tsCode).catch(() => null);
   const code = (typeof resolved === 'string' && resolved) || stockCodeOf(tsCode);
   const start = dashDate(startDate), end = dashDate(endDate);
   if (!code || !start || !end) return null;
   const endpoint = market === 'hk' ? 'hk/company/candlestick' : 'cn/company/candlestick';
-  const result = await callEndpointRange(endpoint, { stockCode: code, type: 'ex_rights' }, start, end,
+  const params = { stockCode: code, type: adjustment === 'forward' ? 'forward' : adjustment === 'backward' ? 'backward' : 'ex_rights' };
+  if (adjustment === 'forward') params.adjustForwardDate = end;
+  if (adjustment === 'backward') params.adjustBackwardDate = start;
+  const result = await callEndpointRange(endpoint, params, start, end,
     { dataset: 'market_daily_bars', targetDate: end, ...options });
+  const priceAdjust = adjustment === 'forward' ? 'qfq' : adjustment === 'backward' ? 'hfq' : 'none';
   const byDay = new Map();
   for (const row of result.rows) {
     const tradeDate = isoDate(row.date);
@@ -884,6 +1068,7 @@ async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', op
       vol: numberOrNull(row.volume) === null ? null : numberOrNull(row.volume) / 100,
       amount: numberOrNull(row.amount) === null ? null : numberOrNull(row.amount) / 1000,
       source_code: SOURCE,
+      price_adjust: priceAdjust,
     });
   }
   return [...byDay.values()].sort((a, b) => (a.trade_date < b.trade_date ? -1 : a.trade_date > b.trade_date ? 1 : 0));
@@ -1117,6 +1302,7 @@ module.exports = {
   MAX_RANGE_YEARS,
   rangeChunks,
   mergeMetricTree,
+  stockCodeOf,
   REPORT_METRICS,
   pickFirstMetric,
   VALUATION_METRICS,

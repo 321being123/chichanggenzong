@@ -420,6 +420,14 @@ const JOB_LABELS = {
   storage_retention: '数据库存储保留清理',
   notification_dispatch: '站内通知投递',
   account_price_backfill: '账户补齐行情与持仓基准',
+  // 波次二凌晨收敛任务（阶段 2/3）：同一批既有业务执行函数在凌晨按序串行，中文名称与旧任务保持可区分。
+  cn_stock_eod_sync: 'A股日终与财报指数波动同步',
+  hk_stock_eod_sync: '港股日终与财报同步',
+  convertible_bond_eod_sync: '可转债主档日线与持有人同步',
+  exchange_announcements_sync: '交易所公告统一采集与分发',
+  bond_analytics_refresh: '可转债估值与安全评分刷新',
+  stock_analytics_refresh: '个股分析与选股轻量归档刷新',
+  system_retention: '系统数据保留与投影对账清理',
   manual_backfill: '手动补漏收盘数据',
   manual_holiday_sync: '手动核对休市日历',
 };
@@ -527,6 +535,33 @@ function jobLabel(job) {
   if (job.indexOf('market_close:') === 0) return job.slice('market_close:'.length) + '收盘数据';
   return '其他后台任务';
 }
+// 同名任务一天会按子模式裂出多个槽位（方案 5.5）：只显示 jobLabel 无法分辨用途。
+// 槽位名称显式拼接中文子模式与市场，不改任何 job_code 与排程时刻。
+const JOB_MODE_LABELS = {
+  core: '', selection_archive_light: '选股轻量归档', selection_periodic: '选股周期归档',
+  selection_daily: '日度选股', selection_weekly: '周度选股', selection_quarterly: '季度选股',
+  selection_preview: '预览试算', selection_backtest: '历史回测', selection_inputs: '选股输入核对',
+  stock_analysis_hk: '港股', calendar: '公告日历', analysis_inputs: '可转债资料输入',
+  cash_dividends: '现金分红', stock_swap_settle: '换股结算', enrichment: '资料补全',
+  prediction_ready: '上市前预测', subscription_midday: '午间申购', subscription_close: '收盘申购',
+};
+const JOB_MODE_MARKETS = { CN: 'A股', HK: '港股' };
+function formatSlotDisplayName(slot) {
+  if (!slot) return '—';
+  if (typeof slot === 'string') return jobLabel(slot);
+  const jobCode = slot.job_code || slot.job || '';
+  const base = jobLabel(jobCode);
+  const payload = slot.request_payload || slot.payload || {};
+  const mode = String(payload.mode || slot.mode || '').trim();
+  const market = String(payload.market || slot.market || '').trim().toUpperCase();
+  const modeLabel = JOB_MODE_LABELS[mode] || '';
+  const marketLabel = JOB_MODE_MARKETS[market] || '';
+  const parts = [];
+  if (modeLabel) parts.push(modeLabel);
+  if (marketLabel && marketLabel !== modeLabel) parts.push(marketLabel);
+  if (!parts.length) return base;
+  return base + '（' + parts.join(' · ') + '）';
+}
 function jobTriggerLabel(trigger) { return JOB_VALUE_LABELS[trigger] || (trigger ? '系统触发' : '—'); }
 function jobActionLabel(action) {
   return { job_validate: '重新校验', job_retry: '人工补跑', job_acknowledge: '确认任务异常', job_alert_resend: '重发告警', job_alert_acknowledge: '确认告警' }[action] || (action ? '系统操作' : '—');
@@ -575,8 +610,85 @@ function replaceWholeCode(text, code, label) {
   const matcher = new RegExp('(^|[^A-Za-z0-9_])' + escapeRegExp(code) + '(?![A-Za-z0-9_])', 'g');
   return text.replace(matcher, function (all, prefix) { return prefix + label; });
 }
+// 后台任务常见技术错误 → 中文大白话（反馈 #108）。这里只处理可稳定识别的
+// 完整句式/错误码；未命中的原文继续原样保留，并可在折叠的原始技术详情中查看。
+function replaceTechnicalErrorText(text) {
+  return String(text || '')
+    .replace(/job child process exited (?:null|undefined) without result/gi, '后台任务子进程异常退出，没有返回执行结果')
+    .replace(/job child process exited (-?\d+) without result/gi, function (all, code) {
+      return '后台任务子进程异常退出（退出码 ' + code + '），没有返回执行结果';
+    })
+    .replace(/child process exited with code (-?\d+)/gi, function (all, code) {
+      return '子进程异常退出（退出码 ' + code + '）';
+    })
+    .replace(/spawn\s+([^\s]+)\s+ENOENT/gi, '启动任务程序失败：找不到可执行文件')
+    .replace(/spawn\s+([^\s]+)\s+EACCES/gi, '启动任务程序失败：没有执行权限')
+    .replace(/Cannot find module ['"]([^'"]+)['"]/gi, '缺少运行依赖：$1')
+    .replace(/\bENOENT\b/gi, '文件或目录不存在')
+    .replace(/\bEACCES\b/gi, '没有文件访问权限')
+    .replace(/ENOSPC: no space left on device/gi, '磁盘空间不足，无法继续写入')
+    .replace(/JavaScript heap out of memory|FATAL ERROR: Reached heap limit|out of memory/gi, '内存不足，程序被中止')
+    .replace(/(?:connect\s+)?ETIMEDOUT/gi, '连接上游服务超时')
+    .replace(/(?:connect\s+)?ECONNREFUSED/gi, '连接被拒绝，目标服务可能未启动')
+    .replace(/(?:connect\s+)?ECONNRESET|socket hang up/gi, '网络连接被中断')
+    .replace(/getaddrinfo ENOTFOUND\s*([^\s]*)/gi, '域名解析失败，请检查网络')
+    .replace(/\bfetch failed\b/gi, '网络请求失败')
+    .replace(/timeout of (\d+)ms exceeded/gi, function (all, ms) {
+      return '请求超时（超过 ' + Math.max(1, Math.round(Number(ms) / 1000)) + ' 秒）';
+    })
+    .replace(/Task timed out after ([\d.]+) seconds?/gi, function (all, seconds) {
+      return '任务执行超时（超过 ' + seconds + ' 秒）';
+    })
+    .replace(/canceling statement due to statement timeout/gi, '数据库查询超时')
+    .replace(/duplicate key value violates unique constraint/gi, '写入重复数据（唯一约束冲突）')
+    .replace(/null value in column "[^"]+" violates not-null constraint/gi, '必填字段缺失，无法写入数据库')
+    .replace(/violates check constraint "[^"]+"/gi, '数据不符合数据库校验规则')
+    .replace(/deadlock detected/gi, '数据库死锁，本次执行已中断')
+    .replace(/too many clients already/gi, '数据库连接数已满，请稍后重试')
+    .replace(/Connection terminated unexpectedly/gi, '数据库连接意外中断')
+    .replace(/password authentication failed/gi, '数据库账号或密码不正确')
+    .replace(/relation "[^"]+" does not exist/gi, '数据库表不存在，可能尚未完成迁移')
+    .replace(/column "[^"]+" does not exist/gi, '数据库字段不存在，可能尚未完成迁移')
+    .replace(/invalid input syntax for type/gi, '数据格式不正确，无法写入数据库')
+    .replace(/Unexpected token .* in JSON|Unexpected end of JSON input/gi, '返回内容不是有效 JSON（可能收到错误页面）')
+    .replace(/Cannot read propert(?:y|ies) of (?:undefined|null)/gi, '程序读取到空数据（内部字段缺失）')
+    .replace(/Cannot set propert(?:y|ies) of (?:undefined|null)/gi, '程序写入空对象失败（内部字段缺失）')
+    .replace(/is not a function/gi, '程序内部调用异常')
+    .replace(/is not defined/gi, '程序内部变量未定义')
+    .replace(/Invalid login|535 Authentication failed|535 5\.7\.8/gi, '邮箱登录失败，SMTP 授权码可能已失效')
+    .replace(/\bHTTP (50[0234])\b/gi, function (all, code) { return '上游服务暂时不可用（HTTP ' + code + '）'; })
+    .replace(/Request failed with status code (\d{3})/gi, function (all, code) {
+      return '上游接口返回错误（HTTP ' + code + '）';
+    });
+}
+function jobErrorTypeLabel(type) {
+  const key = String(type || '').trim();
+  if (!key) return '';
+  const labels = {
+    Error: '程序异常', TypeError: '数据类型异常', ReferenceError: '程序引用异常',
+    RangeError: '数值范围异常', SyntaxError: '数据格式异常', URIError: '地址格式异常',
+    TimeoutError: '执行超时', JobTimeout: '执行超时', AbortError: '执行被中止',
+    HTTPError: '上游接口错误', FetchError: '网络请求失败', DatabaseError: '数据库操作失败',
+    QueryError: '数据库查询失败', ValidationError: '数据校验失败',
+  };
+  if (labels[key]) return labels[key];
+  const lower = key.toLowerCase();
+  if (/timeout|timedout/.test(lower)) return '执行超时';
+  if (/network|fetch|socket|econn/.test(lower)) return '网络请求失败';
+  if (/database|sql|query|postgres/.test(lower)) return '数据库操作失败';
+  if (/validation|invalid/.test(lower)) return '数据校验失败';
+  return '程序异常';
+}
+function jobErrorHtml(value, limit) {
+  const raw = value == null ? '' : String(value).trim();
+  if (!raw) return '无';
+  const translated = jobDisplayText(raw, limit);
+  return escapeHtml(translated)
+    + '<details class="job-result-raw job-error-raw"><summary>查看原始技术详情</summary><pre>'
+    + escapeHtml(raw) + '</pre></details>';
+}
 function translateJobText(value) {
-  let text = String(value || '')
+  let text = replaceTechnicalErrorText(String(value || ''))
     .replace(/\bmarket_close:([^#、，\s]+)#(\d+)/g, function (all, market, id) { return jobLabel('market_close:' + market) + '#' + id; });
   Object.keys(JOB_LABELS).forEach(function (code) {
     text = text.split(code + '#').join(JOB_LABELS[code] + '#');
@@ -600,8 +712,6 @@ function translateJobText(value) {
     .replace(/\btrade_date=/g, '交易日期：')
     .replace(/\bwindow_start=/g, '开始日期：')
     .replace(/\bwindow_end=/g, '结束日期：')
-    .replace(/\bspawn\b/g, '启动程序失败')
-    .replace(/\bENOENT\b/g, '文件不存在')
     .replace(/\/opt\/portfolio\/[^\s|]+/g, 'Python 任务程序')
     .replace(/\balready_running\b/g, '已有同类任务运行')
     .replace(/\bnot_configured\b/g, '未配置，已跳过')
@@ -779,9 +889,9 @@ function jobDescription(job) {
     index_baseline: '首次启动或新增账户时，自动补齐净值起点之前的沪深300/上证/中证500/恒生等指数基准点位。',
     index_recent: '每日补齐最近交易日的指数点位，确保收益对比图数据连续。',
     nav_snapshot: '收盘后根据当日收盘价自动计算并补齐每个账户的总资产与净值记录（nav_history）。',
-    stock_analysis_refresh: '每日 20:30 刷新用户关注个股的深度分析数据（估值、财务、情绪等）。',
-    ipo_calendar_refresh: '工作日 18:00 自动更新 IPO/打新日历与每日打新日报数据。',
-    ipo_history_sync: '工作日 19:30 独立增量同步新股历史、发行详情与首日表现；启动时自动补漏。',
+    stock_analysis_refresh: '每日 08:20 刷新 A 股关注个股深度分析；18:40 由单一选股轻量归档槽串行归档双市场×双策略（含影子），18:55 按港交所日历刷新港股个股分析。',
+    ipo_calendar_refresh: '工作日 18:05 自动更新 IPO/打新日历与每日打新日报数据，19:45 再刷新一次。',
+    ipo_history_sync: '每日 18:00 起增量同步新股历史、发行详情与首日表现；16:30/19:30/19:35 分别检查预测缺口与补齐资料。',
     market_volatility_sync: '每日 18:45 同步中债收益率、沪深指数估值、恒指市盈率等数据，并计算股市波动指标。',
     convertible_bond_valuation_refresh: '在可转债行情同步后自动刷新估值、预警与模型结果。',
     hk_trade_rules_sync: '每日同步港股证券的每手股数和交易规则，供港股持仓测算使用。',
@@ -792,6 +902,13 @@ function jobDescription(job) {
     storage_retention: '每天凌晨分批清理超期未引用的原始报文与过期未发布的日/周选股试算记录。',
     notification_dispatch: '按后台确认的通知批次向站内收件人投递，只处理未完成项。',
     account_price_backfill: '导入账户后补齐该日缺失的持仓基准与行情；一批最多处理 80 只，剩余自动续跑到补齐为止。',
+    cn_stock_eod_sync: 'T+1 凌晨 01:00 串行执行 A 股日终行情/估值/复权/停牌、公司财务增量、指数补齐与股市波动指标，成功后同步 PB 投影；子阶段失败只记录失败数据集，不阻断其余子阶段。',
+    hk_stock_eod_sync: 'T+1 凌晨 01:15 按港交所日历串行执行港股交易日历、每手股数与港股财务/日线/估值缺口补齐，成功后同步港股 PB 投影；港股开市而 A 股休市仍需运行。',
+    convertible_bond_eod_sync: 'T+1 凌晨 01:30 检查可转债主档与日线分区，缺失时才复用共享采集，随后补下修动机持有人与质押输入，不重复联网。',
+    exchange_announcements_sync: 'T+1 凌晨 01:45 按固定顺序采集并分发可转债公告、IPO 历史与套利公告；现金分红失败不得阻断换股结算，各子阶段失败隔离。',
+    bond_analytics_refresh: 'T+1 凌晨 02:30 先刷新可转债估值快照、再计算安全评分；安全评分失败不回滚已发布的估值分区，超时窗口 360 分钟。',
+    stock_analytics_refresh: 'T+1 凌晨 02:30 刷新 A 股个股分析、按港交所日历刷新港股个股分析并串行完成选股 ≤30 席轻量归档；CN/HK 与选股互不回滚，超时窗口 60 分钟。',
+    system_retention: '每天 04:00 清理超期网站统计与存储原始报文，并执行每周 PB 投影抽样对账；不访问任何外部接口。',
     manual_backfill: '手动触发：查询每个账户已落库日期范围内缺失的交易日，再重新抓取补齐。',
     manual_holiday_sync: '手动触发：立即从交易所日历重新拉取并校正当年休市日。'
   };
@@ -825,9 +942,9 @@ function renderJobsLegacy() {
         '<div class="job-help-item"><span class="job-help-name">港币汇率</span><span>港股交易时段实时刷新，收盘后再抓一次最终汇率，用于港股持仓人民币估值。</span></div>' +
         '<div class="job-help-item"><span class="job-help-name">可转债安全评分（08:30）</span><span>每日刷新可转债安全评分快照，供转债筛选与风险面板使用。</span></div>' +
         '<div class="job-help-item"><span class="job-help-name">可转债行情、估值与预警（08:00 / 08:15）</span><span>08:00 按上一交易日同步可转债行情、条款、评级与正股信息，随后刷新估值和预警结果；目标日数据不完整时有限回看并自动重试。</span></div>' +
-        '<div class="job-help-item"><span class="job-help-name">打新日历与日报（工作日 18:00）</span><span>自动生成并更新 IPO/打新日历和每日打新日报。</span></div>' +
+        '<div class="job-help-item"><span class="job-help-name">打新日历与日报（工作日 18:05 / 19:45）</span><span>自动生成并更新 IPO/打新日历和每日打新日报。</span></div>' +
         '<div class="job-help-item"><span class="job-help-name">股市波动指标（18:45）</span><span>同步中债收益率、沪深指数估值、恒指市盈率等数据，并重新计算股市波动指标。</span></div>' +
-        '<div class="job-help-item"><span class="job-help-name">个股分析（20:30）</span><span>刷新用户关注个股的估值、财务和情绪等深度分析数据。</span></div>' +
+        '<div class="job-help-item"><span class="job-help-name">个股分析与选股轻量归档（08:20 / 18:40 / 18:55）</span><span>08:20 刷新 A 股关注个股深度分析；18:40 单一槽串行归档双市场×双策略（仅落入选组合与轻量化摘要），18:55 按港交所日历刷新港股个股分析。</span></div>' +
         '<div class="job-help-item"><span class="job-help-name">休市日历同步（启动时及每月）</span><span>从交易所日历校正当年法定休市日，确保「交易日判断」准确。</span></div>' +
       '</div>' +
       '<div class="job-help-group"><b>手动任务（下方按钮）</b>' +
@@ -999,7 +1116,7 @@ function adminPaintJobs(data) {
     const workerEl = document.getElementById('job-worker-status'); if (workerEl) workerEl.textContent = workerText;
     if (slotBody) slotBody.innerHTML = slots.length ? slots.map(renderJobSlotRow).join('') : '<tr><td colspan="7" class="biz-table-state-cell">暂无计划</td></tr>';
     const freshness = document.getElementById('jobs-freshness');
-    if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return jobLabel(slot.job_code) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
+    if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return formatSlotDisplayName(slot) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
     if (runBody) runBody.innerHTML = runs.recent && runs.recent.length ? runs.recent.map(function (j) {
       return '<tr><td>' + escapeHtml(jobLabel(j.job)) + '</td><td>' + jobStatusTag(j.status) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td>' + escapeHtml(jobTriggerLabel(j.trigger_type || 'scheduled')) + '</td><td class="biz-table-note-cell biz-table-note-cell--300 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
     }).join('') : '<tr><td colspan="6" class="biz-table-state-cell">暂无运行记录</td></tr>';
@@ -1092,12 +1209,12 @@ function renderJobSlotRow(slot) {
   const waitingState = slot.waiting_state && slot.waiting_state.waiting ? slot.waiting_state : null;
   const waitingNote = waitingState && waitingState.label ? waitingState.label + '；' : '';
   const resultText = waitingNote + (slot.last_error || (slot.result_summary ? formatJobDetail(slot.result_summary, 300) : ''));
-  return '<tr><td>' + escapeHtml(jobLabel(slot.job_code)) + '</td><td>' + fmtTime(slot.scheduled_for) + '</td><td>' + jobSlotStatusTag(slot.status, slot.is_late, Boolean(waitingState)) + '</td><td>' + Number(slot.attempt_count || 0) + '/' + Number(slot.max_attempts || 4) + '</td><td>' + escapeHtml(watermark) + '</td><td class="biz-table-note-cell biz-table-note-cell--260 biz-table-break-word">' + escapeHtml(jobDisplayText(resultText, 300)) + '</td><td>' + detail + validate + retry + '</td></tr>';
+  return '<tr><td>' + escapeHtml(formatSlotDisplayName(slot)) + '</td><td>' + fmtTime(slot.scheduled_for) + '</td><td>' + jobSlotStatusTag(slot.status, slot.is_late, Boolean(waitingState)) + '</td><td>' + Number(slot.attempt_count || 0) + '/' + Number(slot.max_attempts || 4) + '</td><td>' + escapeHtml(watermark) + '</td><td class="biz-table-note-cell biz-table-note-cell--260 biz-table-break-word">' + escapeHtml(jobDisplayText(resultText, 300)) + '</td><td>' + detail + validate + retry + '</td></tr>';
 }
 
 
 function adminPaintJobSlotDetailLegacy(d) {
-    openAdminModal('任务详情', '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(jobLabel(d.job_code)) + '</p><p><b>状态：</b>' + jobSlotStatusTag(d.status) + '</p><p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>最近错误：</b>' + escapeHtml(jobDisplayText(d.last_error || '无', 1000)) + '</p><p><b>结果：</b><br>' + escapeHtml(jobDisplayText(d.result_summary || {}, 4000)) + '</p></div>', '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
+    openAdminModal('任务详情', '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p><p><b>状态：</b>' + jobSlotStatusTag(d.status) + '</p><p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>最近错误：</b>' + escapeHtml(jobDisplayText(d.last_error || '无', 1000)) + '</p><p><b>结果：</b><br>' + escapeHtml(jobDisplayText(d.result_summary || {}, 4000)) + '</p></div>', '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
 }
 
 // 任务详情包含执行尝试、数据水位、依赖、邮件告警和人工审计，便于直接定位异常。
@@ -1105,9 +1222,19 @@ function adminPaintJobSlotDetail(d) {
     const list = function (items, mapper, empty) {
       return (items || []).map(mapper).join('') || '<li>' + empty + '</li>';
     };
-    const runs = list(d.runs, function (run) { return '<li>' + escapeHtml(jobStatusLabel(run.status)) + ' / ' + fmtTime(run.started_at) + ' / ' + escapeHtml(jobTriggerLabel(run.trigger_type)) + ' / 外部请求 ' + Number(run.external_call_count || 0) + ' 次 / ' + escapeHtml(run.error_type || '') + ' / ' + escapeHtml(jobDisplayText(run.detail || '', 1000)) + '</li>'; }, '暂无执行记录');
+    const runs = list(d.runs, function (run) {
+      const rawRun = [
+        run.error_type ? 'error_type: ' + run.error_type : '',
+        run.detail ? 'detail: ' + (typeof run.detail === 'object' ? jobResultRawText(run.detail) : run.detail) : '',
+      ].filter(Boolean).join('\n');
+      const translatedRun = jobDisplayText(run.detail || '', 1000);
+      const runRaw = rawRun
+        ? '<details class="job-result-raw job-error-raw"><summary>查看原始技术详情</summary><pre>' + escapeHtml(rawRun) + '</pre></details>'
+        : '';
+      return '<li>' + escapeHtml(jobStatusLabel(run.status)) + ' / ' + fmtTime(run.started_at) + ' / ' + escapeHtml(jobTriggerLabel(run.trigger_type)) + ' / 外部请求 ' + Number(run.external_call_count || 0) + ' 次 / ' + escapeHtml(jobErrorTypeLabel(run.error_type) || '-') + ' / ' + escapeHtml(translatedRun || '-') + runRaw + '</li>';
+    }, '暂无执行记录');
     const deps = list(d.dependencies, function (dep) { return '<li>' + escapeHtml(jobLabel(dep.job_code)) + '：' + escapeHtml(jobStatusLabel(dep.status)) + '，数据日期 ' + escapeHtml(dep.data_as_of ? String(dep.data_as_of).slice(0, 10) : '-') + '</li>'; }, '无前置依赖');
-    const alerts = list(d.alerts, function (alert) { return '<li>' + escapeHtml(jobStatusLabel(alert.status)) + ' / 尝试 ' + Number(alert.send_attempts || 0) + ' / ' + escapeHtml(jobDisplayText(alert.last_send_error || alert.subject || '', 1000)) + '</li>'; }, '无告警记录');
+    const alerts = list(d.alerts, function (alert) { return '<li>' + escapeHtml(jobStatusLabel(alert.status)) + ' / 尝试 ' + Number(alert.send_attempts || 0) + ' / ' + (alert.last_send_error ? jobErrorHtml(alert.last_send_error, 1000) : escapeHtml(alert.subject || '')) + '</li>'; }, '无告警记录');
     const audits = list(d.audits, function (audit) { return '<li>' + escapeHtml(audit.actor || '-') + ' / ' + escapeHtml(jobActionLabel(audit.action)) + ' / ' + escapeHtml(audit.created_at || '') + '</li>'; }, '无审计记录');
     const freshness = d.freshness_validation || {};
     const summary = d.result_summary || {};
@@ -1127,7 +1254,7 @@ function adminPaintJobSlotDetail(d) {
     const waitingText = waitingState
       ? (translateJobText(waitingState.label || '等待中') + (waitingReason ? '（原因：' + waitingReason + '）' : ''))
       : '当前不需要等待复查';
-    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(jobLabel(d.job_code)) + '</p><p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '不需要水位校验' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><p><b>最近错误：</b>' + escapeHtml(jobDisplayText(d.last_error || '无', 1000)) + '</p><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
+    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p><p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '不需要水位校验' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
     openAdminModal('任务详情', html, '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
 }
 

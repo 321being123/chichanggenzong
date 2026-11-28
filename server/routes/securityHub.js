@@ -10,6 +10,7 @@ router.get('/:code/context', optionalLogin, asyncHandler(async (req, res) => {
     const data = await securityHubService.getSecurityHubContext(
       req.params.code,
       req.authUser ? { username: req.authUser.username } : null,
+      { articleLimit: req.query.articleLimit, articleOffset: req.query.articleOffset },
     );
     res.set('Cache-Control', 'private, no-store');
     res.json(data);

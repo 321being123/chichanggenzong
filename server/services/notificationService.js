@@ -317,48 +317,59 @@ async function createArticlePublishedNotices(client, ctx) {
   const context = ctx || {};
   const articleId = String(context.articleId || '');
   if (!articleId) throw createError(400, '生成文章通知缺少文章编号');
+  const instrumentIds = Array.from(new Set((context.instrumentIds || []).map(String).filter(Boolean)));
   const codes = Array.from(new Set((context.canonicalCodes || []).filter(Boolean)));
-  if (!codes.length) return { notified: 0, recipients: [] };
-  const bare = Array.from(new Set(codes.map(function (c) { return String(c).split('.')[0]; })));
-  const accounts = await store.listWatcherAccountsForCodes(client, {
-    canonicalCodes: codes, bareCodes: bare, excludeSubjectId: context.authorSubjectId || null,
+  if (!instrumentIds.length && !codes.length) return { notified: 0, recipients: [] };
+  // 候选在库内一次算清：active、排除作者、偏好开启、防串标命中；绝不先截断再过滤。
+  const accounts = await store.listArticleWatchRecipients(client, {
+    instrumentIds: instrumentIds,
+    canonicalCodes: codes,
+    excludeSubjectId: context.authorSubjectId || null,
   });
-  const candidates = accounts
-    .filter(function (a) { return a && a.subjectId && a.username && a.status === 'active'; })
-    .slice(0, ARTICLE_WATCHER_MAX);
-  if (!candidates.length) return { notified: 0, recipients: [] };
-  const prefs = await store.lockPreferences(client, candidates.map(function (a) { return a.subjectId; }));
-  const prefBySubject = new Map();
-  prefs.forEach(function (p) { prefBySubject.set(p.subjectId, p); });
+  if (!accounts.length) return { notified: 0, recipients: [] };
+  // 偏好按主体稳定顺序加锁，与评论/反馈事务共用同一锁序
+  await store.lockPreferences(client, accounts.map(function (a) { return a.subjectId; }));
   const title = cleanText(context.articleTitle, 60);
-  const label = cleanText(context.entityLabel, 40);
-  const results = [];
-  for (let i = 0; i < candidates.length; i++) {
-    const account = candidates[i];
-    const pref = prefBySubject.get(account.subjectId);
-    if (pref && pref.watchedSecurityArticle === false) continue;
-    const notice = await store.insertNotification(client, {
-      type: 'article',
+  const rows = accounts.map(function (account) {
+    const hits = articleHitLabels(account);
+    return {
+      subjectId: account.subjectId,
+      username: account.username,
+      identity: account.identity || '',
+      articleId: articleId,
       title: '你关注的标的有新分析文章',
-      body: (label ? '「' + label + '」' : '你持仓或自选的标的') + '有新分析文章' + (title ? '：《' + title + '》' : ''),
-      targetKind: 'article',
-      targetId: articleId,
+      body: articleWatchBody(hits, title),
       dedupeKey: articleDedupeKey(articleId, account.subjectId),
-      payload: { articleId: articleId, codes: codes.slice(0, 20) },
-    });
-    if (!notice) continue;
-    if (notice.inserted === false) continue;          // 已通知过（撤回后再发布不重复）
-    const recipient = await store.insertRecipient(client, {
-      notificationId: notice.id,
-      recipientSlotKey: ARTICLE_WATCHER_SLOT,
-      recipientUsername: account.username,
-      recipientIdentity: account.identity || '',
-      recipientSubjectId: account.subjectId,
-      status: 'delivered',
-    });
-    results.push({ subjectId: account.subjectId, notificationId: notice.id, recipientId: recipient ? recipient.id : null });
+      payload: { articleId: articleId, codes: hits },
+    };
+  });
+  const result = await store.insertArticleNotificationBatch(client, rows);
+  if (result.inserted !== rows.length) {
+    // 去重键已存在说明这些主体此前已收到过首发通知（撤回后再发布/重复提交）；仍然成功，只是不新增。
+    return { notified: result.inserted, recipients: result.notificationIds, skippedExisting: rows.length - result.inserted };
   }
-  return { notified: results.length, recipients: results };
+  return { notified: result.inserted, recipients: result.notificationIds };
+}
+
+// 命中标的按「持仓优先于自选、再按代码升序」排序并去重。
+function articleHitLabels(account) {
+  const pos = (account.positionCodes || []).map(function (c) { return String(c).toUpperCase(); });
+  const watch = (account.watchCodes || []).map(function (c) { return String(c).toUpperCase(); });
+  const posSorted = Array.from(new Set(pos)).sort();
+  const watchSorted = Array.from(new Set(watch.filter(function (c) { return posSorted.indexOf(c) < 0; }))).sort();
+  return posSorted.concat(watchSorted);
+}
+
+// 1 个：「A」；2 个：「A」「B」；3 个及以上：「A」「B」等 N 个标的
+function articleWatchBody(labels, title) {
+  const list = labels || [];
+  const quoted = list.map(function (c) { return '「' + c + '」'; });
+  let subject;
+  if (!quoted.length) subject = '你持仓或自选的标的';
+  else if (quoted.length === 1) subject = quoted[0];
+  else if (quoted.length === 2) subject = quoted[0] + quoted[1];
+  else subject = quoted[0] + quoted[1] + '等 ' + quoted.length + ' 个标的';
+  return subject + '有新分析文章' + (title ? '：《' + title + '》' : '');
 }
 
 // ---------- 本人收件箱 ----------

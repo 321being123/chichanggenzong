@@ -395,7 +395,7 @@ async function lockArticleForComment(params, tx) {
 async function lockArticleForWrite(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT id, status FROM articles WHERE id=$1 FOR UPDATE', [params.id],
+    'SELECT id, status, watcher_notified_at FROM articles WHERE id=$1 FOR UPDATE', [params.id],
   );
   return rows[0] || null;
 }
@@ -491,7 +491,8 @@ async function replaceArticleEntityLinks(params, tx) {
   }
 }
 
-// 列表/详情展示用关联：证券显示代码与名称；套利显示案件类型与目标证券
+// 列表/详情展示用关联：证券显示代码与名称；套利显示案件类型与目标证券。
+// 套利胶囊必须复核案件当前仍满足公开可见口径（已审核、解析有效、未终结）；下架/未过审一律不返回。
 async function listEntityLinksForArticles(params, tx) {
   const runner = tx || pool;
   const ids = (params.articleIds || []).map(Number).filter(Number.isInteger);
@@ -505,6 +506,13 @@ async function listEntityLinksForArticles(params, tx) {
        LEFT JOIN core.instruments i ON i.instrument_id = l.instrument_id
        LEFT JOIN event.arbitrage_cases c ON c.case_id = l.arbitrage_case_id
       WHERE l.article_id = ANY($1::int[])
+        AND (
+          l.entity_type = 'instrument'
+          OR (l.entity_type = 'arbitrage_case'
+              AND c.review_status = 'approved'
+              AND (c.parser_version IS NULL OR c.parse_status = 'validated')
+              AND c.event_status NOT IN ('completed','terminated','expired'))
+        )
       ORDER BY l.article_id, l.id`,
     [ids],
   );
@@ -512,7 +520,8 @@ async function listEntityLinksForArticles(params, tx) {
 }
 
 // 通知范围：关联证券本身 + 同公司全部股票/可转债 + 关联套利的目标与合并方（参考）证券
-async function listNotifyCodesForArticle(params, tx) {
+// 同时返回 instrument_id 与标准代码：收件人匹配优先用 instrument_id，代码仅作精确兜底，避免裸码跨市场串标。
+async function listNotifyTargetsForArticle(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `WITH l AS (SELECT * FROM public.article_entity_links WHERE article_id = $1),
@@ -525,12 +534,23 @@ async function listNotifyCodesForArticle(params, tx) {
                JOIN core.company_instruments ci ON ci.company_id = l.company_id
                JOIN fundamental.convertible_bond_profiles cbp ON cbp.stock_instrument_id = ci.instrument_id
      )
-     SELECT DISTINCT upper(i.canonical_code) AS code
+     SELECT DISTINCT i.instrument_id::text AS instrument_id, upper(i.canonical_code) AS code
        FROM ids JOIN core.instruments i ON i.instrument_id = ids.instrument_id
-      WHERE i.asset_class IN ('stock','convertible_bond')`,
+      WHERE i.asset_class IN ('stock','convertible_bond')
+      ORDER BY code`,
     [params.articleId],
   );
-  return rows.map(function (r) { return r.code; });
+  return rows;
+}
+
+// 首次发布通知水位：只在 watcher_notified_at 仍为空时写入，返回是否由本次调用占用（true=首次）。
+async function markArticleWatcherNotified(params, tx) {
+  const runner = tx || pool;
+  const { rowCount } = await runner.query(
+    'UPDATE articles SET watcher_notified_at = now() WHERE id = $1 AND watcher_notified_at IS NULL',
+    [params.articleId],
+  );
+  return rowCount > 0;
 }
 
 // 证券分析/套利详情的关联文章：只取已发布；relation 标注命中来源（本券 / 同公司 / 关联套利）
@@ -546,7 +566,8 @@ async function listPublishedArticlesForEntities(params, tx) {
             (SELECT count(*)::int FROM article_comments ac WHERE ac.article_id = a.id) AS comment_count,
             bool_or(l.instrument_id::text = ANY($1::text[])) AS hit_instrument,
             bool_or(l.company_id::text = ANY($2::text[])) AS hit_company,
-            bool_or(l.arbitrage_case_id::text = ANY($3::text[])) AS hit_case
+            bool_or(l.arbitrage_case_id::text = ANY($3::text[])) AS hit_case,
+            count(*) OVER() AS total_count
        FROM public.article_entity_links l
        JOIN articles a ON a.id = l.article_id AND a.status = 'published'
        LEFT JOIN users u ON u.username = a.author_username
@@ -555,8 +576,8 @@ async function listPublishedArticlesForEntities(params, tx) {
          OR l.arbitrage_case_id::text = ANY($3::text[])
       GROUP BY a.id, u.nickname
       ORDER BY a.published_at DESC NULLS LAST, a.id DESC
-      LIMIT $4`,
-    [instrumentIds, companyIds, caseIds, Math.min(Number(params.limit) || 30, 100)],
+      LIMIT $4 OFFSET $5`,
+    [instrumentIds, companyIds, caseIds, Math.min(Number(params.limit) || 30, 100), Math.max(Number(params.offset) || 0, 0)],
   );
   return rows;
 }
@@ -609,7 +630,8 @@ module.exports = {
   resolveEntityLinkTargets,
   replaceArticleEntityLinks,
   listEntityLinksForArticles,
-  listNotifyCodesForArticle,
+  listNotifyTargetsForArticle,
+  markArticleWatcherNotified,
   listPublishedArticlesForEntities,
   listArticleIdsByEntity,
   searchLinkableEntities,

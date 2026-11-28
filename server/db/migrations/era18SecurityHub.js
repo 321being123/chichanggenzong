@@ -1,9 +1,11 @@
-// 213：证券分析全景联动 —— 文章关联证券/套利、关注标的新文章通知、套利红点个人开关（2026-11-26）
-// 契约见 docs/技术架构.md 9.x 与 docs/意见反馈与版本发布闭环研发方案_20261023.md 第 14.13 节扩展。
+// 217：证券分析全景联动 —— 文章关联证券/套利、关注标的新文章通知、套利红点个人开关（2026-11-26）
+// 契约见 docs/技术架构.md 9.10 与 docs/意见反馈与版本发布闭环研发方案_20261023.md 第 14.13 节扩展。
+// 编号说明：主线 0.9.5.21 已占用 213–216，本迁移顺延为 217（保留主线原迁移不动）。
 // 纯结构增量：不回写任何存量事实；全部 DDL 幂等可重跑，不执行 CREATE SCHEMA（生产迁移账号无库级 CREATE 权限）。
+// 回滚兼容：新增列均有默认值，扩展后的 CHECK 约束仍是原取值的超集，旧代码写 feedback/system/comment 与旧 4 项偏好不受影响。
 const { pool } = require('../connection');
 
-async function migration213SecurityHubArticlesPreferences() {
+async function migration217SecurityHubArticlesPreferences() {
   await pool.query(`
     -- 通知类型新增 article（关注标的有新分析文章），目标类型新增 article（定位到文章本身）
     ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
@@ -24,6 +26,10 @@ async function migration213SecurityHubArticlesPreferences() {
       ADD COLUMN IF NOT EXISTS watched_security_article BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE public.notification_preferences
       ADD COLUMN IF NOT EXISTS arbitrage_unread_badge BOOLEAN NOT NULL DEFAULT TRUE;
+
+    -- 文章级「首次发布通知」水位：仅首次发布投递一次；撤回后再发布不补发（含撤回期间新增关注者）
+    ALTER TABLE public.articles
+      ADD COLUMN IF NOT EXISTS watcher_notified_at TIMESTAMPTZ;
 
     -- 文章 ⇄ 证券 / 套利案件关联：一篇文章多处聚合，评论树唯一（仍在 article_comments）
     CREATE TABLE IF NOT EXISTS public.article_entity_links (
@@ -59,4 +65,8 @@ async function migration213SecurityHubArticlesPreferences() {
   `);
 }
 
-module.exports = { migration213SecurityHubArticlesPreferences };
+module.exports = {
+  // 历史别名：初版按 213 注册，保留导出避免旧工作树/脚本引用断裂
+  migration213SecurityHubArticlesPreferences: migration217SecurityHubArticlesPreferences,
+  migration217SecurityHubArticlesPreferences,
+};

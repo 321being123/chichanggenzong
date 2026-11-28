@@ -311,24 +311,28 @@ async function resolveLinks(client, normalized) {
   }));
 }
 
-// 首次进入已发布状态时通知关注者（同事务；通知失败整体回滚）
-async function notifyWatchersOnPublish(client, articleId, labelHint) {
+// 首次进入已发布状态时通知关注者（同事务；通知失败整体回滚）。
+// 首次语义由 articles.watcher_notified_at 锁定：只有该字段为空才投递，并在同一事务内写 now()。
+// 撤回后再发布（含撤回期间新增关注者）与已发布后编辑追加新标的都不再补发。
+async function notifyWatchersOnPublish(client, articleId) {
   const article = await knowledgeRepository.readArticleById({ id: articleId }, client);
   if (!article || article.status !== 'published') return { notified: 0 };
-  const codes = await knowledgeRepository.listNotifyCodesForArticle({ articleId: articleId }, client);
-  if (!codes.length) return { notified: 0 };
-  const author = article.author_username ? await store.readAccountByUsername(client, article.author_username) : null;
-  let label = labelHint || '';
-  if (!label) {
-    const links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [articleId] }, client);
-    label = links.length ? (links[0].name || links[0].code || '') : '';
+  if (article.watcher_notified_at) return { notified: 0, alreadyNotified: true };
+  const targets = await knowledgeRepository.listNotifyTargetsForArticle({ articleId: articleId }, client);
+  if (!targets.length) {
+    // 没有关联标的也要占用首次水位，避免之后追加标的时被当成首次发布补发
+    await knowledgeRepository.markArticleWatcherNotified({ articleId: articleId }, client);
+    return { notified: 0 };
   }
+  const author = article.author_username ? await store.readAccountByUsername(client, article.author_username) : null;
+  const claimed = await knowledgeRepository.markArticleWatcherNotified({ articleId: articleId }, client);
+  if (!claimed) return { notified: 0, alreadyNotified: true };
   return notificationService.createArticlePublishedNotices(client, {
     articleId: articleId,
     articleTitle: article.title || '',
     authorSubjectId: author ? author.subjectId : null,
-    canonicalCodes: codes,
-    entityLabel: label,
+    instrumentIds: targets.map(function (t) { return t.instrument_id; }),
+    canonicalCodes: targets.map(function (t) { return t.code; }),
   });
 }
 
@@ -343,8 +347,8 @@ async function createArticle(params) {
     const created = await knowledgeRepository.insertArticle(p, client);
     if (links.length) await knowledgeRepository.replaceArticleEntityLinks({ articleId: created.id, links: links }, client);
     let notified = 0;
-    if (p.status === 'published' && links.length) {
-      notified = (await notifyWatchersOnPublish(client, created.id, links[0].label)).notified;
+    if (p.status === 'published') {
+      notified = (await notifyWatchersOnPublish(client, created.id)).notified;
     }
     await txControl.commit(client);
     return { id: created.id, notified: notified };
@@ -400,7 +404,7 @@ async function updateArticle(params) {
     await knowledgeRepository.updateArticle(p, client);
     let notified = 0;
     if (p.status === 'published' && locked.status !== 'published') {
-      notified = (await notifyWatchersOnPublish(client, p.id, links && links[0] ? links[0].label : '')).notified;
+      notified = (await notifyWatchersOnPublish(client, p.id)).notified;
     }
     await txControl.commit(client);
     return { ok: true, notified: notified };

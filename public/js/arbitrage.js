@@ -130,10 +130,18 @@ function arbPaintBadgePrefButton(enabled) {
 }
 
 function initArbUnreadBadge() {
+  var loggedIn = typeof username !== 'undefined' && !!username;
   arbPaintBadgePrefButton(arbState.badgeEnabled !== false);
+  // 未登录：不请求、不启动 60s 轮询，并立即清理可能残留的定时器
+  if (!loggedIn) {
+    if (arbState.unreadTimer) { clearInterval(arbState.unreadTimer); arbState.unreadTimer = null; }
+    renderArbUnreadCount(0);
+    return;
+  }
   if (arbState.unreadTimer) return;
   loadArbUnreadCount();
-  if (arbState.badgeEnabled !== false) {
+  // 仅当个人偏好开启且页面可见时才启动轮询；关掉开关或页面不可见时由 load 路径清理
+  if (arbState.badgeEnabled !== false && !arbPageHidden()) {
     arbState.unreadTimer = setInterval(loadArbUnreadCount, 60000);
   }
   if (!window.__arbVisibilityBound) {

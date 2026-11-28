@@ -23,6 +23,15 @@ async function run() {
   assert.ok(!bvSrc.includes("data-arg1=\"'stock-analysis'"), 'bond-valuation.js 损坏的 data-arg1 必须已修复');
   assert.ok(bvSrc.includes('data-act="bondValGotoStockAnalysis"'), 'bond-valuation.js 应使用 bondValGotoStockAnalysis');
 
+  // 1.1) 可转债 stock-analysis 深链恢复：不得再被 !== 'bond' 拦截，统一走 securityAnalysisSelect
+  const indexHtml = readPublic('index.html');
+  assert.ok(!/securityAnalysisKind\(stockReqCode\)\s*!==\s*'bond'/.test(indexHtml),
+    'stock-analysis 深链不得再排除可转债');
+  assert.ok(/securityAnalysisSelect\(stockReqCode\)/.test(indexHtml),
+    '股票与可转债深链应统一调用 securityAnalysisSelect');
+  assert.ok(!indexHtml.includes("requestedMain = 'bond-safety'"),
+    'stock-analysis 转债深链不得再改写到已无分析容器的 bond-safety');
+
   const dom = new JSDOM(`<!doctype html><html><body>
     <span id="arb-unread-count" hidden></span>
     <button id="arb-badge-pref-btn" hidden></button>
@@ -40,10 +49,23 @@ async function run() {
   const w = dom.window;
   Object.defineProperty(w.document, 'hidden', { value: false, configurable: true });
   w.username = 'alice';
+  w.accountIdentity = 'id-alice-1';
   w.escapeHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   w.showToast = () => {};
-  w.ksInitMentionBox = () => {};
-  w.ksReadMentions = () => [];
+  // 真实模拟 knowledge 栏目懒加载：首次 ensureSection('knowledge') 时执行 knowledge.js，
+  // 不再用空函数 stub 掉 @ 控件本体。
+  let knowledgeLoads = 0;
+  const ensureSections = [];
+  w.LazySections = {
+    ensureSection: async (name) => {
+      ensureSections.push(name);
+      if (name === 'knowledge' && typeof w.ksInitMentionBox !== 'function') {
+        knowledgeLoads++;
+        w.eval(readPublic('js/knowledge.js'));
+      }
+    },
+    hasSection: () => true,
+  };
 
   let unreadCalls = 0;
   let articleMode = 'ok';
@@ -183,21 +205,77 @@ async function run() {
   assert.ok(rules.textContent.includes('PB 过高'));
   assert.ok(rules.textContent.includes('排名阻断'));
 
-  // 6) 页内评论：@mentions 提交 + 断网 5xx 保留原 client_request_id 重试
+  // 6) 页内评论：knowledge 未预载时经 ensureSection 真实拉起 @ 控件；首部空格仍保留 @；
+  //    boxKey 与知识库 'main' 隔离；待确认草稿按 accountIdentity 归属
   await w.securityHubPresenter.openInlineArticle(7, 'stock-hub-articles');
   let reader = w.document.getElementById('stock-hub-articles-reader-7');
   assert.ok(reader && reader.hidden === false, '页内阅读区应展开');
-  w.ksReadMentions = () => [{ subjectId: 'u-bob', text: '@bob', start: 0, end: 4 }];
+  assert.ok(ensureSections.includes('knowledge'), '页内评论前应先确保 knowledge 栏目加载');
+  assert.strictEqual(knowledgeLoads, 1, 'knowledge.js 应被真实执行一次');
+  assert.strictEqual(typeof w.ksInitMentionBox, 'function', 'ensureSection 后 @ 控件必须可用');
+  assert.strictEqual(typeof w.ksReadMentions, 'function');
+
+  // 知识库自己的 'main' 盒与页内评论并存，页内评论不得覆盖它
+  const ksTa = w.document.createElement('textarea');
+  const ksPanel = w.document.createElement('div');
+  const ksChips = w.document.createElement('div');
+  w.document.body.appendChild(ksTa);
+  w.document.body.appendChild(ksPanel);
+  w.document.body.appendChild(ksChips);
+  const bob = { subjectId: 'u-bob', nickname: 'bob', username: 'bob' };
+  w.ksInitMentionBox('main', ksTa, ksPanel, ksChips);
+  ksTa.value = '@b';
+  ksTa.selectionStart = ksTa.selectionEnd = 2;
+  w.ksMentionInput('main');
+  w.ksApplyMention('main', bob);
+
+  const mainBoxKey = 'hub-stock-hub-articles-7-main';
+  assert.ok(mainBoxKey !== 'main', '页内评论必须使用带栏目/文章作用域的 boxKey');
+  assert.ok(w.document.getElementById('hub-mentions-' + mainBoxKey), '页内评论 @ 面板应使用唯一 DOM id');
+  const hubTa = w.document.getElementById('hub-comment-main-stock-hub-articles-7');
+  assert.ok(hubTa, '页内评论输入框应存在');
+  hubTa.value = '  @b';
+  hubTa.selectionStart = hubTa.selectionEnd = 4;
+  w.ksMentionInput(mainBoxKey);
+  w.ksApplyMention(mainBoxKey, bob);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.ksReadMentions(mainBoxKey, '@bob 看好', 2))),
+    [{ subjectId: 'u-bob', text: '@bob', start: 0, end: 4 }],
+    '正文首部有空格时必须按 leading 平移 @ 区间');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.ksReadMentions('main', '@bob ', 0))),
+    [{ subjectId: 'u-bob', text: '@bob', start: 0, end: 4 }],
+    '页内评论 boxKey 不得覆盖知识库 main 盒');
+
   commentStatus = 503;
-  const ok1 = await w.securityHubPresenter.submitInlineComment(7, null, '@bob 看好', 'stock-hub-articles', 'main');
+  const ok1 = await w.securityHubPresenter.submitInlineComment(7, null, '  @bob 看好', 'stock-hub-articles', mainBoxKey);
   assert.strictEqual(ok1, false);
   assert.strictEqual(posts.length, 1);
   const firstId = posts[0].body.client_request_id;
   assert.ok(firstId, '首次提交必须带 client_request_id');
-  assert.deepStrictEqual(posts[0].body.mentions, [{ subjectId: 'u-bob', text: '@bob', start: 0, end: 4 }], '@ 区间必须随提交携带');
+  assert.strictEqual(posts[0].body.content, '@bob 看好', '提交正文应去掉首部空白');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(posts[0].body.mentions)),
+    [{ subjectId: 'u-bob', text: '@bob', start: 0, end: 4 }],
+    '首部有空格时 @ 区间必须随提交携带');
+  assert.ok(w.securityHubPresenter.getPending(7, null), '503 后必须保留待确认记录');
+  let localPendingKeys = 0;
+  for (let i = 0; i < w.localStorage.length; i++) {
+    if (String(w.localStorage.key(i) || '').indexOf('site_pending_comment') === 0) localPendingKeys++;
+  }
+  assert.strictEqual(localPendingKeys, 0, '待确认草稿不得再写入 localStorage');
+  const persisted = JSON.parse(w.sessionStorage.getItem('security-hub-pending-comments') || '{}');
+  assert.ok(Object.keys(persisted).some(k => k.indexOf('u:alice|id:id-alice-1|7|') === 0),
+    '身份可确认时待确认草稿应写入 sessionStorage 并带 accountIdentity');
+
+  // 同名删号重注册：用户名不变、accountIdentity 变化后不得读取旧账号草稿
+  w.accountIdentity = 'id-alice-recreated';
+  assert.strictEqual(w.securityHubPresenter.getPending(7, null), null,
+    '同名新账号不得读取旧账号的待确认草稿');
+  assert.strictEqual(await w.securityHubPresenter.retryPendingComment(7, null, 'stock-hub-articles'), false,
+    '同名新账号不得原样重试旧账号草稿');
+  w.accountIdentity = 'id-alice-1';
+  assert.ok(w.securityHubPresenter.getPending(7, null), '恢复原身份后仍应看到自己的待确认草稿');
 
   commentStatus = 200;
-  const ok2 = await w.securityHubPresenter.submitInlineComment(7, null, '@bob 看好', 'stock-hub-articles', 'main');
+  const ok2 = await w.securityHubPresenter.submitInlineComment(7, null, '  @bob 看好', 'stock-hub-articles', mainBoxKey);
   assert.strictEqual(ok2, true);
   assert.strictEqual(posts.length, 2);
   assert.strictEqual(posts[1].body.client_request_id, firstId, '5xx 后重试必须沿用同一编号');

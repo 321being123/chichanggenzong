@@ -338,6 +338,12 @@ async function readUserSecurityContext({ username, instrumentIds, canonicalCodes
              FROM core.instruments i
             WHERE i.instrument_id = ANY($2::bigint[])
                OR upper(i.canonical_code) = ANY($3::text[])
+         ),
+         globally_unique_bares AS (
+           SELECT upper(split_part(i.canonical_code, '.', 1)) AS bare
+             FROM core.instruments i
+            GROUP BY 1
+           HAVING count(DISTINCT upper(i.canonical_code)) = 1
          )
          SELECT p.account_name, p.code, p.name, p.quantity, p.cost, p.price,
                 a.instrument_id::text AS instrument_id, a.canonical_code, a.market,
@@ -356,8 +362,7 @@ async function readUserSecurityContext({ username, instrumentIds, canonicalCodes
                    AND (
                      (strpos(p.code, '.') > 0 AND cand.market = upper(split_part(p.code, '.', 2)))
                      OR (strpos(p.code, '.') = 0
-                         AND (SELECT count(*) FROM allowed b
-                               WHERE b.bare = upper(p.code)) = 1)
+                         AND EXISTS (SELECT 1 FROM globally_unique_bares g WHERE g.bare = upper(p.code)))
                    )
                  )
               ORDER BY (cand.instrument_id = p.instrument_id) DESC, cand.market
@@ -375,10 +380,20 @@ async function readUserSecurityContext({ username, instrumentIds, canonicalCodes
     ),
     (canonicalUpper.length || bareUpper.length)
       ? runner.query(
-        `SELECT MAX(t.date) AS latest_trade_date
+        `WITH globally_unique_bares AS (
+           SELECT upper(split_part(i.canonical_code, '.', 1)) AS bare
+             FROM core.instruments i
+            GROUP BY 1
+           HAVING count(DISTINCT upper(i.canonical_code)) = 1
+         )
+         SELECT MAX(t.date) AS latest_trade_date
            FROM public.trades t
           WHERE t.username = $1
-            AND (upper(t.code) = ANY($2::text[]) OR upper(t.code) = ANY($3::text[]))`,
+            AND (
+              upper(t.code) = ANY($2::text[])
+              OR (upper(t.code) = ANY($3::text[])
+                  AND EXISTS (SELECT 1 FROM globally_unique_bares g WHERE g.bare = upper(t.code)))
+            )`,
         [username, canonicalUpper, bareUpper],
       )
       : Promise.resolve({ rows: [] }),

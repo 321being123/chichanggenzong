@@ -198,7 +198,7 @@ async function getSecurityHubContext(rawCode, userContext, options) {
   const canonicalCodes = Array.from(new Set(
     [inst.canonical_code].concat(companySecurities.map(s => s.canonical_code)),
   ));
-  // 历史裸码仅在「同公司可归属标的中该裸码唯一」时纳入，避免截断市场后缀后跨交易所串标
+  // 服务层先按同公司唯一收窄裸码候选；仓储层再用 core.instruments 全局唯一校验，防止另一市场同裸码证券串标
   const bareCount = new Map();
   canonicalCodes.forEach(c => {
     const bare = String(c).split('.')[0].toUpperCase();

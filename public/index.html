@@ -1912,16 +1912,9 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
     compatParams.set('sub', 'versions');
     history.replaceState(null, '', '/?' + compatParams.toString());
   }
-  // 旧转债分析深链（main=stock-analysis&code=转债）自动映射到可转债个券分析子页
-  if (requestedMain === 'stock-analysis') {
-    var maybeCode = startParams.get('code');
-    // U-5：securityAnalysisKind 在 bond-analysis.js（按栏目懒加载），深链带 code 时先确保脚本就绪
-    if (maybeCode && window.LazySections) await LazySections.ensureSection('stock-analysis');
-    if (maybeCode && typeof securityAnalysisKind === 'function' && securityAnalysisKind(maybeCode) === 'bond') {
-      requestedMain = 'bond-safety';
-      requestedSub = 'analysis';
-    }
-  }
+  // 证券分析页已内置可转债分析内容区：深链统一保留在 stock-analysis，
+  // 不再把 main=stock-analysis&code=转债 改写到 bond-safety（该子页已无独立分析容器）。
+  // 下方 bond-safety 分支仅保留旧参数解析，不再扩大兼容范围。
   var allowedMain = ACCESS_POLICY.allowedPages;
   var initialMain = 'home';
   if (allowedMain.includes(requestedMain)) {
@@ -1947,12 +1940,16 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
         if (reqCode) setTimeout(function(){ securityAnalysisSubmit(reqCode, 'bond'); }, 200);
       }
     }
-    // 股票分析深链恢复：直接打开、刷新或从历史记录进入时，按 URL 的 code 重新加载分析。
-    // 缺这段时栏目会激活但从不触发取数，各区块只剩标题、内容全空且控制台无报错。
+    // 股票/可转债分析深链恢复：直接打开、刷新或从历史记录进入时，按 URL 的 code 重新加载分析。
+    // 统一走 securityAnalysisSelect：证券分析页内置可转债内容区，不能再以 type!=='bond' 拦截，
+    // 否则 openSecurityAnalysis('110081.SH') 生成的 /?main=stock-analysis&code=110081.SH 刷新后为空。
     if (initialMain === 'stock-analysis') {
       var stockReqCode = startParams.get('code');
-      if (stockReqCode && typeof securityAnalysisKind === 'function' && securityAnalysisKind(stockReqCode) !== 'bond') {
-        setTimeout(function(){ securityAnalysisSubmit(stockReqCode, 'stock'); }, 200);
+      if (stockReqCode) {
+        setTimeout(function(){
+          if (typeof securityAnalysisSelect === 'function') securityAnalysisSelect(stockReqCode);
+          else if (typeof securityAnalysisSubmit === 'function') securityAnalysisSubmit(stockReqCode);
+        }, 200);
       }
     }
     // 评论通知深链：/?main=knowledge&article=<id>&comment=<id>&notification=<id>

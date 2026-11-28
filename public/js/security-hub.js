@@ -319,15 +319,22 @@
     if (panel && chips) window.ksInitMentionBox(boxKey, textarea, panel, chips);
   }
 
-  function pendingBanner(articleId, parentId, hostId) {
+  function pendingBanner(articleId, parentId, hostId, boxKey) {
     var pending = window.securityHubPresenter && typeof window.securityHubPresenter.getPending === 'function'
       ? window.securityHubPresenter.getPending(articleId, parentId) : null;
     if (!pending) return '';
+    var key = boxKey || scopedBoxKey(hostId, articleId, parentId);
     return '<div class="hub-pending-note">有一条评论结果未确认：' + esc(String(pending.content || '').slice(0, 60))
       + '<button type="button" class="hub-inline-link" data-act="securityHubRetryPending" data-arg1="' + Number(articleId)
       + '" data-arg2="' + (parentId || '') + '" data-arg3="' + esc(hostId) + '">原样重试</button>'
       + '<button type="button" class="hub-inline-link" data-act="securityHubDiscardPending" data-arg1="' + Number(articleId)
-      + '" data-arg2="' + (parentId || '') + '" data-arg3="' + esc(hostId) + '">放弃这条</button></div>';
+      + '" data-arg2="' + (parentId || '') + '" data-arg3="' + esc(hostId) + '" data-arg4="' + esc(key) + '">放弃这条</button></div>';
+  }
+
+  // 页内评论框作用域：必须带 hostId 与文章 id，避免 stock-hub-articles / bond-hub-articles
+  // 的同名 DOM id 冲突，也避免覆盖知识库 ksMentionBoxes 的 'main' / 'reply-*'。
+  function scopedBoxKey(hostId, articleId, parentId) {
+    return 'hub-' + hostId + '-' + Number(articleId) + (parentId ? '-reply-' + Number(parentId) : '-main');
   }
 
   function renderCommentNode(c, articleId, hostId, depth) {
@@ -337,10 +344,10 @@
     var replyBtn = loggedIn
       ? '<button type="button" class="hub-inline-link" data-hub-reply-toggle="' + Number(c.id) + '">回复</button>'
       : '';
-    var replyBoxKey = 'reply-' + Number(c.id);
+    var replyBoxKey = scopedBoxKey(hostId, articleId, Number(c.id));
     var replyForm = loggedIn
       ? '<div class="hub-reply-box" id="hub-reply-box-' + esc(hostId) + '-' + Number(c.id) + '" hidden>'
-        + pendingBanner(articleId, Number(c.id), hostId)
+        + pendingBanner(articleId, Number(c.id), hostId, replyBoxKey)
         + '<textarea class="hub-comment-input" id="hub-reply-input-' + esc(hostId) + '-' + Number(c.id) + '" rows="2" placeholder="回复 ' + esc(c.nickname || '') + '..."></textarea>'
         + mentionBoxHtml(replyBoxKey)
         + '<button type="button" class="btn btn-primary btn-sm" data-hub-comment-send="' + Number(articleId)
@@ -381,13 +388,13 @@
     var commentsHtml = (comments && comments.length)
       ? comments.map(function (c) { return renderCommentNode(c, article.id, hostId, 0); }).join('')
       : '<div class="hub-articles-empty">暂无评论，来发表第一条观点吧。</div>';
-    var mainBoxKey = 'main';
+    var mainBoxKey = scopedBoxKey(hostId, article.id, null);
     var formHtml = loggedIn
       ? '<div class="hub-comment-form">'
-        + pendingBanner(article.id, null, hostId)
+        + pendingBanner(article.id, null, hostId, mainBoxKey)
         + '<textarea class="hub-comment-input" id="hub-comment-main-' + esc(hostId) + '-' + Number(article.id) + '" rows="2" placeholder="发表你的分析观点或疑问..."></textarea>'
         + mentionBoxHtml(mainBoxKey)
-        + '<button type="button" class="btn btn-primary btn-sm" data-hub-comment-send="' + Number(article.id) + '" data-hub-parent="" data-hub-host="' + esc(hostId) + '" data-hub-box-key="' + mainBoxKey + '">发表评论</button></div>'
+        + '<button type="button" class="btn btn-primary btn-sm" data-hub-comment-send="' + Number(article.id) + '" data-hub-parent="" data-hub-host="' + esc(hostId) + '" data-hub-box-key="' + esc(mainBoxKey) + '">发表评论</button></div>'
       : '<div class="hub-articles-empty">登录后可参与评论讨论</div>';
     reader.innerHTML = '<div class="hub-reader-tools"><button type="button" class="hub-inline-link" data-hub-reader-close="1">收起全文</button></div>'
       + '<div class="hub-reader-body" id="hub-reader-md-' + esc(hostId) + '-' + Number(article.id) + '"></div>'
@@ -400,7 +407,7 @@
     if (loggedIn) {
       initMentionBox(mainBoxKey, byId('hub-comment-main-' + hostId + '-' + Number(article.id)));
       (comments || []).forEach(function walk(c) {
-        initMentionBox('reply-' + Number(c.id), byId('hub-reply-input-' + hostId + '-' + Number(c.id)));
+        initMentionBox(scopedBoxKey(hostId, article.id, Number(c.id)), byId('hub-reply-input-' + hostId + '-' + Number(c.id)));
         (c.replies || []).forEach(walk);
       });
     }
@@ -423,7 +430,7 @@
           var aid = send.getAttribute('data-hub-comment-send');
           var pid = send.getAttribute('data-hub-parent') || null;
           var hId = send.getAttribute('data-hub-host');
-          var boxKey = send.getAttribute('data-hub-box-key') || 'main';
+          var boxKey = send.getAttribute('data-hub-box-key') || scopedBoxKey(hId, aid, pid);
           var textarea = pid
             ? byId('hub-reply-input-' + hId + '-' + pid)
             : byId('hub-comment-main-' + hId + '-' + aid);
@@ -443,11 +450,10 @@
       ? byId('hub-reply-input-' + hostId + '-' + parentId)
       : byId('hub-comment-main-' + hostId + '-' + articleId);
     if (textarea) textarea.value = '';
-    var chips = byId('hub-chips-' + (boxKey || (parentId ? 'reply-' + parentId : 'main')));
+    var key = boxKey || scopedBoxKey(hostId, articleId, parentId);
+    var chips = byId('hub-chips-' + key);
     if (chips) { chips.hidden = true; chips.innerHTML = ''; }
-    if (typeof window.ksResetMentions === 'function') {
-      window.ksResetMentions(boxKey || (parentId ? 'reply-' + parentId : 'main'));
-    }
+    if (typeof window.ksResetMentions === 'function') window.ksResetMentions(key);
   }
 
   function securityHubRenderContext(ctx) {

@@ -81,6 +81,7 @@ async function run() {
   let acqInstId = null;
   let caseId = null;
   let caseNoPriceCacheId = null;
+  let clashInstId = null;
   const createdArticleIds = [];
   const extraUserNames = [];
 
@@ -491,6 +492,65 @@ async function run() {
     const filteredIds = await knowledgeRepo.listArticleIdsByEntity({ instrumentCode: aCode });
     assert.ok(filteredIds.includes(createdArt.id));
 
+    // 14) 全局跨市场同裸码：core.instruments 存在另一市场同裸码证券时，
+    //     无后缀裸码持仓/成交/文章通知候选不得兜底命中；完整后缀仍正常命中。
+    const clashCode = aCode.split('.')[0] + '.SZ';
+    // 同裸码跨市场：stock 数字身份有唯一约束，改用可转债类别构造合法的另一市场证券
+    clashInstId = (await pool.query(
+      `INSERT INTO core.instruments (canonical_code, name, asset_class, market, exchange_code, currency_code, status)
+       VALUES ($1, '同裸码深市干扰', 'convertible_bond', 'SZ', 'SZSE', 'CNY', 'listed') RETURNING instrument_id`,
+      [clashCode],
+    )).rows[0].instrument_id;
+    const uBareAmb = tag + '_bareamb';
+    const uFullSuf = tag + '_fullsuf';
+    await pool.query(
+      `INSERT INTO public.users (username, password, nickname, role, status, knowledge_enabled)
+       VALUES ($1,'x','裸码持仓','user','active',false),($2,'x','完整持仓','user','active',false)`,
+      [uBareAmb, uFullSuf],
+    );
+    extraUserNames.push(uBareAmb, uFullSuf);
+    const subjBareAmb = await subjectIdOf(uBareAmb, pool);
+    const subjFullSuf = await subjectIdOf(uFullSuf, pool);
+    await pool.query(
+      `INSERT INTO public.positions (id, username, account_name, code, name, quantity, cost, price)
+       VALUES ($1,$2,'默认账户',$3,'裸码持仓',100,10,11),
+              ($4,$5,'默认账户',$6,'完整代码持仓',200,10,11)`,
+      ['p14a_' + tag, uBareAmb, aCode.split('.')[0], 'p14b_' + tag, uFullSuf, aCode],
+    );
+    await pool.query(
+      `INSERT INTO public.trades (id, username, account_name, date, trade_date, direction, code, price, quantity, amount)
+       VALUES ($1,$2,'默认账户','2026-11-26','2026-11-26','buy',$3,10,100,1000),
+              ($4,$5,'默认账户','2026-11-27','2026-11-27','buy',$6,10,200,2000)`,
+      ['t14a_' + tag, uBareAmb, aCode.split('.')[0], 't14b_' + tag, uFullSuf, aCode],
+    );
+    const bareHub = await hubService.getSecurityHubContext(aCode, { username: uBareAmb });
+    assert.strictEqual(bareHub.userContext.positions.current, null,
+      '全局同裸码多市场时，无后缀裸码持仓不得命中当前证券');
+    assert.ok(!bareHub.userContext.positions.groups.some(g => g.is_current),
+      '无后缀裸码持仓不得被标成当前证券');
+    assert.strictEqual(bareHub.userContext.latestTradeDate, null,
+      '全局同裸码多市场时，无后缀裸码成交不得兜底命中');
+    const fullHub = await hubService.getSecurityHubContext(aCode, { username: uFullSuf });
+    const fullCurrent = fullHub.userContext.positions.groups.find(g => g.is_current);
+    assert.ok(fullCurrent, '完整后缀代码持仓仍应正常命中当前证券');
+    assert.strictEqual(fullCurrent.quantity, 200);
+    assert.strictEqual(fullHub.userContext.latestTradeDate, '2026-11-27',
+      '完整后缀代码成交仍应正常命中');
+
+    const clashArt = await commentService.createArticle({
+      title: '全局同裸码防串标_' + tag,
+      content: '正文',
+      status: 'published',
+      shareToken: 'clash_' + tag,
+      authorUsername: uAuthor,
+      entityLinks: [{ entity_type: 'instrument', code: aCode }],
+    });
+    createdArticleIds.push(clashArt.id);
+    const bareInbox = await notifService.listInbox(uBareAmb, { category: 'article' }, subjBareAmb);
+    assert.strictEqual(bareInbox.items.length, 0, '无后缀裸码持仓不得命中文章通知候选');
+    const fullInbox = await notifService.listInbox(uFullSuf, { category: 'article' }, subjFullSuf);
+    assert.strictEqual(fullInbox.items.length, 1, '完整后缀持仓仍应收到文章通知');
+
     console.log('PASS security-hub-integration.test.js');
   } finally {
     for (const id of createdArticleIds) {
@@ -500,7 +560,7 @@ async function run() {
     }
     if (caseId) await pool.query('DELETE FROM event.arbitrage_cases WHERE case_id=$1', [caseId]).catch(() => {});
     if (caseNoPriceCacheId) await pool.query('DELETE FROM event.arbitrage_cases WHERE case_id=$1', [caseNoPriceCacheId]).catch(() => {});
-    const instIds = [aInstId, hkInstId, bondInstId, privateBondId, ebBondId, acqInstId].filter(Boolean);
+    const instIds = [aInstId, hkInstId, bondInstId, privateBondId, ebBondId, acqInstId, clashInstId].filter(Boolean);
     if (instIds.length) {
       await pool.query('DELETE FROM market.convertible_bond_daily_metrics WHERE instrument_id=ANY($1::bigint[])', [instIds]).catch(() => {});
       await pool.query('DELETE FROM market.daily_bars WHERE instrument_id=ANY($1::bigint[])', [instIds]).catch(() => {});
@@ -511,6 +571,7 @@ async function run() {
     }
     if (companyId) await pool.query('DELETE FROM core.companies WHERE company_id=$1', [companyId]).catch(() => {});
     await pool.query('DELETE FROM public.market_quote_cache WHERE symbol=$1', [wrongMarketCode]).catch(() => {});
+    await pool.query('DELETE FROM public.trades WHERE username=ANY($1::text[])', [extraUserNames]).catch(() => {});
     await pool.query('DELETE FROM public.positions WHERE username=ANY($1::text[])', [users.concat(extraUserNames)]).catch(() => {});
     await pool.query('DELETE FROM public.stock_watchlist WHERE username=ANY($1::text[])', [users.concat(extraUserNames)]).catch(() => {});
     // 选股测试批次（按策略代码清理）

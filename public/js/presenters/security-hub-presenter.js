@@ -33,7 +33,12 @@
   }
 
   function accountKey() {
-    return (typeof username !== 'undefined' && username) ? String(username) : '';
+    var who = (typeof username !== 'undefined' && username) ? String(username)
+      : (typeof window.username === 'string' ? window.username : '');
+    if (!who) return '';
+    var identity = (typeof accountIdentity === 'string' && accountIdentity) ? accountIdentity
+      : (typeof window.accountIdentity === 'string' ? window.accountIdentity : '');
+    return 'u:' + who + '|id:' + identity;
   }
 
   // 上海业务记录日（Asia/Shanghai），禁止用 UTC 截日冒充上海日期
@@ -49,34 +54,101 @@
   }
 
   // ---------- 待确认评论记录（与投资笔记同语义：5xx/超时保留原编号，4xx 清理） ----------
-  function pendingKey(articleId, parentId) {
-    var owner = accountKey();
-    if (!owner) return '';
-    return 'site_pending_comment:' + owner + ':' + String(articleId) + ':' + (parentId || '');
+  // 归属键必须是「登录名 + 不可复用身份」：只按用户名会把删号后同名重注册当成同一人，
+  // 把上一个账号的草稿（含正文与 @ 目标）恢复给新账号。身份缺失时仅留本页内存，不跨刷新持久化。
+  var SH_PENDING_KEY = 'security-hub-pending-comments';
+  var shPendingComments = null;
+
+  function accountIdentityValue() {
+    if (typeof accountIdentity === 'string' && accountIdentity) return accountIdentity;
+    if (typeof window.accountIdentity === 'string') return window.accountIdentity;
+    return '';
   }
 
-  function readPending(articleId, parentId) {
-    var key = pendingKey(articleId, parentId);
-    if (!key) return null;
-    try {
-      var raw = window.localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) { return null; }
+  function pendingOwner() {
+    var who = (typeof username === 'string' && username) ? username
+      : (typeof window.username === 'string' ? window.username : '');
+    var identity = accountIdentityValue();
+    if (!who) return { key: '', persistable: false };
+    return { key: 'u:' + who + '|id:' + identity, persistable: !!identity };
   }
 
-  function savePending(articleId, parentId, record) {
-    var key = pendingKey(articleId, parentId);
-    if (!key) return false;
+  function pendingStore() {
+    if (shPendingComments) return shPendingComments;
+    shPendingComments = {};
     try {
-      window.localStorage.setItem(key, JSON.stringify(record));
+      var raw = window.sessionStorage.getItem(SH_PENDING_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(parsed).forEach(function (k) {
+          var record = parsed[k];
+          // 只认写入时身份可确认的记录：没有 persistable 标记的旧记录无法区分同名重注册，直接丢弃。
+          if (record && record.id && record.persistable === true) shPendingComments[k] = record;
+        });
+      }
+    } catch (_) { /* 存储不可用：只用内存副本 */ }
+    return shPendingComments;
+  }
+
+  function persistPendingStore() {
+    var map = pendingStore();
+    var persisted = {};
+    Object.keys(map).forEach(function (k) {
+      var record = map[k];
+      if (record && record.persistable === true) persisted[k] = record;
+    });
+    try {
+      window.sessionStorage.setItem(SH_PENDING_KEY, JSON.stringify(persisted));
       return true;
     } catch (_) { return false; }
   }
 
-  function clearPending(articleId, parentId) {
+  function pendingKey(articleId, parentId) {
+    var owner = pendingOwner();
+    if (!owner.key) return '';
+    return owner.key + '|' + String(articleId) + '|' + (parentId || '');
+  }
+
+  function readPending(articleId, parentId) {
+    var owner = pendingOwner();
     var key = pendingKey(articleId, parentId);
+    if (!owner.key || !key) return null;
+    var record = pendingStore()[key];
+    if (!record || !record.id || record.owner !== owner.key) return null;
+    return record;
+  }
+
+  function savePending(articleId, parentId, record) {
+    var owner = pendingOwner();
+    var key = pendingKey(articleId, parentId);
+    if (!owner.key || !key) return false;
+    var map = pendingStore();
+    map[key] = Object.assign({}, record, {
+      owner: owner.key,
+      persistable: owner.persistable,
+      articleId: String(articleId),
+      parentId: parentId || null,
+    });
+    var written = persistPendingStore();
+    map[key].persisted = owner.persistable && written;
+    return { ok: true, persisted: map[key].persisted };
+  }
+
+  function clearPending(articleId, parentId, ownerKey) {
+    // 请求飞行中可能切换账号：按发起请求时的归属键清除，避免误删新账号在同一位置的记录。
+    var key = ownerKey
+      ? ownerKey + '|' + String(articleId) + '|' + (parentId || '')
+      : pendingKey(articleId, parentId);
     if (!key) return;
-    try { window.localStorage.removeItem(key); } catch (_) { /* ignore */ }
+    var map = pendingStore();
+    if (!map[key]) return;
+    delete map[key];
+    persistPendingStore();
+  }
+
+  // 账号切换（含同名删号重注册）时清空本页内存副本，避免跨账号沿用旧草稿
+  function resetPendingAccount() {
+    shPendingComments = null;
   }
 
   function sameMentions(left, right) {
@@ -245,6 +317,14 @@
       if (!pair[0].ok || !pair[0].payload) throw new Error('文章加载失败或已撤回');
       state.inlineArticle = pair[0].payload;
       state.inlineComments = pair[1].ok && Array.isArray(pair[1].payload) ? pair[1].payload : [];
+      // 页内评论的 @ 控件由 knowledge.js 提供，但知识栏目是懒加载：用户直接进入证券分析/套利时
+      // ksInitMentionBox / ksReadMentions 尚未定义，@ 候选、芯片和 mentions 会静默失效。
+      // 渲染评论区前先确保脚本就绪；加载期间用户可能收起或切换文章，恢复后必须重新校验。
+      if (typeof window.ksInitMentionBox !== 'function'
+        && window.LazySections && typeof window.LazySections.ensureSection === 'function') {
+        try { await window.LazySections.ensureSection('knowledge'); } catch (_) { /* 降级为纯文本评论 */ }
+        if (!inlineResponseStillValid(id, hostId, accountAtOpen, seq)) return;
+      }
       window.siteApi.post('/api/knowledge/articles/' + id + '/view', {});
       if (typeof window.securityHubRenderInlineArticle === 'function') {
         window.securityHubRenderInlineArticle(hostId, state.inlineArticle, state.inlineComments, readPending(id, null));
@@ -289,13 +369,16 @@
       return false;
     }
     var rawText = String(content || '');
-    var text = rawText.replace(/^\s+/, '').replace(/\s+$/, '');
+    // @ 区间基于输入框原文；正文去首尾空白后必须按去掉的首部字符数平移，否则开头有空格时复核失败、
+    // 用户已选的 @ 会被静默丢弃（通知发不出去且没有报错）。与 knowledge-presenter.ksSubmitComment 一致。
+    var leading = rawText.length - rawText.replace(/^\s+/, '').length;
+    var text = rawText.slice(leading).replace(/\s+$/, '');
     if (!text) {
       if (typeof showToast === 'function') showToast('请输入评论内容');
       return false;
     }
     var mentions = (boxKey && typeof window.ksReadMentions === 'function')
-      ? window.ksReadMentions(boxKey, text) : [];
+      ? window.ksReadMentions(boxKey, text, leading) : [];
     var pid = parentId ? Number(parentId) : null;
     var pending = readPending(articleId, pid);
     var requestId;
@@ -325,10 +408,10 @@
           if (typeof showToast === 'function') showToast('网络或服务器繁忙，评论可能已提交；请稍后原样重试（不会重复发布）');
           return false;
         }
-        clearPending(articleId, pid);
+        clearPending(articleId, pid, accountAtSend);
         throw new Error(payload.error || '发表评论失败');
       }
-      clearPending(articleId, pid);
+      clearPending(articleId, pid, accountAtSend);
       if (typeof showToast === 'function') showToast(processed ? '评论已提交' : '评论已发表');
       if (expandedAtSend && accountKey() === accountAtSend) {
         state.inlineAccount = accountAtSend;
@@ -373,11 +456,11 @@
           if (typeof showToast === 'function') showToast('仍无法确认结果，请稍后再试（不会重复发布）');
           return false;
         }
-        clearPending(articleId, pid);
+        clearPending(articleId, pid, pending.owner);
         if (typeof showToast === 'function') showToast(payload.error || '评论已被拒绝，已清除待确认记录');
         return false;
       }
-      clearPending(articleId, pid);
+      clearPending(articleId, pid, pending.owner);
       if (typeof showToast === 'function') showToast(processed ? '评论此前已提交' : '评论已发表');
       if (state.inlineOpen && state.inlineArticleId === articleId && state.inlineHostId === hostId) {
         await refreshInlineComments(articleId, hostId);
@@ -499,6 +582,7 @@
     state.inlineComments = [];
     state.inlineOpen = false;
     state.rules = null;
+    resetPendingAccount();
     if (typeof window.securityHubResetView === 'function') window.securityHubResetView();
   }
 

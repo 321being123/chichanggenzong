@@ -610,12 +610,18 @@ async function listArticleWatchRecipients(db, params) {
   const canonical = (params.canonicalCodes || []).map(function (c) { return String(c).toUpperCase(); }).filter(Boolean);
   if (!ids.length && !canonical.length) return [];
   const { rows } = await db.query(
-    `WITH targets AS (
+    `WITH      targets AS (
        SELECT i.instrument_id, upper(i.canonical_code) AS code, upper(i.market) AS market,
               upper(split_part(i.canonical_code, '.', 1)) AS bare
          FROM core.instruments i
         WHERE i.instrument_id = ANY($1::bigint[])
            OR upper(i.canonical_code) = ANY($2::text[])
+     ),
+     globally_unique_bares AS (
+       SELECT upper(split_part(i.canonical_code, '.', 1)) AS bare
+         FROM core.instruments i
+        GROUP BY 1
+       HAVING count(DISTINCT upper(i.canonical_code)) = 1
      ),
      matches AS (
        SELECT u.subject_id, 'position'::text AS source, t.code
@@ -627,8 +633,8 @@ async function listArticleWatchRecipients(db, params) {
            OR (p.instrument_id IS NULL AND COALESCE(p.code, '') <> ''
                AND t.bare = upper(split_part(p.code, '.', 1))
                AND ((strpos(p.code, '.') > 0 AND t.market = upper(split_part(p.code, '.', 2)))
-                    OR (strpos(p.code, '.') = 0
-                        AND (SELECT count(*) FROM targets t2 WHERE t2.bare = upper(p.code)) = 1)))
+                   OR (strpos(p.code, '.') = 0
+                       AND EXISTS (SELECT 1 FROM globally_unique_bares g WHERE g.bare = upper(p.code)))))
          )
         WHERE u.status = 'active' AND u.subject_id IS NOT NULL
           AND ($3::uuid IS NULL OR u.subject_id <> $3::uuid)

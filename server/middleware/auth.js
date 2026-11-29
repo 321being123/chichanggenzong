@@ -2,6 +2,7 @@
 const asyncHandler = require('./async');
 const { loadUser, pool } = require('../db');
 const { redis, isRedisRequired, redisUsable } = require('../config');
+const accessControl = require('../services/accessControl');
 
 // 安全销毁会话：兼容测试中的桩 session（无 destroy 方法时不崩溃）
 function destroySession(req) {
@@ -43,6 +44,8 @@ async function resolveSessionUser(req) {
     destroySession(req);
     return { status: 401, error: '登录态已失效，请重新登录' };
   }
+  // 新授权体系：每次请求按显式角色关系算一次有效权限，同请求内所有中间件复用。
+  await accessControl.attachAccess(user);
   return { user };
 }
 
@@ -185,22 +188,28 @@ async function requireAdmin(req, res, next) {
       return res.status(401).json({ error: '登录态已失效，请重新登录' });
     }
     if (!isAdminIdentity(username, user.role)) return res.status(403).json({ error: '无权限：该操作仅限管理员执行' });
+    if (!user.grantedPermissions) await accessControl.attachAccess(user);
     req.authUser = user;
     next();
   } catch (e) { next(e); }
 }
 
-// ========== 轻量能力权限（PERM-01，P1）==========
+// ========== 能力/权限判定（PERM-01 → 2026-11-29 统一授权）==========
 // 能力白名单：后端按白名单过滤，绝不允许前端传入任意权限字符串绕过。
 const CAPABILITY_WHITELIST = ['knowledge_write', 'content_manage', 'ops_manage', 'user_manage', 'benchmark_publish'];
 
-// 判断用户是否拥有某项能力：管理员（role=admin 或 ADMIN_USERS）拥有全部；普通用户按 permissions 白名单判定。
+// 旧能力键 → 新权限编码的映射由 accessControl 登记；旧调用点（requireCapability）改为按新权限判定，
+// 不再因为 role=admin 或 ADMIN_USERS 白名单而天然全权通过。
+function capabilityPermissions(cap) {
+  return accessControl.LEGACY_CAPABILITY_MAP[cap] || [];
+}
+
+// 判断用户是否拥有某项能力：按该能力映射的动作权限逐个核对，任意一个成立即视为具备。
 function hasCapability(user, cap) {
   if (!user) return false;
-  if (isAdminIdentity(user.username, user.role)) return true;
   if (CAPABILITY_WHITELIST.indexOf(cap) === -1) return false; // 未知能力一律拒绝
-  const perms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
-  return !!perms[cap];
+  const perms = capabilityPermissions(cap);
+  return perms.some(function (p) { return accessControl.hasPermission(user, p); });
 }
 
 // 能力校验中间件工厂：先走统一登录态校验，再判定能力。
@@ -218,17 +227,55 @@ function requireCapability(cap) {
   };
 }
 
-// 后台员工入口：管理员或拥有任一后台能力者可进入后台（具体接口仍需逐项能力校验）。
+// ========== 动作权限校验（新授权体系）==========
+// 未登记的权限编码一律拒绝；403 文案带可识别编码，前端据此重拉 /api/auth/me 并保留未提交内容。
+function requirePermission(permission) {
+  if (!accessControl.isKnownPermission(permission)) {
+    throw new Error('未登记的权限编码：' + permission);
+  }
+  return function (req, res, next) {
+    const proceed = function () {
+      const user = req.authUser;
+      if (!user) return res.status(401).json({ error: '未登录' });
+      if (!accessControl.hasPermission(user, permission)) {
+        return res.status(403).json({
+          error: '无权限：需要 ' + permission + ' 权限',
+          permission: permission,
+          denied: 'permission',
+        });
+      }
+      next();
+    };
+    if (req.authUser) return proceed();
+    requireLogin(req, res, proceed);
+  };
+}
+
+function requireAnyPermission(permissions) {
+  const list = (permissions || []).filter(function (p) { return accessControl.isKnownPermission(p); });
+  if (!list.length) throw new Error('未登记的权限编码');
+  return function (req, res, next) {
+    const proceed = function () {
+      const user = req.authUser;
+      if (!user) return res.status(401).json({ error: '未登录' });
+      if (!list.some(function (p) { return accessControl.hasPermission(user, p); })) {
+        return res.status(403).json({ error: '无权限：需要 ' + list.join(' 或 ') + ' 权限', permission: list[0], denied: 'permission' });
+      }
+      next();
+    };
+    if (req.authUser) return proceed();
+    requireLogin(req, res, proceed);
+  };
+}
+
+// 后台员工入口：拥有任一后台权限者可进入后台（具体接口仍需逐项权限校验）。
 function requireStaff(req, res, next) {
   requireLogin(req, res, function () {
     const user = req.authUser;
     if (!user) return res.status(401).json({ error: '未登录' });
-    if (isAdminIdentity(user.username, user.role)) return next();
-    const perms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
-    const hasAny = CAPABILITY_WHITELIST.some(function (c) { return perms[c]; });
-    if (!hasAny) return res.status(403).json({ error: '无权限：需要管理员或任一后台能力' });
-    next();
+    if (accessControl.isStaffActor(user)) return next();
+    return res.status(403).json({ error: '无权限：需要管理员或任一后台能力', denied: 'staff' });
   });
 }
 
-module.exports = { requireLogin, optionalLogin, checkLocked, recordFail, clearFail, checkRegLimit, assertOwnership, requireAdmin, isAdminIdentity, sweepAuthMaps, inspectAuthMaps, requireSessionStore, CAPABILITY_WHITELIST, hasCapability, requireCapability, requireStaff };
+module.exports = { requireLogin, optionalLogin, checkLocked, recordFail, clearFail, checkRegLimit, assertOwnership, requireAdmin, isAdminIdentity, sweepAuthMaps, inspectAuthMaps, requireSessionStore, CAPABILITY_WHITELIST, hasCapability, requireCapability, requirePermission, requireAnyPermission, requireStaff };

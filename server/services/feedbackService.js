@@ -10,6 +10,7 @@ const store = require('../db/feedback');
 const notificationService = require('./notificationService');
 const { hasCapability, isAdminIdentity } = require('../middleware/auth');
 const txControl = require('../repositories/transactionControl');
+const feedbackTodo = require('./feedbackTodo');
 const repository = require('../repositories/feedbackServiceRepository.js');
 const accountsRepository = require('../repositories/accountsRepository');
 
@@ -148,18 +149,36 @@ function normalizePagePath(raw) {
   return (url.pathname || '/') + (qs ? '?' + qs : '');
 }
 
-// 操作者：会话用户 + 内容管理能力（管理员天然具备）
+// 操作者：按反馈相关动作权限构造（2026-11-29 统一授权）。
+// 界面按钮、列表可见范围和后端裁决都用同一份动作清单，避免「按钮能点但服务端拒绝」。
+function actorFromGrants(username, granted) {
+  const list = Array.isArray(granted) ? granted : [];
+  const can = function (p) { return list.indexOf(p) >= 0; };
+  return {
+    username: username || null,
+    canRead: can('feedback.read'),
+    canReadPrivate: can('feedback.read_private'),
+    canHandle: can('feedback.handle'),
+    canAssign: can('feedback.assign'),
+    canModerate: can('feedback.moderate'),
+    canUpdateStatus: can('feedback.update_status'),
+    canRelease: can('feedback.release'),
+    canManageRouting: can('feedback.manage_routing'),
+  };
+}
+
+// 兼容旧签名（CLI / 发布脚本按需注入动作清单）：第三个参数既可以是旧 permissions 对象，
+// 也可以是新的动作权限数组。
 function loadActor(username, role, permissions) {
-  if (!username) return { username: null, canModerate: false };
-  const identity = { username: username, role: role, permissions: permissions || {} };
-  const canModerate = isAdminIdentity(username, role) || hasCapability(identity, 'content_manage');
-  return { username: username, canModerate: canModerate };
+  if (!username) return actorFromGrants(null, []);
+  if (Array.isArray(permissions)) return actorFromGrants(username, permissions);
+  return actorFromGrants(username, []);
 }
 
 function actorFromRequest(req) {
   const user = req && req.authUser;
-  if (!user) return { username: null, canModerate: false };
-  return loadActor(user.username, user.role, user.permissions);
+  if (!user) return actorFromGrants(null, []);
+  return actorFromGrants(user.username, user.grantedPermissions);
 }
 
 async function nicknameOf(db, username) {
@@ -172,11 +191,22 @@ async function nicknameOf(db, username) {
 function isPublicVisible(fb) {
   return fb.visibility === 'public' && fb.moderation === 'normal' && !fb.withdrawnAt;
 }
+// 后台可见范围（2026-11-29）：
+// feedback.read 看未分派与本人负责的反馈；feedback.assign 看职责范围全部；
+// 私密反馈另需 feedback.read_private，处理员即使负责该条也不因负责而自动获得私密访问。
+function canAdminSee(fb, actor) {
+  if (!actor || !actor.username) return false;
+  if (!actor.canRead && !actor.canAssign) return false;
+  if (fb.visibility === 'private' && !actor.canReadPrivate) return false;
+  if (actor.canAssign) return true;
+  const assignee = fb.assigneeUsername || null;
+  return !assignee || assignee === actor.username;
+}
 function canView(fb, actor) {
   if (!fb) return false;
   if (isPublicVisible(fb)) return true;
-  if (actor && actor.canModerate) return true;
-  return !!(actor && actor.username && actor.username === fb.authorUsername);
+  if (actor && actor.username && actor.username === fb.authorUsername) return true;
+  return canAdminSee(fb, actor);
 }
 function canEditOwn(fb, actor) {
   if (!fb || !actor || !actor.username) return false;
@@ -353,8 +383,10 @@ async function createFeedback(actor, input, files) {
       feedbackId: created.id, actorUsername: actor.username, actorSource: 'user',
       eventType: 'create', statusTo: 'new', summary: '提交反馈', revision: created.revision,
     });
+    // 提交即进入工作台待办，并按收件设置投递第一轮提醒（与留言同一套轮次规则）
+    const todo = await feedbackTodo.noteComment(client, { feedbackId: created.id, commentId: null, isStaff: false });
     await txControl.commit(client);
-    return { id: created.id, revision: created.revision, created: true };
+    return { id: created.id, revision: created.revision, created: true, todo: todo };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     removeFiles(written);
@@ -434,7 +466,7 @@ async function detail(id, actor) {
   const [comments, attachments, events] = await Promise.all([
     store.listComments(db, id, actor),
     store.listAttachments(db, id, false),
-    store.listEvents(db, id, !!actor.canModerate),
+    store.listEvents(db, id, !!(actor.canRead || actor.canAssign)),
   ]);
   let duplicatePublic = null;
   if (fb.duplicateOf) {
@@ -451,9 +483,13 @@ async function detail(id, actor) {
     comment: !!(actor.username && !fb.withdrawnAt && canView(fb, actor)),
     completeInfo: !!(actor.username && actor.username === fb.authorUsername && fb.status === 'needs_info'),
     moderate: !!actor.canModerate,
+    handle: !!(actor.canHandle && canAdminSee(fb, actor)),
+    assign: !!actor.canAssign,
+    updateStatus: !!(actor.canUpdateStatus && canAdminSee(fb, actor)),
   };
   // A-03：按访问者身份裁剪字段，公开响应不出现登录名、内部证据或私密目标编号
-  const scope = actor.canModerate ? 'admin' : (actor.username && actor.username === fb.authorUsername ? 'author' : 'public');
+  const staffView = !!(actor.canRead || actor.canAssign);
+  const scope = staffView && canAdminSee(fb, actor) ? 'admin' : (actor.username && actor.username === fb.authorUsername ? 'author' : 'public');
   const projected = projectFeedback(Object.assign({}, fb, {
     attachments: attachments.map(function (a) {
       return { id: a.id, width: a.width, height: a.height, sortOrder: a.sortOrder };
@@ -553,6 +589,8 @@ async function withdraw(id, actor, expectedRevision) {
       feedbackId: id, actorUsername: actor.username, actorSource: 'user',
       eventType: 'withdraw', summary: '提交人撤回反馈', revision: revision,
     });
+    // 撤回后关闭待办：退出工作人员的工作台与提醒（保留历史）
+    await feedbackTodo.closeTodo(client, id, '提交人已撤回');
     await txControl.commit(client);
     return { id: id, revision: revision };
   } catch (e) {
@@ -640,16 +678,27 @@ async function addComment(id, actor, content, clientRequestId) {
     const nickname = await nicknameOf(client, actor.username);
     const created = await store.insertComment(client, {
       feedbackId: id, authorUsername: actor.username, authorNicknameSnapshot: nickname,
-      content: body, isOfficial: !!actor.canModerate,
+      // 官方回复属于反馈处理动作（feedback.handle），不再借用内容审核能力
+      content: body, isOfficial: !!actor.canHandle,
       clientRequestId: clientRequestId || null, requestHash: requestHash,
     });
+    // 直接回复时顺手认领：未分派的反馈由本次回复者接手，已有负责人则不改
+    let claimed = false;
+    if (actor.canHandle && !fb.assigneeUsername) {
+      const got = await feedbackTodo.claim(client, id, actor);
+      claimed = !!got.claimed;
+    }
     const revision = await store.bumpRevision(client, id);
     await store.insertEvent(client, {
-      feedbackId: id, actorUsername: actor.username, actorSource: actor.canModerate ? 'admin' : 'user',
-      eventType: 'comment', summary: '新增回复', revision: revision,
+      feedbackId: id, actorUsername: actor.username, actorSource: actor.canHandle ? 'admin' : 'user',
+      eventType: 'comment', summary: claimed ? '新增回复并认领' : '新增回复', revision: revision,
+    });
+    // 待办推进：同一轮追加只更新工作台，处理完成后的新留言才开新一轮提醒
+    const todo = await feedbackTodo.noteComment(client, {
+      feedbackId: id, commentId: created.id, isStaff: !!actor.canHandle,
     });
     await txControl.commit(client);
-    return { id: created.id, feedbackId: id, created: true, revision: revision };
+    return { id: created.id, feedbackId: id, created: true, revision: revision, claimed: claimed, todo: todo };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -686,7 +735,7 @@ async function deleteOwnComment(id, commentId, actor) {
 }
 
 async function moderateComment(id, commentId, actor, action, reason) {
-  if (!actor.canModerate) throw createError(403, '无权限：需要 content_manage 能力');
+  if (!actor.canModerate) throw createError(403, '无权限：需要 feedback.moderate 权限');
   if (['hide', 'restore'].indexOf(action) < 0) throw createError(400, '操作不合法');
   const client = await pool.connect();
   try {
@@ -698,6 +747,8 @@ async function moderateComment(id, commentId, actor, action, reason) {
     if (action === 'hide' && !cleanText(reason, 200)) throw createError(400, '隐藏回复必须填写原因');
     const ok = await store.markComment(client, commentId, action, cleanText(reason, 200));
     if (!ok) throw createError(400, action === 'hide' ? '该回复已隐藏' : '该回复未处于隐藏状态');
+    // 隐藏留言后重算待处理水位：被隐藏的内容不再算「需要处理的新留言」
+    if (action === 'hide') await feedbackTodo.recountWatermark(client, id);
     const revision = await store.bumpRevision(client, id);
     await store.insertEvent(client, {
       feedbackId: id, actorUsername: actor.username, actorSource: 'admin',
@@ -824,11 +875,17 @@ async function readAttachment(attachmentId, actor, options) {
 
 // ---------- 后台 ----------
 async function adminList(actor, query) {
-  if (!actor.canModerate) throw createError(403, '无权限：需要 content_manage 能力');
+  if (!actor.canRead && !actor.canAssign) throw createError(403, '无权限：需要 feedback.read 权限');
   const pageSize = Math.min(Math.max(parseInt(query.pageSize, 10) || 20, 1), 100);
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
   const filter = buildFilter(query, 'admin');
   filter.authorUsernameExact = cleanText(query.author, 64) || null;
+  // 可见范围与详情裁决同源：处理员看未分派+本人负责，主管看职责范围全部
+  if (!actor.canAssign) filter.assigneeSelf = actor.username;
+  if (!actor.canReadPrivate) filter.excludePrivate = true;
+  if (query.todo === 'pending') filter.todoState = 'pending';
+  if (query.assignee === 'me') filter.assigneeUsername = actor.username;
+  if (query.assignee === 'unassigned') filter.assigneeUnassigned = true;
   const result = await store.listFeedbacks(pool, filter, pageSize, (page - 1) * pageSize);
   return {
     items: result.items.map(function (r) { return projectFeedback(r, 'admin'); }),
@@ -837,9 +894,14 @@ async function adminList(actor, query) {
 }
 
 async function adminDetail(id, actor) {
-  if (!actor.canModerate) throw createError(403, '无权限：需要 content_manage 能力');
+  if (!actor.canRead && !actor.canAssign) throw createError(403, '无权限：需要 feedback.read 权限');
   const fb = await store.getFeedback(pool, id);
-  if (!fb) throw notFound();
+  // 私密反馈对无私密访问权限者按不存在处理，不泄露编号是否存在
+  if (!fb || !canAdminSee(fb, actor)) {
+    if (!fb) throw notFound();
+    if (fb.visibility === 'private' && !actor.canReadPrivate) throw notFound();
+    throw createError(403, '无权查看该反馈');
+  }
   const [comments, attachments, events, internalAccountId] = await Promise.all([
     store.listComments(pool, id, { canModerate: true, username: actor.username }),
     store.listAttachments(pool, id, true),
@@ -851,7 +913,12 @@ async function adminDetail(id, actor) {
     feedback: projectFeedback(Object.assign({}, fb, { attachments: attachments, internalAccountId: internalAccountId }), 'admin'),
     comments: comments.map(function (c) { return projectComment(c, actor, c.authorUsername); }),
     events: events,
-    permissions: { moderate: true },
+    permissions: {
+      moderate: !!actor.canModerate,
+      handle: !!actor.canHandle,
+      assign: !!actor.canAssign,
+      updateStatus: !!actor.canUpdateStatus,
+    },
   };
 }
 
@@ -926,7 +993,18 @@ async function validateStatusChange(client, fb, next, options) {
 }
 
 async function adminUpdate(id, actor, patch) {
-  if (!actor.canModerate) throw createError(403, '无权限：需要 content_manage 能力');
+  if (!actor.canUpdateStatus && !actor.canModerate && !actor.canRelease) {
+    throw createError(403, '无权限：需要 feedback.update_status、feedback.moderate 或 feedback.release 权限');
+  }
+  // 按实际变更字段逐项校验权限，避免「能改类型」被当成「能改隐藏状态」
+  if (patch.moderation != null && !actor.canModerate) throw createError(403, '无权限：需要 feedback.moderate 权限');
+  if (patch.type != null && !actor.canUpdateStatus) throw createError(403, '无权限：需要 feedback.update_status 权限');
+  if (patch.status != null && patch.status !== 'implemented' && !actor.canUpdateStatus) {
+    throw createError(403, '无权限：需要 feedback.update_status 权限');
+  }
+  if (patch.status === 'implemented' && !actor.canRelease) {
+    throw createError(403, '无权限：需要 feedback.release 权限');
+  }
   const client = await pool.connect();
   try {
     await txControl.begin(client);
@@ -984,7 +1062,7 @@ module.exports = {
   MAX_IMAGES, MAX_FILE_BYTES, MAX_REQUEST_BYTES, COMPRESSION_VERSION,
   createError, conflict, notFound,
   uploadDir, ensureUploadDir, normalizePagePath, hashRequest, hashContent,
-  loadActor, actorFromRequest, isPublicVisible, canView, canEditOwn,  createFeedback, listPublic, listMine, counts, detail, ranking, versionLinkMap,
+  loadActor, actorFromRequest, actorFromGrants, canAdminSee, isPublicVisible, canView, canEditOwn,  createFeedback, listPublic, listMine, counts, detail, ranking, versionLinkMap,
   updateOwn, withdraw, setVisibility, completeInfo,
   addComment, deleteOwnComment, moderateComment,
   addAttachments, deleteAttachment, readAttachment,

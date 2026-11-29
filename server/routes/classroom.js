@@ -2,7 +2,7 @@
 
 const express = require('express');
 const asyncHandler = require('../middleware/async');
-const { requireLogin, requireAdmin } = require('../middleware/auth');
+const { requireLogin, requirePermission } = require('../middleware/auth');
 const classroomService = require('../services/classroomService');
 const precheckService = require('../services/classroomPrecheckService');
 const sseHub = require('../services/classroomSseHub');
@@ -25,9 +25,9 @@ function handleServiceError(err, res, next) {
   return next(err);
 }
 
-// ---------- 教师 / 管理员接口（必须 requireLogin + requireAdmin）----------
+// ---------- 教师 / 管理员接口（必须 requireLogin + ops.manage；2026-11-29 起不再按 role=admin 旧口径）----------
 
-router.get('/admin/creation-options', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.get('/admin/creation-options', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const startYear = req.query.startYear ? Number(req.query.startYear) : null;
     const out = await precheckService.getCreationOptions({ startYear, currentWindowTimeoutMs: 60000 });
@@ -37,7 +37,7 @@ router.get('/admin/creation-options', requireLogin, requireAdmin, asyncHandler(a
   }
 }));
 
-router.post('/admin/sample', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/sample', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const { startYear = 2011, lockedGroups = [], targetGroupIndex = null, excludeComboKey = null, seed = null } = req.body || {};
     const out = await precheckService.sampleRealClassroomSelection({
@@ -53,7 +53,7 @@ router.post('/admin/sample', requireLogin, requireAdmin, asyncHandler(async (req
   }
 }));
 
-router.post('/admin/preview', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/preview', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const {
       title,
@@ -80,7 +80,7 @@ router.post('/admin/preview', requireLogin, requireAdmin, asyncHandler(async (re
   }
 }));
 
-router.post('/admin/confirm', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/confirm', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const { previewId, confirmRequestId = null } = req.body || {};
     const out = await classroomService.confirmCreationPreview({
@@ -95,7 +95,7 @@ router.post('/admin/confirm', requireLogin, requireAdmin, asyncHandler(async (re
   }
 }));
 
-router.post('/admin/precheck', requireLogin, requireAdmin, asyncHandler(async (req, res) => {
+router.post('/admin/precheck', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res) => {
   const { industries, startYear = 2011, totalRounds = 15, autoBackfill = true } = req.body || {};
   const result = await precheckService.ensureRealClassroomDataAndPrecheck({
     industries,
@@ -106,7 +106,7 @@ router.post('/admin/precheck', requireLogin, requireAdmin, asyncHandler(async (r
   res.json(result);
 }));
 
-router.get('/admin/list', requireLogin, requireAdmin, asyncHandler(async (req, res) => {
+router.get('/admin/list', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res) => {
   const result = await repo.listClassroomsForAdmin({
     page: req.query.page,
     pageSize: req.query.pageSize,
@@ -114,7 +114,7 @@ router.get('/admin/list', requireLogin, requireAdmin, asyncHandler(async (req, r
   res.json(result);
 }));
 
-router.post('/admin/create', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/create', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const {
       title,
@@ -146,7 +146,7 @@ router.post('/admin/create', requireLogin, requireAdmin, asyncHandler(async (req
   }
 }));
 
-router.get('/admin/:id/state', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.get('/admin/:id/state', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.getTeacherState({
       classroomId: Number(req.params.id),
@@ -158,7 +158,7 @@ router.get('/admin/:id/state', requireLogin, requireAdmin, asyncHandler(async (r
   }
 }));
 
-router.get('/admin/:id/projector', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.get('/admin/:id/projector', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const roundNo = req.query.roundNo ? Number(req.query.roundNo) : null;
     const out = await classroomService.getProjectorState({
@@ -171,7 +171,7 @@ router.get('/admin/:id/projector', requireLogin, requireAdmin, asyncHandler(asyn
   }
 }));
 
-router.post('/admin/:id/rounds/:roundNo/open', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/rounds/:roundNo/open', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.openRound({
       classroomId: Number(req.params.id),
@@ -184,7 +184,7 @@ router.post('/admin/:id/rounds/:roundNo/open', requireLogin, requireAdmin, async
   }
 }));
 
-router.post('/admin/:id/rounds/:roundNo/lock', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/rounds/:roundNo/lock', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.lockRound({
       classroomId: Number(req.params.id),
@@ -197,7 +197,7 @@ router.post('/admin/:id/rounds/:roundNo/lock', requireLogin, requireAdmin, async
   }
 }));
 
-router.post('/admin/:id/rounds/:roundNo/unlock', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/rounds/:roundNo/unlock', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.unlockRound({
       classroomId: Number(req.params.id),
@@ -210,7 +210,7 @@ router.post('/admin/:id/rounds/:roundNo/unlock', requireLogin, requireAdmin, asy
   }
 }));
 
-router.post('/admin/:id/rounds/:roundNo/reveal', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/rounds/:roundNo/reveal', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.revealRound({
       classroomId: Number(req.params.id),
@@ -223,7 +223,7 @@ router.post('/admin/:id/rounds/:roundNo/reveal', requireLogin, requireAdmin, asy
   }
 }));
 
-router.post('/admin/:id/reveal-identity', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/reveal-identity', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.revealIdentity({ classroomId: Number(req.params.id) });
     res.json({ classroom: out });
@@ -232,7 +232,7 @@ router.post('/admin/:id/reveal-identity', requireLogin, requireAdmin, asyncHandl
   }
 }));
 
-router.patch('/admin/:id/members/:memberId/nickname', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.patch('/admin/:id/members/:memberId/nickname', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const { displayNickname, isMasked } = req.body || {};
     const member = await classroomService.manageMemberNickname({
@@ -247,7 +247,7 @@ router.patch('/admin/:id/members/:memberId/nickname', requireLogin, requireAdmin
   }
 }));
 
-router.post('/admin/:id/close', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.post('/admin/:id/close', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const out = await classroomService.closeClassroom({ classroomId: Number(req.params.id) });
     res.json({ classroom: out });
@@ -256,7 +256,7 @@ router.post('/admin/:id/close', requireLogin, requireAdmin, asyncHandler(async (
   }
 }));
 
-router.delete('/admin/:id', requireLogin, requireAdmin, asyncHandler(async (req, res, next) => {
+router.delete('/admin/:id', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res, next) => {
   try {
     const deleted = await classroomService.deleteClassroom({ classroomId: Number(req.params.id) });
     res.json({ ok: true, deleted });

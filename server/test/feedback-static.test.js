@@ -64,15 +64,17 @@ test('后台菜单、视图容器、能力映射三者一致', function () {
   assert.ok(html.indexOf('js/admin-feedback.js') >= 0, '缺少后台反馈脚本引用');
   const adminJs = read('public/js/admin.js');
   assert.ok(/feedback: '反馈管理'/.test(adminJs), 'VIEW_TITLES 缺少反馈');
-  assert.ok(/feedback: 'content_manage'/.test(adminJs), 'VIEW_CAPABILITY 应把反馈登记为 content_manage');
+  // 2026-11-29：菜单按动作权限控制，反馈工作台要求 feedback.read
+  assert.ok(/feedback: \['feedback\.read'\]/.test(adminJs), 'VIEW_PERMISSION 应把反馈登记为 feedback.read');
+  assert.ok(/access: \['access\.manage'\]/.test(adminJs), 'VIEW_PERMISSION 缺少权限管理入口');
   assert.ok(adminJs.indexOf("view === 'feedback'") >= 0, 'switchView 缺少反馈分支');
 });
 
 test('后台路径能力派发：/feedback 归 content_manage，未登记路径仍默认拒绝', function () {
   const { adminCapabilityForPath } = require('../routes/admin');
-  assert.strictEqual(adminCapabilityForPath('/feedback'), 'content_manage');
-  assert.strictEqual(adminCapabilityForPath('/feedback/releases'), 'content_manage');
-  assert.strictEqual(adminCapabilityForPath('/feedback/12'), 'content_manage');
+  assert.deepStrictEqual(adminCapabilityForPath('/feedback'), { kind: 'permission', code: 'feedback.read' });
+  assert.deepStrictEqual(adminCapabilityForPath('/feedback/releases'), { kind: 'permission', code: 'feedback.read' });
+  assert.deepStrictEqual(adminCapabilityForPath('/feedback/12'), { kind: 'permission', code: 'feedback.read' });
   assert.strictEqual(adminCapabilityForPath('/not-registered'), null);
 });
 
@@ -95,9 +97,13 @@ test('后台发布接口先于 /:id 注册', function () {
   assert.ok(src.indexOf("router.post('/releases'") < idIndex, 'POST /releases 必须在 /:id 之前');
 });
 
-test('后台反馈路由自身再次要求 content_manage', function () {
+test('后台反馈路由自身按动作权限再校验', function () {
+  // 2026-11-29 统一授权：查看/处理/分派/隐藏/发布回写各用自己的动作权限
   const src = read('server/routes/adminFeedback.js');
-  assert.ok(src.indexOf("requireCapability('content_manage')") >= 0, 'adminFeedback 应自行校验 content_manage');
+  assert.ok(src.indexOf("requirePermission('feedback.read')") >= 0, 'adminFeedback 应自行校验 feedback.read');
+  assert.ok(src.indexOf("requirePermission('feedback.release')") >= 0, '发布批次准备应校验 feedback.release');
+  assert.ok(src.indexOf("requirePermission('feedback.moderate')") >= 0, '回复隐藏应校验 feedback.moderate');
+  assert.ok(src.indexOf('content_manage') === -1, '不应再依赖旧的 content_manage 能力');
   const adminJs = read('server/routes/admin.js');
   assert.ok(adminJs.indexOf("router.use('/feedback', require('./adminFeedback'))") >= 0, '应在既有权限链之后挂载反馈子路由');
 });

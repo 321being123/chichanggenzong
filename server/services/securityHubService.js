@@ -7,6 +7,7 @@ const { normalizeBondCode } = require('./convertibleBondAnalysis');
 const { normalizeStockCode } = require('./stockAnalysis');
 const { normalizeAnalyzableStockCode } = require('./securityAnalysisIdentity');
 const { BUYER_OFFER_TITLE_PATTERN } = require('./arbitrageRules');
+const accessControl = require('./accessControl');
 
 const STRATEGY_LABELS = {
   investment_essentials_adapted_v2: '投资要义 V2',
@@ -222,7 +223,8 @@ async function getSecurityHubContext(rawCode, userContext, options) {
         username, instrumentIds: allInstrumentIds, canonicalCodes, bareCodes: safeBareCodes, targetCode: inst.canonical_code,
       })
       : Promise.resolve(null),
-    username ? knowledgeRepo.readUserAccess({ username }) : Promise.resolve(null),
+    // 证券/套利详情默认创建研究文章，写作入口按研究栏目权限计算（2026-11-29）
+    username ? accessControl.loadSubjectAccess(username) : Promise.resolve(null),
   ]);
 
   let ahPremiumPct = null;
@@ -356,11 +358,8 @@ async function getSecurityHubContext(rawCode, userContext, options) {
 
   let outUserContext = null;
   if (username && userRaw) {
-    const canWriteArticle = !!(ksAccess && (
-      ksAccess.role === 'admin'
-      || ksAccess.knowledge_enabled
-      || (ksAccess.permissions && ksAccess.permissions.knowledge_write === true)
-    ));
+    const grants = (ksAccess && ksAccess.permissions) || [];
+    const canWriteArticle = grants.indexOf('research.write_own') >= 0;
     const posSummary = summarizeUserPositions(userRaw.positions, inst.instrument_id, inst.canonical_code);
     outUserContext = {
       loggedIn: true,

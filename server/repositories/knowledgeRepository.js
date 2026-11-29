@@ -125,6 +125,14 @@ async function readArticleAuthor(params, tx) {
   return rows[0] || null;
 }
 
+// 写作/发布裁决所需的最小字段：作者、状态与栏目类型（2026-11-29 统一授权）
+async function readArticleAccess(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    'SELECT author_username, status, article_kind FROM articles WHERE id=$1', [params.id]);
+  return rows[0] || null;
+}
+
 async function readArticleStatus(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query('SELECT status FROM articles WHERE id=$1', [params.id]);
@@ -143,18 +151,40 @@ async function readArticleShareToken(params, tx) {
   return rows[0] || null;
 }
 
+// 我的草稿：只返回本人且当前有写作权限的栏目草稿（2026-11-29）
+async function listMyDrafts(params, tx) {
+  const runner = tx || pool;
+  const kinds = Array.isArray(params.kinds) && params.kinds.length ? params.kinds : ['note'];
+  const { rows } = await runner.query(
+    `SELECT a.id, a.title, a.status, a.article_kind, a.category_id, a.updated_at, a.created_at,
+            c.name AS category_name
+       FROM articles a
+       LEFT JOIN article_categories c ON c.id = a.category_id
+      WHERE a.author_username = $1 AND a.status = 'draft' AND a.article_kind = ANY($2::text[])
+      ORDER BY a.updated_at DESC, a.id DESC
+      LIMIT $3 OFFSET $4`,
+    [params.username, kinds, params.limit, params.offset]);
+  const counted = await runner.query(
+    `SELECT count(*)::int AS c FROM articles
+      WHERE author_username=$1 AND status='draft' AND article_kind = ANY($2::text[])`,
+    [params.username, kinds]);
+  return { items: rows, total: counted.rows[0].c };
+}
+
 // 新建：发布时间由 publishNow 布尔决定（不再拼接 now()/NULL 字面量）
 async function insertArticle(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `INSERT INTO articles
-      (title, content, html_content, summary, category_id, status, share_token, author_username, published_at, sort_order)
+      (title, content, html_content, summary, category_id, status, share_token, author_username, published_at, sort_order, article_kind)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
              CASE WHEN $9 THEN now() ELSE NULL END,
-             COALESCE((SELECT MAX(sort_order) + 10 FROM articles), 10))
+             COALESCE((SELECT MAX(sort_order) + 10 FROM articles), 10),
+             $10)
      RETURNING id`,
     [params.title, params.content, params.htmlContent, params.summary, params.categoryId,
-      params.status, params.shareToken, params.authorUsername, params.status === 'published'],
+      params.status, params.shareToken, params.authorUsername, params.status === 'published',
+      params.articleKind === 'research' ? 'research' : 'note'],
   );
   return rows[0];
 }
@@ -666,6 +696,8 @@ module.exports = {
   listLatestArticles,
   publishArticle,
   readArticleAuthor,
+  readArticleAccess,
+  listMyDrafts,
   readArticleById,
   readArticleByShareToken,
   readArticleShareToken,

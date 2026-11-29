@@ -6,6 +6,7 @@ const session = require('express-session');
 const path = require('path');
 const { SECRET, PORT, redis, initRedis } = require('./config');
 const { initSchema, migrateFromJson, ensureAdmin, DATA_DIR, pool } = require('./db');
+const accessControl = require('./services/accessControl');
 const { ensureAiModelsInit } = require('./services/aiModels');
 const { redirectUnauthenticated, csrfMiddleware, securityHeaders } = require('./middleware/security');
 const { requestId, accessLog, errorHandler } = require('./middleware/errorHandler');
@@ -92,6 +93,10 @@ async function start() {
   try {
     await initSchema();
     await ensureAdmin();
+    // 内置角色与权限以代码登记为准，启动时幂等同步（自定义角色不在同步范围）
+    await accessControl.syncBuiltinRoles();
+    // 授权体系尚未建立所有者绑定时，只输出候选账号提示，不自动授予任何角色
+    await accessControl.reportOwnerBootstrapCandidates();
     if (process.env.DISABLE_RUNTIME_MIGRATIONS !== '1') await migrateFromJson();
     await ensureAiModelsInit();
     console.log('数据库初始化完成');

@@ -15,7 +15,12 @@ let ksState = {
   editingStatus: 'draft',
   vditor: null,
   vditorReady: null,
-  canWrite: false,   // 当前用户是否有写权限
+  canWrite: false,   // 当前用户是否有任一栏目的写作权限（兼容字段）
+  editingKind: 'note', // 本次编辑的栏目：note=投资笔记 / research=研究讨论
+  canWriteNotes: false, canPublishNotes: false,
+  canWriteResearch: false, canPublishResearch: false,
+  draftOnly: false,  // 「我的草稿」视图：只列本人可编辑的草稿
+  draftKind: '',     // 草稿视图的栏目筛选：''=全部 note=投资笔记 research=研究讨论
   isAdmin: false,
   categoryActionId: null,
   categoryActionMode: null,
@@ -60,8 +65,13 @@ async function loadKnowledge(force) {
     ]);
     ksState.categories = Array.isArray(catRes) ? catRes : [];
     ksState.articles = Array.isArray(listRes) ? listRes : [];
-    ksState.canWrite = !!(meRes && meRes.canWrite);
-    ksState.isAdmin = !!(meRes && meRes.isAdmin);
+    // 2026-11-29：写作与发布按栏目分开；canWrite 保留为「任一写作能力」的兼容字段
+    ksState.canWriteNotes = !!(meRes && meRes.canWriteNotes);
+    ksState.canPublishNotes = !!(meRes && meRes.canPublishNotes);
+    ksState.canWriteResearch = !!(meRes && meRes.canWriteResearch);
+    ksState.canPublishResearch = !!(meRes && meRes.canPublishResearch);
+    ksState.canWrite = !!(meRes && (meRes.canWriteNotes || meRes.canWriteResearch));
+    ksState.isAdmin = !!(meRes && meRes.canModerate);
     window.ksApplyAccessUI();
     window.ksRenderTree();
     window.ksRenderList();
@@ -684,6 +694,11 @@ async function ksOpenEditor(id) {
     : (draft && Array.isArray(draft.entityLinks) ? draft.entityLinks.slice() : []);
   ksState.snapshotMarkdown = draft && draft.snapshotMarkdown ? draft.snapshotMarkdown : '';
   ksState.returnTarget = draft && draft.returnTarget ? draft.returnTarget : null;
+  // 栏目类型（2026-11-29）：已有文章沿用原栏目；从证券/套利详情带关联进来即为研究讨论，
+  // 否则为投资笔记。服务端按这个字段校验对应栏目的写作/发布权限。
+  ksState.editingKind = article
+    ? (article.article_kind || 'note')
+    : ((draft && Array.isArray(draft.entityLinks) && draft.entityLinks.length) ? 'research' : 'note');
   await window.ksPaintEditor(article);
 }
 
@@ -700,14 +715,17 @@ async function ksSave(status) {
       ? { entity_type: 'arbitrage_case', case_id: String(l.case_id) }
       : { entity_type: 'instrument', code: String(l.code || '') };
   });
+  const editingKind = ksState.editingKind === 'research' ? 'research' : 'note';
   const body = JSON.stringify({
     title: form.title || '无标题',
     content: content,
     html_content: form.html,
     summary: summary,
-    category_id: form.categoryId,
+    // 研究讨论按关联标的组织，服务端也拒绝给它写笔记分类
+    category_id: editingKind === 'research' ? null : form.categoryId,
     status: status,
     entity_links: entityLinksPayload,
+    article_kind: editingKind,
   });
   // body 已是序列化好的 JSON 串：这里透传，不再二次序列化。
   const r = ksState.editingId

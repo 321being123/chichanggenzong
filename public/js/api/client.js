@@ -24,6 +24,32 @@
     return withTelemetry(Object.assign({ 'Content-Type': 'application/json' }, extra || {}));
   }
 
+  // 撤权刷新（2026-11-29）：服务端按动作权限拒绝时返回 denied='permission'。
+  // 页面收到这类拒绝必须合并刷新当前账号权限、刷新菜单与按钮，并保留未提交的编辑内容；
+  // 同一批并发拒绝只触发一次刷新，避免连续重拉 /api/me。
+  var permissionRefresh = { promise: null, timer: null };
+
+  function schedulePermissionRefresh(payload) {
+    try {
+      if (global.SiteSession && typeof global.SiteSession.refreshProfile === 'function') {
+        if (!permissionRefresh.promise) {
+          permissionRefresh.promise = new Promise(function (resolve) {
+            clearTimeout(permissionRefresh.timer);
+            permissionRefresh.timer = setTimeout(async function () {
+              permissionRefresh.promise = null;
+              try { await global.SiteSession.refreshProfile(); } catch (_) { /* 刷新失败保留旧视图，不打断用户 */ }
+              try {
+                global.dispatchEvent(new CustomEvent('site:permission-refreshed', { detail: payload || {} }));
+              } catch (_) {}
+              resolve();
+            }, 30);
+          });
+        }
+      }
+      global.dispatchEvent(new CustomEvent('site:permission-denied', { detail: payload || {} }));
+    } catch (_) { /* 事件派发失败不影响请求结果 */ }
+  }
+
   /**
    * 统一请求：返回 { ok, status, payload }，永不因 JSON 解析失败抛出。
    * options.timeoutMs 为 0 时禁用超时（长任务可用）。
@@ -44,6 +70,9 @@
       var response = await fetch(endpoint(path), opts);
       var payload = {};
       try { payload = await response.json(); } catch (_) { payload = {}; }
+      if (response.status === 403 && payload && payload.denied === 'permission') {
+        schedulePermissionRefresh({ path: path, permission: payload.permission || '' });
+      }
       return { ok: response.ok, status: response.status, payload: payload };
     } catch (error) {
       var aborted = error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0);

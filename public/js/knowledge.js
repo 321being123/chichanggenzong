@@ -69,6 +69,7 @@ function ksApplyAccessUI() {
   if (ksCatAdd) { ksCatAdd.classList.remove('js-hidden'); ksCatAdd.style.display = ksState.canWrite ? '' : 'none'; }
   if (ksCatTools) { ksCatTools.classList.remove('js-hidden'); ksCatTools.style.display = ksState.canWrite ? '' : 'none'; }
   if (ksFilter) { ksFilter.classList.remove('js-hidden'); ksFilter.style.display = username ? '' : 'none'; }
+  ksApplyMyDraftsUI();
   if (!ksState.canWrite && username) {
     const act = ksEl('ks-actions');
     if (act && !ksEl('ks-no-write-tip')) {
@@ -79,6 +80,59 @@ function ksApplyAccessUI() {
       act.appendChild(tip);
     }
   }
+}
+
+// 「我的草稿」切换按钮：有任一写作能力即可进入，只列本人可编辑草稿
+function ksApplyMyDraftsUI() {
+  const host = ksEl('ks-filter') ? ksEl('ks-filter').parentNode : null;
+  if (!host) return;
+  let btn = ksEl('ks-my-drafts');
+  if (!ksState.canWrite) {
+    if (btn) btn.style.display = 'none';
+    return;
+  }
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'ks-my-drafts';
+    btn.type = 'button';
+    btn.className = 'ks-back-btn';
+    btn.addEventListener('click', function () {
+      ksState.draftOnly = !ksState.draftOnly;
+      ksState.currentCategory = null;
+      btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
+      ksApplyDraftKindVisibility();
+      window.ksRenderTree();
+      window.ksRenderList();
+    });
+    host.appendChild(btn);
+  }
+  btn.style.display = '';
+  btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
+
+  // 草稿视图下追加栏目筛选：后端 my-drafts 同样支持 kind，这里按已加载列表过滤
+  var kindSelect = ksEl('ks-draft-kind');
+  if (!kindSelect) {
+    kindSelect = document.createElement('select');
+    kindSelect.id = 'ks-draft-kind';
+    kindSelect.className = 'ks-entity-filter';
+    kindSelect.setAttribute('aria-label', '筛选草稿栏目');
+    kindSelect.innerHTML = '<option value="">全部栏目</option>'
+      + '<option value="note">投资笔记</option>'
+      + '<option value="research">研究讨论</option>';
+    kindSelect.addEventListener('change', function () {
+      ksState.draftKind = kindSelect.value || '';
+      window.ksRenderList();
+    });
+    host.appendChild(kindSelect);
+  }
+  ksApplyDraftKindVisibility();
+}
+
+function ksApplyDraftKindVisibility() {
+  var kindSelect = ksEl('ks-draft-kind');
+  if (!kindSelect) return;
+  kindSelect.style.display = ksState.draftOnly ? '' : 'none';
+  kindSelect.value = ksState.draftKind || '';
 }
 
 // ---------- 目录树 ----------
@@ -175,6 +229,17 @@ function ksCollectCategoryIds(node, result) {
   return ids;
 }
 
+// 「我的草稿」视图的数据：只列当前账号有权编辑的本人草稿（草稿失权后自动消失）
+function ksListSource() {
+  if (!ksState.draftOnly) return ksState.articles;
+  var kind = ksState.draftKind || '';
+  return ksState.articles.filter(function (a) {
+    if (a.status !== 'draft' || a.can_edit !== true) return false;
+    if (kind && (a.article_kind || 'note') !== kind) return false;
+    return true;
+  });
+}
+
 function ksRenderList() {
   const box = ksEl('ks-article-list');
   if (!box) return;
@@ -183,15 +248,17 @@ function ksRenderList() {
   const categoryName = ksState.currentCategory
     ? ksFindCategoryName(ksState.categories, ksState.currentCategory)
     : '';
-  if (listTitle) listTitle.textContent = categoryName || '全部文章';
-  if (listCount) listCount.textContent = ksState.articles.length + ' 篇';
-  if (!ksState.articles.length) {
-    box.innerHTML = '<div class="ks-empty">当前范围内没有文章</div>';
+  const source = ksListSource();
+  if (listTitle) listTitle.textContent = ksState.draftOnly ? '我的草稿' : (categoryName || '全部文章');
+  if (listCount) listCount.textContent = source.length + ' 篇';
+  if (!source.length) {
+    box.innerHTML = '<div class="ks-empty">'
+      + (ksState.draftOnly ? '没有可编辑的草稿' : '当前范围内没有文章') + '</div>';
     return;
   }
   const canSort = ksCanSortArticles();
   let html = '';
-  ksState.articles.forEach(a => {
+  source.forEach(a => {
     const statusTag = a.status === 'draft'
       ? '<span class="ks-tag ks-tag-draft">草稿</span>'
       : '<span class="ks-tag ks-tag-pub">已发布</span>';
@@ -1117,11 +1184,40 @@ async function ksPaintEditor(article) {
     }).join('');
   sel.innerHTML = '<option value="">未分类</option>' + categoryOptions;
   ksEl('ks-edit-title').value = article ? (article.title || '') : '';
+  // 研究讨论按关联标的组织，编辑器不提供笔记分类（服务端同样拒绝）
+  const isResearch = ksState.editingKind === 'research';
+  sel.style.display = isResearch ? 'none' : '';
   sel.value = article ? (article.category_id || '') : (ksState.currentCategory || '');
   const draftButton = ksEl('ks-save-draft');
   const publishButton = ksEl('ks-publish');
   if (draftButton) draftButton.textContent = article && article.status === 'published' ? '保存修改' : '保存草稿';
-  if (publishButton) publishButton.textContent = article && article.status === 'published' ? '更新发布' : '发布文章';
+  // 发布按钮按该栏目的发布权限显隐：只有写作权限时只展示「保存草稿」并说明原因
+  const isPublished = !!(article && article.status === 'published');
+  const articleKind = article ? (article.article_kind || 'note') : 'note';
+  const canPublish = articleKind === 'research' ? !!ksState.canPublishResearch : !!ksState.canPublishNotes;
+  if (publishButton) {
+    publishButton.textContent = isPublished ? '更新发布' : '发布文章';
+    publishButton.style.display = canPublish ? '' : 'none';
+  }
+  // 顶部标出当前栏目，避免从证券详情进来还以为在写投资笔记
+  const kindTip = document.getElementById('ks-edit-kind-tip');
+  if (kindTip) {
+    kindTip.textContent = isResearch ? '研究讨论（按关联标的组织）' : '投资笔记';
+    kindTip.style.display = '';
+  }
+  const publishTipId = 'ks-publish-tip';
+  let publishTip = document.getElementById(publishTipId);
+  if (!canPublish) {
+    if (!publishTip && publishButton && publishButton.parentNode) {
+      publishTip = document.createElement('span');
+      publishTip.id = publishTipId;
+      publishTip.className = 'ks-no-write-tip';
+      publishButton.parentNode.appendChild(publishTip);
+    }
+    if (publishTip) publishTip.textContent = isPublished ? '当前账号没有发布权限，已发布内容以只读方式打开' : '当前账号只能保存草稿';
+  } else if (publishTip) {
+    publishTip.textContent = '';
+  }
 
   ksShowView('edit');
   let editor;

@@ -13,8 +13,12 @@ async function checkAuth() {
     var response = await adminFetchMe(), profile = response.payload;
     if (authEpoch !== adminAuthEpoch) return false;
     if (!profile.username) { window.adminNavigateLogin(); return false; }
+    // 后台入口按服务端算好的 staff（拥有任一后台动作权限）判定；
+    // 旧响应没有 staff 字段时按旧口径兜底，避免灰度期把员工挡在门外。
     var caps = profile.capabilities || {};
-    var hasAny = profile.role === 'admin' || Object.keys(caps).some(function (key) { return caps[key]; });
+    var hasAny = typeof profile.staff === 'boolean'
+      ? profile.staff
+      : (profile.role === 'admin' || Object.keys(caps).some(function (key) { return caps[key]; }));
     if (!hasAny) { adminProfile = null; window.adminNavigateHome(); return false; }
     adminProfile = profile; window.adminShowIdentity(profile); return true;
   } catch (error) { if (authEpoch === adminAuthEpoch) { adminProfile = null; window.adminNavigateLogin(); } return false; }

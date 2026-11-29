@@ -15,6 +15,7 @@ const M = Object.assign({},
   require('./migrations/era06ChannelsAnalytics'),
   require('./migrations/era07Feedback'),
   require('./migrations/era08Notifications'),
+  require('./migrations/era19AccessControl'),
 );
 
 const MIGRATIONS = [
@@ -243,6 +244,8 @@ const MIGRATIONS = [
   { version: '215_pb_projection_tables', up: () => require('./migrations/era18PbProjection').migration215PbProjectionTables(pool) },
   { version: '216_financial_report_meta_columns', up: () => require('./migrations/era18FinancialReportMetaColumns').migration216FinancialReportMetaColumns(pool) },
   { version: '217_security_hub_articles_preferences', up: () => require('./migrations/era18SecurityHub').migration217SecurityHubArticlesPreferences(pool) },
+  { version: '218_access_control_roles', up: () => require('./migrations/era19AccessControl').migration218AccessControl(pool) },
+  { version: '219_article_kind', up: () => require('./migrations/era19AccessControl').migration219ArticleKind(pool) },
 ];
 
 async function ensureMigrationsTable() {

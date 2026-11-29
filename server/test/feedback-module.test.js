@@ -66,6 +66,9 @@ function baseConfig() {
     });
 
     await pool.query("INSERT INTO public.users (username, password, nickname, role, permissions) VALUES ('admin1','x','管理员','admin','{}'),('alice','x','Alice','user','{}'),('bob','x','Bob','user','{}'),('carol','x','Carol','user','{}') ON CONFLICT (username) DO NOTHING");
+    // 统一授权：后台操作能力只认显式角色关系，测试账号需绑定系统管理员角色
+    const { grantSystemAdmin } = require('./helpers/access-roles');
+    await grantSystemAdmin(pool, 'admin1');
 
     // 真实运行版本：回写门禁要求批次与当前运行一致（B-01）
     const RT = {

@@ -8,7 +8,7 @@ const { pool } = require('../db');
 const store = require('../db/feedback');
 const feedbackService = require('./feedbackService');
 const notificationService = require('./notificationService');
-const { hasCapability, isAdminIdentity } = require('../middleware/auth');
+const accessControl = require('./accessControl');
 const txControl = require('../repositories/transactionControl');
 const { listItems, listRuns, readBack, readCandidates, releaseLock } = require('../repositories/feedbackReleaseRepository.js');
 const repository = require('../repositories/feedbackReleaseRepository.js');
@@ -58,9 +58,12 @@ async function assertContentManager(username, action) {
   const user = rows[0];
   if (!user) throw createError(403, '运行身份不存在或已注销：' + who);
   if (user.status && user.status !== 'active') throw createError(403, '运行身份已被禁用：' + who);
-  if (!(isAdminIdentity(user.username, user.role) || hasCapability(user, 'content_manage'))) {
-    throw createError(403, '运行身份缺少 content_manage 能力，不能执行' + (action || '发布闭环'));
+  // 2026-11-29 统一授权：发布回写单独使用 feedback.release，只认显式角色关系。
+  const access = await accessControl.loadSubjectAccess(user.username);
+  if ((access.permissions || []).indexOf('feedback.release') < 0) {
+    throw createError(403, '运行身份缺少 feedback.release 权限，不能执行' + (action || '发布闭环'));
   }
+  user.grantedPermissions = access.permissions;
   return user;
 }
 

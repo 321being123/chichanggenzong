@@ -8,7 +8,8 @@ const dns = require('dns').promises;
 const { pool, auditLog } = require('../db');
 const knowledgeRepository = require('../repositories/knowledgeRepository');
 const commentService = require('../services/commentService');
-const { requireLogin, optionalLogin, isAdminIdentity } = require('../middleware/auth');
+const { requireLogin, optionalLogin } = require('../middleware/auth');
+const accessControl = require('../services/accessControl');
 const rateLimit = require('../middleware/rateLimit');
 const { redis } = require('../config');
 const { safeParseDocx } = require('../services/docxSafe');
@@ -83,60 +84,121 @@ function resolveCommentNickname(profileNickname, username) {
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const IMPORT_TIMEOUT_MS = 25000;
 
-// 写权限中间件：统一登录态校验已把当前用户放入 req.authUser。
-async function requireKsWrite(req, res, next) {
+// ---------- 栏目与动作（2026-11-29 统一授权）----------
+// 两个栏目各自写作与发布两种动作；文章类型存在原文章记录（articles.article_kind）。
+const ARTICLE_KINDS = ['note', 'research'];
+function normalizeKind(value) {
+  return ARTICLE_KINDS.indexOf(value) >= 0 ? value : 'note';
+}
+// 动作权限编码：kind=note → notes.*_own；kind=research → research.*_own
+function kindPermission(kind, action) {
+  const prefix = normalizeKind(kind) === 'research' ? 'research' : 'notes';
+  return prefix + (action === 'publish' ? '.publish_own' : '.write_own');
+}
+function grantedOf(req) {
   const u = req.authUser;
-  if (u && (isAdminIdentity(u.username, u.role) || (u.permissions && u.permissions.knowledge_write))) return next();
-  return res.status(403).json({ error: '你暂无投资笔记的写权限' });
+  return (u && Array.isArray(u.grantedPermissions)) ? u.grantedPermissions : [];
+}
+function canDo(req, permission) {
+  return grantedOf(req).indexOf(permission) >= 0;
+}
+function deny(res, permission) {
+  return res.status(403).json({ error: '无权限：需要 ' + permission + ' 权限', permission: permission, denied: 'permission' });
 }
 
-// 当前用户角色与写权限
-async function getUserKsInfo(username) {
-  const r = await knowledgeRepository.readUserAccess({ username });
-  const role = r && r.role;
-  const isAdmin = isAdminIdentity(username, role);
-  const canWrite = isAdmin || !!(r && r.permissions && r.permissions.knowledge_write);
-  return { role, isAdmin, canWrite };
+// 任一写作能力即可进入编辑器与导入（具体文章仍按栏目与状态再校验）
+function requireKsWrite(req, res, next) {
+  if (canDo(req, 'notes.write_own') || canDo(req, 'research.write_own')) return next();
+  return deny(res, 'notes.write_own');
+}
+// 投资笔记分类只属于笔记作者；研究讨论按实体关联组织，不支持笔记分类
+function requireNotesWrite(req, res, next) {
+  if (canDo(req, 'notes.write_own')) return next();
+  return deny(res, 'notes.write_own');
 }
 
-// 文章归属校验：仅作者本人可以修改自己的文章
-async function requireArticleOwner(req, res, next) {
-  const username = req.session && req.session.user;
-  if (!username) return res.status(401).json({ error: '未登录' });
-  try {
-    const id = parseInt(req.params.id, 10);
-    const authorRow = await knowledgeRepository.readArticleAuthor({ id });
-    if (!authorRow) return res.status(404).json({ error: '文章不存在' });
-    const info = await getUserKsInfo(username);
-    if (info.canWrite && authorRow.author_username === username) return next();
-    return res.status(403).json({ error: '无权操作该文章' });
-  } catch (e) {
-    return res.status(500).json({ error: '校验权限失败' });
-  }
+// 某栏目的写作/发布能力
+function kindInfo(granted) {
+  const can = function (p) { return granted.indexOf(p) >= 0; };
+  const canWriteNotes = can('notes.write_own');
+  const canPublishNotes = can('notes.publish_own');
+  const canWriteResearch = can('research.write_own');
+  const canPublishResearch = can('research.publish_own');
+  return {
+    canWriteNotes: canWriteNotes, canPublishNotes: canPublishNotes,
+    canWriteResearch: canWriteResearch, canPublishResearch: canPublishResearch,
+    // 内容审核：可看他人草稿、下架或删除他人文章与评论
+    canModerate: can('articles.moderate'),
+    // 兼容旧前端字段：任一写作能力即视为「可写」；isAdmin 语义已收敛为内容审核
+    canWrite: canWriteNotes || canWriteResearch,
+    isAdmin: can('articles.moderate'),
+  };
 }
 
-// 分类归属校验：仅创建该分类的用户可以管理
+// 当前账号在知识模块的可执行动作（菜单与按钮据此显隐，服务端仍是唯一裁决方）
+async function getUserKsInfo(req) {
+  const u = req && req.authUser;
+  if (u && Array.isArray(u.grantedPermissions)) return kindInfo(u.grantedPermissions);
+  const username = (u && u.username) || (req && req.session && req.session.user);
+  if (!username) return kindInfo([]);
+  const access = await accessControl.loadSubjectAccess(username);
+  return kindInfo(access.permissions || []);
+}
+
+// 该栏目是否可写（前端按钮与服务端裁决同一口径）
+function canWriteKind(info, kind) {
+  return normalizeKind(kind) === 'research' ? info.canWriteResearch : info.canWriteNotes;
+}
+
+// 文章访问校验：本人文章 + 栏目对应的动作权限。
+// action=edit 时按文章当前状态取权限（已发布用发布权限，草稿用写作权限），
+// 这样「只给草稿权限」的账号无法借编辑接口改动已发布内容。
+function requireArticleAccess(action) {
+  // 具名函数：静态回归与路由检视都按名字识别文章作者+栏目权限校验
+  return async function requireArticleAccessGuard(req, res, next) {
+    const username = req.session && req.session.user;
+    if (!username) return res.status(401).json({ error: '未登录' });
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isInteger(id)) return res.status(400).json({ error: '文章参数无效' });
+      const row = await knowledgeRepository.readArticleAccess({ id });
+      if (!row) return res.status(404).json({ error: '文章不存在' });
+      if (row.author_username !== username) return res.status(403).json({ error: '无权操作该文章' });
+      const kind = normalizeKind(row.article_kind);
+      const needPublish = action === 'publish' || (action === 'edit' && row.status === 'published')
+        || (action === 'delete' && row.status === 'published');
+      const permission = kindPermission(kind, needPublish ? 'publish' : 'write');
+      if (!canDo(req, permission)) return deny(res, permission);
+      req.articleAccess = { id: id, kind: kind, status: row.status, permission: permission };
+      next();
+    } catch (e) {
+      return res.status(500).json({ error: '校验权限失败' });
+    }
+  };
+}
+
+// 分类归属校验：仅创建该分类的用户可以管理，且须有投资笔记写作权限
 async function requireCategoryOwner(req, res, next) {
   const username = req.session && req.session.user;
   if (!username) return res.status(401).json({ error: '未登录' });
+  if (!canDo(req, 'notes.write_own')) return deny(res, 'notes.write_own');
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isInteger(id)) return res.status(400).json({ error: '分类参数无效' });
     const ownerRow = await knowledgeRepository.readCategoryOwner({ id });
     if (!ownerRow) return res.status(404).json({ error: '分类不存在' });
-    const info = await getUserKsInfo(username);
-    if (info.canWrite && ownerRow.owner_username === username) return next();
+    if (ownerRow.owner_username === username) return next();
     return res.status(403).json({ error: '只能管理自己创建的分类' });
   } catch (e) {
     return res.status(500).json({ error: '校验分类权限失败' });
   }
 }
 
-// 当前登录用户角色/写权限（供前端隐藏写按钮与分类管理）
+// 当前登录用户可执行动作（供前端隐藏写按钮、分类管理与发布入口）
 router.get('/can-write', requireLogin, asyncHandler(async (req, res) => {
   try {
-    const info = await getUserKsInfo(req.session.user);
-    res.json({ canWrite: info.canWrite, isAdmin: info.isAdmin });
+    const info = await getUserKsInfo(req);
+    res.json(info);
   } catch (e) {
     res.status(500).json({ error: '查询写权限失败' });
   }
@@ -168,7 +230,7 @@ router.get('/categories', optionalLogin, asyncHandler(async (req, res) => {
 }));
 
 // 有知识写作权限的用户可新增分类，并拥有自己创建的分类
-router.post('/categories', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
+router.post('/categories', requireLogin, requireNotesWrite, asyncHandler(async (req, res) => {
   try {
     const name = String(req.body.name || '').trim().slice(0, LIMITS.categoryName);
     if (!name) return res.status(400).json({ error: '分类名称不能为空' });
@@ -292,13 +354,37 @@ router.get('/link-targets', requireLogin, requireKsWrite, asyncHandler(async (re
   }
 }));
 
+// ---------- 我的草稿（2026-11-29）----------
+// 有任一写作能力即可进入；只查询当前账号有权编辑的本人草稿，草稿失权后自动从该列表移除。
+router.get('/my-drafts', requireLogin, asyncHandler(async (req, res) => {
+  try {
+    const info = await getUserKsInfo(req);
+    const kinds = [];
+    if (info.canWriteNotes) kinds.push('note');
+    if (info.canWriteResearch) kinds.push('research');
+    if (!kinds.length) return res.json({ items: [], total: 0, kinds: [], limit: 20, offset: 0 });
+    const wanted = ARTICLE_KINDS.indexOf(req.query.kind) >= 0
+      ? kinds.filter(function (k) { return k === req.query.kind; })
+      : kinds;
+    if (!wanted.length) return res.json({ items: [], total: 0, kinds: kinds, limit: 20, offset: 0 });
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+    const data = await knowledgeRepository.listMyDrafts({
+      username: req.session.user, kinds: wanted, limit: limit, offset: offset,
+    });
+    res.json({ items: data.items, total: data.total, kinds: kinds, limit: limit, offset: offset });
+  } catch (e) {
+    res.status(500).json({ error: '读取我的草稿失败' });
+  }
+}));
+
 // ---------- 文章列表 ----------
 router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
   try {
     // 只信任 optionalLogin 校验后的 req.authUser，禁止用已吊销会话直接读取草稿。
     const username = req.authUser && req.authUser.username;
     const isLogin = !!username;
-    const me = isLogin ? await getUserKsInfo(username) : { isAdmin: false, canWrite: false, username: null };
+    const me = isLogin ? await getUserKsInfo(req) : { isAdmin: false, canWrite: false, username: null };
     const categoryId = req.query.category_id ? parseInt(req.query.category_id, 10) : null;
     const q = req.query.q ? String(req.query.q).trim() : '';
     const instrumentCode = req.query.instrument_code ? String(req.query.instrument_code).trim().toUpperCase() : '';
@@ -346,12 +432,20 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
       if (!linksByArticle.has(l.article_id)) linksByArticle.set(l.article_id, []);
       linksByArticle.get(l.article_id).push(l);
     });
-    const rows = rawRows.map(a => ({
-      ...a,
-      entity_links: linksByArticle.get(a.id) || [],
-      can_edit: me.canWrite && a.author_username === username,
-      can_delete: me.canWrite && a.author_username === username,
-    }));
+    // 每篇按自己的栏目与状态给出可执行动作：草稿看写作权限，已发布看发布权限
+    const rows = rawRows.map(a => {
+      const kind = normalizeKind(a.article_kind);
+      const owner = !!username && a.author_username === username;
+      const kindWrite = owner && canWriteKind(me, kind);
+      const publishAllowed = owner && canDo(req, kindPermission(kind, 'publish'));
+      return {
+        ...a,
+        entity_links: linksByArticle.get(a.id) || [],
+        can_edit: kindWrite || publishAllowed,
+        can_delete: kindWrite || publishAllowed,
+        can_publish: publishAllowed,
+      };
+    });
     res.json(rows);
   } catch (e) {
     res.status(500).json({ error: '读取文章列表失败' });
@@ -380,12 +474,12 @@ router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
     if (!article) return res.status(404).json({ error: '文章不存在或未发布' });
     const username = req.authUser && req.authUser.username;
     const isLogin = !!username;
-    const me = isLogin ? await getUserKsInfo(username) : { isAdmin: false, username: null };
+    const me = isLogin ? await getUserKsInfo(req) : { isAdmin: false, username: null };
     // 草稿仅作者或管理员可见
     if (article.status !== 'published' && !(me.isAdmin || article.author_username === username)) {
       return res.status(404).json({ error: '文章不存在或未发布' });
     }
-    const isOwner = !!(me.canWrite && article.author_username === username);
+    const isOwner = !!(article.author_username === username && canWriteKind(me, article.article_kind));
     const out = { ...article };
     delete out.share_token;
     out.entity_links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [id] });
@@ -413,7 +507,17 @@ router.get('/share/:token', asyncHandler(async (req, res) => {
 }));
 
 // ---------- 新建 ----------
-router.post('/articles', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
+// 新建文章：按目标栏目（默认投资笔记）与目标状态判定动作权限
+function requireArticleCreate(req, res, next) {
+  const kind = normalizeKind(req.body && req.body.article_kind);
+  const needPublish = (req.body && req.body.status) === 'published';
+  const permission = kindPermission(kind, needPublish ? 'publish' : 'write');
+  if (!canDo(req, permission)) return deny(res, permission);
+  req.articleCreate = { kind: kind, needPublish: needPublish };
+  next();
+}
+
+router.post('/articles', requireLogin, requireArticleCreate, asyncHandler(async (req, res) => {
   try {
     const title = String(req.body.title || '').trim().slice(0, LIMITS.title);
     if (!title) return res.status(400).json({ error: '标题不能为空' });
@@ -427,14 +531,25 @@ router.post('/articles', requireLogin, requireKsWrite, asyncHandler(async (req, 
     const summary = deriveSummary(content);
     const categoryId = req.body.category_id ? parseInt(req.body.category_id, 10) : null;
     const status = req.body.status === 'published' ? 'published' : 'draft';
+    const kind = (req.articleCreate && req.articleCreate.kind) || 'note';
+    // 研究讨论按实体关联组织；首期研究文章必须始终保有至少一个有效关联
+    if (kind === 'research' && (!Array.isArray(req.body.entity_links) || !req.body.entity_links.length)) {
+      return res.status(400).json({ error: '研究文章必须关联至少一个证券、公司或套利案例' });
+    }
+    // 研究文章不接受新建笔记分类（服务端同样拒绝，避免前端绕过）
+    if (kind === 'research' && categoryId) {
+      return res.status(400).json({ error: '研究讨论按关联标的组织，不支持新建笔记分类' });
+    }
     const shareToken = genToken();
     const created = await commentService.createArticle({
       title, content, htmlContent, summary, categoryId, status,
       shareToken, authorUsername: req.session.user,
       entityLinks: req.body.entity_links,
+      articleKind: kind,
     });
     const newId = created.id;
-    await auditLog(req.session.user, 'ks_article_create', newId, '新建' + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
+    await auditLog(req.session.user, 'ks_article_create', newId,
+      '新建' + (kind === 'research' ? '研究' : '笔记') + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
     res.json({ id: newId, share_token: shareToken, status, notified: created.notified || 0 });
   } catch (e) {
     if (e && e.status) return res.status(e.status).json({ error: e.message });
@@ -466,8 +581,8 @@ router.put('/articles/reorder', requireLogin, requireKsWrite, asyncHandler(async
       await txControl.rollback(client);
       return res.status(409).json({ error: '文章列表已变化，请刷新后重试' });
     }
-    const me = await getUserKsInfo(req.session.user);
-    if (!me.isAdmin && scopedRows.some(row => row.author_username !== req.session.user)) {
+    // 批量排序按实际影响范围核验：只有内容审核权限可以动他人文章行
+    if (!canDo(req, 'articles.moderate') && scopedRows.some(row => row.author_username !== req.session.user)) {
       await txControl.rollback(client);
       return res.status(403).json({ error: '只能排序自己创建的文章' });
     }
@@ -490,7 +605,7 @@ router.put('/articles/reorder', requireLogin, requireKsWrite, asyncHandler(async
 }));
 
 // ---------- 更新（归属校验 + 保留发布时间） ----------
-router.put('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(async (req, res) => {
+router.put('/articles/:id', requireLogin, requireArticleAccess('edit'), asyncHandler(async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const title = req.body.title != null ? String(req.body.title).trim().slice(0, LIMITS.title) : null;
@@ -513,6 +628,15 @@ router.put('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(asyn
     if (!curRow) return res.status(404).json({ error: '文章不存在' });
     const status = req.body.status === 'published' ? 'published'
       : req.body.status === 'draft' ? 'draft' : curRow.status;
+    // 草稿首次发布同样需要该栏目的发布权限；「保存草稿」不得把已发布文章改回草稿
+    const kind = normalizeKind(req.articleAccess && req.articleAccess.kind);
+    if (status === 'published' && curRow.status !== 'published') {
+      const publishPerm = kindPermission(kind, 'publish');
+      if (!canDo(req, publishPerm)) return deny(res, publishPerm);
+    }
+    if (status === 'draft' && curRow.status === 'published' && req.body.status === 'draft') {
+      return res.status(403).json({ error: '撤回已发布文章请使用撤回入口', denied: 'permission' });
+    }
     // P1-2：已发布文章普通编辑保留原发布时间；草稿首次发布才设为 now()
     const publishedAtSql = (status === 'published' && !curRow.published_at) ? 'now()' : 'published_at';
     // 编辑同时可能改状态：改草稿时在通知同事务内失效；草稿首发布时同事务通知关注者（commentService.updateArticle）
@@ -531,7 +655,7 @@ router.put('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(asyn
 }));
 
 // ---------- 删除（归属校验） ----------
-router.delete('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(async (req, res) => {
+router.delete('/articles/:id', requireLogin, requireArticleAccess('delete'), asyncHandler(async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     // 删除会级联带走评论：先在通知同事务内失效，再删除（commentService.deleteArticle）
@@ -544,7 +668,7 @@ router.delete('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(a
 }));
 
 // 发布 / 撤回（归属校验）
-router.post('/articles/:id/publish', requireLogin, requireArticleOwner, asyncHandler(async (req, res) => {
+router.post('/articles/:id/publish', requireLogin, requireArticleAccess('publish'), asyncHandler(async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const curRow = await knowledgeRepository.readArticleShareToken({ id });
@@ -560,7 +684,7 @@ router.post('/articles/:id/publish', requireLogin, requireArticleOwner, asyncHan
   }
 }));
 
-router.post('/articles/:id/unpublish', requireLogin, requireArticleOwner, asyncHandler(async (req, res) => {
+router.post('/articles/:id/unpublish', requireLogin, requireArticleAccess('publish'), asyncHandler(async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     // 撤回为草稿：同事务失效该文章的评论通知（重新发布不自动恢复）
@@ -596,14 +720,14 @@ router.get('/articles/:id/comments', optionalLogin, asyncHandler(async (req, res
     if (article.status !== 'published') {
       const username = req.authUser && req.authUser.username;
       if (!username) return res.status(404).json({ error: '文章不存在或未发布' });
-      const access = await getUserKsInfo(username);
+      const access = await getUserKsInfo(req);
       if (!access.isAdmin && article.author_username !== username) {
         return res.status(404).json({ error: '文章不存在或未发布' });
       }
     }
     const r = { rows: await knowledgeRepository.listComments({ articleId: id }) };
     const username = req.authUser && req.authUser.username;
-    const me = username ? await getUserKsInfo(username) : { isAdmin: false, username: null };
+    const me = username ? await getUserKsInfo(req) : { isAdmin: false, username: null };
     const all = r.rows.map(c => ({
       ...c,
       can_delete: me.isAdmin || c.author_username === username,
@@ -692,8 +816,8 @@ router.delete('/comments/:id', requireLogin, asyncHandler(async (req, res) => {
     const id = parseInt(req.params.id, 10);
     const authorRow = await knowledgeRepository.readCommentAuthor({ id });
     if (!authorRow) return res.status(404).json({ error: '评论不存在' });
-    const me = await getUserKsInfo(req.session.user);
-    if (!me.isAdmin && authorRow.author_username !== req.session.user) {
+    // 删除他人评论属于内容审核动作
+    if (!canDo(req, 'articles.moderate') && authorRow.author_username !== req.session.user) {
       return res.status(403).json({ error: '无权删除该评论' });
     }
     await commentService.deleteComment(id);

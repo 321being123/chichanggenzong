@@ -33,7 +33,7 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
   });
   await check('数据运维视图接入（标题/能力/渲染路由）', () => {
     assert.ok(adminJsSrc.includes("ops: '数据运维'"), 'VIEW_TITLES 缺少 ops');
-    assert.ok(adminJsSrc.includes("ops: 'ops_manage'"), 'VIEW_CAPABILITY 缺少 ops:ops_manage');
+    assert.ok(adminJsSrc.includes("ops: ['ops.manage']"), 'VIEW_PERMISSION 缺少 ops:ops.manage');
     assert.ok(/function renderOps\(/.test(adminJsSrc), '缺少 renderOps 函数');
     assert.ok(adminJsSrc.includes("else if (view === 'ops') renderOps()"), 'switchView 未接入 renderOps');
   });
@@ -68,7 +68,11 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
   }
   await makeUser('ops_plain');
   await makeUser('ops_has', { perms: { ops_manage: true } });
+  // 统一授权：运维能力只由显式角色关系给出（系统管理员预设含 ops.manage）
+  const { grantRoles } = require('./helpers/access-roles');
+  await grantRoles(pool, 'ops_has', ['role.system_admin']);
   await makeUser('ops_admin', { role: 'admin' });
+  await grantRoles(pool, 'ops_admin', ['role.system_admin']);
 
   const app = express();
   app.use(express.json());

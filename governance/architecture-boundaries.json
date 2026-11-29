@@ -1964,6 +1964,27 @@
       "batch": 7,
       "status": "registered",
       "note": "证券全景视图：谱系关系条、转债联动卡、套利卡、选股徽标、持仓条、关联文章与页内评论；取数经 presenter"
+    },
+    {
+      "path": "public/js/admin-access.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "后台权限管理视图：角色说明、成员分配、权限反查、收件设置；取数经 siteApi 与 presenter"
+    },
+    {
+      "path": "server/services/accessControl.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "service_legacy 存量终态归位：权限目录与角色并集编排，0 SQL（SQL 在 accessControlRepository）"
+    },
+    {
+      "path": "server/services/feedbackTodo.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "service_legacy 存量终态归位：反馈待办轮次与收件编排，0 SQL（SQL 在 feedbackTodoRepository）"
     }
   ],
   "globalContracts": {
@@ -2094,6 +2115,7 @@
           "public/shared/business-table.js",
           "public/js/admin-analytics.js",
           "public/js/presenters/admin-analytics-presenter.js",
+          "public/js/admin-access.js",
           "public/js/admin-feedback.js",
           "public/js/presenters/admin-feedback-presenter.js",
           "public/js/admin-notifications.js",

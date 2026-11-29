@@ -10,6 +10,7 @@ const express = require('express');
 const { Client } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 const { testDatabaseConfig } = require('./lib/testDatabase');
+const { pool } = require('../db/connection');
 const { createReadOnlyTimeoutExecutor } = require('../db/transaction');
 const repo = require('../repositories/stockSelectionRepository');
 const pbProjectionRepository = require('../repositories/pbProjectionRepository');
@@ -272,6 +273,27 @@ async function realtimeChecks(client, fixture) {
   const second = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 200 });
   eq(second.cache.hit, true, '同键二次调用必须命中缓存');
 
+  // §3.2B 边界：合法配置能跑通冷查，非法/越界配置回默认且不能制造 SQL 错误。
+  const oldConcurrency = process.env.SCREEN_QUERY_CONCURRENCY;
+  const oldWorkMem = process.env.SCREEN_LOCAL_WORK_MEM;
+  try {
+    process.env.SCREEN_QUERY_CONCURRENCY = '2';
+    process.env.SCREEN_LOCAL_WORK_MEM = '16MB';
+    service.resetScreenStateForTests();
+    const legal = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 5 });
+    ok(legal.total >= CODES.length && legal.candidates.length > 0, '合法实验配置下冷查必须正常返回');
+    process.env.SCREEN_QUERY_CONCURRENCY = '0';
+    process.env.SCREEN_LOCAL_WORK_MEM = '33MB';
+    service.resetScreenStateForTests();
+    const invalid = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 5 });
+    ok(invalid.total >= CODES.length && invalid.candidates.length > 0, '越界配置必须回默认且冷查不报 SQL 错误');
+  } finally {
+    if (oldConcurrency === undefined) delete process.env.SCREEN_QUERY_CONCURRENCY;
+    else process.env.SCREEN_QUERY_CONCURRENCY = oldConcurrency;
+    if (oldWorkMem === undefined) delete process.env.SCREEN_LOCAL_WORK_MEM;
+    else process.env.SCREEN_LOCAL_WORK_MEM = oldWorkMem;
+  }
+
   // listCandidates 轻量批次自动路由实时引擎
   service.resetScreenStateForTests();
   const listed = await service.getCandidates({ runId: daily.runId, limit: 200, offset: 0 });
@@ -427,19 +449,58 @@ async function realtimeChecks(client, fixture) {
     const updatedOnly = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
     eq(updatedOnly.cache.hit, false, '同日补数只更新 updated_at 也必须让缓存失效');
 
-    // 计算期间水位漂移：结果可返回，但不得写入缓存。
+    // 让复读观察到一次变化，再回到同一旧键，验证变化期间未写入该键。
     service.resetScreenStateForTests();
-    repo.loadPbWindow = async (...args) => {
-      const value = await originalLoadPbWindow.apply(repo, args);
-      await client.query(
-        `UPDATE ops.dataset_partitions SET updated_at = now() + interval '4 seconds'
-          WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [AS_OF]);
-      return value;
+    const originalWatermark = repo.loadSelectionPartitionWatermark;
+    let driftReads = 0;
+    repo.loadSelectionPartitionWatermark = async (...args) => {
+      const watermark = await originalWatermark.apply(repo, args);
+      driftReads += 1;
+      if (driftReads !== 2) return watermark;
+      ok(args[1] && args[1].isParallelReadPool, '计算后水位必须走受控只读执行器');
+      return `${watermark}:test_drift`;
     };
-    const drift = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
-    eq(drift.cache.cacheable, false, '计算期间分区水位变化必须标记不可缓存');
-    const afterDrift = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
-    eq(afterDrift.cache.hit, false, '不可缓存结果不得进入下一次命中');
+    try {
+      const input = { market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 };
+      const drift = await service.screenStocksRealtime(input);
+      eq(drift.cache.cacheable, false, '计算期间水位漂移必须标记不可缓存');
+      eq(drift.cache.watermarkError, null, '水位漂移应由成功的受控复读观测到');
+      const retry = await service.screenStocksRealtime(input);
+      eq(retry.cache.key, drift.cache.key, '重试必须使用漂移请求的同一个旧键');
+      eq(retry.cache.hit, false, '同一旧键必须 miss，证明漂移结果未写入');
+      const stable = await service.screenStocksRealtime(input);
+      eq(stable.cache.hit, true, '水位稳定后的请求必须命中');
+    } finally {
+      repo.loadSelectionPartitionWatermark = originalWatermark;
+    }
+
+    // 计算后水位查询失败：返回已计算但不可缓存，且不得泄漏并发槽或 single-flight。
+    service.resetScreenStateForTests();
+    let watermarkCalls = 0;
+    repo.loadSelectionPartitionWatermark = async (...args) => {
+      watermarkCalls += 1;
+      if (watermarkCalls === 2) throw Object.assign(new Error('watermark recheck failed'), { code: 'XX000' });
+      return originalWatermark.apply(repo, args);
+    };
+    try {
+      const failed = await service.screenStocksRealtime({
+        market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10,
+      }, { maxConcurrent: 1, waitMs: 1000 });
+      eq(failed.cache.cacheable, false, '水位复查失败必须返回不可缓存结果');
+      eq(failed.cache.watermarkError, 'SCREEN_WATERMARK_RECHECK_FAILED', '水位复查失败必须有明确合同码');
+      repo.loadSelectionPartitionWatermark = originalWatermark;
+      const retry = await service.screenStocksRealtime({
+        market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10,
+      }, { maxConcurrent: 1, waitMs: 1000 });
+      eq(retry.cache.hit, false, '失败后重试必须能重新计算，不得卡在 single-flight');
+      const retryHit = await service.screenStocksRealtime({
+        market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10,
+      }, { maxConcurrent: 1, waitMs: 1000 });
+      eq(retryHit.cache.hit, true, '失败重试成功后下一次必须命中，证明并发槽已释放');
+    } finally {
+      repo.loadSelectionPartitionWatermark = originalWatermark;
+      repo.loadPbWindow = originalLoadPbWindow;
+    }
   } finally {
     repo.loadPbWindow = originalLoadPbWindow;
     await client.query(`DELETE FROM ops.dataset_partitions WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=ANY($1::date[])`,
@@ -506,15 +567,27 @@ async function scheduleChecks() {
     eq(service.screenQueryConcurrency(), 4, 'SCREEN_QUERY_CONCURRENCY 默认必须为 4');
     eq(service.screenLocalWorkMem(), '', 'SCREEN_LOCAL_WORK_MEM 默认必须为空');
     process.env.SCREEN_QUERY_CONCURRENCY = '2';
-    eq(service.screenQueryConcurrency(), 2, '必须接受 4→2 的试验并发');
+    eq(service.screenQueryConcurrency(), 2, '必须接受 1～4 的试验并发');
     process.env.SCREEN_QUERY_CONCURRENCY = '99';
-    eq(service.screenQueryConcurrency(), 8, '并发必须限幅在 8');
+    eq(service.screenQueryConcurrency(), 4, '超大并发必须回落默认 4');
+    process.env.SCREEN_QUERY_CONCURRENCY = '0';
+    eq(service.screenQueryConcurrency(), 4, '0 并发必须回落默认 4');
+    process.env.SCREEN_QUERY_CONCURRENCY = '2.5';
+    eq(service.screenQueryConcurrency(), 4, '非整数并发必须回落默认 4');
     process.env.SCREEN_LOCAL_WORK_MEM = '16MB';
     eq(service.screenLocalWorkMem(), '16MB', '必须接受 16MB 局部 work_mem');
     process.env.SCREEN_LOCAL_WORK_MEM = '32mb';
     eq(service.screenLocalWorkMem(), '32MB', '大小写必须归一');
+    process.env.SCREEN_LOCAL_WORK_MEM = '1MB';
+    eq(service.screenLocalWorkMem(), '1MB', '必须接受下界 1MB');
+    process.env.SCREEN_LOCAL_WORK_MEM = '33MB';
+    eq(service.screenLocalWorkMem(), '', '超过 32MB 必须关闭');
+    process.env.SCREEN_LOCAL_WORK_MEM = '0MB';
+    eq(service.screenLocalWorkMem(), '', '0MB 必须关闭');
     process.env.SCREEN_LOCAL_WORK_MEM = '16';
-    eq(service.screenLocalWorkMem(), '', '无单位的值必须忽略');
+    eq(service.screenLocalWorkMem(), '', '无单位的值必须关闭');
+    process.env.SCREEN_LOCAL_WORK_MEM = '1GB';
+    eq(service.screenLocalWorkMem(), '', 'GB 不在本次支持范围，必须关闭');
   } finally {
     if (oldConcurrency === undefined) delete process.env.SCREEN_QUERY_CONCURRENCY;
     else process.env.SCREEN_QUERY_CONCURRENCY = oldConcurrency;

@@ -31,15 +31,39 @@ function parseArgs(argv) {
 
 async function openSnapshot() {
   const client = await pool.connect();
-  const { rows } = await client.query('SELECT current_database() AS db');
-  const database = rows[0] && rows[0].db;
-  if (!/test/i.test(String(database || ''))) {
+  try {
+    const { rows } = await client.query('SELECT current_database() AS db');
+    const database = rows[0] && rows[0].db;
+    if (!/test/i.test(String(database || ''))) {
+      throw new Error(`拒绝运行：连接目标 current_database=${database || '(空)'} 未包含 test 标识`);
+    }
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await client.query("SELECT set_config('statement_timeout', '180000', true)");
+    return { client, database };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
     client.release();
-    throw new Error(`拒绝运行：连接目标 current_database=${database || '(空)'} 未包含 test 标识`);
+    throw error;
   }
-  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  await client.query("SELECT set_config('statement_timeout', '180000', true)");
-  return { client, database };
+}
+
+/** 连库前先按实际连接优先级校验目标库名，避免 DATABASE_URL 绕过 PGDATABASE。 */
+function assertConfiguredTarget() {
+  const url = String(process.env.DATABASE_URL || '').trim();
+  let database = null;
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      database = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || null;
+    } catch (_) {
+      throw new Error('DATABASE_URL 无法解析，拒绝连接');
+    }
+  } else {
+    database = String(process.env.PGDATABASE || '').trim() || null;
+  }
+  if (!database || !/test/i.test(database)) {
+    throw new Error(`拒绝运行：配置选择的库名 ${database || '(空)'} 未包含 test 标识`);
+  }
 }
 
 async function timeIt(fn) {
@@ -108,6 +132,7 @@ async function explain(client, sql, params) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const market = options.market;
+  assertConfiguredTarget();
   const { client, database } = await openSnapshot();
   try {
     const { rows: dateRow } = await client.query(`
@@ -166,8 +191,8 @@ async function main() {
       consumerMapDiff: mapDiff,
       timings: { all: summarize(timings.all), narrow: summarize(timings.narrow) },
       explain: {
-        all: await explain(client, ordered(allQuery.text), [companyIds, asOfDate, availableBefore || null]),
-        narrow: await explain(client, ordered(narrowQuery.text), [companyIds, asOfDate, availableBefore || null]),
+        all: await explain(client, allQuery.text, [companyIds, asOfDate, availableBefore || null]),
+        narrow: await explain(client, narrowQuery.text, [companyIds, asOfDate, availableBefore || null]),
       },
       details: '历史窗口完全保留，不实施固定 13 年裁剪；原始行全列比较，窄列必须覆盖 currency_code、action_id 等全部实际引用。',
       measuredAt: new Date().toISOString(),

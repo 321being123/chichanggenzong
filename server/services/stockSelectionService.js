@@ -12,7 +12,9 @@ const PORTFOLIO = require('../domain/stockSelectionPortfolio');
 const PERIODS = require('./stockSelectionPeriods');
 const readinessService = require('./stockSelectionReadiness');
 const repo = require('../repositories/stockSelectionRepository');
-const { withTransaction, createReadOnlyTimeoutExecutor } = require('../db/transaction');
+const {
+  withTransaction, createReadOnlyTimeoutExecutor, normalizeQueryConcurrency, normalizeReadOnlyWorkMem,
+} = require('../db/transaction');
 const CoreDate = require('../../public/shared/core-date.js');
 
 const STRATEGY_VERSION = 'v1';
@@ -64,16 +66,14 @@ function screenWaitMs() {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 25000;
 }
 
-/** 实时只读计算内部并发（默认 4，与历史行为一致）；仅作用于 Web 实时筛选执行器。 */
+/** 实时只读计算内部并发（默认 4，仅接受 1～4 整数）；仅作用于 Web 实时筛选执行器。 */
 function screenQueryConcurrency() {
-  const value = Number(process.env.SCREEN_QUERY_CONCURRENCY || 4);
-  return Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), 8) : 4;
+  return normalizeQueryConcurrency(process.env.SCREEN_QUERY_CONCURRENCY, 4);
 }
 
-/** 实时只读事务局部 work_mem；默认空=不设置，仅接受数字 MB/GB，其他值忽略。 */
+/** 实时只读事务局部 work_mem；默认空，仅接受 1～32MB，其他值关闭。 */
 function screenLocalWorkMem() {
-  const raw = String(process.env.SCREEN_LOCAL_WORK_MEM || '').trim().toUpperCase();
-  return /^\d+(?:MB|GB)$/.test(raw) ? raw : '';
+  return normalizeReadOnlyWorkMem(process.env.SCREEN_LOCAL_WORK_MEM);
 }
 
 function screenCacheTtlMs() {
@@ -240,9 +240,8 @@ async function runBatched(tasks, tx, options = {}) {
     return results;
   }
   if (tx && tx.isParallelReadPool) {
-    // 并发度只由调用方显式传入（实时筛选可配 C2/C4）；缺省保持 4，不读取全局配置。
-    const value = Number(options.concurrency);
-    const limit = Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), 8) : 4;
+    // 并发度只由调用方显式传入（实时筛选可配 1～4）；缺省保持 4，不读取全局配置。
+    const limit = normalizeQueryConcurrency(options.concurrency, 4);
     const results = new Array(tasks.length);
     let cursor = 0;
     const worker = async () => {
@@ -2723,10 +2722,13 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   });
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey);
-  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true };
+  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null };
   if (screenInflight.has(cacheKey)) {
     const entry = await screenInflight.get(cacheKey);
-    return { entry, cacheKey, cacheHit: false, singleFlight: true, cacheable: entry.cacheable !== false };
+    return {
+      entry, cacheKey, cacheHit: false, singleFlight: true,
+      cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,
+    };
   }
   const promise = (async () => {
     const release = await acquireScreenComputeSlot({ maxConcurrent, waitMs });
@@ -2745,10 +2747,20 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         queryConcurrency: screenQueryConcurrency(),
       }, readExecutor);
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
-      const watermarkAfter = await repo.loadSelectionPartitionWatermark({
-        market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
-      });
-      const cacheable = watermarkAfter === watermark;
+      // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
+      let watermarkAfter = null;
+      let watermarkError = null;
+      try {
+        watermarkAfter = await repo.loadSelectionPartitionWatermark({
+          market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
+        }, readExecutor);
+      } catch (_) {
+        watermarkError = 'SCREEN_WATERMARK_RECHECK_FAILED';
+      }
+      const cacheable = !watermarkError && watermarkAfter === watermark;
+      if (process.env.DEBUG_SCREEN_WATERMARK === '1') {
+        console.error('DEBUG service watermark', JSON.stringify({ watermark, watermarkAfter, watermarkError, cacheable }));
+      }
       const entry = {
         market: normalizedMarket,
         asOfDate: date,
@@ -2763,6 +2775,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         computedAt: new Date().toISOString(),
         cacheKey,
         cacheable,
+        watermarkError,
       };
       if (cacheable) writeScreenCache(cacheKey, entry);
       return entry;
@@ -2772,7 +2785,10 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   })().finally(() => { screenInflight.delete(cacheKey); });
   screenInflight.set(cacheKey, promise);
   const entry = await promise;
-  return { entry, cacheKey, cacheHit: false, singleFlight: false, cacheable: entry.cacheable !== false };
+  return {
+    entry, cacheKey, cacheHit: false, singleFlight: false,
+    cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,
+  };
 }
 
 function portfolioSummaryOf(portfolio) {
@@ -2889,7 +2905,10 @@ async function screenStocksRealtime(input = {}, options = {}) {
     limit: input.limit === undefined ? 50 : input.limit,
     offset: input.offset === undefined ? 0 : input.offset,
     candidates: rows.map(screenCandidateEnvelope),
-    cache: { key: load.cacheKey, hit: load.cacheHit, singleFlight: load.singleFlight, cacheable: load.cacheable !== false },
+    cache: {
+      key: load.cacheKey, hit: load.cacheHit, singleFlight: load.singleFlight,
+      cacheable: load.cacheable !== false, watermarkError: load.watermarkError || null,
+    },
     computedAt: entry.computedAt,
   };
 }

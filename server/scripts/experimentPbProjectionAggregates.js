@@ -42,15 +42,39 @@ function parseArgs(argv) {
 
 async function openSnapshot() {
   const client = await pool.connect();
-  const { rows } = await client.query('SELECT current_database() AS db');
-  const database = rows[0] && rows[0].db;
-  if (!/test/i.test(String(database || ''))) {
+  try {
+    const { rows } = await client.query('SELECT current_database() AS db');
+    const database = rows[0] && rows[0].db;
+    if (!/test/i.test(String(database || ''))) {
+      throw new Error(`拒绝运行：连接目标 current_database=${database || '(空)'} 未包含 test 标识`);
+    }
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await client.query("SELECT set_config('statement_timeout', '180000', true)");
+    return { client, database };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
     client.release();
-    throw new Error(`拒绝运行：连接目标 current_database=${database || '(空)'} 未包含 test 标识`);
+    throw error;
   }
-  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  await client.query("SELECT set_config('statement_timeout', '180000', true)");
-  return { client, database };
+}
+
+/** 连库前先按实际连接优先级校验目标库名，避免 DATABASE_URL 绕过 PGDATABASE。 */
+function assertConfiguredTarget() {
+  const url = String(process.env.DATABASE_URL || '').trim();
+  let database = null;
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      database = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || null;
+    } catch (_) {
+      throw new Error('DATABASE_URL 无法解析，拒绝连接');
+    }
+  } else {
+    database = String(process.env.PGDATABASE || '').trim() || null;
+  }
+  if (!database || !/test/i.test(database)) {
+    throw new Error(`拒绝运行：配置选择的库名 ${database || '(空)'} 未包含 test 标识`);
+  }
 }
 
 function minusYears(dateText, years) {
@@ -130,6 +154,7 @@ function summarize(values) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const market = options.market;
+  assertConfiguredTarget();
   const { client, database } = await openSnapshot();
   try {
     const { rows: dateRows } = await client.query(`
@@ -204,6 +229,8 @@ async function main() {
       if (!(Number(fullArray.marketDays) > 0) || !(Number(fullSet.marketDays) > 0)) {
         throw new Error(`${asOfDate} marketDays 未就绪，不能作为边界证据`);
       }
+      const metadataDiff = Number(fullArray.marketDays) !== Number(fullSet.marketDays)
+        || Number(fullArray.calendarDays) !== Number(fullSet.calendarDays);
       const windowDiffs = diffRows(fullArray.rows, fullSet.rows, WINDOW_FIELDS);
 
       const timings = { array: [], set: [] };
@@ -228,6 +255,7 @@ async function main() {
           instruments: fullArray.rows.length,
           marketDays: { array: fullArray.marketDays, set: fullSet.marketDays },
           calendarDays: { array: fullArray.calendarDays, set: fullSet.calendarDays },
+          metadataDiff,
           diffs: windowDiffs,
         },
         explain: {
@@ -241,7 +269,8 @@ async function main() {
       + (item.middle && item.middle.diffs.diffCount || 0)
       + (item.middle && item.middle.exceptAll
         ? Number(item.middle.exceptAll.only_array) + Number(item.middle.exceptAll.only_set) : 0)
-      + (item.fullMarketWindow && item.fullMarketWindow.diffs.diffCount || 0), 0);
+      + (item.fullMarketWindow && item.fullMarketWindow.diffs.diffCount || 0)
+      + (item.fullMarketWindow && item.fullMarketWindow.metadataDiff ? 1 : 0), 0);
     const report = {
       experiment: 'pb-middle-aggregate-array-vs-set',
       isolation: 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY (single connection)',

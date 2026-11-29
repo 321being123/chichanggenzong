@@ -17,6 +17,8 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 const { pool } = require('../db/connection');
 const repo = require('../repositories/stockSelectionRepository');
 const service = require('../services/stockSelectionService');
+const { STRATEGY_CODE_V2 } = require('../domain/stockSelectionRulesV2');
+const { STRATEGY_CODE_GRAHAM } = require('../domain/stockSelectionGrahamRules');
 
 function parseArgs(argv) {
   const options = {
@@ -34,7 +36,14 @@ function parseArgs(argv) {
     else if (arg.startsWith('--strategy=')) options.strategy = arg.split('=')[1];
     else if (arg === '--allow-non-test') options.allowNonTest = true;
     else if (arg.startsWith('--detail-mode=')) options.detailMode = arg.split('=')[1].toLowerCase();
-    else if (arg.startsWith('--memory-keys=')) options.memoryKeys = Math.max(Number(arg.split('=')[1]) || 0, 0);
+    else if (arg.startsWith('--memory-keys=')) {
+      const rawCount = arg.slice('--memory-keys='.length);
+      const count = Number(rawCount);
+      if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) {
+        throw new Error('--memory-keys 必须是非负整数');
+      }
+      options.memoryKeys = count;
+    }
     else if (arg.startsWith('--memory-markets=')) {
       options.memoryMarkets = arg.split('=')[1].toUpperCase().split(',').map(item => item.trim()).filter(Boolean);
     } else throw new Error(`未知参数：${arg}`);
@@ -47,7 +56,7 @@ function parseArgs(argv) {
   if (!['eager', 'lazy', 'both'].includes(options.detailMode)) {
     throw new Error('--detail-mode 只能是 eager、lazy 或 both');
   }
-  if (options.memoryMarkets.some(item => !['CN', 'HK'].includes(item))) {
+  if (!options.memoryMarkets.length || options.memoryMarkets.some(item => !['CN', 'HK'].includes(item))) {
     throw new Error('--memory-markets 只能包含 CN 或 HK');
   }
   return options;
@@ -150,7 +159,7 @@ function eqSample(actual, expected, message) {
   if (actual !== expected) throw new Error(`${message}：期望 ${expected}，实得 ${actual}`);
 }
 
-/** 20 键内存门禁：逐键跑实时筛选并记录增量；必须 --expose-gc，否则数值不可用于验收。 */
+/** 20 键内存门禁：先全量填充，再另起一轮统一回读，避免每写一次就立即命中而掩盖上限/淘汰。 */
 async function measureCacheMemory({ keys, maxConcurrent = 1 }) {
   if (typeof global.gc !== 'function') {
     throw new Error('--memory-keys 必须用 node --expose-gc 运行，否则 heapUsed 不可作为门禁证据');
@@ -158,42 +167,58 @@ async function measureCacheMemory({ keys, maxConcurrent = 1 }) {
   service.resetScreenStateForTests();
   forceGc();
   const baseline = memorySnapshot();
-  const series = [];
-  let failures = 0;
-  let secondHit = 0;
+  const filled = [];
+  let fillFailures = 0;
   for (const key of keys) {
     const started = process.hrtime.bigint();
     try {
-      const input = {
+      const result = await service.screenStocksRealtime({
         market: key.market, asOfDate: key.asOfDate, strategyCode: key.strategyCode, limit: 1, offset: 0,
-      };
-      const result = await service.screenStocksRealtime(input, { maxConcurrent, waitMs: 120000 });
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      const repeat = await service.screenStocksRealtime(input, { maxConcurrent, waitMs: 120000 });
-      if (repeat.cache.hit === true) secondHit += 1;
-      series.push({
-        ...key, ms: Math.round(ms), cacheHit: result.cache.hit, secondCacheHit: repeat.cache.hit,
-        cacheKey: result.cache.key, total: result.total,
-        heapUsed: process.memoryUsage().heapUsed, rss: process.memoryUsage().rss,
+      }, { maxConcurrent, waitMs: 120000 });
+      filled.push({
+        ...key, fillMs: Math.round(Number(process.hrtime.bigint() - started) / 1e6),
+        cacheHit: result.cache.hit, cacheKey: result.cache.key, total: result.total,
       });
     } catch (error) {
-      failures += 1;
-      series.push({ ...key, error: error.message });
+      fillFailures += 1;
+      filled.push({ ...key, error: error.message });
+    }
+  }
+  // 全部填充完成后，另起一轮只读回读；此时任何淘汰/上限不足都会表现为 miss。
+  const readBack = [];
+  let readBackHits = 0;
+  let readBackFailures = 0;
+  for (const item of filled) {
+    if (!item.cacheKey) continue;
+    try {
+      const result = await service.screenStocksRealtime({
+        market: item.market, asOfDate: item.asOfDate, strategyCode: item.strategyCode, limit: 1, offset: 0,
+      }, { maxConcurrent, waitMs: 120000 });
+      const hit = result.cache.hit === true && result.cache.key === item.cacheKey;
+      if (hit) readBackHits += 1;
+      readBack.push({ key: item.cacheKey, hit });
+    } catch (error) {
+      readBackFailures += 1;
+      readBack.push({ key: item.cacheKey, error: error.message });
     }
   }
   forceGc();
   const after = memorySnapshot();
+  const uniqueKeys = new Set(filled.map(item => item.cacheKey).filter(Boolean)).size;
   return {
     keyCount: keys.length,
-    uniqueKeys: new Set(series.map(item => item.cacheKey).filter(Boolean)).size,
-    failures,
-    secondHit,
-    allSecondHits: failures === 0 && secondHit === keys.length,
+    uniqueKeys,
+    fillFailures,
+    readBackFailures,
+    readBackHits,
+    allReadBackHit: uniqueKeys === keys.length && fillFailures === 0
+      && readBackFailures === 0 && readBackHits === keys.length,
     baseline,
     after,
     delta: memoryDelta(baseline, after),
-    series,
-    note: '同一进程内 20 个唯一键各跑两次；第二次必须真实命中缓存。生产/隔离库规模差异会影响绝对值，只用于比较 eager 与 lazy。',
+    filled,
+    readBack,
+    note: '先填满全部键再统一回读；生产/隔离库规模差异会影响绝对值，只用于比较 eager 与 lazy。',
   };
 }
 
@@ -242,6 +267,7 @@ async function main() {
   const asOf = options.asOf || row.max_date;
   if (!asOf) throw new Error('没有可用估值日期，请显式传 --as-of');
   const windowStart = minusYears(asOf, 10);
+  const availableBefore = service.knowledgeCutoffFor(market, asOf);
 
   const universe = await repo.loadUniverse({ market, asOfDate: asOf });
   const instrumentIds = universe.map(item => Number(item.instrument_id));
@@ -296,46 +322,50 @@ async function main() {
       instrumentIds, windowStart: minusMonths(asOf, 12), asOfDate: asOf, market,
     }))).ms);
     record('loadAnnualDividends', (await timeIt(() => repo.loadAnnualDividends({
-      companyIds, asOfDate: asOf, availableBefore: `${asOf}T23:59:59Z`, market,
+      companyIds, asOfDate: asOf, availableBefore, market,
     }))).ms);
     record('loadEquityFacts', (await timeIt(() => repo.loadEquityFacts({
-      companyIds, asOfDate: asOf, availableBefore: `${asOf}T23:59:59Z`, market,
+      companyIds, asOfDate: asOf, availableBefore, market,
     }))).ms);
     record('loadAnnualProfits', (await timeIt(() => repo.loadAnnualProfits({
-      companyIds, asOfDate: asOf, availableBefore: `${asOf}T23:59:59Z`, market,
+      companyIds, asOfDate: asOf, availableBefore, market,
     }))).ms);
     record('loadTtmInputs', (await timeIt(() => repo.loadTtmInputs({
-      companyIds, asOfDate: asOf, availableBefore: `${asOf}T23:59:59Z`, market,
+      companyIds, asOfDate: asOf, availableBefore, market,
     }))).ms);
     record('loadIndustries', (await timeIt(() => repo.loadIndustries({ companyIds, market, asOfDate: asOf }))).ms);
   }
 
+  const applicationReadMode = readModes.includes('projected') ? 'projected' : 'legacy';
   let jsReport = null;
-  if (options.js || options.memoryKeys > 0) {
+  if (options.js) {
     const strategyCode = options.strategy || service.DEFAULT_STRATEGY_CODE;
-    const compute = await timeIt(() => service.computeSelection({
+    const compute = await withMode(applicationReadMode, () => timeIt(() => service.computeSelection({
       market, asOfDate: asOf, strategyCode, positionRatio: 1,
       writeUniverseArtifact: false, allowUniverseDrift: true,
-    }, pool));
-    if (options.js) {
-      jsReport = {
-        strategyCode,
-        // 墙钟包含数据库 I/O 与规则计算，不能称为“纯规则”耗时。
-        computeSelectionWallMs: compute.ms,
-        evaluated: (compute.result.evaluated || []).length,
-        effectiveLazyDetail: service.screenLazyDetailEnabled(),
-        projection: await measureJsProjection(compute.result, options.detailMode),
-      };
-    }
+    }, pool)));
+    jsReport = {
+      strategyCode,
+      readMode: applicationReadMode,
+      // 墙钟包含数据库 I/O 与规则计算。
+      computeSelectionWallMs: compute.ms,
+      evaluated: (compute.result.evaluated || []).length,
+      effectiveLazyDetail: service.screenLazyDetailEnabled(),
+      projection: await measureJsProjection(compute.result, options.detailMode),
+    };
   }
 
   let memoryReport = null;
   if (options.memoryKeys > 0) {
-    const strategies = ['investment_essentials_adapted_v1', 'investment_essentials_adapted_v2'];
     const keys = await buildMemoryKeys({
-      markets: options.memoryMarkets, count: options.memoryKeys, strategies,
+      markets: options.memoryMarkets, count: options.memoryKeys,
+      strategies: [STRATEGY_CODE_V2, STRATEGY_CODE_GRAHAM],
     });
-    memoryReport = await measureCacheMemory({ keys });
+    if (keys.length !== options.memoryKeys) {
+      throw new Error(`缓存基准需要 ${options.memoryKeys} 个键，只有 ${keys.length} 个可用`);
+    }
+    memoryReport = await withMode(applicationReadMode, () => measureCacheMemory({ keys }));
+    memoryReport.readMode = applicationReadMode;
     service.resetScreenStateForTests();
   }
 
@@ -374,6 +404,7 @@ async function main() {
     measuredAt: new Date().toISOString(),
   };
   console.log(JSON.stringify(report, null, 2));
+  if (memoryReport && !memoryReport.allReadBackHit) process.exitCode = 2;
 }
 
 main()

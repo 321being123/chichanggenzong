@@ -2094,6 +2094,7 @@
           "public/shared/business-table.js",
           "public/js/admin-analytics.js",
           "public/js/presenters/admin-analytics-presenter.js",
+          "public/js/admin-access.js",
           "public/js/admin-feedback.js",
           "public/js/presenters/admin-feedback-presenter.js",
           "public/js/admin-notifications.js",

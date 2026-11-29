@@ -259,14 +259,15 @@ ok(navigationJs.includes("main === 'notifications'"), 'navigation.js 应派发�
 ok(/\.nav-bell[\s\S]{0,300}?width:\s*36px/.test(styleCss), '铃铛应有共享样式（shared/style.css）');
 ok(/\.nav-bell-badge\[hidden\]\s*\{\s*display:\s*none/.test(styleCss), '未读为 0 时徽标必须隐藏');
 
-// 后台：站内通知仅系统管理员可见，接口路径派发为 admin_only
+// 后台：站内通知改为独立权限门禁（2026-11-29 统一授权：不再按管理员身份，而是 notifications.broadcast）
 const adminHtml = fs.readFileSync(path.join(root, 'public/admin.html'), 'utf8');
-ok(/data-view="notifications" data-admin-only="1"/.test(adminHtml), '后台菜单应标记站内通知仅管理员可见');
+ok(/data-view="notifications" data-permission="notifications\.broadcast"/.test(adminHtml),
+  '后台菜单应标记站内通知需要 notifications.broadcast 权限');
 ok(adminHtml.includes('js/admin-notifications.js'), '后台必须加载 admin-notifications.js');
 const adminJs = fs.readFileSync(path.join(root, 'public/js/admin.js'), 'utf8');
-ok(/dataset\.adminOnly === '1'/.test(adminJs), '后台菜单应按 adminOnly 隐藏非管理员入口');
+ok(/item\.dataset\.permission/.test(adminJs), '后台菜单应按 data-permission 隐藏无权入口');
 const adminRoutes = fs.readFileSync(path.join(root, 'server/routes/admin.js'), 'utf8');
-ok(/indexOf\('\/notifications'\) === 0\) return 'admin_only'/.test(adminRoutes.replace(/\s+/g, ' '))
-  || adminRoutes.includes("return 'admin_only'"), '后台通知接口必须登记为仅管理员可用');
+ok(adminRoutes.includes("kind: 'admin_only', code: 'notifications.broadcast'"),
+  '后台通知接口必须登记为独立高权限门禁');
 
 console.log('frontend-navigation: ' + checks + ' 项断言通过');

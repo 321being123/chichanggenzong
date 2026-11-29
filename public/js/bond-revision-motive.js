@@ -93,7 +93,7 @@
       return '<div class="motive-holder-list">' + holders.map(function (holder, index) {
         var name = escapeHtml(holder && holder.holder_name || '未知持有人');
         var type = displayText(holder && holder.holder_type);
-        var amount = holder && holder.hold_amount != null && Number.isFinite(Number(holder.hold_amount)) ? Number(holder.hold_amount).toLocaleString('zh-CN') + '张' : '持仓量未知';
+        var amount = holder && holder.hold_amount != null && Number.isFinite(Number(holder.hold_amount)) ? fmtGroupedNumber(Number(holder.hold_amount), 0) + '张' : '持仓量未知';
         var ratio = holder && holder.hold_ratio != null && Number.isFinite(Number(holder.hold_ratio)) ? Number(holder.hold_ratio).toFixed(2) + '%' : '占比未知';
         var date = holder && holder.report_date ? chineseDate(holder.report_date) : '报告期未知';
         var related = holder && holder.related ? ' · 关联方' : '';

@@ -156,7 +156,7 @@ function adminPaintOverview(d) {
       { label: '禁用账号', value: d.disabledUsers, icon: '🚫', bg: 'icon-bg-orange', sub: '已停用' },
       { label: '券商账户', value: d.totalAccounts, icon: '🏦', bg: 'icon-bg-green', sub: '全部用户下' },
       { label: '今日新增用户', value: d.todayNewUsers, icon: '✨', bg: 'icon-bg-blue', sub: '今日注册' },
-      { label: '全平台总资产', value: '¥' + Number(d.totalAsset || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 }), icon: '💰', bg: 'icon-bg-blue', sub: '各账户最新市值合计' }
+      { label: '全平台总资产', value: fmt(d.totalAsset || 0), icon: '💰', bg: 'icon-bg-blue', sub: '各账户最新市值合计' }
     ];
     el.innerHTML = '<div class="stats">' + cards.map(function (c) {
       return '<div class="stat-card">' +

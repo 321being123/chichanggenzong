@@ -56,7 +56,8 @@ function stockAnalysisLabelHelp(label) {
 
 function stockAnalysisNumber(value, digits) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '--';
-  return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: digits == null ? 2 : digits });
+  // 分组位数跟随个人中心「金额显示设置」（线上反馈 #130），去尾零保持原显示位数
+  return fmtGroupedNumber(value, digits == null ? 2 : digits, { trimZeros: true });
 }
 function stockAnalysisMoney(value, currency) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '--';

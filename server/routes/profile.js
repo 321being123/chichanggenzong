@@ -4,7 +4,10 @@ const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const { requireLogin } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
-const { getUserProfile, getUserAuth, updateUserProfile, changePassword, hashPwd, verifyPwd } = require('../db');
+const {
+  getUserProfile, getUserAuth, updateUserProfile, changePassword, hashPwd, verifyPwd,
+  readDisplayPreferences, saveDisplayPreferences,
+} = require('../db');
 const AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 const passwordChangeLimit = rateLimit({
   prefix: 'profile-password', windowMs: 15 * 60 * 1000, max: 5,
@@ -65,6 +68,21 @@ router.post('/profile/password', requireLogin, passwordChangeLimit, asyncHandler
     if (err) return res.status(500).json({ error: '登录态清理失败，请重新登录' });
     res.json({ ok: true });
   });
+}));
+
+// 金额显示设置（线上反馈 #130）：千分位（3）或万分位（4），按账号主体保存，默认千分位。
+// 只影响前端分组展示，不改变任何金额数值、计算或接口返回。
+router.get('/profile/display', requireLogin, asyncHandler(async (req, res) => {
+  const pref = await readDisplayPreferences(req.session.user);
+  res.json({ amountGroupSize: pref.amountGroupSize, version: pref.version, updatedAt: pref.updatedAt });
+}));
+
+router.put('/profile/display', requireLogin, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const size = Number(body.amountGroupSize);
+  if (size !== 3 && size !== 4) return res.status(400).json({ error: '请选择千分位或万分位' });
+  const pref = await saveDisplayPreferences(req.session.user, size);
+  res.json({ ok: true, amountGroupSize: pref.amountGroupSize, version: pref.version });
 }));
 
 module.exports = router;

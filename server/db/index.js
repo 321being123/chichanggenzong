@@ -7,6 +7,7 @@ const accounts = require('./accounts');
 const brokers = require('./brokers');
 const jobs = require('./jobs');
 const config = require('./config');
+const displayPreferences = require('./displayPreferences');
 
 module.exports = {
   pool: connection.pool,
@@ -40,6 +41,10 @@ module.exports = {
   deleteUser: users.deleteUser,
   getUserDetail: users.getUserDetail,
   updateUserProfile: users.updateUserProfile,
+  readDisplayPreferences: displayPreferences.readDisplayPreferences,
+  saveDisplayPreferences: displayPreferences.saveDisplayPreferences,
+  normalizeAmountGroupSize: displayPreferences.normalizeAmountGroupSize,
+  DEFAULT_AMOUNT_GROUP_SIZE: displayPreferences.DEFAULT_AMOUNT_GROUP_SIZE,
   changePassword: users.changePassword,
   upgradePasswordHash: users.upgradePasswordHash,
   updateLastLogin: users.updateLastLogin,

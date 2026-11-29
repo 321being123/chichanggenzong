@@ -27,6 +27,53 @@ function appChartTooltip(options) {
   }, options || {});
 }
 
+// ===== 金额/数量分组位数（线上反馈 #130）=====
+// 个人中心「金额显示设置」可选千分位（3，默认）或万分位（4），影响全站金额与数量展示。
+// 只决定整数部分怎么打逗号，不改变任何数值、计算或接口返回。
+var AMOUNT_GROUP_STORAGE_KEY = 'portfolio.amountGroupSize';
+var amountGroupSize = 3;
+(function initAmountGroupSize() {
+  try {
+    var saved = Number(window.localStorage.getItem(AMOUNT_GROUP_STORAGE_KEY));
+    if (saved === 3 || saved === 4) amountGroupSize = saved;
+  } catch (e) { /* 隐私模式等读不到 localStorage 时保持默认千分位 */ }
+})();
+
+function getAmountGroupSize() { return amountGroupSize === 4 ? 4 : 3; }
+
+// 设置分组位数：只写本地缓存，服务端保存由调用方负责；返回实际生效值
+function setAmountGroupSize(size) {
+  var next = Number(size) === 4 ? 4 : 3;
+  amountGroupSize = next;
+  try { window.localStorage.setItem(AMOUNT_GROUP_STORAGE_KEY, String(next)); } catch (e) {}
+  return next;
+}
+
+// 整数串按当前设置分组（3=千分位 1,234,567；4=万分位 123,4567）
+function groupDigits(intStr) {
+  var size = getAmountGroupSize();
+  var out = '';
+  for (var i = 0; i < intStr.length; i++) {
+    if (i > 0 && (intStr.length - i) % size === 0) out += ',';
+    out += intStr[i];
+  }
+  return out;
+}
+
+// 通用金额/数量格式化：保留 digits 位小数并按当前设置分组（返回纯文本，不带货币符号）
+// opts.trimZeros=true 时去掉小数尾随零，用于替代原来的 toLocaleString 行为，避免顺带改变显示位数
+function fmtGroupedNumber(value, digits, opts) {
+  var num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  var d = digits == null ? 2 : Math.max(0, Math.min(6, Number(digits) || 0));
+  var negative = num < 0;
+  var fixed = Math.abs(num).toFixed(d);
+  if (opts && opts.trimZeros && d > 0) fixed = fixed.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  var parts = fixed.split('.');
+  var text = groupDigits(parts[0]) + (parts.length > 1 ? '.' + parts[1] : '');
+  return (negative ? '-' : '') + text;
+}
+
 function fmt(n) {
   var num = Number(n);
   if (isNaN(num)) return '¥0.00';
@@ -37,25 +84,15 @@ function fmt(n) {
   var intPart = Math.floor(totalCents / 100);
   var decPart = totalCents % 100;
   var intStr = String(intPart);
-  var formattedInt = '';
-  // 千分位按 3 位分组（线上反馈 #130：之前按 4 位会显示成 3,6021.20，与页面其他金额不一致）
-  for (var i = 0; i < intStr.length; i++) {
-    if (i > 0 && (intStr.length - i) % 3 === 0) formattedInt += ',';
-    formattedInt += intStr[i];
-  }
-  return sign + '¥' + formattedInt + '.' + String(decPart).padStart(2, '0');
+  // 分组位数跟随个人中心「金额显示设置」（默认千分位，可选万分位）
+  return sign + '¥' + groupDigits(intStr) + '.' + String(decPart).padStart(2, '0');
 }
 
 function fmtQty(n) {
   var num = Number(n);
   if (isNaN(num) || num === 0) return '0';
   var intStr = String(Math.floor(Math.abs(num)));
-  var formatted = '';
-  for (var i = 0; i < intStr.length; i++) {
-    if (i > 0 && (intStr.length - i) % 3 === 0) formatted += ',';
-    formatted += intStr[i];
-  }
-  return (num < 0 ? '-' : '') + formatted;
+  return (num < 0 ? '-' : '') + groupDigits(intStr);
 }
 
 function fmtPct(n) {

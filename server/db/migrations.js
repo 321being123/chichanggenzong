@@ -247,6 +247,7 @@ const MIGRATIONS = [
   { version: '218_access_control_roles', up: () => require('./migrations/era19AccessControl').migration218AccessControl(pool) },
   { version: '219_article_kind', up: () => require('./migrations/era19AccessControl').migration219ArticleKind(pool) },
   { version: '220_arbitrage_badge_default_off', up: () => require('./migrations/era18SecurityHub').migration220ArbitrageBadgeDefaultOff(pool) },
+  { version: '221_user_display_preferences', up: () => require('./migrations/era20DisplayPreferences').migration221UserDisplayPreferences(pool) },
 ];
 
 async function ensureMigrationsTable() {

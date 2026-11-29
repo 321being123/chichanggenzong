@@ -169,7 +169,8 @@ function bondAnalysisText(value, suffix) {
 }
 function bondAnalysisNumber(value, digits, suffix) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '暂无数据';
-  return escapeHtml(Number(value).toLocaleString('zh-CN', { maximumFractionDigits: digits == null ? 2 : digits })) + (suffix || '');
+  // 分组位数跟随个人中心「金额显示设置」（线上反馈 #130），去尾零保持原显示位数
+  return escapeHtml(fmtGroupedNumber(value, digits == null ? 2 : digits, { trimZeros: true })) + (suffix || '');
 }
 function bondAnalysisPercent(value) {
   return value === null || value === undefined || !Number.isFinite(Number(value)) ? '暂无数据' : bondAnalysisNumber(Number(value) * 100, 2, '%');

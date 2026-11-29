@@ -168,7 +168,7 @@ function ipoHkSignalCell(it, field, label) {
   var source = sourceMap[String(signal.source || '')] || String(signal.source || '外部来源');
   var values = [];
   if (hasMultiple) values.push(Number(multiple).toFixed(2) + '倍');
-  if (hasAmount) values.push('金额 ' + Number(amount).toLocaleString('zh-CN') + '港元');
+  if (hasAmount) values.push('金额 ' + fmtGroupedNumber(amount, 2, { trimZeros: true }) + '港元');
   var sourceTime = ipoTimeText(signal.source_observed_at);
   var collectedTime = ipoTimeText(signal.collected_at);
   var timeLines = [];
@@ -247,7 +247,7 @@ function ipoHkGreenshoeCell(it) {
   var label = it.greenshoe_assessment || labels[status] || '待确认';
   var extras = [];
   var shares = Number(details.overAllocatedShares);
-  if (isFinite(shares) && shares > 0) extras.push('超配' + Math.round(shares).toLocaleString('zh-CN') + '股');
+  if (isFinite(shares) && shares > 0) extras.push('超配' + fmtGroupedNumber(Math.round(shares), 0) + '股');
   var ratioRaw = it && it.greenshoe_protection_ratio;
   var ratio = (ratioRaw === null || ratioRaw === undefined || ratioRaw === '') ? Number.NaN : Number(ratioRaw);
   if (!isFinite(ratio)) {

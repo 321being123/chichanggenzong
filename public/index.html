@@ -1177,6 +1177,27 @@
       <p class="u-fs-12 u-c-muted u-m-0">可按个人需要开启或关闭评论互动、关注标的新分析文章，以及套利机会导航小红点提醒。</p>
     </div>
 
+    <div class="profile-card" id="profile-display-card">
+      <div class="profile-card-head">
+        <h3>金额显示设置</h3>
+        <span class="u-fs-12 u-c-muted" id="display-group-state"></span>
+      </div>
+      <p class="u-fs-12 u-c-muted u-m-0">只改变金额和数量的分隔方式，数值和计算都不变；设置后全站生效，换设备登录同样保留。</p>
+      <div class="display-choice" role="radiogroup" aria-label="金额分隔方式">
+        <label>
+          <input type="radio" name="amount-group" value="3">
+          <span>千分位</span>
+          <span class="display-choice-sample">1,234,567.89</span>
+          <span class="display-choice-default">（默认）</span>
+        </label>
+        <label>
+          <input type="radio" name="amount-group" value="4">
+          <span>万分位</span>
+          <span class="display-choice-sample">123,4567.89</span>
+        </label>
+      </div>
+    </div>
+
     <div class="profile-card">
       <h3>账号信息</h3>
       <div class="info-row"><span>登录账号</span><span id="info-username"></span></div>
@@ -1578,8 +1599,53 @@ async function loadProfile() {
         ? accts.map(function (a) { return '<div class="profile-acct">' + escapeHtml(a) + '</div>'; }).join('')
         : '<div class="acct-empty">暂无账户</div>';
     }
+    loadAmountGroupPreference();
   } catch (e) {}
 }
+
+// 金额显示设置（线上反馈 #130）：先用本地缓存决定首屏分组，登录后用服务端值校准
+function paintAmountGroupChoice() {
+  const size = String(getAmountGroupSize());
+  document.querySelectorAll('input[name="amount-group"]').forEach(function (el) {
+    el.checked = el.value === size;
+  });
+  const state = document.getElementById('display-group-state');
+  if (state) state.textContent = size === '4' ? '当前：万分位' : '当前：千分位';
+}
+
+async function loadAmountGroupPreference() {
+  paintAmountGroupChoice();
+  try {
+    const r = await window.siteApi.get('/api/profile/display', { cache: 'no-store' });
+    const size = r && r.ok && r.payload ? Number(r.payload.amountGroupSize) : NaN;
+    if (size === 3 || size === 4) setAmountGroupSize(size);
+  } catch (e) { /* 读不到就沿用本地缓存或默认千分位 */ }
+  paintAmountGroupChoice();
+}
+
+async function changeAmountGroupSize(size) {
+  const next = setAmountGroupSize(size);
+  paintAmountGroupChoice();
+  // 立即按新格式重绘当前页；其他栏目切过去时同样按新设置渲染
+  try { if (typeof renderAll === 'function') renderAll(); } catch (e) {}
+  try {
+    const r = await window.siteApi.put('/api/profile/display', { amountGroupSize: next });
+    if (!r || !r.ok) {
+      showToast((r && r.payload && r.payload.error) || '保存失败，请稍后重试');
+      return;
+    }
+    showToast(next === 4 ? '已切换为万分位' : '已切换为千分位');
+  } catch (e) {
+    showToast('保存失败：' + (e.message || e));
+  }
+}
+
+document.addEventListener('change', function (event) {
+  const input = event.target;
+  if (!input || input.name !== 'amount-group') return;
+  const size = Number(input.value);
+  if (size === 3 || size === 4) changeAmountGroupSize(size);
+});
 
 // 保存个人资料（头像取当前 myProfile.avatar，未上传则保留服务端值）
 async function saveProfile() {
@@ -1856,6 +1922,8 @@ var TOTAL_ASSET = 0; // 当前账户实时总资产，由账户数据和行情�
 
 document.addEventListener('DOMContentLoaded', function () { (async function init() {
   var loggedIn = await checkAuth();
+  // 金额显示设置必须在首屏渲染前就位，否则会先按默认千分位画一遍再跳变（线上反馈 #130）
+  if (loggedIn) await loadAmountGroupPreference();
   initArbUnreadBadge();
   var accountDataReady = Promise.resolve();
   if (loggedIn) {

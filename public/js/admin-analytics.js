@@ -107,7 +107,8 @@ function analyticsEsc(value) {
   });
 }
 function analyticsNum(value) {
-  var n = Number(value); return Number.isFinite(n) ? n.toLocaleString('zh-CN') : '--';
+  // 分组位数跟随当前账号的「金额显示设置」（线上反馈 #130）
+  var n = Number(value); return Number.isFinite(n) ? fmtGroupedNumber(n, 2, { trimZeros: true }) : '--';
 }
 function analyticsDate(value) {
   if (!value) return '--';

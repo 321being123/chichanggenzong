@@ -65,9 +65,11 @@ async function run() {
   const suffix3 = String(100 + Math.floor(Math.random() * 899));
   const aCode = '609' + suffix3 + '.SH';
   const hkCode = '98' + suffix3 + '.HK';
-  const bondCode = '113' + suffix3 + '.SH';
-  const privateBondCode = '114' + suffix3 + '.SH';
-  const ebBondCode = '115' + suffix3 + '.SH';
+  // 造数固定用 19x 号段：113/114/115 是真实可转债、定向转债与可交换债号段，
+  // 随机三位会撞上业务库克隆出的真实证券（实测 113668.SH 鹿山发债），导致整轮门禁失败。
+  const bondCode = '199' + suffix3 + '.SH';
+  const privateBondCode = '198' + suffix3 + '.SH';
+  const ebBondCode = '197' + suffix3 + '.SH';
   const acqCode = '608' + suffix3 + '.SH';
   const wrongMarketCode = aCode.split('.')[0] + '.SZ';
   const bulkPrefix = 'bulk' + tag.replace(/[^a-z0-9]/gi, '').slice(-8);

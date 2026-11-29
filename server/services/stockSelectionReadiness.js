@@ -20,6 +20,9 @@ const { readinessMoment, shanghaiDateText } = require('./jobReadiness');
 const CN_READINESS_DATASETS = Object.freeze(['stock_daily', 'stock_valuation', 'stock_suspend_calendar']);
 // 港股汇率证据不能太旧：超过 10 个自然日没有任何 HKD→CNY 汇率即视为未就绪（不是"可以用旧值"）。
 const HK_FX_MAX_AGE_DAYS = 10;
+// 港股当日估值缺口容忍比例：少数标的本身没有 PB（负净资产）或数据源当日未更新，
+// 不应让整个市场永久未就绪；超出该比例仍按未就绪处理并给出缺失清单。
+const HK_VALUATION_GAP_TOLERANCE = 0.01;
 // 交易时段内被唤醒时的复查节奏（不把"到点"当"数据就绪"）。
 const INTRADAY_RECHECK_MINUTES = 30;
 // 次日默认复查点（上海时间）：位于 CN 08:00 / HK 08:45 采集窗口之后。
@@ -152,11 +155,16 @@ async function assessHkReadiness({ asOfDate, now = new Date(), deps = {} }) {
     : Math.max(targetCount - bothReadyCount, 0);
   const missingDomains = [];
   if (targetCount <= 0) missingDomains.push('hk_target_pool_empty');
-  if (missingCoverageCount > 0) {
-    if (missingBarCount > 0) missingDomains.push('hk_daily_bars');
-    if (missingValuationCount > 0) missingDomains.push('hk_valuation');
+  // 行情缺失仍然阻断（没有 K 线算不出价格与市值）；估值缺口只按比例容忍：
+  // 少数标的本身没有 PB（负净资产）或数据源当日未更新时，不能让整个港股市场永久"未就绪"。
+  // 容忍额度内的缺口照常回传明细，由页面提示"今天有 N 只缺数据"。
+  const valuationGapRatio = targetCount > 0 ? missingValuationCount / targetCount : 1;
+  const valuationGapTolerated = missingValuationCount > 0 && valuationGapRatio <= HK_VALUATION_GAP_TOLERANCE;
+  if (missingBarCount > 0) missingDomains.push('hk_daily_bars');
+  if (missingValuationCount > 0 && !valuationGapTolerated) missingDomains.push('hk_valuation');
+  if (missingCoverageCount > 0 && missingBarCount <= 0 && missingValuationCount <= 0) {
     // 覆盖缺口无法归因到任一侧时也必须显式留证，不能静默返回 not_ready 却不给原因。
-    if (missingBarCount <= 0 && missingValuationCount <= 0) missingDomains.push('hk_target_coverage');
+    missingDomains.push('hk_target_coverage');
   }
   const fxAgeDays = coverage && coverage.fxDate ? daysBetween(coverage.fxDate, asOfDate) : null;
   if (fxAgeDays === null || fxAgeDays > HK_FX_MAX_AGE_DAYS) missingDomains.push('hk_fx_rate');
@@ -193,6 +201,12 @@ async function assessHkReadiness({ asOfDate, now = new Date(), deps = {} }) {
       missingBarCount,
       missingValuationCount,
       missingCoverageCount,
+      // 容忍额度内的估值缺口照常回传明细：页面据此提示"今天有 N 只缺数据"，
+      // 而不是静默按少数标的计算或直接判整个市场未就绪。
+      valuationGapRatio,
+      valuationGapTolerated,
+      unpricedCodes: (coverage && coverage.unpricedCodes) || [],
+      missingPbCodes: (coverage && coverage.missingPbCodes) || [],
       fxDate: coverage ? coverage.fxDate : null,
       fxAgeDays,
       fxMaxAgeDays: HK_FX_MAX_AGE_DAYS,

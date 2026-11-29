@@ -2971,8 +2971,8 @@ async function loadHkPeriodReadiness({ asOfDate }, tx) {
   }
   const exec = executorOf(tx);
   const { rows } = await exec(`
-    WITH target AS (
-      SELECT i.instrument_id
+    WITH raw_target AS (
+      SELECT i.instrument_id, i.canonical_code
         FROM core.instruments i
        WHERE i.market = 'HK' AND i.asset_class = 'stock'
          AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
@@ -2985,6 +2985,21 @@ async function loadHkPeriodReadiness({ asOfDate }, tx) {
          AND NOT EXISTS (SELECT 1 FROM market.stock_suspend_calendar sc
                           WHERE sc.instrument_id = i.instrument_id
                             AND sc.trade_date = $1::date AND sc.suspend_type = 'S')
+    ),
+    -- 当日有 K 线但没有成交量 = 停牌/当日无成交：这类标的既算不出有效估值，也不该
+    -- 让整个市场永久"未就绪"（2026-11-29 生产实证：01440 应星控股停牌仍写回 close）。
+    -- 单独回传代码供页面提示，但不计入"缺数据"分母。
+    unpriced AS (
+      SELECT DISTINCT b.instrument_id, i.canonical_code
+        FROM raw_target t
+        JOIN core.instruments i ON i.instrument_id = t.instrument_id
+        JOIN market.daily_bars b ON b.instrument_id = t.instrument_id AND b.trade_date = $1::date
+       WHERE COALESCE(b.volume, 0) <= 0
+    ),
+    target AS (
+      SELECT t.instrument_id, t.canonical_code
+        FROM raw_target t
+       WHERE NOT EXISTS (SELECT 1 FROM unpriced u WHERE u.instrument_id = t.instrument_id)
     ),
     bar_ready AS (
       SELECT DISTINCT b.instrument_id
@@ -3003,7 +3018,14 @@ async function loadHkPeriodReadiness({ asOfDate }, tx) {
       COUNT(*) FILTER (WHERE v.instrument_id IS NULL)::int AS missing_valuation_count,
       (SELECT MAX(f.rate_date)::text
          FROM market.fx_rates f
-        WHERE f.base_currency = 'HKD' AND f.quote_currency = 'CNY' AND f.rate_date <= $1::date) AS fx_date
+        WHERE f.base_currency = 'HKD' AND f.quote_currency = 'CNY' AND f.rate_date <= $1::date) AS fx_date,
+      (SELECT COALESCE(json_agg(code ORDER BY code), '[]'::json)
+         FROM (SELECT DISTINCT canonical_code AS code FROM unpriced) u) AS unpriced_codes,
+      (SELECT COALESCE(json_agg(code ORDER BY code), '[]'::json)
+         FROM (SELECT t2.canonical_code AS code
+                 FROM target t2
+                WHERE NOT EXISTS (SELECT 1 FROM valuation_ready v2 WHERE v2.instrument_id = t2.instrument_id)
+                ORDER BY t2.canonical_code LIMIT 20) miss) AS missing_pb_codes
       FROM target t
       LEFT JOIN bar_ready b USING (instrument_id)
       LEFT JOIN valuation_ready v USING (instrument_id)`,
@@ -3019,6 +3041,8 @@ async function loadHkPeriodReadiness({ asOfDate }, tx) {
     // 双齐缺口 = 目标池证券数 − 同证券双齐数（同一证券同时缺两侧时只算 1 个覆盖缺口）。
     missingCoverageCount: Math.max(targetCount - bothReadyCount, 0),
     fxDate: row.fx_date ? String(row.fx_date).slice(0, 10) : null,
+    unpricedCodes: Array.isArray(row.unpriced_codes) ? row.unpriced_codes.map(String) : [],
+    missingPbCodes: Array.isArray(row.missing_pb_codes) ? row.missing_pb_codes.map(String) : [],
   };
 }
 

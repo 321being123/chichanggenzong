@@ -55,11 +55,11 @@ async function insertInstrument(client, { code, market, exchange, name }) {
   return instrumentId;
 }
 
-async function insertBar(client, instrumentId, tradeDate, close) {
+async function insertBar(client, instrumentId, tradeDate, close, volume = 1000) {
   await client.query(
-    `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close)
-     VALUES($1,$2::date,${SOURCE_SQL},$3)`,
-    [instrumentId, tradeDate, close],
+    `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close,volume)
+     VALUES($1,$2::date,${SOURCE_SQL},$3,$4)`,
+    [instrumentId, tradeDate, close, volume],
   );
 }
 
@@ -271,6 +271,15 @@ async function run() {
     });
     eq(hkReadyCheck.ready, true, '港股目标池同证券双齐且汇率有效时必须就绪');
     eq(hkReadyCheck.evidence.missingCoverageCount, 0, '就绪证据必须回传覆盖缺口为 0');
+
+    // ③b 当日有 K 线但没有成交量 = 停牌/无成交：单独回报，不计入"缺数据"分母，
+    // 否则一两只停牌股会让整个港股市场永久未就绪（2026-11-29 生产实证 01440 应星控股）。
+    const hkHalted = await insertInstrument(client, { code: '99909.HK', market: 'HK', exchange: 'HKEX' });
+    await insertBar(client, hkHalted, HK_DATE, '50.00', null);
+    const haltedReadiness = await repo.loadHkPeriodReadiness({ asOfDate: HK_DATE }, client);
+    eq(haltedReadiness.targetCount, 2, '停牌（无成交量）标的不计入目标池分母');
+    eq(haltedReadiness.missingCoverageCount, 0, '停牌标的不产生覆盖缺口');
+    ok(haltedReadiness.unpricedCodes.includes('99909.HK'), '停牌代码必须单独回传给页面提示');
 
     // ① 证券 A 仅有行情、证券 B 仅有估值 → not_ready。
     const hkBarOnly = await insertInstrument(client, { code: '99903.HK', market: 'HK', exchange: 'HKEX' });

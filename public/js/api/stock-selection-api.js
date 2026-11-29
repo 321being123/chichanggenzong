@@ -58,6 +58,14 @@
     listIndustries: function (market) {
       return global.siteApi.get(base('/industries') + '?market=' + encodeURIComponent(market || 'CN')).then(jsonOf);
     },
+    // 当日数据就绪摘要（只读）：页面用它提示"今天有几只缺数据"，不触发采集与计算。
+    getReadiness: function (market, asOfDate, periodType) {
+      var qs = new URLSearchParams();
+      qs.set('market', market || 'CN');
+      if (asOfDate) qs.set('asOfDate', asOfDate);
+      if (periodType) qs.set('periodType', periodType);
+      return global.siteApi.get(base('/readiness') + '?' + qs.toString()).then(jsonOf);
+    },
     saveSettings: function (body) { return global.siteApi.put(base('/settings'), body).then(jsonOf); },
     simulate: function (body) { return global.siteApi.post(base('/simulations'), body).then(jsonOf); },
     getBacktest: function (backtestId) { return global.siteApi.get(base('/backtests/' + backtestId)).then(jsonOf); },

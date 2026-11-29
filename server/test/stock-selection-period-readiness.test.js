@@ -147,13 +147,16 @@ async function run() {
   {
     const marketStateOpen = { status: 'open', sessionType: 'full_day', closeTime: '16:10' };
     let cnPartitionReads = 0;
-    const hkCoverage = ({ targetCount, bothReadyCount, missingBarCount = 0, missingValuationCount = 0, fxDate = '2026-11-26' }) => ({
+    const hkCoverage = ({ targetCount, bothReadyCount, missingBarCount = 0, missingValuationCount = 0, fxDate = '2026-11-26',
+      unpricedCodes = [], missingPbCodes = [] }) => ({
       targetCount,
       bothReadyCount,
       missingBarCount,
       missingValuationCount,
       missingCoverageCount: Math.max(targetCount - bothReadyCount, 0),
       fxDate,
+      unpricedCodes,
+      missingPbCodes,
     });
     const baseDeps = (coverage, state = marketStateOpen) => ({
       readDatasetPartitions: async (...args) => { cnPartitionReads += 1; return partitionEvidence(CN_DATASETS, []); },
@@ -191,6 +194,39 @@ async function run() {
     eq(partialCoverage.ready, false, '目标池仍有 1 只未双齐时必须 not_ready');
     eq(partialCoverage.evidence.targetCount, 2, '必须回传目标池证券数');
     eq(partialCoverage.evidence.bothReadyCount, 1, '必须回传同证券双齐数');
+
+    // 反例③：当日估值缺口落在 1% 容忍额度内（少数标的本身没有 PB 或数据源当日未更新）。
+    // 这类缺口不能让整个港股市场永久 not_ready，但明细必须回传给页面提示。
+    const toleranced = await readiness.assessPeriodReadiness({
+      market: 'HK', periodType: 'day', asOfDate: '2026-11-26',
+      now: new Date('2026-11-27T10:30:00.000Z'),
+      deps: baseDeps(hkCoverage({
+        targetCount: 689, bothReadyCount: 688, missingValuationCount: 1,
+        unpricedCodes: ['01440.HK'], missingPbCodes: ['03774.HK'],
+      })),
+    });
+    eq(toleranced.ready, true, '估值缺口在 1% 容忍额度内必须放行');
+    eq(toleranced.evidence.valuationGapTolerated, true, '必须标记为容忍额度内的估值缺口');
+    eq(toleranced.evidence.missingPbCodes.length, 1, '缺估值代码必须回传给页面提示');
+    eq(toleranced.evidence.unpricedCodes.length, 1, '停牌/无成交代码必须单独回传');
+
+    // 反例④：估值缺口超过容忍额度（2/100 = 2% > 1%）仍然阻断，不能因为放宽而掩盖大范围缺数。
+    const overTolerance = await readiness.assessPeriodReadiness({
+      market: 'HK', periodType: 'day', asOfDate: '2026-11-26',
+      now: new Date('2026-11-27T10:30:00.000Z'),
+      deps: baseDeps(hkCoverage({ targetCount: 100, bothReadyCount: 98, missingValuationCount: 2 })),
+    });
+    eq(overTolerance.ready, false, '估值缺口超过 1% 必须仍判未就绪');
+    ok(overTolerance.missingDomains.includes('hk_valuation'), '超额度缺口必须记 hk_valuation');
+
+    // 反例⑤：行情缺失任何时候都阻断（没有 K 线算不出价格），不受估值容忍影响。
+    const barMissing = await readiness.assessPeriodReadiness({
+      market: 'HK', periodType: 'day', asOfDate: '2026-11-26',
+      now: new Date('2026-11-27T10:30:00.000Z'),
+      deps: baseDeps(hkCoverage({ targetCount: 689, bothReadyCount: 688, missingBarCount: 1, missingValuationCount: 1 })),
+    });
+    eq(barMissing.ready, false, '只要有行情缺失就必须未就绪');
+    ok(barMissing.missingDomains.includes('hk_daily_bars'), '行情缺失必须记 hk_daily_bars');
 
     // 目标池为空（没有任何可评估港股）同样不得就绪。
     const emptyPool = await readiness.assessPeriodReadiness({

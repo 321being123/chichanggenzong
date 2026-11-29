@@ -8,6 +8,7 @@ const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const { requireLogin, requireCapability } = require('../middleware/auth');
 const service = require('../services/stockSelectionService');
+const readinessService = require('../services/stockSelectionReadiness');
 const backtestService = require('../services/stockSelectionBacktest');
 const { auditEvent, getUserAuth } = require('../db');
 const { enqueueManualJob, enqueueSelectionPeriodJob } = require('../services/jobScheduleSlots');
@@ -138,6 +139,38 @@ router.get('/industries', requireLogin, asyncHandler(async (req, res) => {
   const market = String(req.query.market || '').toUpperCase();
   if (!['CN', 'HK'].includes(market)) return res.status(400).json({ error: '市场参数不合法' });
   res.json(await service.listIndustries({ market }));
+}));
+
+/**
+ * 市场数据就绪摘要（只读）：页面据此提示"今天有几只缺数据"。
+ * 不触发任何采集、不执行 computeSelection；港股容忍额度内的估值缺口不阻断选股，
+ * 但必须把缺口代码如实回传，不能静默按少数标的计算。
+ */
+router.get('/readiness', requireLogin, asyncHandler(async (req, res) => {
+  const market = String(req.query.market || '').toUpperCase();
+  if (!['CN', 'HK'].includes(market)) return res.status(400).json({ error: '市场参数不合法' });
+  const asOfDate = String(req.query.asOfDate || '').slice(0, 10);
+  if (!isRealDate(asOfDate)) return res.status(400).json({ error: '目标日期不存在（请检查年月日）' });
+  const periodType = String(req.query.periodType || 'day').toLowerCase();
+  if (!['day', 'week'].includes(periodType)) return res.status(400).json({ error: '周期类型不合法' });
+  const summary = await readinessService.assessPeriodReadiness({ market, periodType, asOfDate });
+  const evidence = (summary && summary.evidence) || {};
+  res.json({
+    ok: true,
+    market,
+    asOfDate,
+    periodType,
+    ready: summary && summary.ready === true,
+    readinessStatus: (summary && summary.readinessStatus) || null,
+    waitReason: (summary && summary.waitReason) || null,
+    missingDomains: (summary && summary.missingDomains) || [],
+    targetCount: Number(evidence.targetCount || 0),
+    missingBarCount: Number(evidence.missingBarCount || 0),
+    missingValuationCount: Number(evidence.missingValuationCount || 0),
+    valuationGapTolerated: evidence.valuationGapTolerated === true,
+    unpricedCodes: Array.isArray(evidence.unpricedCodes) ? evidence.unpricedCodes : [],
+    missingPbCodes: Array.isArray(evidence.missingPbCodes) ? evidence.missingPbCodes : [],
+  });
 }));
 
 /**

@@ -311,7 +311,49 @@ function ssRenderRuleScope(state) {
   }
 }
 
+var ssDataGapSeq = 0;
+var ssDataGapKey = '';
+
+// 当日数据缺口提示（港股）：少数标的停牌无成交或本身没有 PB 时，不让整市场判成未就绪，
+// 但必须在页面上如实列出"今天有几只缺数据"，避免把 686 只的结果误当成 690 只。
+function ssRenderDataGap(payload) {
+  var node = ssEl('ss-data-gap'); if (!node) return;
+  var unpriced = (payload && payload.unpricedCodes) || [];
+  var missingPb = (payload && payload.missingPbCodes) || [];
+  if (!unpriced.length && !missingPb.length) { node.hidden = true; node.textContent = ''; return; }
+  var parts = [];
+  if (unpriced.length) parts.push('停牌/无成交 ' + unpriced.length + ' 只（' + unpriced.slice(0, 5).join('、') + (unpriced.length > 5 ? ' 等' : '') + '）');
+  if (missingPb.length) parts.push('当日无估值 ' + missingPb.length + ' 只（' + missingPb.slice(0, 5).join('、') + (missingPb.length > 5 ? ' 等' : '') + '）');
+  var target = Number((payload && payload.targetCount) || 0);
+  var missVal = Number((payload && payload.missingValuationCount) || 0);
+  var usable = target > 0 ? Math.max(target - missVal, 0) : 0;
+  node.textContent = '港股 ' + (payload && payload.asOfDate ? payload.asOfDate : '') + ' 有 ' + (unpriced.length + missingPb.length)
+    + ' 只缺数据：' + parts.join('；') + (usable ? '。选股按其余 ' + usable + ' 只计算。' : '。');
+  node.hidden = false;
+}
+
+function ssRefreshDataGap(state) {
+  var node = ssEl('ss-data-gap'); if (!node) return;
+  if (!state || state.market !== 'HK') { node.hidden = true; node.textContent = ''; ssDataGapKey = ''; return; }
+  var asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(state.asOfDate || '')) ? String(state.asOfDate) : '';
+  if (!asOf) { node.hidden = true; node.textContent = ''; return; }
+  var key = 'HK:' + asOf;
+  if (key === ssDataGapKey) return;
+  ssDataGapKey = key;
+  var api = typeof window !== 'undefined' ? window.StockSelectionApi : null;
+  if (!api || typeof api.getReadiness !== 'function') return;
+  var seq = ++ssDataGapSeq;
+  api.getReadiness('HK', asOf, 'day').then(function (payload) {
+    if (seq !== ssDataGapSeq) return;
+    ssRenderDataGap(payload);
+  }).catch(function () {
+    if (seq !== ssDataGapSeq) return;
+    node.hidden = true; node.textContent = ''; ssDataGapKey = '';
+  });
+}
+
 function ssRenderMarkets(state) {
+  ssRefreshDataGap(state);
   var root = ssEl('ss-market-cards'); if (!root) return; ssCloseMetricTooltip(false); ssRenderMarketTabs(state);
   root.hidden = true;
   if (typeof document.querySelectorAll === 'function') {

@@ -3,6 +3,18 @@
   "lastReviewed": "2026-11-29",
   "rules": [
     {
+      "id": "HK-READINESS-VALUATION-TOLERANCE-001",
+      "title": "港股当日就绪：停牌/无成交标的（K 线有价无量）不计入缺口分母并单独回传代码；当日估值缺口不超过 1% 时放行但仍回传明细；行情缺口任何时候都阻断",
+      "implementation": { "file": "server/services/stockSelectionReadiness.js", "symbol": "assessHkReadiness" },
+      "tests": [
+        { "file": "server/test/stock-selection-period-readiness.test.js", "pattern": "估值缺口在 1% 容忍额度内必须放行" },
+        { "file": "server/test/stock-selection-period-readiness.test.js", "pattern": "估值缺口超过 1% 必须仍判未就绪" },
+        { "file": "server/test/stock-selection-readiness-db.test.js", "pattern": "停牌（无成交量）标的不计入目标池分母" }
+      ],
+      "owner": "投资策略选股",
+      "status": "implemented"
+    },
+    {
       "id": "JOB-DATASET-FAILURE-ATTRIBUTION-001",
       "title": "子阶段失败的数据集归属必须按“自报失败清单 → 本轮实际尝试集合 → 阶段声明”逐级收敛，禁止用阶段声明兜底把未启用数据集或本轮已发布数据集记成未完成",
       "implementation": { "file": "server/services/jobConvergence.js", "symbol": "runAggregate" },

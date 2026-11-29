@@ -130,6 +130,7 @@ const service = context.module.exports;
     stockAnalysisRender: payload => rendered.push(payload),
     showToast() {},
   };
+  raceUi.window = raceUi;
   vm.runInNewContext(selectSource, raceUi);
   const firstA = raceUi.stockAnalysisSelect('AAA');
   const askB = raceUi.stockAnalysisSelect('BBB');

@@ -1179,7 +1179,7 @@ async function ksInsertSnapshot() {
   try {
     var editor = await ksEnsureVditor();
     var cur = editor.getValue() || '';
-    editor.setValue(ksState.snapshotMarkdown + cur);
+    editor.setValue(normalizeInlineEmphasis(ksState.snapshotMarkdown + cur));
     ksState.snapshotMarkdown = '';
     var snapBtn = ksEl('ks-insert-snapshot');
     if (snapBtn) snapBtn.hidden = true;

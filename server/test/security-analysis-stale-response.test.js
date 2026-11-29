@@ -23,6 +23,8 @@ const extract = (source, start, end) => source.slice(source.indexOf(start), sour
     stockAnalysisSetRefreshButton() {}, stockAnalysisSetMessage: value => messages.push(value),
     stockAnalysisRender: value => rendered.push(value.tag), showToast() {},
   };
+  // Presenter 通过 window 读取可选的全景联动模块，vm 沙箱需补齐浏览器载体
+  ui.window = ui;
   vm.runInNewContext(extract(presenter, 'async function stockAnalysisSelect(', 'async function stockAnalysisAddWatchlist('), ui);
   const refresh = ui.stockAnalysisRefresh();
   const selectB = ui.stockAnalysisSelect('B');

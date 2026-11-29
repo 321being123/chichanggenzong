@@ -82,6 +82,7 @@ async function run() {
   let caseId = null;
   let caseNoPriceCacheId = null;
   let clashInstId = null;
+  let priceDate = null;
   const createdArticleIds = [];
   const extraUserNames = [];
 
@@ -185,11 +186,17 @@ async function run() {
       `INSERT INTO fundamental.convertible_bond_issuance (instrument_id, issue_type, source_id) VALUES ($1,'定向',$2)`,
       [privateBondId, sourceId],
     );
+    // 夹具隔离：本机库可能已有更晚的 HKD→CNY 汇率，按「最新汇率」口径会盖掉本夹具。
+    // 用现存最大汇率日 +1 天作为本用例的收盘日与汇率日，确保读到的是本夹具插入的汇率。
+    priceDate = (await pool.query(
+      `SELECT (COALESCE(MAX(rate_date), DATE '2026-11-25') + 1)::text AS d
+         FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY'`,
+    )).rows[0].d;
     await pool.query(
       `INSERT INTO market.daily_bars (instrument_id, trade_date, source_id, close)
-       VALUES ($1, '2026-11-25', $4, 11.0), ($2, '2026-11-25', $4, 10.0), ($3, '2026-11-25', $4, 20.0)
+       VALUES ($1, $5::date, $4, 11.0), ($2, $5::date, $4, 10.0), ($3, $5::date, $4, 20.0)
        ON CONFLICT DO NOTHING`,
-      [aInstId, hkInstId, acqInstId, sourceId],
+      [aInstId, hkInstId, acqInstId, sourceId, priceDate],
     );
     await pool.query(
       `INSERT INTO market.convertible_bond_daily_metrics (instrument_id, trade_date, source_id, close, conversion_value, conversion_premium_pct)
@@ -199,8 +206,8 @@ async function run() {
     );
     await pool.query(
       `INSERT INTO market.fx_rates (base_currency, quote_currency, rate_date, source_id, rate)
-       VALUES ('HKD', 'CNY', '2026-11-25', $1, 0.92)
-       ON CONFLICT DO NOTHING`, [sourceId],
+       VALUES ('HKD', 'CNY', $2::date, $1, 0.92)
+       ON CONFLICT DO NOTHING`, [sourceId, priceDate],
     );
 
     caseId = (await pool.query(
@@ -321,9 +328,9 @@ async function run() {
     assert.ok(hubA.relatedBonds.every(b => [bondCode].includes(b.bond_code)), '定向/私募 EB 不得进入公募转债列表');
     assert.strictEqual(hubA.relatedBonds.length, 1);
     assert.strictEqual(hubA.comparable, true, 'A/H 同日收盘与同日汇率应可比');
-    assert.strictEqual(hubA.aPriceDate, '2026-11-25');
-    assert.strictEqual(hubA.hPriceDate, '2026-11-25');
-    assert.strictEqual(hubA.fxDate, '2026-11-25');
+    assert.strictEqual(hubA.aPriceDate, priceDate);
+    assert.strictEqual(hubA.hPriceDate, priceDate);
+    assert.strictEqual(hubA.fxDate, priceDate);
     assert.ok(hubA.fxSource, '应返回汇率来源');
     assert.ok(hubA.ahPremiumPct != null);
     assert.strictEqual(hubA.relatedArbitrageCases.length, 2);
@@ -571,6 +578,10 @@ async function run() {
     }
     if (companyId) await pool.query('DELETE FROM core.companies WHERE company_id=$1', [companyId]).catch(() => {});
     await pool.query('DELETE FROM public.market_quote_cache WHERE symbol=$1', [wrongMarketCode]).catch(() => {});
+    if (priceDate) await pool.query(
+      `DELETE FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date=$1::date`,
+      [priceDate],
+    ).catch(() => {});
     await pool.query('DELETE FROM public.trades WHERE username=ANY($1::text[])', [extraUserNames]).catch(() => {});
     await pool.query('DELETE FROM public.positions WHERE username=ANY($1::text[])', [users.concat(extraUserNames)]).catch(() => {});
     await pool.query('DELETE FROM public.stock_watchlist WHERE username=ANY($1::text[])', [users.concat(extraUserNames)]).catch(() => {});

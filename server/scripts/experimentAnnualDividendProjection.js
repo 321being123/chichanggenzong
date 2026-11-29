@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // 首批 §3.1.4 对照实验：年度分红 CTE `ca.*` vs 窄列投影（保留原始历史窗口）。
 //
-// 只读：SELECT / EXPLAIN (ANALYZE, BUFFERS)；不写业务表、不连接生产库。
-// 默认现役仍为 all；只有全量逐公司逐财年 diff=0（含跨财年去重、零分红、币种、缺金额）
-// 且实测有收益，才允许另开变更切换默认投影。
+// 只读：显式 REPEATABLE READ READ ONLY 同一连接同快照；不写业务表、不连接生产库。
+// 对比原始结果行（全部列，不经过 normalizedYears），按 SQL 输出顺序比较；空样本必须失败。
 //
-// 用法（PGDATABASE 名必须含 test）：
+// 用法（PGDATABASE 必须指向隔离库，脚本会再校验 current_database）：
 //   node server/scripts/experimentAnnualDividendProjection.js --market=CN --iterations=3
 //   node ... --market=HK --as-of=2026-11-27 --company-limit=500 --json
 'use strict';
@@ -30,11 +29,17 @@ function parseArgs(argv) {
   return options;
 }
 
-function guardDatabase() {
-  const name = String(process.env.PGDATABASE || '');
-  if (!/test/i.test(name)) {
-    throw new Error(`拒绝运行：PGDATABASE=${name || '(空)'} 未包含 test 标识，不能把实验跑在业务库`);
+async function openSnapshot() {
+  const client = await pool.connect();
+  const { rows } = await client.query('SELECT current_database() AS db');
+  const database = rows[0] && rows[0].db;
+  if (!/test/i.test(String(database || ''))) {
+    client.release();
+    throw new Error(`拒绝运行：连接目标 current_database=${database || '(空)'} 未包含 test 标识`);
   }
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  await client.query("SELECT set_config('statement_timeout', '180000', true)");
+  return { client, database };
 }
 
 async function timeIt(fn) {
@@ -47,47 +52,38 @@ function summarize(values) {
   const list = values.filter(Number.isFinite).sort((a, b) => a - b);
   if (!list.length) return null;
   const at = pct => list[Math.min(Math.max(Math.ceil(pct * list.length) - 1, 0), list.length - 1)];
-  return { count: list.length, min: Math.round(list[0]), p50: Math.round(at(0.5)), p95: Math.round(at(0.95)), max: Math.round(list[list.length - 1]) };
+  return {
+    count: list.length, min: Math.round(list[0]), p50: Math.round(at(0.5)),
+    p95: Math.round(at(0.95)), max: Math.round(list[list.length - 1]),
+  };
 }
 
-function normalizedYears(list) {
-  return (list || []).map(row => ({
-    year: Number(row.year),
-    dividend: row.dividend === null || row.dividend === undefined ? null : Number(row.dividend),
-    eventCount: row.eventCount,
-    dividendKnown: row.dividendKnown === true,
-    dividendCurrencies: [...(row.dividendCurrencies || [])].map(String).sort(),
-    dividendCurrencyUnknown: row.dividendCurrencyUnknown === true,
-    amountBasis: row.amountBasis || null,
-    dividendBasis: row.dividendBasis || null,
-  })).sort((a, b) => a.year - b.year);
-}
-
-function diffMaps(left, right) {
-  const keys = new Set([...left.keys(), ...right.keys()]);
+/** 原始行逐列比较：不裁剪、不排序年份，只按 SQL 稳定输出顺序对齐。 */
+function diffRawRows(allRows, narrowRows) {
+  const columns = allRows.length ? Object.keys(allRows[0]) : [];
+  const narrowColumns = narrowRows.length ? Object.keys(narrowRows[0]) : [];
+  const columnMismatch = JSON.stringify(columns) !== JSON.stringify(narrowColumns);
   const diffs = [];
-  let comparedYears = 0;
-  for (const key of keys) {
-    const a = normalizedYears(left.get(key));
-    const b = normalizedYears(right.get(key));
-    comparedYears += Math.max(a.length, b.length);
-    if (JSON.stringify(a) !== JSON.stringify(b)) {
-      const byYear = new Map(a.map(row => [row.year, row]));
-      const other = new Map(b.map(row => [row.year, row]));
-      const years = new Set([...byYear.keys(), ...other.keys()]);
-      for (const year of years) {
-        if (JSON.stringify(byYear.get(year)) !== JSON.stringify(other.get(year))) {
-          diffs.push({ companyId: key, year, all: byYear.get(year) || null, narrow: other.get(year) || null });
-        }
+  const max = Math.max(allRows.length, narrowRows.length);
+  for (let index = 0; index < max; index += 1) {
+    const a = allRows[index];
+    const b = narrowRows[index];
+    if (!a || !b) {
+      diffs.push({ row: index, missing: !a ? 'all' : 'narrow' });
+      continue;
+    }
+    for (const column of columns) {
+      if (JSON.stringify(a[column]) !== JSON.stringify(b[column])) {
+        diffs.push({ row: index, companyId: a.company_id, year: a.fiscal_year, column, all: a[column], narrow: b[column] });
       }
     }
   }
-  return { companies: keys.size, comparedYears, diffCount: diffs.length, diffs: diffs.slice(0, 50) };
+  return { columns, columnMismatch, allRows: allRows.length, narrowRows: narrowRows.length, diffCount: diffs.length, diffs: diffs.slice(0, 50) };
 }
 
-async function explain(sql, params) {
+async function explain(client, sql, params) {
   const started = process.hrtime.bigint();
-  const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+  const { rows } = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   const plan = rows[0] && rows[0]['QUERY PLAN'] ? rows[0]['QUERY PLAN'][0] : null;
   const pick = node => node ? ({
@@ -110,57 +106,78 @@ async function explain(sql, params) {
 }
 
 async function main() {
-  guardDatabase();
   const options = parseArgs(process.argv.slice(2));
   const market = options.market;
-  const { rows: dateRow } = await pool.query(`
-    SELECT MAX(v.trade_date)::text AS max_date
-      FROM market.daily_valuations v
-      JOIN core.instruments i ON i.instrument_id = v.instrument_id
-     WHERE i.market = $1`, [market]);
-  const asOfDate = options.asOf || (dateRow[0] && dateRow[0].max_date);
-  if (!asOfDate) throw new Error(`隔离库没有 ${market} 估值日期`);
+  const { client, database } = await openSnapshot();
+  try {
+    const { rows: dateRow } = await client.query(`
+      SELECT MAX(v.trade_date)::text AS max_date
+        FROM market.daily_valuations v
+        JOIN core.instruments i ON i.instrument_id = v.instrument_id
+       WHERE i.market = $1`, [market]);
+    const asOfDate = options.asOf || (dateRow[0] && dateRow[0].max_date);
+    if (!asOfDate) throw new Error(`隔离库没有 ${market} 估值日期，空样本不视为通过`);
 
-  const universe = await repo.loadUniverse({ market, asOfDate });
-  let companyIds = Array.from(new Set(universe.map(item => Number(item.company_id)).filter(Number.isFinite)));
-  if (options.companyLimit) companyIds = companyIds.slice(0, options.companyLimit);
-  if (!companyIds.length) throw new Error(`隔离库没有 ${market} 公司`);
+    const universe = await repo.loadUniverse({ market, asOfDate }, client);
+    let companyIds = Array.from(new Set(universe.map(item => Number(item.company_id)).filter(Number.isFinite)));
+    if (options.companyLimit) companyIds = companyIds.slice(0, options.companyLimit);
+    if (!companyIds.length) throw new Error(`隔离库没有 ${market} 公司，空样本不视为通过`);
 
-  const availableBefore = service.knowledgeCutoffFor(market, asOfDate);
-  const params = { companyIds, asOfDate, availableBefore, market };
-  const allQuery = repo.buildAnnualDividendsSql(market, 'all');
-  const narrowQuery = repo.buildAnnualDividendsSql(market, 'narrow');
+    const availableBefore = service.knowledgeCutoffFor(market, asOfDate);
+    const params = { companyIds, asOfDate, availableBefore, market };
+    const allQuery = repo.buildAnnualDividendsSql(market, 'all');
+    const narrowQuery = repo.buildAnnualDividendsSql(market, 'narrow');
+    const ordered = text => `${text}\n ORDER BY 1, 2`;
 
-  const all = await repo.loadAnnualDividends(params, pool, { projection: 'all' });
-  const narrow = await repo.loadAnnualDividends(params, pool, { projection: 'narrow' });
-  const diffs = diffMaps(all, narrow);
+    const allRaw = (await client.query(ordered(allQuery.text), [companyIds, asOfDate, availableBefore || null])).rows;
+    const narrowRaw = (await client.query(ordered(narrowQuery.text), [companyIds, asOfDate, availableBefore || null])).rows;
+    if (!allRaw.length || !narrowRaw.length) throw new Error('分红结果空样本，不视为等价通过');
+    const rawDiffs = diffRawRows(allRaw, narrowRaw);
 
-  const timings = { all: [], narrow: [] };
-  for (let index = 0; index < options.iterations; index += 1) {
-    for (const projection of ['all', 'narrow']) {
-      timings[projection].push((await timeIt(() => repo.loadAnnualDividends(params, pool, { projection }))).ms);
+    // 同时核对生产消费者返回的 Map（防止原始行相同但装配层有差异）。
+    const all = await repo.loadAnnualDividends(params, client, { projection: 'all' });
+    const narrow = await repo.loadAnnualDividends(params, client, { projection: 'narrow' });
+    const mapSnapshot = map => [...map.entries()]
+      .sort(([left], [right]) => String(left).localeCompare(String(right)))
+      .map(([key, rows]) => [key, [...rows].sort((a, b) => Number(a.year) - Number(b.year))]);
+    const mapDiff = JSON.stringify(mapSnapshot(all)) !== JSON.stringify(mapSnapshot(narrow));
+
+    const timings = { all: [], narrow: [] };
+    for (let index = 0; index < options.iterations; index += 1) {
+      for (const projection of ['all', 'narrow']) {
+        timings[projection].push((await timeIt(() => repo.loadAnnualDividends(params, client, { projection }))).ms);
+      }
     }
-  }
 
-  const report = {
-    experiment: 'annual-dividends-all-columns-vs-narrow',
-    market,
-    asOfDate,
-    availableBefore,
-    companies: companyIds.length,
-    totals: { diffCount: diffs.diffCount, comparedYears: diffs.comparedYears },
-    diffs: diffs.diffs,
-    timings: { all: summarize(timings.all), narrow: summarize(timings.narrow) },
-    explain: {
-      all: await explain(allQuery.text, [companyIds, asOfDate, availableBefore || null]),
-      narrow: await explain(narrowQuery.text, [companyIds, asOfDate, availableBefore || null]),
-    },
-    details: '历史窗口完全保留，不实施固定 13 年裁剪；窄列必须与现行 CTE 实际引用一致（含 currency_code、action_id）。',
-    measuredAt: new Date().toISOString(),
-    database: process.env.PGDATABASE,
-  };
-  console.log(JSON.stringify(report, null, 2));
-  if (diffs.diffCount !== 0) process.exitCode = 2;
+    const report = {
+      experiment: 'annual-dividends-all-columns-vs-narrow',
+      isolation: 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY (single connection)',
+      database,
+      market,
+      asOfDate,
+      availableBefore,
+      companies: companyIds.length,
+      totals: {
+        diffCount: rawDiffs.diffCount + (rawDiffs.columnMismatch ? 1 : 0) + (mapDiff ? 1 : 0),
+        rawRows: rawDiffs.allRows,
+        comparedYears: allRaw.length,
+      },
+      rawComparison: rawDiffs,
+      consumerMapDiff: mapDiff,
+      timings: { all: summarize(timings.all), narrow: summarize(timings.narrow) },
+      explain: {
+        all: await explain(client, ordered(allQuery.text), [companyIds, asOfDate, availableBefore || null]),
+        narrow: await explain(client, ordered(narrowQuery.text), [companyIds, asOfDate, availableBefore || null]),
+      },
+      details: '历史窗口完全保留，不实施固定 13 年裁剪；原始行全列比较，窄列必须覆盖 currency_code、action_id 等全部实际引用。',
+      measuredAt: new Date().toISOString(),
+    };
+    console.log(JSON.stringify(report, null, 2));
+    if (report.totals.diffCount !== 0) process.exitCode = 2;
+  } finally {
+    await client.query('ROLLBACK').catch(() => {});
+    client.release();
+  }
 }
 
 main()

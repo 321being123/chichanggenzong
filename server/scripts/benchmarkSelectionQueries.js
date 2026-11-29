@@ -22,7 +22,7 @@ function parseArgs(argv) {
   const options = {
     market: 'CN', asOf: null, iterations: 3, json: false, readMode: 'legacy',
     js: false, detailMode: 'eager', memoryKeys: 0, memoryMarkets: ['CN', 'HK'],
-    strategy: null,
+    strategy: null, allowNonTest: false,
   };
   for (const arg of argv) {
     if (arg === '--json') options.json = true;
@@ -32,6 +32,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--iterations=')) options.iterations = Math.max(Number(arg.split('=')[1]) || 1, 1);
     else if (arg.startsWith('--read-mode=')) options.readMode = arg.split('=')[1].toLowerCase();
     else if (arg.startsWith('--strategy=')) options.strategy = arg.split('=')[1];
+    else if (arg === '--allow-non-test') options.allowNonTest = true;
     else if (arg.startsWith('--detail-mode=')) options.detailMode = arg.split('=')[1].toLowerCase();
     else if (arg.startsWith('--memory-keys=')) options.memoryKeys = Math.max(Number(arg.split('=')[1]) || 0, 0);
     else if (arg.startsWith('--memory-markets=')) {
@@ -159,16 +160,21 @@ async function measureCacheMemory({ keys, maxConcurrent = 1 }) {
   const baseline = memorySnapshot();
   const series = [];
   let failures = 0;
+  let secondHit = 0;
   for (const key of keys) {
     const started = process.hrtime.bigint();
     try {
-      const result = await service.screenStocksRealtime({
+      const input = {
         market: key.market, asOfDate: key.asOfDate, strategyCode: key.strategyCode, limit: 1, offset: 0,
-      }, { maxConcurrent, waitMs: 120000 });
+      };
+      const result = await service.screenStocksRealtime(input, { maxConcurrent, waitMs: 120000 });
       const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      const repeat = await service.screenStocksRealtime(input, { maxConcurrent, waitMs: 120000 });
+      if (repeat.cache.hit === true) secondHit += 1;
       series.push({
-        ...key, ms: Math.round(ms), cacheHit: result.cache.hit,
-        total: result.total, heapUsed: process.memoryUsage().heapUsed, rss: process.memoryUsage().rss,
+        ...key, ms: Math.round(ms), cacheHit: result.cache.hit, secondCacheHit: repeat.cache.hit,
+        cacheKey: result.cache.key, total: result.total,
+        heapUsed: process.memoryUsage().heapUsed, rss: process.memoryUsage().rss,
       });
     } catch (error) {
       failures += 1;
@@ -179,17 +185,21 @@ async function measureCacheMemory({ keys, maxConcurrent = 1 }) {
   const after = memorySnapshot();
   return {
     keyCount: keys.length,
+    uniqueKeys: new Set(series.map(item => item.cacheKey).filter(Boolean)).size,
     failures,
+    secondHit,
+    allSecondHits: failures === 0 && secondHit === keys.length,
     baseline,
     after,
     delta: memoryDelta(baseline, after),
     series,
-    note: '同一进程内 20 键；生产/隔离库规模差异会影响绝对值，只用于比较 eager 与 lazy 的相对变化。',
+    note: '同一进程内 20 个唯一键各跑两次；第二次必须真实命中缓存。生产/隔离库规模差异会影响绝对值，只用于比较 eager 与 lazy。',
   };
 }
 
 async function buildMemoryKeys({ markets, count, strategies }) {
   const keys = [];
+  const seen = new Set();
   const perMarketDates = new Map();
   for (const market of markets) {
     const { rows } = await pool.query(`
@@ -206,6 +216,9 @@ async function buildMemoryKeys({ markets, count, strategies }) {
     for (const strategyCode of strategies) {
       for (const asOfDate of dates) {
         if (keys.length >= count) return keys;
+        const signature = `${market}:${strategyCode}:${asOfDate}`;
+        if (seen.has(signature)) continue;
+        seen.add(signature);
         keys.push({ market, strategyCode, asOfDate });
       }
     }
@@ -216,6 +229,10 @@ async function buildMemoryKeys({ markets, count, strategies }) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const market = options.market;
+  const database = ((await pool.query('SELECT current_database() AS db')).rows[0] || {}).db;
+  if (!/test/i.test(String(database || '')) && !options.allowNonTest) {
+    throw new Error(`拒绝运行：current_database=${database || '(空)'} 未包含 test 标识；如确需只读基准请显式 --allow-non-test`);
+  }
   const row = (await pool.query(`
     SELECT MAX(v.trade_date)::text AS max_date,
            COUNT(*)::bigint AS valuation_rows
@@ -229,6 +246,7 @@ async function main() {
   const universe = await repo.loadUniverse({ market, asOfDate: asOf });
   const instrumentIds = universe.map(item => Number(item.instrument_id));
   const companyIds = Array.from(new Set(universe.map(item => Number(item.company_id)).filter(Number.isFinite)));
+  if (!instrumentIds.length) throw new Error(`隔离库没有 ${market} 股票，空样本不视为基准通过`);
   const samples = new Map();
   const record = (name, ms) => {
     if (!samples.has(name)) samples.set(name, []);
@@ -302,8 +320,10 @@ async function main() {
     if (options.js) {
       jsReport = {
         strategyCode,
-        computeSelectionMs: compute.ms,
+        // 墙钟包含数据库 I/O 与规则计算，不能称为“纯规则”耗时。
+        computeSelectionWallMs: compute.ms,
         evaluated: (compute.result.evaluated || []).length,
+        effectiveLazyDetail: service.screenLazyDetailEnabled(),
         projection: await measureJsProjection(compute.result, options.detailMode),
       };
     }
@@ -311,8 +331,7 @@ async function main() {
 
   let memoryReport = null;
   if (options.memoryKeys > 0) {
-    const strategies = [service.DEFAULT_STRATEGY_CODE, 'investment_essentials_adapted_v2']
-      .filter((item, index, list) => item && list.indexOf(item) === index);
+    const strategies = ['investment_essentials_adapted_v1', 'investment_essentials_adapted_v2'];
     const keys = await buildMemoryKeys({
       markets: options.memoryMarkets, count: options.memoryKeys, strategies,
     });
@@ -336,10 +355,14 @@ async function main() {
     windowStart,
     iterations: options.iterations,
     readModes,
+    effectiveDetailMode: service.screenLazyDetailEnabled() ? 'lazy' : 'eager',
+    queryConcurrency: service.screenQueryConcurrency(),
+    localWorkMem: service.screenLocalWorkMem() || null,
     preheatErrors,
     universe: instrumentIds.length,
     companies: companyIds.length,
-    database: process.env.PGDATABASE || '(from DATABASE_URL)',
+    database,
+    databaseIsTest: /test/i.test(String(database || '')),
     tables: sizes.map(item => ({
       table: item.table_name, rows: Number(item.row_count), bytes: Number(item.bytes),
       sizeMb: Math.round(Number(item.bytes) / 1024 / 1024),
@@ -347,7 +370,7 @@ async function main() {
     segments: Object.fromEntries([...samples.entries()].map(([name, values]) => [name, summarize(values)])),
     jsProjection: jsReport,
     cacheMemory: memoryReport,
-    note: '本机 dev 库体量；生产 1,285 万行 daily_valuations 必须在同规模隔离库复测后才能锁定阶段 1 绝对阈值。jsProjection/cacheMemory 只用于 eager 与 lazy 的相对比较，不能当生产性能。',
+    note: 'computeSelectionWallMs 含数据库 I/O，不是纯规则耗时；jsProjection/cacheMemory 只用于 eager 与 lazy 的相对比较。生产 1,285 万行必须同规模复测，不能当生产性能。',
     measuredAt: new Date().toISOString(),
   };
   console.log(JSON.stringify(report, null, 2));

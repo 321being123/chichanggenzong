@@ -59,7 +59,7 @@ const eliminatedItem = itemOf({
   filterStatus: 'FAIL', totalScore: null, selectionOrder: null, rankReady: false,
   detail: {
     price: 9, priceDate: '2026-11-20',
-    annual: { latestYear: 2024, years: years(), currency: 'CNY', listingYear: 2010, sourceGapYears: [] },
+    annual: { latestYear: 2033, years: years(20), currency: 'CNY', listingYear: 2010, sourceGapYears: [] },
   },
 });
 const computed = {
@@ -93,12 +93,15 @@ function expectedDetail(item) {
 (async () => {
   const lazyRows = service.projectionRowsOfComputed(computed, { lazyDetail: true });
   eq(lazyRows.length, 2, '按需模式必须覆盖全部评估行');
-  ok(lazyRows.every(row => row.detail === null), '按需模式建缓存阶段不得同步生成 detail');
+  eq(lazyRows[0].detail, null, '非淘汰行在按需模式建缓存阶段不得同步生成 detail');
+  ok(lazyRows[1].detail && lazyRows[1].detail.annual.years.length === 0,
+    '淘汰/风险行必须立即复用现行裁剪，不得把完整 annual.years 留在缓存');
   ok(lazyRows.every(row => !Object.prototype.hasOwnProperty.call(row, '__detailSource')
     && !Object.prototype.hasOwnProperty.call(row, 'detailSource')), '内部来源不得挂成行字段');
 
   const serialized = JSON.stringify(lazyRows);
   ok(!/evidenceRef/.test(serialized), '行 JSON 不得泄漏紧凑输入内部引用');
+  ok(!/"years":\[\{/.test(serialized), '行 JSON 不得保留淘汰行完整年度数组');
 
   const first = lazyRows[0];
   const generated = service.ensureRowDetail(first);
@@ -107,13 +110,16 @@ function expectedDetail(item) {
   eq(service.ensureRowDetail(first), generated, 'ensureRowDetail 必须幂等');
 
   const second = lazyRows[1];
-  const generatedEliminated = service.ensureRowDetail(second);
+  const generatedEliminated = second.detail;
   assert.deepStrictEqual(generatedEliminated, expectedDetail(eliminatedItem));
   checks += 1;
-  eq(generatedEliminated.annual.yearsTrimmed, true, '淘汰股按需生成 detail 仍必须裁剪年度数组');
+  eq(generatedEliminated.annual.yearsTrimmed, true, '淘汰股 detail 必须裁剪年度数组');
   ok(generatedEliminated.annual.yearsDigest && generatedEliminated.annual.yearRange.length === 2,
-    '淘汰股按需生成必须保留年度指纹与范围');
+    '淘汰股 detail 必须保留年度指纹与范围');
   eq(generatedEliminated.annual.years.length, 0, '淘汰股 detail 不得回填全量年度数组');
+  eq(Object.keys(generatedEliminated.annual.sourceVersions).length, 20, '长年度史的 sourceVersions 必须完整保留');
+  eq(generatedEliminated.annual.yearRange[0], 2014, '长年度史起点必须与裁剪前一致');
+  eq(generatedEliminated.annual.yearRange[1], 2033, '长年度史终点必须与裁剪前一致');
 
   const eagerRows = service.projectionRowsOfComputed(computed, { lazyDetail: false });
   assert.deepStrictEqual(eagerRows[0].detail, generated, '按需与 eager 的 PASS 明细必须完全一致');

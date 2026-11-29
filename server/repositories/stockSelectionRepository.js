@@ -1865,6 +1865,17 @@ function compactCandidateDetail(item) {
   return detail;
 }
 
+/**
+ * 按需明细的内存闸门：淘汰/风险股的年史会被 compactCandidateDetail 裁掉，
+ * 若延迟生成就得把完整 annual.years 常驻缓存（20 键实测反例 +50%）。
+ * 这些行必须复用现行裁剪与指纹先做紧凑摘要，其余行才允许 lazy。
+ */
+function candidateDetailNeedsAnnualTrim(item) {
+  const annual = item && item.detail && item.detail.annual;
+  return ELIMINATED_FILTER_STATUSES.has(String(item && item.filterStatus))
+    && !!annual && Array.isArray(annual.years) && annual.years.length > 0;
+}
+
 async function insertCandidates(tx, runId, candidates) {
   const exec = executorOf(tx);
   const chunkSize = 200;
@@ -3326,14 +3337,16 @@ async function copyMemberCandidates({ sourceRunId, targetRunId }, tx) {
 
 /**
  * 实时筛选缓存键的“目标市场 + 目标日”分区水位：只统计该市场、且分区日期不晚于目标日的
- * 实际依赖数据集。禁止用全站最新入库水位，否则今日凌晨入库会让所有历史日期缓存一起失效。
+ * 实际依赖数据集。published_at 与 updated_at 分别纳入：同分区补数只刷新 updated_at 时也必须失效。
+ * 禁止用全站最新入库水位，否则今日凌晨入库会让所有历史日期缓存一起失效。
  */
 async function loadSelectionPartitionWatermark({ market, asOfDate, datasetCodes }, tx) {
   const exec = executorOf(tx);
   const codes = Array.isArray(datasetCodes) && datasetCodes.length ? datasetCodes : [];
   const { rows } = await exec(`
     SELECT dataset_code, scope_key,
-           COALESCE(MAX(published_at), MAX(updated_at))::text AS watermark_at,
+           COALESCE(MAX(published_at)::text, '') AS max_published_at,
+           COALESCE(MAX(updated_at)::text, '') AS max_updated_at,
            MAX(partition_key)::text AS max_partition_key
       FROM ops.dataset_partitions
      WHERE dataset_code = ANY($1::text[])
@@ -3341,7 +3354,9 @@ async function loadSelectionPartitionWatermark({ market, asOfDate, datasetCodes 
        AND partition_key <= $3::date
      GROUP BY dataset_code, scope_key
      ORDER BY dataset_code, scope_key`, [codes, market, asOfDate]);
-  return rows.map(row => `${row.dataset_code}:${row.scope_key}:${row.watermark_at || ''}:${row.max_partition_key || ''}`).join(';');
+  return rows.map(row => [
+    row.dataset_code, row.scope_key, row.max_published_at || '', row.max_updated_at || '', row.max_partition_key || '',
+  ].join(':')).join(';');
 }
 
 /** 周度受控复用（B4-1A / F-13）：把源 daily 的组合成员原样复制到新 weekly 批次。 */
@@ -3400,7 +3415,7 @@ module.exports = {
   listRuns, findRun, findRunForUpdate, listReusableDailyRuns, loadComputationInputWatermark,
   listCandidates, listIndustryIdentityCounts, findCandidate, listMembers, latestPublishedRun, copyCandidates, copyMembers,
   copyMemberCandidates, loadSelectionPartitionWatermark,
-  resolveCandidateRunId, compactCandidateDetail, annualYearsDigest,
+  resolveCandidateRunId, compactCandidateDetail, candidateDetailNeedsAnnualTrim, annualYearsDigest,
   buildAnnualDividendsSql, ANNUAL_DIVIDEND_ACTION_COLUMNS,
   hasPeriodRun,
   hasNoPeriodRunAtAll,

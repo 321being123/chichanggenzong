@@ -50,8 +50,10 @@ async function withTransaction(fn, options = {}) {
  * 同时每条语句独立套用 BEGIN TRANSACTION READ ONLY + SET LOCAL statement_timeout，
  * 避免单连接串行放大墙钟，且不把会话级超时残留到连接池。
  */
-function createReadOnlyTimeoutExecutor(timeoutMs) {
+function createReadOnlyTimeoutExecutor(timeoutMs, options = {}) {
   const safeTimeout = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
+  const workMem = typeof options.workMem === 'string' && /^\d+(?:MB|GB)$/i.test(options.workMem)
+    ? options.workMem : null;
   return {
     isParallelReadPool: true,
     async query(sql, params) {
@@ -59,6 +61,8 @@ function createReadOnlyTimeoutExecutor(timeoutMs) {
       try {
         await client.query('BEGIN TRANSACTION READ ONLY');
         await client.query(`SET LOCAL statement_timeout = ${safeTimeout}`);
+        // 只作用于本只读事务；参数化 set_config(..., true) 不拼接、不残留到连接池。
+        if (workMem) await client.query('SELECT set_config($1, $2, true)', ['work_mem', workMem]);
         const result = await client.query(sql, params);
         await client.query('COMMIT');
         return result;

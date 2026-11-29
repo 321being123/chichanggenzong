@@ -10,6 +10,7 @@ const express = require('express');
 const { Client } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 const { testDatabaseConfig } = require('./lib/testDatabase');
+const { createReadOnlyTimeoutExecutor } = require('../db/transaction');
 const repo = require('../repositories/stockSelectionRepository');
 const pbProjectionRepository = require('../repositories/pbProjectionRepository');
 const service = require('../services/stockSelectionService');
@@ -275,6 +276,7 @@ async function realtimeChecks(client, fixture) {
   service.resetScreenStateForTests();
   const listed = await service.getCandidates({ runId: daily.runId, limit: 200, offset: 0 });
   ok(listed.total >= CODES.length, '轻量归档批次的候选列表必须由实时引擎还原全市场');
+  ok(listed.rows[0] && listed.rows[0].detail, '服务级归档候选对象必须保持含 detail 的旧合同');
 
   // 单股详情：入选成员 + 未入选（如存在）都必须可查
   const detail = await service.getStockDetail({ runId: daily.runId, code: members[0].code });
@@ -375,6 +377,24 @@ async function realtimeChecks(client, fixture) {
     else process.env.SCREEN_STATEMENT_TIMEOUT_MS = oldTimeout;
   }
 
+  // §3.2B：SET LOCAL work_mem 只在本只读事务生效，释放后不得污染连接池。
+  const baselineWorkMem = String((await client.query('SHOW work_mem')).rows[0].work_mem);
+  const withWorkMem = createReadOnlyTimeoutExecutor(5000, { workMem: '16MB' });
+  const insideWorkMem = String((await withWorkMem.query('SHOW work_mem')).rows[0].work_mem);
+  eq(insideWorkMem, '16MB', '实时只读执行器必须在本事务内应用 SCREEN_LOCAL_WORK_MEM');
+  const plainExecutor = createReadOnlyTimeoutExecutor(5000);
+  const afterWorkMem = String((await plainExecutor.query('SHOW work_mem')).rows[0].work_mem);
+  eq(afterWorkMem, baselineWorkMem, 'work_mem 不得泄漏到后续连接/事务');
+  let failedQuery = false;
+  try {
+    await withWorkMem.query('SELECT 1 / 0');
+  } catch (_) {
+    failedQuery = true;
+  }
+  ok(failedQuery, '只读执行器异常必须向上抛出');
+  const afterError = String((await plainExecutor.query('SHOW work_mem')).rows[0].work_mem);
+  eq(afterError, baselineWorkMem, '异常回滚后 work_mem 不得泄漏');
+
   // 分区水位：今日凌晨入库不失效历史日期缓存；历史分区更新才失效
   service.resetScreenStateForTests();
   repo.loadPbWindow = async (...args) => { pbLoads += 1; return originalLoadPbWindow.apply(repo, args); };
@@ -399,6 +419,27 @@ async function realtimeChecks(client, fixture) {
         WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [AS_OF]);
     const invalidated = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
     eq(invalidated.cache.hit, false, '目标日依赖分区更新必须让缓存失效');
+
+    // 同日补数只改 updated_at（published_at 不变）也必须失效；旧实现 COALESCE 会漏掉。
+    await client.query(
+      `UPDATE ops.dataset_partitions SET updated_at = now() + interval '2 seconds'
+        WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [AS_OF]);
+    const updatedOnly = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
+    eq(updatedOnly.cache.hit, false, '同日补数只更新 updated_at 也必须让缓存失效');
+
+    // 计算期间水位漂移：结果可返回，但不得写入缓存。
+    service.resetScreenStateForTests();
+    repo.loadPbWindow = async (...args) => {
+      const value = await originalLoadPbWindow.apply(repo, args);
+      await client.query(
+        `UPDATE ops.dataset_partitions SET updated_at = now() + interval '4 seconds'
+          WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [AS_OF]);
+      return value;
+    };
+    const drift = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
+    eq(drift.cache.cacheable, false, '计算期间分区水位变化必须标记不可缓存');
+    const afterDrift = await service.screenStocksRealtime({ market: 'CN', asOfDate: AS_OF, strategyCode: 'investment_essentials_adapted_v1', limit: 10 });
+    eq(afterDrift.cache.hit, false, '不可缓存结果不得进入下一次命中');
   } finally {
     repo.loadPbWindow = originalLoadPbWindow;
     await client.query(`DELETE FROM ops.dataset_partitions WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=ANY($1::date[])`,
@@ -456,6 +497,31 @@ async function realtimeChecks(client, fixture) {
 }
 
 async function scheduleChecks() {
+  // §3.2B 实时只读实验配置：默认不变、只接受安全值，且不读取全局配置。
+  const oldConcurrency = process.env.SCREEN_QUERY_CONCURRENCY;
+  const oldWorkMem = process.env.SCREEN_LOCAL_WORK_MEM;
+  try {
+    delete process.env.SCREEN_QUERY_CONCURRENCY;
+    delete process.env.SCREEN_LOCAL_WORK_MEM;
+    eq(service.screenQueryConcurrency(), 4, 'SCREEN_QUERY_CONCURRENCY 默认必须为 4');
+    eq(service.screenLocalWorkMem(), '', 'SCREEN_LOCAL_WORK_MEM 默认必须为空');
+    process.env.SCREEN_QUERY_CONCURRENCY = '2';
+    eq(service.screenQueryConcurrency(), 2, '必须接受 4→2 的试验并发');
+    process.env.SCREEN_QUERY_CONCURRENCY = '99';
+    eq(service.screenQueryConcurrency(), 8, '并发必须限幅在 8');
+    process.env.SCREEN_LOCAL_WORK_MEM = '16MB';
+    eq(service.screenLocalWorkMem(), '16MB', '必须接受 16MB 局部 work_mem');
+    process.env.SCREEN_LOCAL_WORK_MEM = '32mb';
+    eq(service.screenLocalWorkMem(), '32MB', '大小写必须归一');
+    process.env.SCREEN_LOCAL_WORK_MEM = '16';
+    eq(service.screenLocalWorkMem(), '', '无单位的值必须忽略');
+  } finally {
+    if (oldConcurrency === undefined) delete process.env.SCREEN_QUERY_CONCURRENCY;
+    else process.env.SCREEN_QUERY_CONCURRENCY = oldConcurrency;
+    if (oldWorkMem === undefined) delete process.env.SCREEN_LOCAL_WORK_MEM;
+    else process.env.SCREEN_LOCAL_WORK_MEM = oldWorkMem;
+  }
+
   const definition = definitions.getJobDefinition('stock_analysis_refresh');
   ok(refresh.SELECTION_MODES.includes('selection_archive_light'), 'selection_archive_light 必须登记为选股模式');
   ok(definition.additionalSchedules.some(item => item.mode === 'selection_archive_light'),
@@ -542,7 +608,7 @@ async function scheduleChecks() {
   }
 }
 
-async function defaultStrategyConsistencyChecks(client, fixture) {
+async function defaultStrategyConsistencyChecks(client, fixture, { dailyRunId } = {}) {
   // F-01 反例：省略 strategyCode 时，列表 POST 与单股 GET 必须落到同一缺省策略和同一缓存键；
   // F-02 反例：纯实时单股的顶层 market/asOfDate/strategyVersion 不能为 null。
   const identity = await client.query(
@@ -586,6 +652,14 @@ async function defaultStrategyConsistencyChecks(client, fixture) {
     ok(detail.market === 'CN', '实时单股详情顶层 market 必须回填');
     ok(detail.asOfDate === AS_OF, '实时单股详情顶层 asOfDate 必须回填');
     ok(detail.strategyVersion, '实时单股详情顶层 strategyVersion 必须非空');
+    if (dailyRunId) {
+      const archived = await fetch(`${base}/runs/${dailyRunId}/candidates?limit=5`);
+      eq(archived.status, 200, '归档候选 HTTP 接口必须可读');
+      const archiveBody = await archived.json();
+      ok(Array.isArray(archiveBody.candidates), '归档候选 HTTP 必须返回 candidates');
+      ok(archiveBody.candidates.every(item => !Object.prototype.hasOwnProperty.call(item, 'detail')),
+        '归档候选 HTTP 白名单不得下发 detail（服务级对象才保留旧合同）');
+    }
   } finally {
     repo.loadPbWindow = originalLoadPbWindow;
     service.resetScreenStateForTests();
@@ -604,8 +678,8 @@ async function run() {
     fixture = await seedFixture(client, tag);
     fixture.tag = tag;
     await rebuildPbProjection(client, fixture.instrumentIds);
-    await realtimeChecks(client, fixture);
-    await defaultStrategyConsistencyChecks(client, fixture);
+    const realtime = await realtimeChecks(client, fixture);
+    await defaultStrategyConsistencyChecks(client, fixture, realtime);
   } finally {
     await cleanup(client, tag, fixture && fixture.companyIds);
     await client.end().catch(() => {});

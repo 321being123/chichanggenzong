@@ -30,6 +30,13 @@ async function main() {
       [strategy === 'hk_privatisation' ? 'HK' : 'CN', strategy, source.rows[0].source_id, prefix + index]);
       ids.push(created.rows[0].case_id);
     }
+    // 线上反馈 #129 后红点提醒默认关闭，这里显式开启，保留「未看计数」本来的验证意图
+    const unreadSubj = await subjectIdOf(users[0], pool);
+    await pool.query(
+      `INSERT INTO public.notification_preferences (subject_id, arbitrage_unread_badge) VALUES ($1, TRUE)
+       ON CONFLICT (subject_id) DO UPDATE SET arbitrage_unread_badge = TRUE`,
+      [unreadSubj]
+    );
     let list = await service.getArbitrageList('a_stock', 1, 2000, users[0]);
     const initialUnread = await service.getArbitrageUnreadCount(users[0]);
     assert(initialUnread >= 3);
@@ -108,6 +115,13 @@ async function testApi(users, ids) {
   try {
     assert.strictEqual((await fetch(url + '/' + ids[0] + '/seen', { method: 'POST' })).status, 401);
     user = users[1];
+    // 线上反馈 #129 后默认关闭，这里同样显式开启，验证接口层的未读计数
+    const apiSubj = await subjectFor(users[1]);
+    await pool.query(
+      `INSERT INTO public.notification_preferences (subject_id, arbitrage_unread_badge) VALUES ($1, TRUE)
+       ON CONFLICT (subject_id) DO UPDATE SET arbitrage_unread_badge = TRUE`,
+      [apiSubj]
+    );
     const countResponse = await fetch(url + '/unread-count');
     assert.strictEqual(countResponse.status, 200, '计数路由不能被详情路由截获');
     assert.strictEqual(countResponse.headers.get('cache-control'), 'private, no-store');
@@ -148,6 +162,8 @@ async function testFrontend() {
   assert.strictEqual(badge.hidden, false);
   assert.strictEqual(badge.style.width, badge.style.height, '多位数字仍保持圆形');
   w.username = 'test-reader';
+  // 线上反馈 #129 后红点默认关闭：这里显式开启，才进入「请求在途」的分支
+  w.arbState.badgeEnabled = true;
   let finishCount;
   w.fetch = () => new Promise(resolve => { finishCount = resolve; });
   const pendingCount = w.loadArbUnreadCount();

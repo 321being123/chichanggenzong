@@ -66,7 +66,16 @@ test('现金流按报告币种展示金额', () => {
     return stockJs.slice(start, end < 0 ? undefined : end);
   };
   const element = {};
-  const context = { document: { getElementById: () => element }, window: {},
+  // 页面由 utils.js 提供全局分组格式化（线上反馈 #130 起数字走它），这里按同样语义补桩
+  const fmtGroupedNumber = (value, digits, opts) => {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '—';
+    const d = digits == null ? 2 : digits;
+    let fixed = Math.abs(num).toFixed(d);
+    if (opts && opts.trimZeros) fixed = fixed.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    return (num < 0 ? '-' : '') + fixed;
+  };
+  const context = { document: { getElementById: () => element }, window: {}, fmtGroupedNumber,
     escapeHtml: value => String(value), analysisHelp: label => label, stockAnalysisLabelHelp: () => '' };
   vm.runInNewContext(['stockAnalysisNumber', 'stockAnalysisMoney', 'stockAnalysisMetric', 'stockAnalysisRenderCashflow'].map(fn).join('\n') +
     "\nstockAnalysisRenderCashflow({latest_year:{operating:21102000000,currency:'USD',end_date:'2025-12-31'}});", context);

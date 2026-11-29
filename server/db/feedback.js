@@ -19,6 +19,14 @@ const FEEDBACK_COLUMNS = `
   f.duplicate_of::text AS "duplicateOf",
   f.implemented_version AS "implementedVersion",
   f.implemented_release_sha AS "implementedReleaseSha",
+  f.assignee_username AS "assigneeUsername",
+  f.assignee_subject_id::text AS "assigneeSubjectId",
+  f.assigned_at AS "assignedAt",
+  f.assigned_by AS "assignedBy",
+  f.todo_state AS "todoState",
+  f.todo_watermark::text AS "todoWatermark",
+  f.todo_round AS "todoRound",
+  f.todo_done_at AS "todoDoneAt",
   f.revision::text AS revision,
   f.created_at AS "createdAt",
   f.updated_at AS "updatedAt"`;
@@ -77,6 +85,8 @@ async function lockFeedback(db, id) {
     `SELECT id::text AS id, author_username AS "authorUsername", status, visibility, moderation,
             withdrawn_at AS "withdrawnAt", duplicate_of::text AS "duplicateOf",
             implemented_version AS "implementedVersion", implemented_release_sha AS "implementedReleaseSha",
+            assignee_username AS "assigneeUsername", todo_state AS "todoState",
+            todo_round AS "todoRound", todo_watermark::text AS "todoWatermark",
             revision::text AS revision,
             client_request_id AS "clientRequestId", request_hash AS "requestHash"
        FROM public.feedbacks WHERE id = $1 FOR UPDATE`,
@@ -93,7 +103,22 @@ function listFilterSql(filter, params) {
     params.push(filter.authorUsername);
     where.push('f.author_username = $' + params.length);
   }
-  // 管理员范围不做可见性过滤：隐藏与撤回项也需要能查（菜单与接口另按内容管理能力校验）
+  // 管理员范围不做可见性过滤：隐藏与撤回项也需要能查（菜单与接口另按动作权限校验）
+  // 但私密反馈必须显式具备私密访问权限才进入结果集
+  if (filter.excludePrivate) where.push("f.visibility = 'public'");
+  // 处理员只看到未分派与本人负责的反馈；主管不设该限制
+  if (filter.assigneeSelf) {
+    params.push(filter.assigneeSelf);
+    where.push('(f.assignee_username IS NULL OR f.assignee_username = $' + params.length + ')');
+  }
+  if (filter.assigneeUsername) {
+    params.push(filter.assigneeUsername);
+    where.push('f.assignee_username = $' + params.length);
+  }
+  if (filter.todoState) {
+    params.push(filter.todoState);
+    where.push('f.todo_state = $' + params.length);
+  }
   if (filter.type) { params.push(filter.type); where.push('f.type = $' + params.length); }
   if (filter.status) { params.push(filter.status); where.push('f.status = $' + params.length); }
   if (filter.from) { params.push(filter.from); where.push('f.created_at >= $' + params.length); }
@@ -232,6 +257,11 @@ async function updateFeedbackFields(db, id, fields) {
     visibility: 'visibility', moderation: 'moderation', moderationReason: 'moderation_reason',
     duplicateOf: 'duplicate_of', implementedVersion: 'implemented_version',
     implementedReleaseSha: 'implemented_release_sha', pagePath: 'page_path', withdrawnAt: 'withdrawn_at',
+    // 负责人与待办（2026-11-29）：领取/退回/改派、待处理水位与提醒轮次
+    assigneeUsername: 'assignee_username', assigneeSubjectId: 'assignee_subject_id',
+    assignedAt: 'assigned_at', assignedBy: 'assigned_by',
+    todoState: 'todo_state', todoWatermark: 'todo_watermark',
+    todoRound: 'todo_round', todoDoneAt: 'todo_done_at',
   };
   Object.keys(fields).forEach(function (k) {
     if (!map[k]) return;

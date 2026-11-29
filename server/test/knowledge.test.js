@@ -143,7 +143,7 @@ async function checkAsync(name, fn) {
   check('有知识写作权限的用户可以新增分类', () => {
     const layer = ks.stack.find(item => item.route && item.route.path === '/categories' && item.route.methods.post);
     const middlewareNames = layer.route.stack.map(item => item.handle.name);
-    assert.ok(middlewareNames.includes('requireKsWrite'), '新增分类未使用知识写作权限');
+    assert.ok(middlewareNames.includes('requireNotesWrite'), '新增分类未使用投资笔记写作权限');
   });
   check('分类修改和删除仅限分类所有者', () => {
     const layers = ks.stack.filter(item => item.route && item.route.path === '/categories/:id');
@@ -164,7 +164,8 @@ async function checkAsync(name, fn) {
     for (const layer of protectedRoutes) {
       if (!layer.route.methods.put && !layer.route.methods.delete && !layer.route.methods.post) continue;
       const middlewareNames = layer.route.stack.map(item => item.handle.name);
-      assert.ok(middlewareNames.includes('requireArticleOwner'), layer.route.path + ' 未校验文章作者');
+      assert.ok(middlewareNames.includes('requireArticleAccessGuard'),
+        layer.route.path + ' 未按文章作者与栏目权限校验');
     }
   });
 

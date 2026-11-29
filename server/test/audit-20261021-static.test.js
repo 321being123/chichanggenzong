@@ -104,9 +104,13 @@ check('仓库根 _tmp 探针文件已清零', () => {
 });
 
 console.log('F. R-2 后台未登记路径默认拒绝（源码回归）');
-check('admin 能力派发保持默认拒绝与员工白名单', () => {
+check('admin 动作派发保持默认拒绝并按完整路由判定', () => {
+  // 2026-11-29：/overview 与 /audit 从员工通用放行改为独立动作权限，
+  // 白名单常量由 { kind, code } 派发表取代；未登记路径仍然默认拒绝。
   const src = read('server/routes/admin.js');
-  assert.ok(src.includes('const STAFF_ONLY_PATHS'), '白名单缺失');
+  assert.ok(src.includes('function adminCapabilityForPath'), '缺少动作派发函数');
+  assert.ok(src.includes("return { kind: 'permission', code: 'system.overview_read' }"), '概览未改为独立授权');
+  assert.ok(src.includes("return { kind: 'permission', code: 'audit.read' }"), '全站审计未改为独立授权');
   assert.ok(src.includes('该后台接口未登记所需能力'), '未登记路径必须显式拒绝');
 });
 

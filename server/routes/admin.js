@@ -2,7 +2,8 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireStaff, requireCapability, isAdminIdentity } = require('../middleware/auth');
+const { requireStaff, requireCapability, requirePermission, isAdminIdentity } = require('../middleware/auth');
+const accessControl = require('../services/accessControl');
 const { REGISTER_CODE } = require('../config');
 const {
   adminOverview,   countUsers, listUsers, setUserRole, setUserStatus, adminSetPassword, setKnowledgeEnabled,
@@ -37,41 +38,44 @@ const { tokenFingerprint, manuallyCloseExternalCircuit } = require('../services/
 const { assertSafeUrl, fetchSafeAi } = require('../services/ai');
 const siteAnalytics = require('../services/siteAnalytics');
 
-// PERM-02：后台入口仅要求员工身份（管理员或任一后台能力），具体接口按路径前缀再校验对应能力。
+// PERM-02：后台入口仅要求员工身份（拥有任一后台权限），具体接口按完整路由再校验对应动作权限。
 // 后端独立校验——前端菜单可隐藏，但不能作为安全边界。
 router.use(requireStaff);
 
-// 后台接口 → 所需能力 映射（按路径前缀派发，避免逐个 handler 脆弱改动）
-// 2026-10-21 审查 R-2：未登记路径默认拒绝，只有明确公开给员工的路径才仅凭员工身份放行，
-// 防止未来新增接口漏登记能力时被普通员工直接访问。
-const STAFF_ONLY_PATHS = ['/overview', '/audit'];
+// 后台接口 → 所需动作 映射（按完整路由派发，避免逐个 handler 脆弱改动）
+// 2026-11-29 统一授权：/overview 与 /audit 不再对员工通用放行，改为独立动作权限
+// （system.overview_read、audit.read）；未登记路径仍然默认拒绝。
+// 返回 { kind, code }：kind=permission 按新动作权限校验，kind=capability 走旧能力映射，
+// kind=admin_only 是保留给群发这类不授予员工的独立高权限门禁。
 function adminCapabilityForPath(p) {
   const normalized = String(p || '').toLowerCase().replace(/\/+$/, '') || '/';
-  if (normalized.indexOf('/users') === 0) return 'user_manage';
-  if (normalized.indexOf('/knowledge') === 0) return 'content_manage';
-  if (normalized.indexOf('/feedback') === 0) return 'content_manage';
-  // 站内通知群发：首期只给系统管理员，不登记为可授予员工的通用能力
-  if (normalized.indexOf('/notifications') === 0) return 'admin_only';
+  if (normalized === '/overview') return { kind: 'permission', code: 'system.overview_read' };
+  if (normalized === '/audit') return { kind: 'permission', code: 'audit.read' };
+  if (normalized.indexOf('/access') === 0) return { kind: 'permission', code: 'access.manage' };
+  if (normalized.indexOf('/users') === 0) return { kind: 'capability', code: 'user_manage' };
+  if (normalized.indexOf('/knowledge') === 0) return { kind: 'permission', code: 'articles.moderate' };
+  if (normalized.indexOf('/feedback') === 0) return { kind: 'permission', code: 'feedback.read' };
+  // 站内通知群发：独立高权限门禁（notifications.broadcast），不登记为员工通用能力
+  if (normalized.indexOf('/notifications') === 0) return { kind: 'admin_only', code: 'notifications.broadcast' };
   if (normalized.indexOf('/brokers') === 0 || normalized.indexOf('/jobs') === 0 || normalized.indexOf('/holidays') === 0 ||
       normalized.indexOf('/models') === 0 || normalized.indexOf('/settings') === 0 || normalized.indexOf('/arbitrage') === 0 ||
-      normalized.indexOf('/analytics') === 0) return 'ops_manage';
-  if (STAFF_ONLY_PATHS.indexOf(normalized) >= 0) return ''; // 明确公开给员工的路径：仅要求员工身份
+      normalized.indexOf('/analytics') === 0) return { kind: 'capability', code: 'ops_manage' };
   return null; // 未登记路径：默认拒绝
 }
 router.use(function (req, res, next) {
-  const cap = adminCapabilityForPath(req.path);
-  if (cap === '') return next();
-  if (!cap) return res.status(403).json({ error: '该后台接口未登记所需能力', requestId: req.id });
-  // admin_only：首期站内通知群发只给系统管理员，不登记为可授予员工的通用能力
-  if (cap === 'admin_only') {
+  const need = adminCapabilityForPath(req.path);
+  if (!need) return res.status(403).json({ error: '该后台接口未登记所需能力', requestId: req.id });
+  // admin_only：群发这类敏感动作按独立权限校验，不随员工身份放行
+  if (need.kind === 'admin_only') {
     const user = req.authUser;
     if (!user) return res.status(401).json({ error: '未登录', requestId: req.id });
-    if (!isAdminIdentity(user.username, user.role)) {
-      return res.status(403).json({ error: '无权限：该操作仅限管理员执行', requestId: req.id });
+    if (!accessControl.hasPermission(user, need.code)) {
+      return res.status(403).json({ error: '无权限：需要 ' + need.code + ' 权限', permission: need.code, denied: 'permission', requestId: req.id });
     }
     return next();
   }
-  requireCapability(cap)(req, res, next);
+  if (need.kind === 'permission') return requirePermission(need.code)(req, res, next);
+  return requireCapability(need.code)(req, res, next);
 });
 
 // AUDIT-01 审计助手：统一带上操作者与请求 ID，成功与失败都留痕（metadata 只放必要摘要）
@@ -772,7 +776,12 @@ router.get('/arbitrage/:caseId', asyncHandler(async (req, res) => {
 }));
 
 router.patch('/arbitrage/:caseId', asyncHandler(async (req, res) => {
-  const reviewer = req.session.user ? req.session.user.username : 'admin';
+  // 审核人取自统一会话校验后的 req.authUser：req.session.user 是用户名字符串，
+  // 早先按对象取 .username 会得到 undefined，审核记录因此缺失操作者。
+  const reviewer = (req.authUser && req.authUser.username)
+    || (req.session && typeof req.session.user === 'string' ? req.session.user : '')
+    || '';
+  if (!reviewer) return res.status(401).json({ error: '未登录' });
   const updated = await arbitrageSvc.updateCase(parseInt(req.params.caseId), req.body || {}, reviewer);
   if (!updated) return res.status(404).json({ error: '未找到该事件' });
   await audit(req, 'arbitrage_review', String(req.params.caseId), { detail: '审核/修改套利事件' });
@@ -816,8 +825,10 @@ router.post('/arbitrage/sync', asyncHandler(async (req, res) => {
   }
 }));
 
-// 反馈管理：挂在既有员工/能力中间件之后，路由内再次校验 content_manage
+// 反馈管理：挂在既有员工/权限中间件之后，路由内再按具体动作权限校验
 router.use('/feedback', require('./adminFeedback'));
+// 权限管理：内置角色、账号角色分配、权限反查、反馈收件设置（要求 access.manage）
+router.use('/access', require('./adminAccess'));
 // 站内通知群发：仅系统管理员（路径派发已判 admin_only，子路由再按管理员身份校验一次）
 router.use('/notifications', require('./adminNotifications'));
 

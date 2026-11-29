@@ -63,11 +63,13 @@ check('官方反向代理部署显式启用仅本机可信代理', () => {
 });
 
 check('知识写入和所有权守卫前统一校验登录态', () => {
+  // 2026-11-29：文章级守卫从 requireArticleOwner 细化为 requireArticleAccess(动作)，
+  // 动作权限守卫同样内置了登录态校验（未登录直接 401）。
+  const GUARDS = '(requireKsWrite|requireNotesWrite|requireArticleOwner|requireArticleAccess\\([^)]*\\)|requireCategoryOwner|requireArticleCreate)';
   const protectedLines = knowledge.split(/\r?\n/).filter(line =>
-    /router\.(post|put|delete)\(/.test(line) &&
-    /(requireKsWrite|requireArticleOwner|requireCategoryOwner)/.test(line));
+    /router\.(post|put|delete)\(/.test(line) && new RegExp(GUARDS).test(line));
   assert.ok(protectedLines.length >= 12);
-  protectedLines.forEach(line => assert.ok(/requireLogin,\s*(requireKsWrite|requireArticleOwner|requireCategoryOwner)/.test(line), line));
+  protectedLines.forEach(line => assert.ok(new RegExp('requireLogin,\\s*' + GUARDS).test(line), line));
   assert.ok(/router\.get\('\/articles\/:id',\s*optionalLogin/.test(knowledge), '文章详情未校验已有会话是否仍有效');
   const detailRoute = knowledge.slice(knowledge.indexOf("router.get('/articles/:id'"), knowledge.indexOf("router.get('/share/:token'"));
   assert.ok(/req\.authUser/.test(detailRoute), '文章详情仍信任未经验证的 session.user');

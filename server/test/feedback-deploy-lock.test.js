@@ -95,6 +95,9 @@ function spawnHoldLock(dbName, readyFile, token, holdSeconds) {
       "INSERT INTO public.users (username, password, nickname, role, permissions) VALUES " +
       "('admin1','x','管理员','admin','{}'),('alice','x','Alice','user','{}')"
     );
+    // 统一授权：发布回写与状态变更只看 feedback.release 等显式角色权限
+    const { grantSystemAdmin } = require('./helpers/access-roles');
+    await grantSystemAdmin(pool, 'admin1');
     const runtime = realRuntime();
     const LOCK_ID = release.RELEASE_LOCK_ID;
 

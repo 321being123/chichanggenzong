@@ -1,15 +1,16 @@
 // ========== 后台站内通知群发接口（2026-10-25） ==========
 // 契约：docs/意见反馈与版本发布闭环研发方案_20261023.md 第 14.5 / 14.7 节。
-// 首期仅系统管理员：菜单、路径派发和本子路由三处都限定，内容管理员与其他员工不能群发。
+// 独立高权限门禁：菜单、路径派发和本子路由三处都要求 notifications.broadcast，
+// 该权限不预置给运营、内容与反馈角色，只有显式授予才可群发。
 // 审计只记动作/操作者/范围摘要/时间，绝不写通知正文或完整名单。
 const express = require('express');
 const asyncHandler = require('../middleware/async');
-const { requireAdmin } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/auth');
 const { auditEvent } = require('../db');
 const service = require('../services/notificationBatchService');
 
 const router = express.Router();
-router.use(requireAdmin);
+router.use(requirePermission('notifications.broadcast'));
 
 function noStore(res) { res.setHeader('Cache-Control', 'private, no-store'); }
 

@@ -72,6 +72,14 @@ function baseConfig() {
               ($3,'x','user','active','其他人'), ($4,'x','user','disabled','停用号')`,
       [uAuthor, uAdmin, uOther, uGone]
     );
+    // 2026-11-29 统一授权：发布回写与状态变更只认显式角色关系
+    const accessControl = require('../services/accessControl');
+    await accessControl.syncBuiltinRoles();
+    const adminSubject = (await pool.query('SELECT subject_id::text AS s FROM public.users WHERE username=$1', [uAdmin])).rows[0].s;
+    await pool.query(
+      "INSERT INTO public.auth_member_roles (username, subject_id, role_code, source) VALUES ($1,$2,'role.system_admin','manual')",
+      [uAdmin, adminSubject]
+    );
 
     await test('迁移建立通知四表并带执行令牌列', async function () {
       const { rows } = await pool.query(
@@ -210,7 +218,8 @@ function baseConfig() {
     });
 
     await test('离开已实施的任何目标状态都会失效当前完成通知', async function () {
-      const actor = { username: uAdmin, canModerate: true };
+      const actor = feedbackService.actorFromGrants(uAdmin,
+        ['feedback.read', 'feedback.handle', 'feedback.update_status', 'feedback.moderate']);
       await feedbackService.adminUpdate(feedbackId, actor, {
         status: 'in_progress', reason: '需要继续跟进', expectedRevision: '2',
       });
@@ -388,8 +397,10 @@ function baseConfig() {
 
     await test('后台路径派发把通知群发限定管理员', async function () {
       const adminRouter = require('../routes/admin');
-      assert.strictEqual(adminRouter.adminCapabilityForPath('/notifications/preview'), 'admin_only');
-      assert.strictEqual(adminRouter.adminCapabilityForPath('/notifications'), 'admin_only');
+      assert.deepStrictEqual(adminRouter.adminCapabilityForPath('/notifications/preview'),
+        { kind: 'admin_only', code: 'notifications.broadcast' });
+      assert.deepStrictEqual(adminRouter.adminCapabilityForPath('/notifications'),
+        { kind: 'admin_only', code: 'notifications.broadcast' });
     });
 
     // ===== Runner 投递 =====

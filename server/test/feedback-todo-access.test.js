@@ -1,0 +1,248 @@
+// ========== 反馈待办与收件规则测试（2026-11-29）==========
+// 覆盖：留言进入待办、同一轮追加只推进水位、处理完成后的新一轮提醒、
+// 直接回复认领、并发领取只成功一次、退回待领、分派能力校验，
+// 以及「铃铛未读数」与「工作台待办数」分别计算。
+// 在临时数据库中执行（与业务库隔离）：建库 → 全量迁移 → 断言 → 删库。
+// 连不上本地 PostgreSQL 时明确标记跳过（不视为通过）。
+const assert = require('assert');
+const path = require('path');
+const { Client } = require('pg');
+
+require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+
+let pass = 0, fail = 0;
+const failures = [];
+async function test(name, fn) {
+  try { await fn(); pass++; console.log('  ✓ ' + name); }
+  catch (e) { fail++; failures.push(name + ' :: ' + (e && e.message)); console.log('  ✗ ' + name + ' —— ' + (e && e.message)); }
+}
+
+function baseConfig() {
+  return {
+    host: process.env.PGHOST || 'localhost',
+    port: Number(process.env.PGPORT || 5432),
+    user: process.env.PGUSER || 'postgres',
+    password: process.env.PGPASSWORD || '',
+  };
+}
+
+(async () => {
+  const tmpDb = 'portfolio_test_todo_' + Date.now();
+  const admin = new Client(Object.assign(baseConfig(), { database: process.env.PGDATABASE || 'portfolio' }));
+  admin.on('error', () => {});
+  try {
+    await admin.connect();
+  } catch (e) {
+    console.log('--- 反馈待办与收件测试 ---');
+    console.log('SKIP：本地 PostgreSQL 不可用（' + e.message + '），本文件未验证。');
+    process.exit(0);
+  }
+
+  try {
+    await require('./helpers/migrated-database').createMigratedDatabase(admin, tmpDb);
+    process.env.PGDATABASE = tmpDb;
+    delete process.env.DATABASE_URL;
+
+    const { pool } = require('../db');
+    if (pool && typeof pool.on === 'function') pool.on('error', () => {});
+    const store = require('../db/feedback');
+    const notifications = require('../db/notifications');
+    const service = require('../services/feedbackService');
+    const todoSvc = require('../services/feedbackTodo');
+    const accessControl = require('../services/accessControl');
+    const { grantRoles, GRANTS } = require('./helpers/access-roles');
+
+    console.log('--- 反馈待办与收件测试（临时库 ' + tmpDb + '）---');
+
+    await accessControl.syncBuiltinRoles();
+    await pool.query(
+      `INSERT INTO public.users (username, password, nickname, role, status)
+       VALUES ('agent1','x','处理员甲','user','active'),('agent2','x','处理员乙','user','active'),
+              ('sup1','x','主管','user','active'),('alice','x','Alice','user','active')`
+    );
+    // agent1/agent2：处理员；sup1：反馈主管（含分派）；alice 无后台角色
+    await grantRoles(pool, 'agent1', ['role.feedback_agent']);
+    await grantRoles(pool, 'agent2', ['role.feedback_agent']);
+    await grantRoles(pool, 'sup1', ['role.feedback_supervisor']);
+
+    const alice = service.actorFromGrants('alice', []);
+    const agent1 = service.actorFromGrants('agent1', GRANTS.agent);
+    const agent2 = service.actorFromGrants('agent2', GRANTS.agent);
+    const supervisor = service.actorFromGrants('sup1', GRANTS.agent.concat(['feedback.assign']));
+
+    async function newFeedback(title) {
+      const created = await service.createFeedback(alice, {
+        type: 'bug', title: title, description: '待办测试用描述内容', pagePath: '/?main=home', visibility: 'public',
+      }, []);
+      return created.id;
+    }
+
+    async function notificationRows(feedbackId) {
+      const { rows } = await pool.query(
+        `SELECT n.id::text AS id, n.dedupe_key AS "dedupeKey",
+                r.recipient_username AS "recipientUsername", r.status, r.read_at AS "readAt"
+           FROM public.notifications n
+           LEFT JOIN public.notification_recipients r ON r.notification_id = n.id
+          WHERE n.feedback_id = $1
+          ORDER BY n.id`, [feedbackId]);
+      return rows;
+    }
+
+    // 收件设置：未分派的新留言投给 agent1
+    const routing = await accessControl.readRouting();
+    await accessControl.saveRouting({
+      recipients: ['agent1'], includePrivate: false,
+      expectedVersion: routing.configVersion, actor: 'sup1', requestId: 'test',
+    });
+
+    let fbId = null;
+
+    await test('提交反馈即进入待办并给有效收件人投递首轮提醒', async function () {
+      fbId = await newFeedback('待办提醒');
+      const fbNew = await store.getFeedback(pool, fbId);
+      assert.strictEqual(fbNew.todoState, 'pending', '提交后应直接进入工作台待办');
+      assert.strictEqual(Number(fbNew.todoRound), 1);
+      const first = await notificationRows(fbId);
+      assert.strictEqual(first.length, 1, '应生成一条待办提醒');
+      assert.strictEqual(first[0].recipientUsername, 'agent1');
+      assert.strictEqual(first[0].status, 'delivered');
+
+      // 首轮提醒已发出，接下来的用户留言属于同一轮：只推进待处理水位
+      const r = await service.addComment(fbId, alice, '补充一个现象：刷新后仍然失败', null);
+      assert.strictEqual(r.todo.newRound, false, '同一轮内追加留言不应重复提醒');
+      const fb = await store.getFeedback(pool, fbId);
+      assert.strictEqual(fb.todoState, 'pending');
+      assert.strictEqual(String(fb.todoWatermark), String(r.id));
+      assert.strictEqual(Number(fb.todoRound), 1);
+    });
+
+    await test('同一轮追加只推进水位：不新建提醒，已读时间不被重置', async function () {
+      const rows = await notificationRows(fbId);
+      const noticeId = rows[0].id;
+      await notifications.markRead(pool, noticeId, 'agent1', (await pool.query(
+        'SELECT subject_id::text AS s FROM public.users WHERE username=$1', ['agent1'])).rows[0].s);
+      const before = (await notificationRows(fbId))[0];
+      assert.ok(before.readAt, '已读时间应已写入');
+
+      const second = await service.addComment(fbId, alice, '又发现一个复现步骤', null);
+      assert.strictEqual(second.todo.newRound, false, '同一轮追加不应开新一轮');
+      const after = await notificationRows(fbId);
+      assert.strictEqual(after.length, 1, '同一轮不应新增提醒');
+      assert.strictEqual(String(after[0].readAt), String(before.readAt), '首次已读时间必须保留');
+      const fb = await store.getFeedback(pool, fbId);
+      assert.strictEqual(String(fb.todoWatermark), String(second.id), '待处理水位应推进到最新留言');
+    });
+
+    await test('铃铛未读数与工作台待办数分别计算', async function () {
+      const agentSubject = (await pool.query(
+        'SELECT subject_id::text AS s FROM public.users WHERE username=$1', ['agent1'])).rows[0].s;
+      const unread = await notifications.unreadCounts(pool, 'agent1', agentSubject);
+      const todo = await todoSvc.todoCount(agent1);
+      assert.strictEqual(Number(unread.total), 0, '已读后铃铛未读应为 0');
+      assert.ok(todo.total >= 1, '工作台待办仍应为 1 条以上');
+    });
+
+    await test('标记待办已处理后待办数下降，用户再留言开新一轮提醒', async function () {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await todoSvc.completeTodo(client, fbId, agent1);
+        await client.query('COMMIT');
+      } finally { client.release(); }
+      const fbDone = await store.getFeedback(pool, fbId);
+      assert.strictEqual(fbDone.todoState, 'done');
+
+      const third = await service.addComment(fbId, alice, '还有一个新问题需要确认', null);
+      assert.strictEqual(third.todo.newRound, true, '处理完成后的新留言应开新一轮');
+      const rows = await notificationRows(fbId);
+      assert.strictEqual(rows.length, 2, '新一轮应新增一条提醒');
+      const fbAgain = await store.getFeedback(pool, fbId);
+      assert.strictEqual(Number(fbAgain.todoRound), Number(fbDone.todoRound) + 1);
+    });
+
+    await test('直接回复时原子认领，已有负责人时不再改派自己', async function () {
+      const id = await newFeedback('回复即认领');
+      const replied = await service.addComment(id, agent2, '我是处理员乙，先接手看看', null);
+      assert.strictEqual(replied.claimed, true, '未分派时回复应认领');
+      let fb = await store.getFeedback(pool, id);
+      assert.strictEqual(fb.assigneeUsername, 'agent2');
+
+      const again = await service.addComment(id, agent1, '处理员甲也回一句', null);
+      assert.strictEqual(again.claimed, false, '已有负责人时不应改派');
+      fb = await store.getFeedback(pool, id);
+      assert.strictEqual(fb.assigneeUsername, 'agent2');
+    });
+
+    await test('并发领取只成功一次', async function () {
+      const id = await newFeedback('并发领取');
+      const attempt = async function (actor) {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const r = await todoSvc.claim(client, id, actor);
+          await client.query('COMMIT');
+          return r;
+        } catch (e) { await client.query('ROLLBACK').catch(function () {}); throw e; }
+        finally { client.release(); }
+      };
+      const results = await Promise.all([attempt(agent1), attempt(agent2)]);
+      const won = results.filter(function (r) { return r.claimed; });
+      assert.strictEqual(won.length, 1, '并发领取只允许一个成功');
+      const fb = await store.getFeedback(pool, id);
+      assert.ok(['agent1', 'agent2'].indexOf(fb.assigneeUsername) >= 0);
+    });
+
+    await test('退回待领只清接收人，待办仍算积压', async function () {
+      const id = await newFeedback('退回待领');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await todoSvc.claim(client, id, agent1);
+        await todoSvc.releaseToQueue(client, id, agent1);
+        await client.query('COMMIT');
+      } finally { client.release(); }
+      const fb = await store.getFeedback(pool, id);
+      assert.strictEqual(fb.assigneeUsername, null);
+      assert.strictEqual(fb.todoState, 'pending', '退回后仍未处理，应保持在待办里');
+      await assert.rejects(function () { return todoSvc.backlog(agent1); }, /feedback\.assign/);
+      const groups = await todoSvc.backlog(supervisor);
+      assert.ok(Array.isArray(groups) && groups.length >= 1, '主管应能查看积压分组');
+    });
+
+    await test('分派只允许给有处理能力的有效账号', async function () {
+      const id = await newFeedback('分派校验');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await assert.rejects(function () { return todoSvc.assignTo(client, id, 'alice', supervisor); },
+          /没有反馈处理能力/);
+        const ok = await todoSvc.assignTo(client, id, 'agent1', supervisor);
+        assert.strictEqual(ok.assignee, 'agent1');
+        await client.query('COMMIT');
+      } catch (e) { await client.query('ROLLBACK').catch(function () {}); throw e; }
+      finally { client.release(); }
+    });
+
+    await test('处理员列表看不到他人负责的反馈，主管可以', async function () {
+      const mine = await service.adminList(agent1, {});
+      const all = await service.adminList(supervisor, {});
+      assert.ok(all.total >= mine.total, '主管可见范围应不少于处理员');
+      const list = mine.items.map(function (i) { return i.assigneeUsername || ''; });
+      assert.ok(list.every(function (a) { return a === '' || a === 'agent1'; }),
+        '处理员列表只应出现未分派与本人负责的反馈');
+    });
+
+    const failed = failures.length;
+    console.log('\n通过 ' + pass + ' / 失败 ' + fail);
+    if (failed) failures.forEach(function (f) { console.log(' - ' + f); });
+    await pool.end().catch(function () {});
+    process.exitCode = failed ? 1 : 0;
+  } catch (e) {
+    console.error('反馈待办测试异常：', e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n') : e);
+    process.exitCode = 1;
+  } finally {
+    try { await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1', [tmpDb]); } catch (e) {}
+    try { await admin.query('DROP DATABASE IF EXISTS ' + tmpDb); } catch (e) {}
+    await admin.end().catch(function () {});
+  }
+})();

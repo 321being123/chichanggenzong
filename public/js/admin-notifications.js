@@ -145,7 +145,7 @@ function anBatchesHtml() {
 function renderAdminNotifications(resetDraft) {
   const el = anHost();
   if (!el) return;
-  if (!adminProfile || adminProfile.role !== 'admin') {
+  if (!adminProfile || (typeof adminCanPermission === 'function' && !adminCanPermission('notifications.broadcast'))) {
     el.innerHTML = '<div class="an-card"><p class="an-hint">站内通知群发仅限系统管理员。</p></div>';
     return;
   }

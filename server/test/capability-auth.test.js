@@ -41,15 +41,21 @@ async function check(name, fn) {
       "ON CONFLICT (username) DO UPDATE SET role=$2, status=$3, auth_version=1, permissions=$4",
       [name, role, status, JSON.stringify(perms)]
     );
+    // 2026-11-29 统一授权：能力只由显式角色关系决定，测试账号按角色绑定
+    const { grantRoles } = require('./helpers/access-roles');
+    await grantRoles(pool, name, opt.roles || []);
     const { rows } = await pool.query('SELECT auth_version FROM users WHERE username=$1', [name]);
     users[name] = rows[0].auth_version;
   }
+  const CONTENT_ROLES = ['role.content_moderator', 'role.feedback_supervisor', 'role.system_admin'];
   await makeUser('cap_plain');
-  await makeUser('cap_content', { perms: { content_manage: true } });
-  await makeUser('cap_ops', { perms: { ops_manage: true } });
-  await makeUser('cap_admin', { role: 'admin' });
-  await makeUser('cap_disabled', { perms: { content_manage: true }, status: 'disabled' });
-  await makeUser('cap_badmin', { role: 'admin', status: 'disabled' });
+  await makeUser('cap_content', { roles: ['role.content_moderator', 'role.feedback_supervisor'] });
+  await makeUser('cap_ops', { roles: ['role.system_admin'] });
+  await makeUser('cap_admin', { role: 'admin', roles: CONTENT_ROLES });
+  // 旧口径「role=admin + 旧能力开关」但没有任何显式角色：新体系下不获得任何后台能力
+  await makeUser('cap_legacy_admin', { role: 'admin', perms: { content_manage: true, ops_manage: true } });
+  await makeUser('cap_disabled', { roles: ['role.content_moderator'], status: 'disabled' });
+  await makeUser('cap_badmin', { role: 'admin', roles: CONTENT_ROLES, status: 'disabled' });
 
   // ===== 测试 mini-app（用请求头注入登录态，避免真实会话依赖）=====
   const app = express();
@@ -106,10 +112,15 @@ async function check(name, fn) {
   await check('仅 ops_manage：content 拒绝 403', async () => {
     assert.strictEqual((await get('/api/cap/content', 'cap_ops')).status, 403);
   });
-  await check('管理员：staff/content/ops 全 200', async () => {
+  await check('系统管理员角色：staff/content/ops 全 200', async () => {
     assert.strictEqual((await get('/api/cap/staff', 'cap_admin')).status, 200);
     assert.strictEqual((await get('/api/cap/content', 'cap_admin')).status, 200);
     assert.strictEqual((await get('/api/cap/ops', 'cap_admin')).status, 200);
+  });
+  await check('旧口径管理员（仅 role=admin）不再自动获得能力', async () => {
+    assert.strictEqual((await get('/api/cap/staff', 'cap_legacy_admin')).status, 403);
+    assert.strictEqual((await get('/api/cap/content', 'cap_legacy_admin')).status, 403);
+    assert.strictEqual((await get('/api/cap/ops', 'cap_legacy_admin')).status, 403);
   });
   await check('禁用用户（有 content 能力）：staff/content 均 403', async () => {
     assert.strictEqual((await get('/api/cap/staff', 'cap_disabled')).status, 403);
@@ -130,7 +141,7 @@ async function check(name, fn) {
     assert.strictEqual(d.capabilities.knowledge_write, false);
     assert.strictEqual(d.capabilities.benchmark_publish, false);
   });
-  await check('/me 管理员：全部能力 true', async () => {
+  await check('/me 系统管理员角色：对应能力 true', async () => {
     const r = await get('/api/me', 'cap_admin');
     const d = await r.json();
     assert.strictEqual(d.capabilities.content_manage, true);

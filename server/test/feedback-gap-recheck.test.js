@@ -59,8 +59,11 @@ function baseConfig() {
       "('bob','x','Bob','user','{}')," +
       "('carol','x','Carol','user','{}')"
     );
-    const adminActor = service.loadActor('admin1', 'admin', {});
-    const aliceActor = service.loadActor('alice', 'user', {});
+    // 统一授权：发布回写、状态变更与后台查看都只认显式角色关系
+    const { grantRoles, GRANTS } = require('./helpers/access-roles');
+    await grantRoles(pool, 'admin1', ['role.system_admin', 'role.feedback_supervisor', 'role.content_moderator']);
+    const adminActor = service.actorFromGrants('admin1', GRANTS.contentManager);
+    const aliceActor = service.actorFromGrants('alice', []);
 
     // 真实运行版本：回写门禁（B-01）要求批次与当前运行一致
     const RT = {
@@ -180,10 +183,10 @@ function baseConfig() {
       }, /运行身份不存在/);
       await assert.rejects(function () {
         return release.verifyRun('1', { passed: true, verifiedSha: 'x', operator: 'bob', evidence: { a: '1' } });
-      }, /缺少 content_manage 能力/);
+      }, /缺少 feedback\.release 权限/);
       await assert.rejects(function () {
         return release.applyRun('1', { operator: 'bob' });
-      }, /缺少 content_manage 能力/);
+      }, /缺少 feedback\.release 权限/);
     });
 
     await test('A-02 未通过验收、清单不含该反馈时不能关闭', async function () {

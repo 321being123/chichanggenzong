@@ -15,7 +15,10 @@ let ksState = {
   editingStatus: 'draft',
   vditor: null,
   vditorReady: null,
-  canWrite: false,   // 当前用户是否有写权限
+  canWrite: false,   // 当前用户是否有任一栏目的写作权限（兼容字段）
+  canWriteNotes: false, canPublishNotes: false,
+  canWriteResearch: false, canPublishResearch: false,
+  draftOnly: false,  // 「我的草稿」视图：只列本人可编辑的草稿
   isAdmin: false,
   categoryActionId: null,
   categoryActionMode: null,
@@ -60,8 +63,13 @@ async function loadKnowledge(force) {
     ]);
     ksState.categories = Array.isArray(catRes) ? catRes : [];
     ksState.articles = Array.isArray(listRes) ? listRes : [];
-    ksState.canWrite = !!(meRes && meRes.canWrite);
-    ksState.isAdmin = !!(meRes && meRes.isAdmin);
+    // 2026-11-29：写作与发布按栏目分开；canWrite 保留为「任一写作能力」的兼容字段
+    ksState.canWriteNotes = !!(meRes && meRes.canWriteNotes);
+    ksState.canPublishNotes = !!(meRes && meRes.canPublishNotes);
+    ksState.canWriteResearch = !!(meRes && meRes.canWriteResearch);
+    ksState.canPublishResearch = !!(meRes && meRes.canPublishResearch);
+    ksState.canWrite = !!(meRes && (meRes.canWriteNotes || meRes.canWriteResearch));
+    ksState.isAdmin = !!(meRes && meRes.canModerate);
     window.ksApplyAccessUI();
     window.ksRenderTree();
     window.ksRenderList();

@@ -8,6 +8,7 @@ const { requireLogin, checkLocked, recordFail, clearFail, checkRegLimit, require
 const { mailer, REGISTER_CODE } = require('../config');
 const { registerUser, hashPwd, verifyPwd, isLegacyHash, changePassword, upgradePasswordHash, syncUserAccounts, getUserProfile, getUserAuth, getUserForPasswordReset, updateUserProfile, updateLastLogin, getConfig } = require('../db');
 const { recordServerEvent } = require('../services/siteAnalytics');
+const accessControl = require('../services/accessControl');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RESET_CODE_TTL_MS = 5 * 60 * 1000;
@@ -183,11 +184,24 @@ router.get('/me', asyncHandler(async (req, res) => {
   const p = await getUserProfile(req.session.user);
   const role = isAdminIdentity(p.username, p.role) ? 'admin' : (p.role || 'user');
   // PERM-01：能力经白名单过滤后返回布尔值，绝不直接回传数据库任意 JSON
+  // 新授权体系：可执行动作按显式角色关系计算（每次请求从权威关系取，不信任会话缓存）。
+  // 先算动作权限再算能力，能力由动作权限映射得出，两者同源。
+  const access = await accessControl.loadSubjectAccess(p.username);
+  const granted = access.permissions;
+  p.grantedPermissions = granted;
   const capabilities = {};
   CAPABILITY_WHITELIST.forEach(function (c) { capabilities[c] = hasCapability(p, c); });
+  const actor = { username: p.username, grantedPermissions: granted };
+  const actions = {};
+  accessControl.permissionCodes().forEach(function (code) { actions[code] = granted.indexOf(code) >= 0; });
   // accountIdentity 是不可复用账号身份（建号时间），供前端隔离跨账号缓存；
   // 只暴露这个摘要，不返回注册时间原值或其他内部字段。
-  res.json({ username: p.username, nickname: p.nickname || '', avatar: p.avatar || '', role, status: p.status || 'active', knowledgeEnabled: p.knowledgeEnabled || false, capabilities, accountIdentity: String(a.account_identity || '') });
+  res.json({
+    username: p.username, nickname: p.nickname || '', avatar: p.avatar || '', role, status: p.status || 'active',
+    knowledgeEnabled: p.knowledgeEnabled || false, capabilities, accountIdentity: String(a.account_identity || ''),
+    // staff 决定是否显示后台入口；permissions 是当前账号的有效动作权限，前端据此控制菜单与按钮。
+    staff: accessControl.isStaffActor(actor), permissions: granted, roles: access.roles, actions,
+  });
 }));
 router.get('/config', asyncHandler(async (req, res) => {
   const registerOpen = (await getConfig('register_open', '1')) === '1';

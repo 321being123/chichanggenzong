@@ -69,6 +69,9 @@ function baseConfig() {
               ($5,'x','admin','active','管理员')`,
       [uAuthor, uReader, uOther, uOff, uAdmin]
     );
+    // 统一授权：发布回写只认显式角色关系，测试管理员需绑定系统管理员角色
+    const { grantSystemAdmin } = require('./helpers/access-roles');
+    await grantSystemAdmin(pool, uAdmin);
 
     async function subjectOf(username) {
       const { rows } = await pool.query('SELECT subject_id::text AS s FROM public.users WHERE username=$1', [username]);

@@ -66,3 +66,9 @@ async function logout() {
   if (!result.response) throw new Error(result.error || '网络异常');
   window.redirectAfterLogout();
 }
+
+// 撤权刷新入口（2026-11-29）：请求层收到 denied='permission' 后调用这里，
+// 重拉 /api/me 并重绘身份与菜单；页面自行保留未提交的编辑内容，不在这里清空表单。
+window.SiteSession = {
+  refreshProfile: function () { return checkAuth(); }
+};

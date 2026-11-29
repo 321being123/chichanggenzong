@@ -127,7 +127,8 @@ function renderTopUser(p) {
   const caps = (p.capabilities || (myProfile && myProfile.capabilities) || {});
   let hasAnyCap = false;
   for (const k in caps) { if (caps[k]) { hasAnyCap = true; break; } }
-  const canStaff = isAdmin || hasAnyCap;
+  // 后台入口按服务端算好的 staff 判定（拥有任一后台动作权限）；旧响应没有该字段时退回旧口径
+  const canStaff = typeof p.staff === 'boolean' ? p.staff : (isAdmin || hasAnyCap);
   const wrap = document.createElement('div');
   wrap.className = 'nav-user';
   const button = document.createElement('button');

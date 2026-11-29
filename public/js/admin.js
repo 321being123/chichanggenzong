@@ -15,26 +15,37 @@ const VIEW_TITLES = {
   knowledge: '投资笔记管理',
   feedback: '反馈管理',
   notifications: '站内通知',
-  arbitrage: '套利审核'
+  arbitrage: '套利审核',
+  access: '权限管理'
 };
 
-// 后台视图所需能力（无映射者仅需任一后台能力即可访问，与后端 requireStaff 一致）
-const VIEW_CAPABILITY = {
-  analytics: 'ops_manage',
-  users: 'user_manage',
-  jobs: 'ops_manage',
-  settings: 'ops_manage',
-  ops: 'ops_manage',
-  knowledge: 'content_manage',
-  feedback: 'content_manage',
-  arbitrage: 'ops_manage'
+// 后台视图所需动作权限（数组内任一成立即可见；无映射者仅需任一后台权限，与后端 requireStaff 一致）
+// 2026-11-29 统一授权：概览与全站审计各自独立，不再对员工通用放行
+const VIEW_PERMISSION = {
+  overview: ['system.overview_read'],
+  audit: ['audit.read'],
+  access: ['access.manage'],
+  users: ['users.manage'],
+  knowledge: ['articles.moderate'],
+  feedback: ['feedback.read'],
+  notifications: ['notifications.broadcast'],
+  analytics: ['ops.manage'],
+  jobs: ['ops.manage'],
+  settings: ['ops.manage'],
+  ops: ['ops.manage'],
+  arbitrage: ['ops.manage'],
 };
 
-function adminCan(cap) {
-  if (!adminProfile) return false;
-  if (adminProfile.role === 'admin') return true;
-  const caps = adminProfile.capabilities || {};
-  return !!caps[cap];
+// 当前账号的有效动作权限（服务端在 /api/me 与后台接口里按显式角色关系算好）
+function adminPermissions() {
+  if (!adminProfile) return [];
+  return Array.isArray(adminProfile.permissions) ? adminProfile.permissions : [];
+}
+function adminCanPermission(perm) {
+  return adminPermissions().indexOf(perm) >= 0;
+}
+function adminCanAny(perms) {
+  return (perms || []).some(function (p) { return adminCanPermission(p); });
 }
 
 // Toast（复用风格，utils.js 未提供）
@@ -79,16 +90,20 @@ function setupMenu() {
   });
 }
 
-// 按能力隐藏无权访问的菜单（后端已独立校验，此处仅避免误点）
+// 按动作权限隐藏无权访问的菜单（后端已独立校验，此处仅避免误点）
+// 显示态每次重算：撤权后刷新权限即可收起菜单，不需要重新登录
 function applyMenuPermissions() {
+  let firstVisible = null;
   document.querySelectorAll('.admin-menu-item').forEach(function (item) {
-    const cap = VIEW_CAPABILITY[item.dataset.view];
-    if (cap && !adminCan(cap)) item.style.display = 'none';
-    // 站内通知群发首期仅系统管理员：不登记为可授予员工的通用能力
-    if (item.dataset.adminOnly === '1' && !(adminProfile && adminProfile.role === 'admin')) {
-      item.style.display = 'none';
-    }
+    const perms = VIEW_PERMISSION[item.dataset.view];
+    let visible = !perms || !perms.length || adminCanAny(perms);
+    if (visible && item.dataset.permission && !adminCanPermission(item.dataset.permission)) visible = false;
+    item.style.display = visible ? '' : 'none';
+    if (visible && !firstVisible) firstVisible = item;
   });
+  // 当前视图被撤权后落到首个仍有权限的模块，避免停在无权页面
+  const active = document.querySelector('.admin-menu-item.active');
+  if (active && active.style.display === 'none' && firstVisible) switchView(firstVisible.dataset.view);
 }
 
 function switchView(view) {
@@ -108,6 +123,7 @@ function switchView(view) {
   else if (view === 'users') renderUsers();
   else if (view === 'jobs') renderJobs();
   else if (view === 'settings') renderSettings();
+  else if (view === 'access' && typeof renderAccess === 'function') renderAccess();
   else if (view === 'audit') renderAudit();
   else if (view === 'ops') renderOps();
   else if (view === 'knowledge') renderKnowledge();
@@ -2031,5 +2047,14 @@ async function submitArbEdit(caseId) {
   if (!ok) return;
   setupMenu();
   applyMenuPermissions();
-  renderOverview();
+  // 从首个已授权的后台模块进入：没有概览权限的账号不会被留在无权页面
+  const active = document.querySelector('.admin-menu-item.active');
+  const firstVisible = Array.prototype.find.call(
+    document.querySelectorAll('.admin-menu-item'),
+    function (item) { return item.style.display !== 'none'; }
+  );
+  const startView = (active && active.style.display !== 'none')
+    ? active.dataset.view
+    : (firstVisible ? firstVisible.dataset.view : 'overview');
+  switchView(startView);
 })();

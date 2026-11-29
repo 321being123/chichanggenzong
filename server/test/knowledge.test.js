@@ -159,6 +159,21 @@ async function checkAsync(name, fn) {
     const middlewareNames = layer.route.stack.map(item => item.handle.name);
     assert.ok(middlewareNames.includes('requireCategoryOwner'), '分类移动未校验分类所有者');
   });
+  check('创建文章带栏目类型：证券/套利进来是研究讨论，否则投资笔记', () => {
+    const presenter = require('fs').readFileSync(
+      require('path').join(__dirname, '..', '..', 'public/js/presenters/knowledge-presenter.js'), 'utf8');
+    assert.ok(presenter.includes('article_kind: editingKind'), '保存时未提交栏目类型');
+    assert.ok(/draft\.entityLinks[\s\S]{0,80}'research'/.test(presenter),
+      '带实体关联的上下文草稿未识别为研究讨论');
+    assert.ok(/editingKind === 'research' \? null : form\.categoryId/.test(presenter),
+      '研究讨论不应写入笔记分类');
+    // 服务端研究文章必须有关联且拒绝笔记分类
+    const routeSrc = require('fs').readFileSync(
+      require('path').join(__dirname, '..', '..', 'server/routes/knowledge.js'), 'utf8');
+    assert.ok(routeSrc.includes('研究文章必须关联至少一个证券、公司或套利案例'));
+    assert.ok(routeSrc.includes('研究讨论按关联标的组织，不支持新建笔记分类'));
+  });
+
   check('文章修改、删除、发布仅限文章作者', () => {
     const protectedRoutes = ks.stack.filter(item => item.route && /^\/articles\/:id(?:\/publish|\/unpublish)?$/.test(item.route.path));
     for (const layer of protectedRoutes) {

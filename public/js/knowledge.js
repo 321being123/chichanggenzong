@@ -1155,6 +1155,9 @@ async function ksPaintEditor(article) {
     }).join('');
   sel.innerHTML = '<option value="">未分类</option>' + categoryOptions;
   ksEl('ks-edit-title').value = article ? (article.title || '') : '';
+  // 研究讨论按关联标的组织，编辑器不提供笔记分类（服务端同样拒绝）
+  const isResearch = ksState.editingKind === 'research';
+  sel.style.display = isResearch ? 'none' : '';
   sel.value = article ? (article.category_id || '') : (ksState.currentCategory || '');
   const draftButton = ksEl('ks-save-draft');
   const publishButton = ksEl('ks-publish');
@@ -1166,6 +1169,12 @@ async function ksPaintEditor(article) {
   if (publishButton) {
     publishButton.textContent = isPublished ? '更新发布' : '发布文章';
     publishButton.style.display = canPublish ? '' : 'none';
+  }
+  // 顶部标出当前栏目，避免从证券详情进来还以为在写投资笔记
+  const kindTip = document.getElementById('ks-edit-kind-tip');
+  if (kindTip) {
+    kindTip.textContent = isResearch ? '研究讨论（按关联标的组织）' : '投资笔记';
+    kindTip.style.display = '';
   }
   const publishTipId = 'ks-publish-tip';
   let publishTip = document.getElementById(publishTipId);

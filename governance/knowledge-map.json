@@ -1300,6 +1300,58 @@
       }
     },
     {
+      "id": "site-access-control",
+      "risk": "high",
+      "paths": [
+        "docs/后台功能权限研发方案_*.md",
+        "server/middleware/auth.js",
+        "server/routes/admin.js",
+        "server/routes/adminFeedback.js",
+        "server/routes/auth.js",
+        "server/routes/knowledge.js",
+        "server/services/securityHubService.js",
+        "server/services/feedbackRelease.js",
+        "server/services/accessControl*.js"
+      ],
+      "keywords": [
+        "后台功能权限",
+        "角色权限",
+        "RBAC",
+        "写文章权限",
+        "研究讨论写作",
+        "反馈留言待办",
+        "反馈收件"
+      ],
+      "read": [
+        "docs/后台功能权限研发方案_20261129.md",
+        "docs/技术架构.md",
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "docs/证券分析全景联动与标的分析文章研发方案_20261126.md"
+      ],
+      "update": [],
+      "checks": [
+        "npm.cmd run check:knowledge"
+      ],
+      "expandOn": [
+        "会话与主体",
+        "授权和撤权",
+        "历史能力迁移",
+        "私密反馈与附件",
+        "文章关联与发布"
+      ],
+      "readSections": {
+        "docs/技术架构.md": [
+          "### 7.1 页面级访问矩阵（ACCESS-01）"
+        ],
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md": [
+          "### 14.4.1 反馈留言待办与收件人（2026-11-29，待评审）"
+        ],
+        "docs/证券分析全景联动与标的分析文章研发方案_20261126.md": [
+          "### 4.2 知识文章绑定、筛选与关注标的新文章通知（P0 修订）"
+        ]
+      }
+    },
+    {
       "id": "data-service",
       "risk": "high",
       "paths": [

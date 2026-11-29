@@ -3,6 +3,16 @@
   "lastReviewed": "2026-11-29",
   "rules": [
     {
+      "id": "HK-DAILY-CLOSE-SNAPSHOT-001",
+      "title": "港股每个交易日必须由 hk_stock_eod_sync 的 hk_close_snapshot 阶段按目标池补当日缺失的 K 线与 PB；逐只串行复用既有数据层与写入入口，阶段不发布分区，失败只续跑本阶段且不阻断 PB 投影",
+      "implementation": { "file": "server/services/stockSelectionInputsSync.js", "symbol": "syncHkTargetDaySnapshot" },
+      "tests": [
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股日终包含当日快照阶段，失败不阻断估值投影" }
+      ],
+      "owner": "投资策略选股",
+      "status": "implemented"
+    },
+    {
       "id": "HK-READINESS-VALUATION-TOLERANCE-001",
       "title": "港股当日就绪：停牌/无成交标的（K 线有价无量）不计入缺口分母并单独回传代码；当日估值缺口不超过 1% 时放行但仍回传明细；行情缺口任何时候都阻断",
       "implementation": { "file": "server/services/stockSelectionReadiness.js", "symbol": "assessHkReadiness" },

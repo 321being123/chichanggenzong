@@ -467,6 +467,26 @@ async function failureIsolationChecks() {
       }
     });
 
+    // 每日全市场港股当日快照：选股就绪要的是 T 日当天的行情与 PB。
+    // 快照没补齐必须让该阶段记失败触发续跑，但不得阻断同任务里的 PB 投影与后续阶段。
+    await checkAsync('港股日终包含当日快照阶段，失败不阻断估值投影', async () => {
+      let snapshotCalls = 0;
+      const result = await convergence.runHkStockEodSync('test', '2027-01-16', {
+        targetTradeDate: '2027-01-15',
+        hkSnapshotSync: async ({ asOfDate }) => {
+          snapshotCalls += 1;
+          assert.strictEqual(asOfDate, '2027-01-15', '当日快照必须用目标交易日，不用执行日');
+          return { ok: false, status: 'partial', reason: 'hk_daily_bar_gap', targetCount: 10, missingBarAfter: 1 };
+        },
+        pbProjectionSync: { safeSyncValuations: async () => ({ ok: true, synced: 0 }) },
+      }, async (code, reason, businessDate, context) => fakeSuccess(context.mode, ['hk_trade_calendar'], '2027-01-15'));
+      assert.strictEqual(snapshotCalls, 1, '港股日终必须调用当日快照补齐');
+      const snap = result.stageSummaries.find(item => item.stage === 'hk_close_snapshot');
+      assert.ok(snap && snap.status === 'failed', '快照未补齐时该阶段必须记失败以触发续跑');
+      const pb = result.stageSummaries.find(item => item.stage === 'pb_projection');
+      assert.ok(pb && pb.status === 'succeeded', '快照失败不得阻断 PB 投影');
+    });
+
     await checkAsync('续跑只重试 pendingStages，已成功子阶段不重复执行', async () => {
       const calls = [];
       const result = await convergence.runExchangeAnnouncementsSync('test', '2027-01-16',

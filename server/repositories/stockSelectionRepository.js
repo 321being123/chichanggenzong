@@ -2953,6 +2953,26 @@ async function listCodesWithRecentBars({ codes = [], asOfDate, days = 60 }, tx) 
 }
 
 /**
+ * 目标日 T 缺失当日行情的港股代码（供港股日终补当日快照使用）。
+ * 与 listCodesWithRecentBars 的区别：这里只看 **T 当天** 是否有收盘价，
+ * 近 60 天有没有历史行情不算数——选股就绪要的是 T 日当日价格。
+ */
+async function listCodesMissingDailyBar({ codes = [], asOfDate }, tx) {
+  const list = (codes || []).filter(Boolean);
+  if (!list.length || !asOfDate) return [];
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT i.canonical_code AS code
+      FROM unnest($1::text[]) AS wanted(code)
+      JOIN core.instruments i ON i.canonical_code = wanted.code
+      LEFT JOIN market.daily_bars b
+        ON b.instrument_id = i.instrument_id AND b.trade_date = $2::date AND b.close IS NOT NULL
+     WHERE b.instrument_id IS NULL
+     ORDER BY i.canonical_code`, [list, asOfDate]);
+  return rows.map(row => row.code);
+}
+
+/**
  * 港股目标日上游覆盖证据（B1-2 前置就绪检查）。
  * 只读目标日 T 的港股行情/估值覆盖与 HKD→CNY 汇率水位，不借用 A 股分区：
  * 港股与 A 股日历、开市日和采集窗口各自独立，拿 CN 分区做前提会让港股独立开市日永远 not_ready。
@@ -3449,7 +3469,7 @@ module.exports = {
   findStockSelectionRequestBinding, bindStockSelectionRequest,
   resolveInstrumentsByCodes, listIndustryOptions,
   saveInputGapQueue, readInputGapQueue, findInstrumentMeta, hasCompletedQuarterRun,
-  upsertDailyValuationRows, upsertDailyBarRows, listCodesWithRecentBars, loadHkPeriodReadiness,
+  upsertDailyValuationRows, upsertDailyBarRows, listCodesWithRecentBars, listCodesMissingDailyBar, loadHkPeriodReadiness,
   loadFsTableTypes, loadHkCoverageDates, loadHkTradeCalendar,
   insertBacktest, insertBacktestPeriods, findBacktest, listBacktestPeriods, listBacktests, previousPublishedRun, previousPublishedMembers, previousPersonalRun, previousPersonalMembers,
 };

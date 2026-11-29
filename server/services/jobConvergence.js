@@ -212,13 +212,28 @@ async function runHkStockEodSync(reason, businessDate, context, runChild) {
     { id: 'hk_calendar', jobCode: 'hk_trade_calendar_sync', datasets: ['hk_trade_calendar'] },
     { id: 'hk_trade_rules', jobCode: 'hk_trade_rules_sync', datasets: ['hk_trade_rules'] },
     { id: 'selection_inputs_hk', jobCode: 'company_financial_incremental_sync', datasets: ['stock_financial_reports'], context: { mode: 'selection_inputs', market: 'HK', targetTradeDate: targetDate } },
+    // 每日全市场港股当日快照：选股就绪要的是 T 日当天的行情与 PB，历史窗口补齐不解决这个问题。
+    // 只补当日缺口、逐只串行复用既有数据层与写入入口；不发布数据集分区，失败只让本阶段续跑。
+    {
+      id: 'hk_close_snapshot',
+      jobCode: 'hk_stock_eod_sync',
+      datasets: [],
+      publish: false,
+      run: async () => {
+        // context.hkSnapshotSync 只供回归测试注入替身：生产不传，永远走同一服务入口。
+        const sync = (context && context.hkSnapshotSync) || require('./stockSelectionInputsSync').syncHkTargetDaySnapshot;
+        return sync({ asOfDate: targetDate });
+      },
+    },
     {
       id: 'pb_projection',
       jobCode: 'pb_projection_hk',
       datasets: [],
       publish: false,
       run: async () => {
-        const result = await require('./pbProjectionSync').safeSyncValuations({ market: 'HK', dates: [targetDate] });
+        // context.pbProjectionSync 只供回归测试注入替身：生产不传，永远走同一服务入口。
+        const projectionSync = (context && context.pbProjectionSync) || require('./pbProjectionSync');
+        const result = await projectionSync.safeSyncValuations({ market: 'HK', dates: [targetDate] });
         return { ok: result && result.ok !== false, mode: 'core', ...result };
       },
     },

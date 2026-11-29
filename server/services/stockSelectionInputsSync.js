@@ -817,6 +817,82 @@ function classifyUnavailableHkCodes({ pending, metaByCode, everTraded, asOfDate 
  * 再走缺口审计补估值/财报/分红/行业。
  * 幂等：本地已有近 60 天行情的成分不再请求外部接口。
  */
+/**
+ * 港股目标日当日快照补齐（每日全市场）。
+ *
+ * 只补目标日 T **当天**缺失的行情与估值：历史窗口由缺口审计与 collectHkMarketData 负责，
+ * 这里不重复拉十年序列。复用既有数据层（readStockDailySeries / readValuationSnapshot）
+ * 与既有写入入口（writeHkBars / collectHkValuationSnapshot），不新增数据源、不新增任务码；
+ * 由 `hk_stock_eod_sync` 的 `hk_close_snapshot` 阶段在凌晨调用，保证选股就绪检查当天可用。
+ *
+ * 逐只串行：港股官方端点按数据集加了并发锁，多个并发请求会互相以
+ * 「同一数据集正在由其他 Worker 请求中」被拒（2026-11-29 生产实测），串行反而更快。
+ */
+async function syncHkTargetDaySnapshot({ asOfDate, maxCodes = null, deps = {} } = {}) {
+  const started = Date.now();
+  const date = dashDate(asOfDate);
+  if (!date) return { ok: false, status: 'blocked', reason: 'invalid_as_of_date', targetCount: 0, missingBarBefore: 0, filledBars: 0, missingBarAfter: 0, valuationWritten: 0, missingPbCodes: [] };
+  const resolvePool = deps.resolveHkTargetPool || resolveHkTargetPool;
+  const pool = await resolvePool({ asOfDate: date });
+  const codes = (pool && pool.codes) || [];
+  if (!codes.length) {
+    return { ok: false, status: 'blocked', reason: (pool && pool.reason) || 'target_pool_empty', targetCount: 0, missingBarBefore: 0, filledBars: 0, missingBarAfter: 0, valuationWritten: 0, missingPbCodes: [] };
+  }
+  const listMissing = deps.listCodesMissingDailyBar || repo.listCodesMissingDailyBar;
+  const missingBefore = await listMissing({ codes, asOfDate: date });
+  const cap = Number.isFinite(Number(maxCodes)) && Number(maxCodes) > 0 ? Math.floor(Number(maxCodes)) : missingBefore.length;
+  const todo = missingBefore.slice(0, cap);
+
+  const readSeries = deps.readStockDailySeries || require('../dataAccess/marketDatasets').readStockDailySeries;
+  const writeBars = deps.writeHkBars || writeHkBars;
+  const resolveInstruments = deps.resolveInstrumentsByCodes || repo.resolveInstrumentsByCodes;
+  const metaRows = todo.length ? await Promise.resolve(resolveInstruments({ market: 'HK', codes: todo })).catch(() => []) : [];
+  const idByCode = new Map((metaRows || []).map(row => [String(row.code || '').toUpperCase(), row.instrumentId || row.instrument_id]));
+  const store = deps.store || require('./convertibleBondAnalysisStore');
+  const sourceIds = await store.sourceIds();
+  const officialId = sourceIds && sourceIds.lixinger_official;
+
+  let filledBars = 0;
+  const barFailures = [];
+  for (const code of todo) {
+    const instrumentId = idByCode.get(String(code).toUpperCase());
+    if (!instrumentId || !officialId) { barFailures.push(`${code}:${instrumentId ? 'valuation_source_missing' : 'no_instrument'}`); continue; }
+    try {
+      const rawBars = await readSeries({ tsCode: code, startDate: date, endDate: date, market: 'hk' });
+      const written = rawBars && rawBars.length ? await writeBars({ rawBars, instrumentId, sources: sourceIds, officialId }) : 0;
+      if (written) filledBars += written; else barFailures.push(`${code}:empty`);
+    } catch (error) {
+      barFailures.push(`${code}:${(error && error.message) || 'error'}`);
+    }
+  }
+
+  // 估值：先解析金融类型（未知类型不猜端点），再把缺 PB 的代码一次批量快照落库。
+  const typeMap = await resolveBatchFsTableTypes({ codes });
+  const snapshotFn = deps.collectHkValuationSnapshot || collectHkValuationSnapshot;
+  const snapshot = await snapshotFn({ codes, asOfDate: date, fsTableTypeByCode: typeMap });
+  const missingPbCodes = snapshot && snapshot.gaps && Array.isArray(snapshot.gaps.missingCodes)
+    ? snapshot.gaps.missingCodes.slice(0, 20) : [];
+  const missingAfter = await listMissing({ codes, asOfDate: date });
+  const valuationFilled = snapshot && snapshot.filledCodes ? snapshot.filledCodes.size : 0;
+  // 判定口径：当日行情必须全齐；估值允许少数标的本身没有 PB（由就绪检查按比例容忍），
+  // 但快照自身报错视为未完成，交给下一轮续跑。
+  const ok = missingAfter.length === 0 && !(snapshot && snapshot.error);
+  return {
+    ok,
+    status: ok ? 'succeeded' : 'partial',
+    reason: ok ? undefined : (snapshot && snapshot.error ? 'hk_valuation_snapshot_failed' : 'hk_daily_bar_gap'),
+    targetCount: codes.length,
+    missingBarBefore: missingBefore.length,
+    filledBars,
+    missingBarAfter: missingAfter.length,
+    barFailures: barFailures.slice(0, 10),
+    valuationWritten: (snapshot && snapshot.written) || 0,
+    valuationFilled,
+    missingPbCodes,
+    elapsedMs: Date.now() - started,
+  };
+}
+
 async function syncHkTargetPoolBars({ asOfDate, maxCodes } = {}) {
   const pool = await resolveHkTargetPool({ asOfDate });
   const codes = pool.codes || [];
@@ -1415,7 +1491,7 @@ function blockedOnlyByValuation(remaining) {
 
 module.exports = {
   syncSelectionInputs, collectOne, collectIndustryOne, classifyGaps, collectionWindowOf, REPORT_KINDS, HISTORY_YEARS,
-  collectHkMarketData, syncHkTargetPoolBars, resolveHkTargetPool, writeHkBars,
+  collectHkMarketData, syncHkTargetPoolBars, syncHkTargetDaySnapshot, resolveHkTargetPool, writeHkBars,
   collectHkValuationSnapshot, needsHistoricalValuation,
   classifyUnavailableHkCodes,
   resolveBatchFsTableTypes, missingDateSegments,

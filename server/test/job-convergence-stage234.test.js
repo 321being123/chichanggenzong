@@ -487,6 +487,38 @@ async function failureIsolationChecks() {
       assert.ok(pb && pb.status === 'succeeded', '快照失败不得阻断 PB 投影');
     });
 
+    // 港股当日快照服务本体：只补当日缺口，停牌/无成交标的由目标池口径排除，不判失败。
+    await checkAsync('港股当日快照只补当日缺口并按目标池口径判完成', async () => {
+      const sync = require('../services/stockSelectionInputsSync');
+      let missingCalls = 0;
+      const result = await sync.syncHkTargetDaySnapshot({
+        asOfDate: '2027-01-15',
+        deps: {
+          listHkReadyTargetCodes: async () => ['00001.HK', '00002.HK'],
+          listCodesMissingDailyBar: async () => { missingCalls += 1; return missingCalls === 1 ? ['00001.HK'] : []; },
+          resolveInstrumentsByCodes: async () => [{ code: '00001.HK', instrumentId: 1 }, { code: '00002.HK', instrumentId: 2 }],
+          readStockDailySeries: async () => [{ trade_date: '20270115', close: 10 }],
+          writeHkBars: async () => 1,
+          resolveBatchFsTableTypes: async () => new Map([['00001.HK', 'non_financial'], ['00002.HK', 'non_financial']]),
+          collectHkValuationSnapshot: async () => ({ supported: true, written: 1, filledCodes: new Set(['00002.HK']), gaps: { missingCodes: [] } }),
+          store: { sourceIds: async () => ({ lixinger_official: 1 }) },
+        },
+      });
+      assert.strictEqual(result.targetCount, 2, '目标池必须用当日可评估口径');
+      assert.strictEqual(result.missingBarBefore, 1, '必须先挑出当日缺 K 线的代码');
+      assert.strictEqual(result.filledBars, 1, '缺 K 线的代码必须逐只补齐');
+      assert.strictEqual(result.missingBarAfter, 0, '补齐后当日行情缺口必须归零');
+      assert.strictEqual(result.valuationWritten, 1, '当日估值必须批量写入');
+      assert.strictEqual(result.ok, true, '当日行情补齐且快照无报错时必须判完成');
+
+      const emptyPool = await sync.syncHkTargetDaySnapshot({
+        asOfDate: '2027-01-15',
+        deps: { listHkReadyTargetCodes: async () => [] },
+      });
+      assert.strictEqual(emptyPool.ok, false);
+      assert.strictEqual(emptyPool.reason, 'hk_target_pool_empty', '目标池为空必须显式留证，不能当成功');
+    });
+
     await checkAsync('续跑只重试 pendingStages，已成功子阶段不重复执行', async () => {
       const calls = [];
       const result = await convergence.runExchangeAnnouncementsSync('test', '2027-01-16',

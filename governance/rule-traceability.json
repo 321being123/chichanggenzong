@@ -4,10 +4,11 @@
   "rules": [
     {
       "id": "HK-DAILY-CLOSE-SNAPSHOT-001",
-      "title": "港股每个交易日必须由 hk_stock_eod_sync 的 hk_close_snapshot 阶段按目标池补当日缺失的 K 线与 PB；逐只串行复用既有数据层与写入入口，阶段不发布分区，失败只续跑本阶段且不阻断 PB 投影",
+      "title": "港股每个交易日必须由 hk_stock_eod_sync 的 hk_close_snapshot 阶段按当日可评估目标池（在册、近60天有行情、当日有成交且未停牌）补当日缺失的 K 线与 PB；逐只串行复用既有数据层与写入入口，阶段不发布分区，失败只续跑本阶段且不阻断 PB 投影",
       "implementation": { "file": "server/services/stockSelectionInputsSync.js", "symbol": "syncHkTargetDaySnapshot" },
       "tests": [
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股日终包含当日快照阶段，失败不阻断估值投影" }
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股日终包含当日快照阶段，失败不阻断估值投影" },
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股当日快照只补当日缺口并按目标池口径判完成" }
       ],
       "owner": "投资策略选股",
       "status": "implemented"

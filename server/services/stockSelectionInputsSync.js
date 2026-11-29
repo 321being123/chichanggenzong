@@ -832,11 +832,12 @@ async function syncHkTargetDaySnapshot({ asOfDate, maxCodes = null, deps = {} } 
   const started = Date.now();
   const date = dashDate(asOfDate);
   if (!date) return { ok: false, status: 'blocked', reason: 'invalid_as_of_date', targetCount: 0, missingBarBefore: 0, filledBars: 0, missingBarAfter: 0, valuationWritten: 0, missingPbCodes: [] };
-  const resolvePool = deps.resolveHkTargetPool || resolveHkTargetPool;
-  const pool = await resolvePool({ asOfDate: date });
-  const codes = (pool && pool.codes) || [];
+  // 目标池用"当日有成交且未停牌"的口径（与就绪检查同源），不用指数成分+港股通名单：
+  // 后者的停牌股、长期无行情股永远补不到，会把每天都判成 partial。
+  const listTargets = deps.listHkReadyTargetCodes || repo.listHkReadyTargetCodes;
+  const codes = await listTargets({ asOfDate: date });
   if (!codes.length) {
-    return { ok: false, status: 'blocked', reason: (pool && pool.reason) || 'target_pool_empty', targetCount: 0, missingBarBefore: 0, filledBars: 0, missingBarAfter: 0, valuationWritten: 0, missingPbCodes: [] };
+    return { ok: false, status: 'blocked', reason: 'hk_target_pool_empty', targetCount: 0, missingBarBefore: 0, filledBars: 0, missingBarAfter: 0, valuationWritten: 0, missingPbCodes: [] };
   }
   const listMissing = deps.listCodesMissingDailyBar || repo.listCodesMissingDailyBar;
   const missingBefore = await listMissing({ codes, asOfDate: date });
@@ -867,7 +868,7 @@ async function syncHkTargetDaySnapshot({ asOfDate, maxCodes = null, deps = {} } 
   }
 
   // 估值：先解析金融类型（未知类型不猜端点），再把缺 PB 的代码一次批量快照落库。
-  const typeMap = await resolveBatchFsTableTypes({ codes });
+  const typeMap = await (deps.resolveBatchFsTableTypes || resolveBatchFsTableTypes)({ codes });
   const snapshotFn = deps.collectHkValuationSnapshot || collectHkValuationSnapshot;
   const snapshot = await snapshotFn({ codes, asOfDate: date, fsTableTypeByCode: typeMap });
   const missingPbCodes = snapshot && snapshot.gaps && Array.isArray(snapshot.gaps.missingCodes)

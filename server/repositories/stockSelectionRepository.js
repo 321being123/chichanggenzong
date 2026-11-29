@@ -2953,6 +2953,45 @@ async function listCodesWithRecentBars({ codes = [], asOfDate, days = 60 }, tx) 
 }
 
 /**
+ * 港股当日应有数据的可评估目标池（与就绪检查同一口径）。
+ *
+ * 与 `resolveHkTargetPool`（指数成分+港股通名单）不同：这里只保留"当日确有成交、
+ * 且目标日未停牌"的在册港股，因此停牌股、长期无行情股不会被当成"今天缺数据"，
+ * 港股日终补当日快照必须用这个口径，否则每天都会因几只不可补标的判 partial。
+ */
+async function listHkReadyTargetCodes({ asOfDate }, tx) {
+  if (!asOfDate) return [];
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    WITH raw_target AS (
+      SELECT i.instrument_id, i.canonical_code
+        FROM core.instruments i
+       WHERE i.market = 'HK' AND i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND (i.list_date IS NULL OR i.list_date <= $1::date)
+         AND (i.delist_date IS NULL OR i.delist_date > $1::date)
+         AND EXISTS (SELECT 1 FROM market.daily_bars bt
+                      WHERE bt.instrument_id = i.instrument_id
+                        AND bt.trade_date <= $1::date
+                        AND bt.trade_date > ($1::date - INTERVAL '60 days'))
+         AND NOT EXISTS (SELECT 1 FROM market.stock_suspend_calendar sc
+                          WHERE sc.instrument_id = i.instrument_id
+                            AND sc.trade_date = $1::date AND sc.suspend_type = 'S')
+    ),
+    unpriced AS (
+      SELECT DISTINCT b.instrument_id
+        FROM raw_target t
+        JOIN market.daily_bars b ON b.instrument_id = t.instrument_id AND b.trade_date = $1::date
+       WHERE COALESCE(b.volume, 0) <= 0
+    )
+    SELECT t.canonical_code AS code
+      FROM raw_target t
+     WHERE NOT EXISTS (SELECT 1 FROM unpriced u WHERE u.instrument_id = t.instrument_id)
+     ORDER BY t.canonical_code`, [asOfDate]);
+  return rows.map(row => row.code);
+}
+
+/**
  * 目标日 T 缺失当日行情的港股代码（供港股日终补当日快照使用）。
  * 与 listCodesWithRecentBars 的区别：这里只看 **T 当天** 是否有收盘价，
  * 近 60 天有没有历史行情不算数——选股就绪要的是 T 日当日价格。
@@ -3469,7 +3508,7 @@ module.exports = {
   findStockSelectionRequestBinding, bindStockSelectionRequest,
   resolveInstrumentsByCodes, listIndustryOptions,
   saveInputGapQueue, readInputGapQueue, findInstrumentMeta, hasCompletedQuarterRun,
-  upsertDailyValuationRows, upsertDailyBarRows, listCodesWithRecentBars, listCodesMissingDailyBar, loadHkPeriodReadiness,
+  upsertDailyValuationRows, upsertDailyBarRows, listCodesWithRecentBars, listCodesMissingDailyBar, listHkReadyTargetCodes, loadHkPeriodReadiness,
   loadFsTableTypes, loadHkCoverageDates, loadHkTradeCalendar,
   insertBacktest, insertBacktestPeriods, findBacktest, listBacktestPeriods, listBacktests, previousPublishedRun, previousPublishedMembers, previousPersonalRun, previousPersonalMembers,
 };

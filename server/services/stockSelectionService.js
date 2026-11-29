@@ -2316,7 +2316,8 @@ function personalPortfolioOf(rows, { positionRatio, params, exclusion, legacyInd
   const anomalyById = {};
   const ranked = rows.filter(row => row.filter_status === RULES.STATUS.PASS).map(row => {
     const detail = row.detail || {};
-    if (detail.anomaly) anomalyById[Number(row.instrument_id)] = detail.anomaly;
+    const anomaly = detailAnomalyOf(row);
+    if (anomaly) anomalyById[Number(row.instrument_id)] = anomaly;
     return {
       instrumentId: Number(row.instrument_id), code: row.code, name: row.name,
       companyId: row.company_id === null ? null : Number(row.company_id),
@@ -2422,22 +2423,73 @@ function industryIdentityCountsOfProjectionRows(rows) {
   return Array.from(map.values());
 }
 
+/**
+ * 按需明细（方案 §3.1.2）：只保存 compactCandidateDetail 真正读取的字段，
+ * 行本身首次需要 detail 时再生成。来源放在 WeakMap，不挂到行对象上，
+ * 避免分页/序列化把内部引用带出去；行被浅拷贝时由 cloneRowWithDetailSource 显式继承。
+ */
+const rowDetailSources = new WeakMap();
+
+function screenLazyDetailEnabled() {
+  return String(process.env.SCREEN_LAZY_DETAIL || '') === '1';
+}
+
+function detailSourceOf(item, anomaly) {
+  return {
+    detail: item.detail || null,
+    rules: item.rules || {},
+    anomaly: anomaly || null,
+    rankReady: item.rankReady !== false,
+    rankBlockReasons: item.rankBlockReasons || [],
+    riskStatus: item.riskStatus || null,
+    valuationStatus: item.valuationStatus,
+    valuationPassReason: item.valuationPassReason,
+    ttmEvidenceRef: item.ttmEvidenceRef || null,
+    ttmStatusBasis: item.ttmStatusBasis || null,
+    filterStatus: item.filterStatus,
+  };
+}
+
+/** 幂等生成单行 detail；已生成或来源不可用时直接返回。 */
+function ensureRowDetail(row) {
+  if (!row) return null;
+  if (row.detail) return row.detail;
+  const source = rowDetailSources.get(row);
+  if (!source) return null;
+  const detail = repo.compactCandidateDetail(source);
+  row.detail = detail;
+  rowDetailSources.delete(row);
+  return detail;
+}
+
+/** 浅拷贝行时保留按需明细来源（调用方随后可能对该副本做个人排除标记）。 */
+function cloneRowWithDetailSource(row) {
+  const copy = Object.assign({}, row);
+  const source = rowDetailSources.get(row);
+  if (source) rowDetailSources.set(copy, source);
+  return copy;
+}
+
+/** 组合构建只需要年度异常结论，不能因为 detail 尚未生成而丢掉异常。 */
+function detailAnomalyOf(row) {
+  if (row && row.detail && row.detail.anomaly) return row.detail.anomaly;
+  const source = row && rowDetailSources.get(row);
+  return (source && source.anomaly) || null;
+}
+
 /** 把一次纯计算快照压成与仓储 listCandidates 同形的行，供实时分页/单股详情共用。 */
-function projectionRowsOfComputed(computed) {
+function projectionRowsOfComputed(computed, options = {}) {
   const rankedById = new Map((computed.ranked || []).map(item => [Number(item.instrumentId), item]));
   const anomalyById = computed.anomalyById || {};
-  return (computed.evaluated || []).map(item => {
+  const lazyDetail = options.lazyDetail === undefined ? screenLazyDetailEnabled() : options.lazyDetail === true;
+  const rows = (computed.evaluated || []).map(item => {
     const instrumentId = Number(item.instrumentId);
     const rankedRow = rankedById.get(instrumentId) || {};
     const anomaly = anomalyById[instrumentId] || item.anomaly || null;
-    const detail = repo.compactCandidateDetail(Object.assign({}, item, {
-      anomaly,
-      rankReady: item.rankReady !== false,
-      rankBlockReasons: item.rankBlockReasons || [],
-    }));
+    const source = detailSourceOf(item, anomaly);
     const pbWindow = (item.detail && item.detail.pbWindow) || {};
     const industry = item.industry || null;
-    return {
+    const row = {
       instrument_id: instrumentId,
       company_id: item.companyId === null || item.companyId === undefined ? null : Number(item.companyId),
       code: item.code,
@@ -2476,9 +2528,16 @@ function projectionRowsOfComputed(computed) {
       pb_expected_days: pbWindow.expectedDays === undefined ? null : pbWindow.expectedDays,
       pb_gap_days: pbWindow.gapDays === undefined ? null : pbWindow.gapDays,
       pb_history_years: pbWindow.historyYears === undefined ? null : pbWindow.historyYears,
-      detail,
+      detail: null,
     };
+    if (lazyDetail) {
+      rowDetailSources.set(row, source);
+    } else {
+      row.detail = repo.compactCandidateDetail(source);
+    }
+    return row;
   });
+  return rows;
 }
 
 function rankedPortfolioItemOf(row) {
@@ -2538,7 +2597,8 @@ function portfolioOfEntry(entry, exclusion = {}, positionRatio = 1) {
   const ranked = entry.rows.filter(row => row.filter_status === RULES.STATUS.PASS).map(rankedPortfolioItemOf);
   const anomalyById = {};
   entry.rows.forEach(row => {
-    if (row.detail && row.detail.anomaly) anomalyById[Number(row.instrument_id)] = row.detail.anomaly;
+    const anomaly = detailAnomalyOf(row);
+    if (anomaly) anomalyById[Number(row.instrument_id)] = anomaly;
   });
   return PORTFOLIO.buildPortfolio({
     ranked,
@@ -2788,6 +2848,8 @@ async function screenStocksRealtime(input = {}, options = {}) {
     orderBy: input.orderBy || 'rank',
   });
   let rows = page.rows;
+  // 按需明细：分页响应仍包含 detail，只对当前页（≤50 行）生成，不把全市场投影留在响应链路里。
+  rows.forEach(ensureRowDetail);
   if (input.personalFlags === true) {
     const context = {
       exclusion,
@@ -2795,7 +2857,7 @@ async function screenStocksRealtime(input = {}, options = {}) {
       outcomes: new Map(),
       legacyIndustryCodes: input.legacyIndustryCodes || [],
     };
-    rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
+    rows = rows.map(row => withPersonalSelection(cloneRowWithDetailSource(row), context));
   }
   return {
     market: entry.market,
@@ -2893,7 +2955,7 @@ async function screenStockRealtime({ market, asOfDate, strategyCode, code, run =
   if (!row) return null;
   if (run && run.run_kind === 'personal') {
     const context = await personalSelectionContext(run);
-    row = withPersonalSelection(Object.assign({}, row), context);
+    row = withPersonalSelection(cloneRowWithDetailSource(row), context);
   } else if (!run && exclusion) {
     const portfolio = portfolioOfEntry(entry, exclusion, 1);
     const context = {
@@ -2902,8 +2964,10 @@ async function screenStockRealtime({ market, asOfDate, strategyCode, code, run =
       outcomes: new Map(),
       legacyIndustryCodes,
     };
-    row = withPersonalSelection(Object.assign({}, row), context);
+    row = withPersonalSelection(cloneRowWithDetailSource(row), context);
   }
+  // 单股详情只生成这一只的 detail，不触发全市场投影。
+  ensureRowDetail(row);
   return stockDetailEnvelope(run, row, { required: false, verified: null, years: null, reason: 'realtime_recomputed' }, entry);
 }
 
@@ -2918,9 +2982,11 @@ async function getCandidates(query) {
     });
     const page = paginateScreenEntry(load.entry, query);
     let rows = page.rows;
+    // 轻量归档候选回读保持与旧表同形（含 detail），只生成当前页 ≤50 行。
+    rows.forEach(ensureRowDetail);
     if (run.run_kind === 'personal') {
       const context = await personalSelectionContext(run);
-      rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
+      rows = rows.map(row => withPersonalSelection(cloneRowWithDetailSource(row), context));
     }
     return { rows, total: page.total };
   }
@@ -3493,6 +3559,8 @@ async function insertPersonalSelectedCandidates(tx, runId, rows, members) {
   const selectedIds = new Set((members || []).map(member => Number(member.instrumentId)));
   const selected = (rows || []).filter(row => selectedIds.has(Number(row.instrument_id)));
   if (!selected.length) return;
+  // 个人测算只写入选 ≤30 席，按需明细只对这几十行生成，不触发全市场投影。
+  selected.forEach(ensureRowDetail);
   await repo.insertCandidates(tx, runId, selected.map(candidateInsertRowOfProjection));
 }
 
@@ -4086,6 +4154,8 @@ module.exports = {
   screenStockRealtime,
   screenCandidateEnvelope,
   projectionRowsOfComputed,
+  ensureRowDetail,
+  screenLazyDetailEnabled,
   industryIdentityCountsOfEvaluated,
   industryIdentityCountsOfProjectionRows,
   realtimeSelectionEnabled,

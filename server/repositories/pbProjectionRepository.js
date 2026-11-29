@@ -287,15 +287,11 @@ function parseDateParts(value) {
   return { date, year, month, monthStart, monthEnd };
 }
 
-async function loadMiddleAggregates({ market, windowStart, asOfDate, instrumentIds = null }, tx) {
-  const start = parseDateParts(windowStart);
-  const end = parseDateParts(asOfDate);
-  if ((end.year - start.year) * 12 + (end.month - start.month) <= 1) return [];
-  const exec = executorOf(tx);
-  const scoped = Array.isArray(instrumentIds) && instrumentIds.length
-    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
-    : null;
-  const { rows } = await exec(`
+/**
+ * 中段完整月聚合 SQL（可对照实验）：array = 现行 ARRAY_AGG(...)[1]；set = 集合关联。
+ * 两种写法必须是同一过滤范围、同一极值平局规则（同值取最早日期），供实验脚本逐字段对账。
+ */
+const MIDDLE_AGGREGATE_ARRAY_SQL = `
     SELECT m.instrument_id,
            SUM(m.listed_days)::int AS listed_days,
            SUM(m.exempt_days)::int AS exempt_days,
@@ -321,8 +317,79 @@ async function loadMiddleAggregates({ market, windowStart, asOfDate, instrumentI
        AND ($2::bigint[] IS NULL OR m.instrument_id = ANY($2::bigint[]))
        AND (m.cal_year, m.cal_month) > ($3::smallint, $4::smallint)
        AND (m.cal_year, m.cal_month) < ($5::smallint, $6::smallint)
-     GROUP BY m.instrument_id`,
-  [market, scoped, start.year, start.month, end.year, end.month]);
+     GROUP BY m.instrument_id`;
+
+const MIDDLE_AGGREGATE_SET_SQL = `
+    WITH scoped_m AS (
+      SELECT m.instrument_id, m.listed_days, m.exempt_days, m.covered_days,
+             m.observed_days, m.non_positive_days, m.invalid_days,
+             m.max_pb, m.max_positive_pb, m.min_positive_pb,
+             m.min_pb_date, m.max_pb_date, m.effective_start,
+             m.series_digest, m.series_rows
+        FROM analytics.instrument_pb_monthly_summary m
+        JOIN core.instruments i ON i.instrument_id = m.instrument_id
+       WHERE m.market = $1
+         AND i.market = $1 AND i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND ($2::bigint[] IS NULL OR m.instrument_id = ANY($2::bigint[]))
+         AND (m.cal_year, m.cal_month) > ($3::smallint, $4::smallint)
+         AND (m.cal_year, m.cal_month) < ($5::smallint, $6::smallint)
+    ), agg AS (
+      SELECT instrument_id,
+             SUM(listed_days)::int AS listed_days,
+             SUM(exempt_days)::int AS exempt_days,
+             SUM(covered_days)::int AS covered_days,
+             SUM(observed_days)::int AS observed_days,
+             SUM(non_positive_days)::int AS non_positive_days,
+             SUM(invalid_days)::int AS invalid_days,
+             MAX(max_pb) AS max_pb,
+             MAX(max_positive_pb) AS max_positive_pb,
+             MIN(min_positive_pb) AS min_positive_pb,
+             MIN(effective_start)::text AS effective_start,
+             SUM(series_digest)::bigint AS series_digest,
+             SUM(series_rows)::int AS series_rows
+        FROM scoped_m
+       GROUP BY instrument_id
+    ), min_dates AS (
+      SELECT s.instrument_id, MIN(s.min_pb_date)::text AS min_pb_date
+        FROM scoped_m s
+        JOIN agg a ON a.instrument_id = s.instrument_id AND s.min_positive_pb = a.min_positive_pb
+       GROUP BY s.instrument_id
+    ), max_dates AS (
+      SELECT s.instrument_id, MIN(s.max_pb_date)::text AS max_pb_date
+        FROM scoped_m s
+        JOIN agg a ON a.instrument_id = s.instrument_id AND s.max_positive_pb = a.max_positive_pb
+       GROUP BY s.instrument_id
+    )
+    SELECT a.instrument_id, a.listed_days, a.exempt_days, a.covered_days,
+           a.observed_days, a.non_positive_days, a.invalid_days,
+           a.max_pb, a.max_positive_pb, a.min_positive_pb,
+           mn.min_pb_date, mx.max_pb_date, a.effective_start,
+           a.series_digest, a.series_rows
+      FROM agg a
+      LEFT JOIN min_dates mn ON mn.instrument_id = a.instrument_id
+      LEFT JOIN max_dates mx ON mx.instrument_id = a.instrument_id`;
+
+function buildMiddleAggregateQuery({ market, windowStart, asOfDate, instrumentIds = null, strategy = 'array' }) {
+  const start = parseDateParts(windowStart);
+  const end = parseDateParts(asOfDate);
+  if ((end.year - start.year) * 12 + (end.month - start.month) <= 1) return null;
+  const scoped = Array.isArray(instrumentIds) && instrumentIds.length
+    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
+    : null;
+  return {
+    text: strategy === 'set' ? MIDDLE_AGGREGATE_SET_SQL : MIDDLE_AGGREGATE_ARRAY_SQL,
+    params: [market, scoped, start.year, start.month, end.year, end.month],
+  };
+}
+
+async function loadMiddleAggregates({ market, windowStart, asOfDate, instrumentIds = null }, tx, options = {}) {
+  const query = buildMiddleAggregateQuery({
+    market, windowStart, asOfDate, instrumentIds, strategy: options.strategy || 'array',
+  });
+  if (!query) return [];
+  const exec = executorOf(tx);
+  const { rows } = await exec(query.text, query.params);
   return rows.map(row => ({ ...row, segment: 'mid' }));
 }
 
@@ -497,14 +564,14 @@ function addRow(acc, row) {
  * 供 stockSelectionRepository 使用的投影窗口读取。
  * 返回与 legacy `loadPbWindow` 相同字段形状，便于上层零改动映射。
  */
-async function loadProjectedPbWindow({ market, windowStart, asOfDate, instrumentIds = null }, tx) {
+async function loadProjectedPbWindow({ market, windowStart, asOfDate, instrumentIds = null }, tx, options = {}) {
   const config = marketConfig(market);
   const exec = executorOf(tx);
   const scoped = Array.isArray(instrumentIds) && instrumentIds.length
     ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
     : null;
   const [middleRows, edgeRows] = await Promise.all([
-    loadMiddleAggregates({ market, windowStart, asOfDate, instrumentIds: scoped }, tx),
+    loadMiddleAggregates({ market, windowStart, asOfDate, instrumentIds: scoped }, tx, options),
     loadEdgeAggregates({ market, windowStart, asOfDate, instrumentIds: scoped }, tx),
   ]);
   const map = new Map();
@@ -977,6 +1044,10 @@ module.exports = {
   rebuildMonthlySummaryMonth,
   rebuildProjectionRange,
   loadProjectedPbWindow,
+  // 对照实验入口（只读）：默认策略仍是 array，实验脚本显式传 strategy='set'。
+  loadMiddleAggregates,
+  loadEdgeAggregates,
+  buildMiddleAggregateQuery,
   readSyncCursor,
   writeSyncCursor,
   projectionInitialized,

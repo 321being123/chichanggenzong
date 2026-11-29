@@ -272,6 +272,16 @@ async function recordNav(retried) {
   } catch (error) { console.warn('recordNav PUT failed:', error); }
 }
 
+// 收益页当前区间（线上反馈 #130）：自定义区间用用户选的起止日期，其余模式按 periodStart 换算，结束日取今天。
+function returnWindowRange() {
+  // todayCN 由 core-date 提供；单独加载本文件的自检环境没有它时退化为空串（只影响统计数字，不影响绘图）
+  var today = (typeof todayCN === 'function') ? todayCN() : '';
+  if (returnMode === 'custom') {
+    return { start: returnsCustomRange.start || '', end: returnsCustomRange.end || today };
+  }
+  return { start: periodStart(returnMode) || '', end: today };
+}
+
 function renderReturnsStats() {
   const container = document.getElementById('returns-section') || document.getElementById('page-dashboard');
   
@@ -329,31 +339,23 @@ function renderReturnsStats() {
     document.getElementById('ret-days').textContent = '0';
     return;
   }
-  const first = displayNavs[0];
   const last = displayNavs[displayNavs.length - 1];
-  const initAsset = first.totalAsset;
-  const curAsset = last.totalAsset;
 
-  // 计算调整后的真实收益：考虑所有现金流
-  // 累计收益 = 当前总资产 - 初始资产 - 累计净入金
-  var totalCashFlow = 0;
-  if (data.cashFlows) {
-    data.cashFlows.filter(NavMath.isExternalTransfer).forEach(function (cf) { if (cf.date > first.date && cf.date <= last.date) totalCashFlow += cf.amount; });
-  }
-  // 调整后的初始资产：初始资产 + 累计现金流
-  var adjustedInit = initAsset + totalCashFlow;
-  var totalReturn = adjustedInit > 0
-    ? curAsset - adjustedInit
-    : curAsset - initAsset;
-  // 调整后的收益率 = 最新净值 - 1（NAV 已通过 corrected formula 计算）
-  var totalReturnPct = last.nav == null ? null : (last.nav - 1) * 100;
+  // 区间收益（线上反馈 #130）：与盈亏概览共用 computePeriodReturn，两处同区间必须给出同一个数。
+  // 金额 = 期末总资产 − 基准总资产 − 区间净入金；收益率 = 期末净值 ÷ 基准净值 − 1（剔除出入金影响）。
+  var range = returnWindowRange();
+  var period = (typeof computePeriodReturn === 'function')
+    ? computePeriodReturn(range.start, range.end)
+    : null;
+  var totalReturn = period && period.amount != null ? period.amount : null;
+  var totalReturnPct = period && period.pct != null ? period.pct * 100 : null;
 
-  var sign = totalReturn >= 0 ? '+' : '';
   var th = (typeof window !== 'undefined' && window.SiteChartTheme) ? window.SiteChartTheme.get() : { up: '#dc2626', down: '#059669' };
-  document.getElementById('ret-total-return').textContent = curAsset == null || initAsset == null ? '—' : (totalReturn < 0 ? '-' : '') + fmt(Math.abs(totalReturn));
-  document.getElementById('ret-total-return').style.color = totalReturn >= 0 ? th.down : th.up;
+  document.getElementById('ret-total-return').textContent = totalReturn == null ? '—' : (totalReturn < 0 ? '-' : '') + fmt(Math.abs(totalReturn));
+  document.getElementById('ret-total-return').style.color = totalReturn == null ? th.down : (totalReturn >= 0 ? th.down : th.up);
+  document.getElementById('ret-total-return').title = period && period.reason ? period.reason : '';
   document.getElementById('ret-total-return-pct').textContent = totalReturnPct == null ? '—' : (totalReturnPct >= 0 ? '+' : '') + totalReturnPct.toFixed(2) + '%';
-  document.getElementById('ret-total-return-pct').style.color = totalReturn >= 0 ? th.down : th.up;
+  document.getElementById('ret-total-return-pct').style.color = totalReturn == null ? th.down : (totalReturn >= 0 ? th.down : th.up);
 
   var navEl = document.getElementById('ret-nav');
   navEl.textContent = last.nav == null ? '—' : Number(last.nav).toFixed(4);

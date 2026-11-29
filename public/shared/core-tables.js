@@ -147,7 +147,12 @@ function pnlRows() {
   return (rows || []).filter(function (r) {
     return r && r.date && r.totalAsset != null && Number.isFinite(Number(r.totalAsset));
   }).map(function (r) {
-    return { date: String(r.date).slice(0, 10), totalAsset: Number(r.totalAsset) };
+    return {
+      date: String(r.date).slice(0, 10),
+      totalAsset: Number(r.totalAsset),
+      // 区间收益率按净值比例计算（时间加权、剔除现金流影响），净值缺失时回退金额口径
+      nav: (r.nav == null || !Number.isFinite(Number(r.nav))) ? null : Number(r.nav)
+    };
   }).sort(function (a, b) { return a.date.localeCompare(b.date); });
 }
 
@@ -159,8 +164,12 @@ function pnlExternalFlow(startDate, endDate) {
   }).reduce(function (sum, cf) { return sum + (Number(cf.amount) || 0); }, 0);
 }
 
-// 区间盈亏 = 期末总资产 − 期初总资产 − 区间净入金；与收益页累计收益口径一致。
-function computePnlBetween(startDate, endDate) {
+// 区间收益统一口径（线上反馈 #130）：收益页「累计收益」与盈亏概览「本月/本年/可选期间」共用.
+//   基准 = 区间起点之前的最后一条净值快照（没有则退回区间第一条，并标 partial），
+//          这样区间第一天当天的涨跌也计入，和"本月/本年至今"的直觉一致；
+//   金额 = 期末总资产 − 基准总资产 − 区间净入金；
+//   收益率 = 期末净值 ÷ 基准净值 − 1（时间加权，剔除出入金影响），净值缺失时回退金额口径。
+function computePeriodReturn(startDate, endDate) {
   var rows = pnlRows();
   if (!rows.length) return { amount: null, reason: '暂无净值记录' };
   var baseRow = null, endRow = null, firstAfter = null;
@@ -183,15 +192,26 @@ function computePnlBetween(startDate, endDate) {
   if (baseRow.date > endRow.date) return { amount: null, reason: '区间起点晚于终点' };
   var flow = pnlExternalFlow(baseRow.date, endRow.date);
   var amount = endRow.totalAsset - baseRow.totalAsset - flow;
-  var denom = baseRow.totalAsset + flow;
+  var pct = null;
+  if (baseRow.nav != null && endRow.nav != null && baseRow.nav > 0) {
+    pct = endRow.nav / baseRow.nav - 1;
+  } else {
+    var denom = baseRow.totalAsset + flow;
+    pct = denom > 0 ? amount / denom : null;
+  }
   return {
     amount: amount,
-    pct: denom > 0 ? amount / denom : null,
+    pct: pct,
     baseDate: baseRow.date,
     endDate: endRow.date,
     netFlow: flow,
     partial: partial
   };
+}
+
+// 兼容入口：盈亏概览与收益页都走 computePeriodReturn，避免两套口径再次漂移
+function computePnlBetween(startDate, endDate) {
+  return computePeriodReturn(startDate, endDate);
 }
 
 function computeTodayPnl() {
@@ -218,6 +238,8 @@ function pnlCardHtml(id, label) {
 function pnlValueText(result) {
   if (result.amount == null || !Number.isFinite(Number(result.amount))) return '—';
   var amount = Number(result.amount);
+  // 不足一分的浮点残值按 0 显示，避免出现“-¥0.00”（线上反馈 #130）
+  if (Math.abs(amount) < 0.005) amount = 0;
   return (amount > 0 ? '+' : '') + fmt(amount);
 }
 

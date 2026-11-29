@@ -252,6 +252,87 @@ function baseConfig() {
         '处理员列表只应出现未分派与本人负责的反馈');
     });
 
+    async function inTx(fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const r = await fn(client);
+        await client.query('COMMIT');
+        return r;
+      } catch (e) {
+        await client.query('ROLLBACK').catch(function () {});
+        throw e;
+      } finally { client.release(); }
+    }
+
+    await test('按所见水位标记已处理：水位过期整笔拒绝，不半截处理', async function () {
+      const id = await newFeedback('水位冲突');
+      const first = await service.addComment(id, alice, '第一次补充', null);
+      const second = await service.addComment(id, alice, '第二次补充', null);
+      const fb = await store.getFeedback(pool, id);
+      assert.strictEqual(String(fb.todoWatermark), String(second.id));
+
+      // 用旧水位（第一次留言时看到的画面）提交 → 冲突
+      await assert.rejects(
+        function () { return inTx(function (c) { return todoSvc.completeTodo(c, id, agent1, first.id); }); },
+        /又有新留言/
+      );
+      const afterFail = await store.getFeedback(pool, id);
+      assert.strictEqual(afterFail.todoState, 'pending', '冲突后待办状态必须保持原样');
+      assert.strictEqual(String(afterFail.todoWatermark), String(second.id), '冲突不得改动水位');
+
+      // 用最新水位提交 → 成功
+      await inTx(function (c) { return todoSvc.completeTodo(c, id, agent1, second.id); });
+      const done = await store.getFeedback(pool, id);
+      assert.strictEqual(done.todoState, 'done');
+    });
+
+    await test('改派后旧收件人的提醒失效，新负责人收到本轮提醒', async function () {
+      const id = await newFeedback('改派收敛');
+      const before = await notificationRows(id);
+      assert.strictEqual(before.length, 1, '提交后应有一条待领提醒');
+      assert.strictEqual(before[0].recipientUsername, 'agent1');
+
+      await inTx(function (c) { return todoSvc.assignTo(c, id, 'agent2', supervisor); });
+      const rows = await notificationRows(id);
+      const invalidated = await pool.query(
+        `SELECT count(*)::int AS c FROM public.notifications
+          WHERE feedback_id=$1 AND target_kind='feedback' AND invalidated_at IS NOT NULL`, [id]);
+      assert.ok(invalidated.rows[0].c >= 1, '旧提醒应被失效');
+      const live = rows.filter(function (r) { return r.status === 'delivered'; });
+      assert.ok(live.some(function (r) { return r.recipientUsername === 'agent2'; }), '新负责人应收到提醒');
+      const agent1Live = await pool.query(
+        `SELECT count(*)::int AS c FROM public.notification_recipients r
+           JOIN public.notifications n ON n.id = r.notification_id
+          WHERE n.feedback_id=$1 AND r.recipient_username='agent1' AND n.invalidated_at IS NULL`,
+        [id]);
+      assert.strictEqual(agent1Live.rows[0].c, 0, '旧负责人不应再持有有效提醒');
+    });
+
+    await test('隐藏留言后待处理水位回退到最后一条有效留言', async function () {
+      const id = await newFeedback('隐藏重算');
+      const c1 = await service.addComment(id, alice, '有效留言', null);
+      const c2 = await service.addComment(id, alice, '违规留言', null);
+      let fb = await store.getFeedback(pool, id);
+      assert.strictEqual(String(fb.todoWatermark), String(c2.id));
+
+      await service.moderateComment(id, c2.id, service.actorFromGrants('sup1', GRANTS.contentManager), 'hide', '测试隐藏');
+      fb = await store.getFeedback(pool, id);
+      assert.strictEqual(String(fb.todoWatermark), String(c1.id), '水位应回退到最后一条有效留言');
+    });
+
+    await test('提交人撤回后待办关闭且提醒失效', async function () {
+      const id = await newFeedback('撤回收敛');
+      const fb = await store.getFeedback(pool, id);
+      await service.withdraw(id, alice, fb.revision);
+      const after = await store.getFeedback(pool, id);
+      assert.strictEqual(after.todoState, 'done', '撤回后待办应关闭');
+      const live = await pool.query(
+        `SELECT count(*)::int AS c FROM public.notifications
+          WHERE feedback_id=$1 AND invalidated_at IS NULL`, [id]);
+      assert.strictEqual(live.rows[0].c, 0, '撤回后不应留有有效提醒');
+    });
+
     const failed = failures.length;
     console.log('\n通过 ' + pass + ' / 失败 ' + fail);
     if (failed) failures.forEach(function (f) { console.log(' - ' + f); });

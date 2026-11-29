@@ -589,6 +589,8 @@ async function withdraw(id, actor, expectedRevision) {
       feedbackId: id, actorUsername: actor.username, actorSource: 'user',
       eventType: 'withdraw', summary: '提交人撤回反馈', revision: revision,
     });
+    // 撤回后关闭待办：退出工作人员的工作台与提醒（保留历史）
+    await feedbackTodo.closeTodo(client, id, '提交人已撤回');
     await txControl.commit(client);
     return { id: id, revision: revision };
   } catch (e) {
@@ -745,6 +747,8 @@ async function moderateComment(id, commentId, actor, action, reason) {
     if (action === 'hide' && !cleanText(reason, 200)) throw createError(400, '隐藏回复必须填写原因');
     const ok = await store.markComment(client, commentId, action, cleanText(reason, 200));
     if (!ok) throw createError(400, action === 'hide' ? '该回复已隐藏' : '该回复未处于隐藏状态');
+    // 隐藏留言后重算待处理水位：被隐藏的内容不再算「需要处理的新留言」
+    if (action === 'hide') await feedbackTodo.recountWatermark(client, id);
     const revision = await store.bumpRevision(client, id);
     await store.insertEvent(client, {
       feedbackId: id, actorUsername: actor.username, actorSource: 'admin',
@@ -881,6 +885,7 @@ async function adminList(actor, query) {
   if (!actor.canReadPrivate) filter.excludePrivate = true;
   if (query.todo === 'pending') filter.todoState = 'pending';
   if (query.assignee === 'me') filter.assigneeUsername = actor.username;
+  if (query.assignee === 'unassigned') filter.assigneeUnassigned = true;
   const result = await store.listFeedbacks(pool, filter, pageSize, (page - 1) * pageSize);
   return {
     items: result.items.map(function (r) { return projectFeedback(r, 'admin'); }),

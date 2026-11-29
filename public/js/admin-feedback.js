@@ -36,7 +36,22 @@
   function adminFeedbackPaintList(state, data) {
     var el = byId('view-feedback');
     if (!el) return;
+    var todoCount = state.todoCount || null;
+    var todoTip = todoCount
+      ? '待我处理 ' + Number(todoCount.mine || 0) + ' · 待领取 ' + Number(todoCount.unassigned || 0)
+        + (todoCount.total && state.todo ? ' · 当前范围 ' + Number(todoCount.total) : '')
+      : '';
     var html = '<div class="filter-bar">'
+      + '<select id="fba-todo">'
+      + '<option value=""' + (!state.todo ? ' selected' : '') + '>全部反馈</option>'
+      + '<option value="mine"' + (state.todo === 'mine' ? ' selected' : '') + '>待我处理'
+      + (todoCount ? '（' + Number(todoCount.mine || 0) + '）' : '') + '</option>'
+      + '<option value="unassigned"' + (state.todo === 'unassigned' ? ' selected' : '') + '>待领取'
+      + (todoCount ? '（' + Number(todoCount.unassigned || 0) + '）' : '') + '</option>'
+      + '<option value="pending"' + (state.todo === 'pending' ? ' selected' : '') + '>有未处理待办</option>'
+      + '</select>'
+      + '<button type="button" class="btn btn-outline" data-fbadmin-act="backlog">积压</button>'
+      + (todoTip ? '<span class="sub">' + esc(todoTip) + '</span>' : '')
       + '<input id="fba-q" placeholder="搜索标题或内容" value="' + esc(state.q) + '" data-style="min-width:180px">'
       + '<select id="fba-status"><option value="">全部状态</option>' + STATUS_ORDER.map(function (s) {
         return '<option value="' + esc(s) + '"' + (state.status === s ? ' selected' : '') + '>' + esc(STATUS_LABELS[s]) + '</option>';
@@ -57,7 +72,7 @@
       return;
     }
     html += '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr>'
-      + '<th>编号</th><th>类型</th><th>标题</th><th>状态</th><th>提交人</th><th>范围</th><th>回复</th><th>提交时间</th><th>实施版本</th><th>操作</th>'
+      + '<th>编号</th><th>类型</th><th>标题</th><th>状态</th><th>待办</th><th>负责人</th><th>提交人</th><th>范围</th><th>回复</th><th>提交时间</th><th>实施版本</th><th>操作</th>'
       + '</tr></thead><tbody>';
     data.items.forEach(function (it) {
       // 类型/状态/范围与前台反馈列表同一 badge 视觉（fb-badge），短列 nowrap 对齐后台其他表格
@@ -65,11 +80,17 @@
       if (it.visibility === 'private') scope = '<span class="fb-badge fb-badge--private">私密</span>';
       if (it.moderation === 'hidden') scope += '<span class="fb-badge fb-badge--withdrawn">已隐藏</span>';
       if (it.withdrawnAt) scope += '<span class="fb-badge fb-badge--withdrawn">已撤回</span>';
+      var todoTag = it.todoState === 'pending'
+        ? '<span class="fb-badge fb-badge--in_progress">待处理</span>'
+        : (it.todoState === 'done' ? '<span class="fb-badge fb-badge--implemented">已处理</span>' : '-');
+      var assignee = it.assigneeUsername ? esc(it.assigneeUsername) : '<span class="sub">待领取</span>';
       html += '<tr>'
         + '<td class="biz-table-nowrap">' + esc(it.id) + '</td>'
         + '<td class="biz-table-nowrap"><span class="fb-badge fb-badge--' + esc(it.type) + '">' + esc(TYPE_LABELS[it.type] || it.type) + '</span></td>'
         + '<td>' + esc(it.title) + '</td>'
         + '<td class="biz-table-nowrap"><span class="fb-badge fb-badge--' + esc(it.status) + '">' + esc(STATUS_LABELS[it.status] || it.status) + '</span></td>'
+        + '<td class="biz-table-nowrap">' + todoTag + '</td>'
+        + '<td class="biz-table-nowrap">' + assignee + '</td>'
         + '<td class="biz-table-nowrap">' + esc(it.nickname) + '</td>'
         + '<td class="biz-table-nowrap">' + scope + '</td>'
         + '<td class="biz-table-nowrap">' + (it.commentCount || 0) + '</td>'
@@ -129,6 +150,30 @@
         + '</div>';
     });
 
+    // 工作台待办（2026-11-29）：负责人、待处理水位与领取/退回/标记已处理
+    var perm = data.permissions || {};
+    var todoState = fb.todoState || 'none';
+    html += '<div class="fb-section-title">待办</div><div class="fb-form">'
+      + '<div class="sub">负责人：' + (fb.assigneeUsername ? esc(fb.assigneeUsername) : '待领取')
+      + '　待办状态：' + esc(todoState === 'pending' ? '待处理' : (todoState === 'done' ? '已处理' : '未进入待办'))
+      + '　待处理水位：' + esc(fb.todoWatermark || '0')
+      + (fb.todoRound ? '　轮次：' + esc(fb.todoRound) : '') + '</div>'
+      + '<div class="filter-bar">'
+      + (perm.handle && !fb.assigneeUsername
+        ? '<button type="button" class="btn btn-primary btn-sm" data-fbadmin-act="todo-claim" data-id="' + esc(fb.id) + '">领取</button>'
+        : '')
+      + (perm.handle && fb.assigneeUsername
+        ? '<button type="button" class="btn btn-outline btn-sm" data-fbadmin-act="todo-release" data-id="' + esc(fb.id) + '">退回待领</button>'
+        : '')
+      + (perm.handle && todoState === 'pending'
+        ? '<button type="button" class="btn btn-primary btn-sm" data-fbadmin-act="todo-done" data-id="' + esc(fb.id) + '">标记已处理</button>'
+        : '')
+      + (perm.assign
+        ? '<input id="fba-assign-to" placeholder="改派给账号" data-style="min-width:140px">'
+          + '<button type="button" class="btn btn-outline btn-sm" data-fbadmin-act="todo-assign" data-id="' + esc(fb.id) + '">改派</button>'
+        : '')
+      + '</div></div>';
+
     // 处理表单
     html += '<div class="fb-section-title">处理</div><div class="fb-form">'
       + '<label class="fb-field"><span>类型</span><select id="fba-form-type">'
@@ -168,6 +213,23 @@
       { wide: true });
   }
 
+  // 主管看积压：按负责人分组
+  function adminFeedbackPaintBacklog(items) {
+    var html = '<div class="sub">按负责人统计当前待处理（含待领取）的反馈数量与最早一件的更新时间。</div>';
+    if (!items || !items.length) {
+      html += '<div class="admin-placeholder">当前没有积压</div>';
+    } else {
+      html += '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr>'
+        + '<th>负责人</th><th>待处理数</th><th>最早一件</th></tr></thead><tbody>'
+        + items.map(function (it) {
+          return '<tr><td>' + (it.assignee ? esc(it.assignee) : '<span class="sub">待领取</span>') + '</td>'
+            + '<td class="biz-table-nowrap">' + esc(it.total) + '</td>'
+            + '<td class="biz-table-nowrap">' + esc(fmtTime(it.oldest)) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    openAdminModal('反馈积压', html, '<button type="button" class="btn btn-outline" data-act="closeAdminModal">关闭</button>', { wide: true });
+  }
+
   function adminFeedbackReadDetailForm(state) {
     var payload = {
       expectedRevision: state.detailRevision,
@@ -192,6 +254,7 @@
       var act = el.getAttribute('data-fbadmin-act');
       var state = window.adminFeedbackPresenter.state;
       if (act === 'search') {
+        state.todo = (byId('fba-todo') || {}).value || '';
         state.q = (byId('fba-q') || {}).value || '';
         state.status = (byId('fba-status') || {}).value || '';
         state.type = (byId('fba-type') || {}).value || '';
@@ -203,13 +266,23 @@
         return;
       }
       if (act === 'reset') {
-        state = Object.assign(state, { page: 1, status: '', type: '', author: '', q: '', from: '', to: '' });
+        state = Object.assign(state, { page: 1, status: '', type: '', author: '', q: '', from: '', to: '', todo: '' });
         window.adminFeedbackPresenter.load();
         return;
       }
       if (act === 'page') {
         state.page = Math.max(1, parseInt(el.getAttribute('data-page'), 10) || 1);
         window.adminFeedbackPresenter.load();
+        return;
+      }
+      if (act === 'backlog') { window.adminFeedbackPresenter.loadBacklog(); return; }
+      if (act === 'todo-claim') { window.adminFeedbackPresenter.claim(el.getAttribute('data-id')); return; }
+      if (act === 'todo-release') { window.adminFeedbackPresenter.releaseToQueue(el.getAttribute('data-id')); return; }
+      if (act === 'todo-done') { window.adminFeedbackPresenter.markTodoDone(el.getAttribute('data-id')); return; }
+      if (act === 'todo-assign') {
+        var to = (byId('fba-assign-to') || {}).value || '';
+        if (!String(to).trim()) { toast('请填写要改派的账号'); return; }
+        window.adminFeedbackPresenter.assignTo(el.getAttribute('data-id'), String(to).trim());
         return;
       }
       if (act === 'detail') { window.adminFeedbackPresenter.openDetail(el.getAttribute('data-id')); return; }
@@ -235,6 +308,7 @@
   window.adminFeedbackPaintError = adminFeedbackPaintError;
   window.adminFeedbackPaintDetail = adminFeedbackPaintDetail;
   window.adminFeedbackReadDetailForm = adminFeedbackReadDetailForm;
+  window.adminFeedbackPaintBacklog = adminFeedbackPaintBacklog;
   // 保留原全局名（HTML/admin.js 调用）：挂载事件委托后转调 Presenter 加载列表
   window.renderAdminFeedback = function () { bind(); return window.adminFeedbackPresenter.load(); };
 })();

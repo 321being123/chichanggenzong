@@ -115,6 +115,7 @@ function listFilterSql(filter, params) {
     params.push(filter.assigneeUsername);
     where.push('f.assignee_username = $' + params.length);
   }
+  if (filter.assigneeUnassigned) where.push('f.assignee_username IS NULL');
   if (filter.todoState) {
     params.push(filter.todoState);
     where.push('f.todo_state = $' + params.length);

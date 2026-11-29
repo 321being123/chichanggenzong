@@ -97,6 +97,86 @@ async function noteComment(client, params) {
   return { newRound: true, notified: notified };
 }
 
+// ---------- 本轮提醒收敛（认领/改派/退回/撤回共用）----------
+// 方案口径：退出收件范围的人，其提醒退出当前未读；仍在范围内的人沿用原记录。
+// 实现方式：失效本轮待办通知（保留历史与已读），需要的话给新的负责范围补投一条，
+// 去重键带上被替换的通知编号，同一笔改派重放不会重复新建。
+async function syncRoundNotice(client, params) {
+  const p = params || {};
+  const feedbackId = String(p.feedbackId || '');
+  const reason = p.reason || '负责人变更';
+  const current = await client.query(
+    `SELECT id::text AS id FROM public.notifications
+      WHERE feedback_id = $1 AND target_kind = 'feedback' AND invalidated_at IS NULL
+      ORDER BY id DESC LIMIT 1`, [feedbackId]);
+  const oldNoticeId = current.rows[0] ? current.rows[0].id : '0';
+  if (current.rows[0]) {
+    await client.query(
+      `UPDATE public.notifications
+          SET invalidated_at = COALESCE(invalidated_at, now()), invalidation_reason = $2
+        WHERE id = $1`, [oldNoticeId, reason]);
+  }
+  if (!p.notify) return { invalidated: !!current.rows[0], notified: 0 };
+
+  const fb = (await client.query(
+    'SELECT todo_round FROM public.feedbacks WHERE id = $1', [feedbackId])).rows[0];
+  const round = Number(fb && fb.todo_round) || 0;
+  const recipients = p.newAssignee ? [p.newAssignee] : await accessControl.routingRecipients(client);
+  if (!recipients.length) return { invalidated: !!current.rows[0], notified: 0 };
+
+  const created = await notifications.insertNotification(client, {
+    type: 'feedback',
+    title: '反馈待处理',
+    body: '反馈#' + feedbackId + '有新的留言需要处理',
+    targetKind: 'feedback',
+    targetId: feedbackId,
+    feedbackId: feedbackId,
+    dedupeKey: 'feedback.todo:' + feedbackId + ':' + round + ':after:' + oldNoticeId,
+    payload: { round: round, reason: reason },
+  });
+  if (!created || !created.inserted) return { invalidated: !!current.rows[0], notified: 0 };
+  let notified = 0;
+  for (const username of recipients) {
+    const account = await notifications.getActiveAccount(client, username);
+    if (!account) continue;
+    const rec = await notifications.insertRecipient(client, {
+      notificationId: created.id,
+      recipientSlotKey: 'u:' + username,
+      recipientUsername: account.username,
+      recipientIdentity: account.identity,
+      recipientSubjectId: account.subjectId,
+      status: 'pending',
+    });
+    if (rec && await notifications.deliverRecipient(client, rec.id, 0)) notified++;
+  }
+  return { invalidated: !!current.rows[0], notified: notified };
+}
+
+// 关闭待办：反馈撤回或不再需要处理时调用（保留历史与已处理时间）
+async function closeTodo(client, feedbackId, reason) {
+  await client.query(
+    `UPDATE public.feedbacks
+        SET todo_state = 'done', todo_done_at = now(), updated_at = now()
+      WHERE id = $1 AND todo_state <> 'done'`, [feedbackId]);
+  return syncRoundNotice(client, { feedbackId: feedbackId, reason: reason || '反馈已关闭', notify: false });
+}
+
+// 隐藏或删除留言后重算待处理水位：水位回退到仍在当前水位之前的最后一条有效留言
+async function recountWatermark(client, feedbackId) {
+  const { rows } = await client.query(
+    `UPDATE public.feedbacks f
+        SET todo_watermark = COALESCE((
+              SELECT max(c.id) FROM public.feedback_comments c
+               WHERE c.feedback_id = f.id
+                 AND c.hidden_at IS NULL AND c.deleted_at IS NULL
+                 AND c.id <= f.todo_watermark
+            ), 0),
+            updated_at = now()
+      WHERE f.id = $1
+      RETURNING todo_watermark::text AS watermark`, [feedbackId]);
+  return rows[0] ? rows[0].watermark : null;
+}
+
 // 领取（含直接回复时顺手认领）：并发只成功一次
 async function claim(client, feedbackId, actor) {
   const { rows } = await client.query(
@@ -110,7 +190,11 @@ async function claim(client, feedbackId, actor) {
       RETURNING id, assignee_username`,
     [feedbackId, actor.username, actor.username]
   );
-  if (rows[0]) return { claimed: true, assignee: rows[0].assignee_username };
+  if (rows[0]) {
+    // 自己领取以工作台为准：失效原待领提醒，不给自己重复投递
+    await syncRoundNotice(client, { feedbackId: feedbackId, reason: '已由 ' + actor.username + ' 领取', notify: false });
+    return { claimed: true, assignee: rows[0].assignee_username };
+  }
   const current = await client.query('SELECT assignee_username FROM public.feedbacks WHERE id=$1', [feedbackId]);
   if (!current.rows[0]) throw createError(404, '反馈不存在');
   if (current.rows[0].assignee_username === actor.username) return { claimed: false, assignee: actor.username };
@@ -132,6 +216,8 @@ async function releaseToQueue(client, feedbackId, actor) {
     if (!exists.rows[0]) throw createError(404, '反馈不存在');
     throw createError(409, '该反馈已由 ' + exists.rows[0].assignee_username + ' 负责，不能由他人退回');
   }
+  // 退回待领：旧负责人的提醒退出未读，按当时的有效收件策略提醒待领人
+  await syncRoundNotice(client, { feedbackId: feedbackId, reason: '已退回待领', notify: true });
   return { released: true };
 }
 
@@ -158,11 +244,23 @@ async function assignTo(client, feedbackId, assignee, actor) {
     [feedbackId, target, actor.username]
   );
   if (!rows[0]) throw createError(404, '反馈不存在');
+  // 改派：旧负责人的提醒退出未读，新负责人收到本轮提醒
+  await syncRoundNotice(client, {
+    feedbackId: feedbackId, reason: '已改派给 ' + target, notify: true, newAssignee: target,
+  });
   return { assigned: true, assignee: target };
 }
 
 // 标记待办已处理：只改待办状态，不动反馈业务状态（业务状态另有权限）
-async function completeTodo(client, feedbackId, actor) {
+async function completeTodo(client, feedbackId, actor, expectedWatermark) {
+  // 按「所见水位」拒绝过期处理：处理期间又有新留言时整笔失败，留言与认领保留事务前结果
+  const locked = await client.query(
+    'SELECT todo_watermark::text AS watermark FROM public.feedbacks WHERE id=$1 FOR UPDATE', [feedbackId]);
+  if (!locked.rows[0]) throw createError(404, '反馈不存在');
+  if (expectedWatermark !== undefined && expectedWatermark !== null && String(expectedWatermark) !== ''
+      && String(locked.rows[0].watermark) !== String(expectedWatermark)) {
+    throw createError(409, '这期间该反馈又有新留言，请刷新后再标记已处理');
+  }
   const { rows } = await client.query(
     `UPDATE public.feedbacks
         SET todo_state = 'done', todo_done_at = now(), todo_round = todo_round + 1, updated_at = now()
@@ -175,6 +273,8 @@ async function completeTodo(client, feedbackId, actor) {
     if (!exists.rows[0]) throw createError(404, '反馈不存在');
     throw createError(409, '只有负责人可以把该反馈标记为已处理');
   }
+  // 处理完成后本轮提醒退出未读；历史保留处理时间与操作者
+  await syncRoundNotice(client, { feedbackId: feedbackId, reason: '本轮已处理', notify: false });
   return { done: true };
 }
 
@@ -206,4 +306,5 @@ async function backlog(actor) {
   return rows;
 }
 
-module.exports = { noteComment, claim, assignTo, releaseToQueue, completeTodo, todoCount, backlog, roundRecipients };
+module.exports = { noteComment, claim, assignTo, releaseToQueue, completeTodo, closeTodo, recountWatermark,
+  syncRoundNotice, todoCount, backlog, roundRecipients };

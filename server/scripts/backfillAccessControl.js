@@ -8,6 +8,7 @@
 //   node server/scripts/backfillAccessControl.js --apply --include-admin-users
 //                                                               额外把 ADMIN_USERS 候选按管理员口径回填（须站点确认）
 //   node server/scripts/backfillAccessControl.js --owner <账号>   显式绑定站点所有者（写审计，单独确认）
+//   --owner 可重复或用逗号分隔，一次性绑定多个所有者（如 --owner a --owner b 或 --owner a,b）
 //
 // 铁律：环境变量与同名重建账号都不自动获得角色；owner 必须点名，且写审计记录来源。
 const { pool } = require('../db/connection');
@@ -16,8 +17,15 @@ const accessControl = require('../services/accessControl');
 const args = process.argv.slice(2);
 const APPLY = args.indexOf('--apply') >= 0;
 const INCLUDE_ADMIN_USERS = args.indexOf('--include-admin-users') >= 0;
-const ownerIdx = args.indexOf('--owner');
-const OWNER = ownerIdx >= 0 ? String(args[ownerIdx + 1] || '').trim() : '';
+// --owner 可重复（或逗号分隔）指定多个站点所有者，例如 --owner a --owner b / --owner a,b
+const OWNERS = [];
+args.forEach(function (arg, i) {
+  if (arg !== '--owner') return;
+  String(args[i + 1] || '').split(',').forEach(function (name) {
+    const trimmed = name.trim();
+    if (trimmed && OWNERS.indexOf(trimmed) < 0) OWNERS.push(trimmed);
+  });
+});
 
 function parsePermissions(value) {
   if (!value) return {};
@@ -163,9 +171,11 @@ function fmt(value) { return value === null || value === undefined || value === 
   }
   console.log('\n已回填账号数：' + changed);
 
-  if (OWNER) {
-    const user = await bindOwner(OWNER);
-    console.log('已绑定站点所有者：' + user.username + '（subject_id ' + user.subject_id + '，来源 bootstrap）');
+  if (OWNERS.length) {
+    for (const name of OWNERS) {
+      const user = await bindOwner(name);
+      console.log('已绑定站点所有者：' + user.username + '（subject_id ' + user.subject_id + '，来源 bootstrap）');
+    }
   } else if (owners === 0) {
     console.log('提醒：仍未绑定站点所有者，后台权限管理入口不可用。确认账号后执行 --owner <账号> --apply');
   }

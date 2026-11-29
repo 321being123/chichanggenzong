@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireStaff, requireCapability, requirePermission, isAdminIdentity } = require('../middleware/auth');
+const { requireStaff, requireCapability, requirePermission } = require('../middleware/auth');
 const accessControl = require('../services/accessControl');
 const { REGISTER_CODE } = require('../config');
 const {

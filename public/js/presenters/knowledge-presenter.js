@@ -20,6 +20,7 @@ let ksState = {
   canWriteNotes: false, canPublishNotes: false,
   canWriteResearch: false, canPublishResearch: false,
   draftOnly: false,  // 「我的草稿」视图：只列本人可编辑的草稿
+  draftKind: '',     // 草稿视图的栏目筛选：''=全部 note=投资笔记 research=研究讨论
   isAdmin: false,
   categoryActionId: null,
   categoryActionMode: null,

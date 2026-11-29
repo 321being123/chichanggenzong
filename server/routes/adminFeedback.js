@@ -112,7 +112,11 @@ router.post('/:id/release', requirePermission('feedback.handle'), asyncHandler(a
 // 标记待办已处理：只改待办状态，不改反馈业务状态
 router.post('/:id/todo-done', requirePermission('feedback.handle'), asyncHandler(async function (req, res) {
   const actor = service.actorFromRequest(req);
-  const result = await withTx(function (client) { return todoSvc.completeTodo(client, req.params.id, actor); });
+  // 带上界面所见的水位：处理期间有新留言时返回 409，不做半截处理
+  const expectedWatermark = (req.body && req.body.expectedWatermark) != null ? req.body.expectedWatermark : null;
+  const result = await withTx(function (client) {
+    return todoSvc.completeTodo(client, req.params.id, actor, expectedWatermark);
+  });
   await audit(req, 'feedback_todo_done', req.params.id, '标记待办已处理');
   noStore(res);
   res.json(result);

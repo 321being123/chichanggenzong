@@ -100,6 +100,7 @@ function ksApplyMyDraftsUI() {
       ksState.draftOnly = !ksState.draftOnly;
       ksState.currentCategory = null;
       btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
+      ksApplyDraftKindVisibility();
       window.ksRenderTree();
       window.ksRenderList();
     });
@@ -107,6 +108,31 @@ function ksApplyMyDraftsUI() {
   }
   btn.style.display = '';
   btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
+
+  // 草稿视图下追加栏目筛选：后端 my-drafts 同样支持 kind，这里按已加载列表过滤
+  var kindSelect = ksEl('ks-draft-kind');
+  if (!kindSelect) {
+    kindSelect = document.createElement('select');
+    kindSelect.id = 'ks-draft-kind';
+    kindSelect.className = 'ks-entity-filter';
+    kindSelect.setAttribute('aria-label', '筛选草稿栏目');
+    kindSelect.innerHTML = '<option value="">全部栏目</option>'
+      + '<option value="note">投资笔记</option>'
+      + '<option value="research">研究讨论</option>';
+    kindSelect.addEventListener('change', function () {
+      ksState.draftKind = kindSelect.value || '';
+      window.ksRenderList();
+    });
+    host.appendChild(kindSelect);
+  }
+  ksApplyDraftKindVisibility();
+}
+
+function ksApplyDraftKindVisibility() {
+  var kindSelect = ksEl('ks-draft-kind');
+  if (!kindSelect) return;
+  kindSelect.style.display = ksState.draftOnly ? '' : 'none';
+  kindSelect.value = ksState.draftKind || '';
 }
 
 // ---------- 目录树 ----------
@@ -206,8 +232,11 @@ function ksCollectCategoryIds(node, result) {
 // 「我的草稿」视图的数据：只列当前账号有权编辑的本人草稿（草稿失权后自动消失）
 function ksListSource() {
   if (!ksState.draftOnly) return ksState.articles;
+  var kind = ksState.draftKind || '';
   return ksState.articles.filter(function (a) {
-    return a.status === 'draft' && a.can_edit === true;
+    if (a.status !== 'draft' || a.can_edit !== true) return false;
+    if (kind && (a.article_kind || 'note') !== kind) return false;
+    return true;
   });
 }
 

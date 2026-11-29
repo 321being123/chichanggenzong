@@ -38,8 +38,9 @@ function fmt(n) {
   var decPart = totalCents % 100;
   var intStr = String(intPart);
   var formattedInt = '';
+  // 千分位按 3 位分组（线上反馈 #130：之前按 4 位会显示成 3,6021.20，与页面其他金额不一致）
   for (var i = 0; i < intStr.length; i++) {
-    if (i > 0 && (intStr.length - i) % 4 === 0) formattedInt += ',';
+    if (i > 0 && (intStr.length - i) % 3 === 0) formattedInt += ',';
     formattedInt += intStr[i];
   }
   return sign + '¥' + formattedInt + '.' + String(decPart).padStart(2, '0');
@@ -51,7 +52,7 @@ function fmtQty(n) {
   var intStr = String(Math.floor(Math.abs(num)));
   var formatted = '';
   for (var i = 0; i < intStr.length; i++) {
-    if (i > 0 && (intStr.length - i) % 4 === 0) formatted += ',';
+    if (i > 0 && (intStr.length - i) % 3 === 0) formatted += ',';
     formatted += intStr[i];
   }
   return (num < 0 ? '-' : '') + formatted;

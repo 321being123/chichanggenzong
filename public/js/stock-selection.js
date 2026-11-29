@@ -113,13 +113,16 @@ function ssRenderRealtimeHeader(state) {
   var strategy = state.scheme === 'graham_net_net' ? '格雷厄姆净流动资产' : (ssIsV2(state) ? '投资要义 V2' : '投资要义 V1');
   var gate = meta.gate && meta.gate.status ? (SS_GATE_TEXT[meta.gate.status] || meta.gate.status) : '';
   var computedAt = meta.computedAt ? String(meta.computedAt).replace('T', ' ').slice(0, 19) : '';
+  var durationMs = meta.durationMs != null ? Number(meta.durationMs) : NaN;
+  var durationText = isFinite(durationMs) && durationMs >= 0 ? '本次用时 ' + (durationMs / 1000).toFixed(1) + ' 秒。' : '';
   root.innerHTML = '<div class="ss-run-meta"><span class="ss-tag ss-tag-ok">实时按日筛选</span>'
     + '<span>目标日 ' + ssEsc(meta.asOfDate || state.asOfDate) + '</span>'
     + '<span>策略 ' + ssEsc(strategy) + '</span>'
     + '<span>结果 ' + ssEsc(state.realtimeTotal) + ' 只</span>'
     + (gate ? '<span>' + ssEsc(gate) + '</span>' : '')
     + (computedAt ? '<span>计算于 ' + ssEsc(computedAt) + '</span>' : '')
-    + '</div><div class="ss-run-note">按目标日实时计算全市场结果，只读数据库、不写入归档；组合与候选随日期、市场、策略和个人排除实时变化。</div>';
+    + '</div><div class="ss-run-note">按目标日实时计算全市场结果，只读数据库、不写入归档；组合与候选随日期、市场、策略和个人排除实时变化。'
+    + durationText + '</div>';
 }
 
 function ssInitView() {

@@ -255,8 +255,11 @@ function renderPnlOverview() {
   var container = document.getElementById('pnl-overview');
   if (!container || typeof container.querySelector !== 'function') return;
   var today = todayCN();
-  if (!pnlCustomRange.start) pnlCustomRange.start = today.slice(0, 7) + '-01';
-  if (!pnlCustomRange.end) pnlCustomRange.end = today;
+  // 线上反馈 #131：手动区间查询统一放到「收益 → 收益走势对比 → 自定义区间」，
+  // 盈亏概览不再自带日期控件，只跟着那边的选择显示「可选期间盈亏」。
+  var manualRange = (typeof returnsCustomRange !== 'undefined' && returnsCustomRange.start && returnsCustomRange.end)
+    ? returnsCustomRange : null;
+  if (manualRange) pnlCustomRange = { start: manualRange.start, end: manualRange.end };
   if (!container.querySelector('.pnl-card')) {
     container.innerHTML =
       '<div class="pnl-overview">' +
@@ -267,28 +270,20 @@ function renderPnlOverview() {
           pnlCardHtml('pnl-year', '本年盈亏') +
           pnlCardHtml('pnl-custom', '可选期间盈亏') +
         '</div>' +
-        '<div class="pnl-range">' +
-          '<label>区间 <input type="date" id="pnl-start" aria-label="盈亏区间开始日期"></label>' +
-          '<span>至</span>' +
-          '<label><input type="date" id="pnl-end" aria-label="盈亏区间结束日期"></label>' +
-          '<button type="button" class="btn btn-outline btn-sm" data-act="queryPnlRange">查询</button>' +
-        '</div>' +
       '</div>';
   }
-  var startInput = document.getElementById('pnl-start');
-  var endInput = document.getElementById('pnl-end');
-  if (startInput && document.activeElement !== startInput) startInput.value = pnlCustomRange.start;
-  if (endInput && document.activeElement !== endInput) endInput.value = pnlCustomRange.end;
 
   var todayResult = computeTodayPnl();
   var monthResult = computePnlBetween(today.slice(0, 7) + '-01', today);
   var yearResult = computePnlBetween(today.slice(0, 4) + '-01-01', today);
-  var customResult = computePnlBetween(pnlCustomRange.start, pnlCustomRange.end);
+  var customResult = manualRange
+    ? computePnlBetween(manualRange.start, manualRange.end)
+    : { amount: null, pct: null };
   [
     ['pnl-today', todayResult, pnlTodaySubText(todayResult)],
     ['pnl-month', monthResult, pnlSubText(monthResult)],
     ['pnl-year', yearResult, pnlSubText(yearResult)],
-    ['pnl-custom', customResult, pnlSubText(customResult)]
+    ['pnl-custom', customResult, manualRange ? pnlSubText(customResult) : '在「收益 → 收益走势对比」里选自定义区间后显示']
   ].forEach(function (item) {
     var valueEl = document.getElementById(item[0]);
     var subEl = document.getElementById(item[0] + '-sub');

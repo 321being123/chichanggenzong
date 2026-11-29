@@ -25,6 +25,23 @@ function cellValue(row, key) {
   return numberOrNull(row[key]);
 }
 
+// 线上反馈 #138：导出保留列表的语义颜色——安全性标签的背景/字体色、涨跌的红绿。
+// 颜色取自 public/shared/style.css 的同一套变量（--rating-*-bg/fg、--up、--down），不另立色板。
+const SAFETY_STYLES = {
+  '安全': { bg: 'FFDCFCE7', fg: 'FF166534' },
+  '低风险': { bg: 'FFECFCCB', fg: 'FF3F6212' },
+  '中风险': { bg: 'FFFEF9C3', fg: 'FF854D0E' },
+  '高风险': { bg: 'FFFFEDD5', fg: 'FF9A3412' },
+  '未评级': { bg: 'FFF1F5F9', fg: 'FF64748B' },
+};
+const UP_COLOR = 'FFDC2626';
+const DOWN_COLOR = 'FF15803D';
+const CHANGE_KEYS = ['change_pct', 'stock_change_pct'];
+
+function safetyStyle(value) {
+  return SAFETY_STYLES[String(value || '未评级')] || SAFETY_STYLES['未评级'];
+}
+
 function columnLetter(index) {
   let value = index;
   let letters = '';
@@ -117,7 +134,21 @@ async function buildBondListWorkbook(rows) {
       if (PERCENT_KEY_SET.has(key)) cell.numFmt = '0.00%';
       else if (TEXT_KEY_SET.has(key)) cell.numFmt = '@';
       else cell.numFmt = '0.00';
-      if (rowIndex % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBFCFE' } };
+      if (key === 'safety') {
+        // 安全性标签：与页面 pill 同色，斑马纹不覆盖
+        const style = safetyStyle(source && source.safety);
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: style.bg } };
+        cell.font = { bold: true, color: { argb: style.fg } };
+      } else if (rowIndex % 2 === 1) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBFCFE' } };
+      }
+      if (CHANGE_KEYS.indexOf(key) >= 0) {
+        // 涨跌按国内习惯：涨红、跌绿；持平不着色
+        const change = Number(source && source[key]);
+        if (Number.isFinite(change) && change !== 0) {
+          cell.font = { color: { argb: change > 0 ? UP_COLOR : DOWN_COLOR } };
+        }
+      }
     });
   });
   return workbook;

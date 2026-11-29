@@ -16,7 +16,7 @@ const DEFAULTS = {
   commentMention: true,
   feedbackImplemented: true,
   watchedSecurityArticle: true,
-  arbitrageUnreadBadge: true,
+  arbitrageUnreadBadge: false,
 };
 
 function createError(status, message) {

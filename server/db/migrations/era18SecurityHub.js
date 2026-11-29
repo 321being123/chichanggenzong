@@ -65,8 +65,18 @@ async function migration217SecurityHubArticlesPreferences() {
   `);
 }
 
+// 线上反馈 #129：套利导航小红点提醒改为默认关闭（可在「站内通知 → 提醒设置」手动打开）。
+// 只改列默认值，不改写任何用户已保存的偏好；已有用户的选择保持不变。
+async function migration220ArbitrageBadgeDefaultOff(db) {
+  await db.query(`
+    ALTER TABLE public.notification_preferences
+      ALTER COLUMN arbitrage_unread_badge SET DEFAULT FALSE;
+  `);
+}
+
 module.exports = {
   // 历史别名：初版按 213 注册，保留导出避免旧工作树/脚本引用断裂
   migration213SecurityHubArticlesPreferences: migration217SecurityHubArticlesPreferences,
   migration217SecurityHubArticlesPreferences,
+  migration220ArbitrageBadgeDefaultOff,
 };

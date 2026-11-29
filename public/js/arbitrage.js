@@ -118,15 +118,10 @@ function renderArbUnreadCount(count) {
   badge.style.height = size;
 }
 
-function arbPaintBadgePrefButton(enabled) {
-  var btn = document.getElementById('arb-badge-pref-btn');
-  if (!btn) return;
-  var loggedIn = typeof username !== 'undefined' && !!username;
-  btn.hidden = !loggedIn;
-  if (!loggedIn) return;
-  btn.textContent = enabled !== false ? '红点提醒：开' : '红点提醒：关';
-  btn.setAttribute('aria-pressed', enabled !== false ? 'true' : 'false');
-  btn.classList.toggle('active', enabled !== false);
+function arbPaintBadgePrefButton() {
+  // 线上反馈 #129：套利页的「红点提醒：开/关」快捷按钮已下线，
+  // 开关统一在「站内通知 → 提醒设置」中管理（默认关闭，可手动打开）。
+  // 函数保留为空实现，避免既有调用点（登录态刷新、页签切换）报错。
 }
 
 function initArbUnreadBadge() {

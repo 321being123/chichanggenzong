@@ -153,9 +153,9 @@
             : ''));
       }
     });
-    if (badges.length) {
-      parts.push('<div class="hub-bar-row"><span class="hub-bar-label">跨模块信号</span><div class="hub-pills">' + badges.join('') + '</div></div>');
-    }
+    // 线上反馈 #127：证券分析页的「跨模块信号」不再展示（功能关闭）。
+    // 保留上方数据装配与跳转处理，仅停止渲染该行，避免改动后端上下文接口与既有跳转契约。
+    void badges;
 
     var uc = ctx.userContext;
     if (uc && uc.positions && uc.positions.groups && uc.positions.groups.length) {

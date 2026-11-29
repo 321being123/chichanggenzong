@@ -545,11 +545,66 @@ const JOB_VALUE_LABELS = {
   success: '成功', available: '可用', source_not_disclosed: '来源未披露',
 };
 Object.assign(JOB_VALUE_LABELS, JOB_REASON_CODE_LABELS);
+// 线上反馈 #126：任务详情要用大白话说清「这个任务干什么」和「服务哪个模块」，
+// 不能再出现「其他后台任务」这种看不出用途的占位文案。
+const JOB_PURPOSE = {
+  company_financial_incremental_sync: ['个股分析与选股', '给个股补齐最新财报数据，供财务三表、估值和选股使用'],
+  index_baseline: ['市场基准', '补齐历史指数点位，作为收益对比和估值的分母'],
+  index_recent: ['市场基准', '每个交易日补最新指数点位，供收益对比使用'],
+  nav_snapshot: ['持仓与收益', '收盘后记录账户净值和总资产，收益曲线和盈亏概览都按它计算'],
+  hk_rate: ['持仓与收益', '更新港币汇率，港股持仓折算成人民币时使用'],
+  bond_safety_refresh: ['可转债安全性', '重算全部可转债的安全性评级和风险标签'],
+  convertible_bond_universe_refresh: ['可转债行情', '同步可转债主档和每日行情价格'],
+  convertible_bond_redemption_announcement_sync: ['强赎监控', '抓取强赎公告并更新强赎进度'],
+  convertible_bond_revision_motive_inputs_sync: ['下修监控', '收集下修动机判断所需的输入数据'],
+  convertible_bond_revision_motive_calculate: ['下修监控', '计算下修动机评分'],
+  convertible_bond_announcement_history_sync: ['下修监控', '同步下修和转股价调整的公告事实'],
+  convertible_bond_announcement_reparse: ['下修监控', '重新解析旧的转债公告，修正历史结论'],
+  convertible_bond_valuation_refresh: ['可转债估值', '刷新可转债估值和估值预警'],
+  stock_analysis_refresh: ['个股分析', '刷新单只股票的分析数据和快照'],
+  stock_selection_daily_cn: ['A股选股', '按当日数据生成 A股候选组合'],
+  stock_selection_daily_hk: ['港股选股', '按当日数据生成港股候选组合'],
+  stock_selection_weekly_cn: ['A股选股', '生成 A股周度正式组合'],
+  stock_selection_weekly_hk: ['港股选股', '生成港股周度正式组合'],
+  ipo_calendar_refresh: ['打新日历', '更新新股申购日历和打新日报'],
+  ipo_history_sync: ['打新', '同步 IPO 历史事实数据'],
+  market_volatility_sync: ['市场周期', '同步市场波动率等周期指标'],
+  hk_trade_rules_sync: ['港股交易规则', '同步港股每手股数等交易规则'],
+  hk_trade_calendar_sync: ['交易日历', '同步港交所交易日历'],
+  hk_ipo_preopen: ['港股打新', '盘前同步港股新股申购事实'],
+  hk_ipo_postclose: ['港股打新', '盘后同步港股新股配发和上市结果'],
+  hk_ipo_enrichment: ['港股打新', '补全港股新股的官方招股文件信息'],
+  arbitrage_sync: ['套利机会', '同步港交所和巨潮的套利相关公告'],
+  arbitrage_reparse: ['套利机会', '重新解析套利公告条款'],
+  holiday_sync: ['交易日历', '同步每年的休市日'],
+  site_analytics_retention: ['站点统计', '清理过期的网站访问统计'],
+  storage_retention: ['系统维护', '清理过期的数据库存储数据'],
+  notification_dispatch: ['站内通知', '把产生的通知投递给对应账号'],
+  account_price_backfill: ['持仓与收益', '补账户缺失的行情和持仓基准数据'],
+  cn_stock_eod_sync: ['A股日终', '收盘后同步 A股价格、财报、指数和波动指标'],
+  hk_stock_eod_sync: ['港股日终', '收盘后同步港股全市场行情和估值'],
+  convertible_bond_eod_sync: ['可转债日终', '同步可转债主档、日线和持有人数据'],
+  exchange_announcements_sync: ['公告中心', '统一采集交易所公告并分发给各业务模块'],
+  bond_analytics_refresh: ['可转债分析', '刷新可转债估值和安全评分'],
+  stock_analytics_refresh: ['个股分析', '刷新个股分析并归档选股轻量结果'],
+  system_retention: ['系统维护', '清理系统过期数据并核对投影'],
+  manual_backfill: ['手动操作', '人工触发补漏收盘数据'],
+  manual_holiday_sync: ['手动操作', '人工核对并更新休市日历'],
+};
+function jobPurpose(job) {
+  if (!job) return null;
+  if (JOB_PURPOSE[job]) return JOB_PURPOSE[job];
+  if (job.indexOf('market_close:') === 0) {
+    return ['收盘数据', '收盘后补齐' + job.slice('market_close:'.length) + '的当日收盘价'];
+  }
+  return null;
+}
 function jobLabel(job) {
   if (!job) return '—';
   if (JOB_LABELS[job]) return JOB_LABELS[job];
   if (job.indexOf('market_close:') === 0) return job.slice('market_close:'.length) + '收盘数据';
-  return '其他后台任务';
+  // 未登记中文名时显示原始任务代码，避免用「其他后台任务」掩盖真实身份
+  return job;
 }
 // 同名任务一天会按子模式裂出多个槽位（方案 5.5）：只显示 jobLabel 无法分辨用途。
 // 槽位名称显式拼接中文子模式与市场，不改任何 job_code 与排程时刻。
@@ -1270,7 +1325,11 @@ function adminPaintJobSlotDetail(d) {
     const waitingText = waitingState
       ? (translateJobText(waitingState.label || '等待中') + (waitingReason ? '（原因：' + waitingReason + '）' : ''))
       : '当前不需要等待复查';
-    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p><p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '不需要水位校验' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
+    const purpose = jobPurpose(d.job_code || d.job);
+    const purposeHtml = purpose
+      ? '<p><b>用途：</b>服务「' + escapeHtml(purpose[0]) + '」——' + escapeHtml(purpose[1]) + '</p>'
+      : '<p><b>用途：</b>该任务还没有登记用途说明，请按任务代码核对（' + escapeHtml(String(d.job_code || d.job || '未知代码')) + '）</p>';
+    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p>' + purposeHtml + '<p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '不需要水位校验' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
     openAdminModal('任务详情', html, '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
 }
 

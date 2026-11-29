@@ -109,7 +109,8 @@ async function run() {
     // 2) 六项提醒设置 + 旧四项兼容 + 删号重注册恢复默认
     const defPref = await prefs.read(subjMuted);
     assert.strictEqual(defPref.watchedSecurityArticle, true);
-    assert.strictEqual(defPref.arbitrageUnreadBadge, true);
+    // 线上反馈 #129：套利导航小红点改为默认关闭，可在通知设置里手动打开
+    assert.strictEqual(defPref.arbitrageUnreadBadge, false);
     assert.strictEqual(defPref.version, 0);
 
     const savedMuted = await prefs.save(subjMuted, {
@@ -137,7 +138,7 @@ async function run() {
     const subjRecreate2 = await subjectIdOf(uRecreate, pool);
     assert.notStrictEqual(subjRecreate1, subjRecreate2);
     const afterRecreate = await prefs.read(subjRecreate2);
-    assert.strictEqual(afterRecreate.arbitrageUnreadBadge, true);
+    assert.strictEqual(afterRecreate.arbitrageUnreadBadge, false);
     assert.strictEqual(afterRecreate.watchedSecurityArticle, true);
 
     const sourceId = (await pool.query('SELECT source_id FROM ops.data_sources ORDER BY source_id LIMIT 1')).rows[0].source_id;
@@ -240,6 +241,13 @@ async function run() {
     const badgeOff = await arbService.getArbitrageBadgeState(uMuted);
     assert.strictEqual(badgeOff.badgeEnabled, false);
     assert.strictEqual(badgeOff.unreadCount, 0);
+    // 线上反馈 #129：红点提醒默认关闭，这里显式开启，验证「开启后仍统计未读数」
+    const subjStockHolder = await subjectIdOf(uStockHolder, pool);
+    await pool.query(
+      `INSERT INTO public.notification_preferences (subject_id, arbitrage_unread_badge) VALUES ($1, TRUE)
+       ON CONFLICT (subject_id) DO UPDATE SET arbitrage_unread_badge = TRUE`,
+      [subjStockHolder],
+    );
     const badgeOn = await arbService.getArbitrageBadgeState(uStockHolder);
     assert.strictEqual(badgeOn.badgeEnabled, true);
     assert.ok(badgeOn.unreadCount >= 1);

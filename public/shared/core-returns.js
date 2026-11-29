@@ -176,6 +176,9 @@ async function addCashFlow() {
 
 const chartMap = {};
 let returnMode = '1y';
+// 线上反馈 #131：收益走势对比增加「自定义区间」选项，手动选起止日期；
+// 这是全站唯一的手动区间入口，盈亏概览的「可选期间盈亏」跟随这里的选择。
+var returnsCustomRange = { start: '', end: '' };
 let indexVisibility = {
   '沪深300': true,
   '上证指数': true,
@@ -285,6 +288,14 @@ function renderReturnsStats() {
             '<button class="period-btn active" data-mode="1y" data-act="switchReturnMode" data-arg1="1y">近一年</button>' +
             '<button class="period-btn" data-mode="2y" data-act="switchReturnMode" data-arg1="2y">近两年</button>' +
             '<button class="period-btn" data-mode="all" data-act="switchReturnMode" data-arg1="all">全部</button>' +
+            '<button class="period-btn" data-mode="custom" data-act="switchReturnMode" data-arg1="custom">自定义区间</button>' +
+          '</div>' +
+          '<div id="returns-custom-range" data-style="display:none;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:13px;">' +
+            '<label>从 <input type="date" id="returns-range-start" aria-label="收益区间开始日期"></label>' +
+            '<span>至</span>' +
+            '<label><input type="date" id="returns-range-end" aria-label="收益区间结束日期"></label>' +
+            '<button type="button" class="btn btn-outline btn-sm" data-act="applyReturnsCustomRange">查询</button>' +
+            '<span class="u-c-muted u-fs-12">选好后点查询，走势图和盈亏概览的可选期间会一起刷新</span>' +
           '</div>' +
         '</div>' +
         '<div data-style="margin-bottom:10px;font-size:13px;">' +
@@ -446,7 +457,12 @@ async function renderNavVsIndexChart(canvasId, opts) {
   }
 
   let navData = getPerformanceNavHistory();
-  if (mode) {
+  if (mode === 'custom') {
+    var cStart = returnsCustomRange.start;
+    var cEnd = returnsCustomRange.end;
+    if (cStart) navData = navData.filter(function (d) { return d.date >= cStart; });
+    if (cEnd) navData = navData.filter(function (d) { return d.date <= cEnd; });
+  } else if (mode) {
     const start = periodStart(mode);
     if (start) navData = navData.filter(function (d) { return d.date >= start; });
   } else if (period > 0) {
@@ -593,6 +609,30 @@ function switchReturnMode(mode) {
   var btn = document.querySelector('#returns-section [data-mode="' + mode + '"]');
   if (btn) btn.classList.add('active');
   renderReturnsChart();
+  // 结构可能刚由 renderReturnsStats 生成，必须在渲染后再控制日期行显隐
+  var rangeRow = document.getElementById('returns-custom-range');
+  if (rangeRow) {
+    rangeRow.style.display = mode === 'custom' ? 'flex' : 'none';
+    if (mode === 'custom') {
+      var startInput = document.getElementById('returns-range-start');
+      var endInput = document.getElementById('returns-range-end');
+      if (startInput && !startInput.value) startInput.value = returnsCustomRange.start || periodStart('1y');
+      if (endInput && !endInput.value) endInput.value = returnsCustomRange.end || new Date().toISOString().slice(0, 10);
+    }
+  }
+}
+
+// 自定义区间：写回全局状态后同时刷新走势图与盈亏概览的「可选期间盈亏」
+function applyReturnsCustomRange() {
+  var startInput = document.getElementById('returns-range-start');
+  var endInput = document.getElementById('returns-range-end');
+  var start = startInput ? String(startInput.value || '') : '';
+  var end = endInput ? String(endInput.value || '') : '';
+  if (!start || !end) { if (typeof showToast === 'function') showToast('请选择起止日期'); return; }
+  if (start > end) { if (typeof showToast === 'function') showToast('开始日期不能晚于结束日期'); return; }
+  returnsCustomRange = { start: start, end: end };
+  renderReturnsChart();
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
 }
 
 function toggleIndex(name) {

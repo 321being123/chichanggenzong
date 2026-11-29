@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-11-29",
+  "lastReviewed": "2026-11-30",
   "rules": [
     {
       "id": "HK-DAILY-CLOSE-SNAPSHOT-001",
@@ -7266,6 +7266,22 @@
       }
     ],
     "owner": "投资策略选股中心",
+    "status": "local_verified"
+  },
+  {
+    "id": "FEEDBACK-138-EXPORT-COLOR-001",
+    "title": "上市可转债导出的语义颜色必须与列表一致：安全性标签的背景/字体色取自 --rating-*-bg/fg 且不被斑马纹覆盖，涨跌幅与正股涨跌按涨红跌绿着色，缺失值不着色",
+    "implementation": {
+      "file": "server/services/bondListExport.js",
+      "symbol": "buildBondListWorkbook"
+    },
+    "tests": [
+      {
+        "file": "server/test/bond-list-export.test.js",
+        "pattern": "导出保留安全性标签背景色与涨跌红绿，且不被斑马纹覆盖"
+      }
+    ],
+    "owner": "可转债安全性",
     "status": "local_verified"
   }
 ]

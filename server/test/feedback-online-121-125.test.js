@@ -152,7 +152,12 @@ function section(html, startToken, endToken) {
   w.renderStats();
   assert.ok(w.document.getElementById('pnl-month').textContent.includes('+¥1000.00'), '本月盈亏必须渲染金额');
   assert.ok(w.document.getElementById('pnl-year').textContent.includes('+¥20000.00'), '本年盈亏必须渲染金额');
-  assert.ok(w.document.getElementById('pnl-custom').textContent.includes('¥1000.00'), '默认可选区间按本月展示');
+  // 线上反馈 #131：日期查询移到「收益 → 收益走势对比 → 自定义区间」，
+  // 未选区间时「可选期间盈亏」显示缺失，不再默认按本月顶替。
+  assert.ok(w.document.getElementById('pnl-custom').textContent.includes('—'), '未选自定义区间时可选期间显示缺失');
+  w.returnsCustomRange = { start: '2026-01-01', end: '2026-06-30' };
+  w.renderPnlOverview();
+  assert.ok(w.document.getElementById('pnl-custom').textContent.includes('+¥14000.00'), '选自定义区间后按该区间展示');
   const toggle = w.document.getElementById('stats-privacy-toggle');
   assert.ok(toggle, '总资产卡片必须提供显隐按钮');
   assert.strictEqual(toggle.getAttribute('aria-pressed'), 'false');

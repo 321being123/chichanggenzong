@@ -710,7 +710,7 @@ async function insertArticleNotificationBatch(db, rows) {
   return { inserted: noticeIds.length, notificationIds: noticeIds };
 }
 
-// 套利导航红点开关：按用户名读取当前活跃账号的偏好（无行视为默认开启）
+// 套利导航红点开关：按用户名读取当前活跃账号的偏好（无行视为默认关闭，见线上反馈 #129）
 async function readArbitrageBadgePreference(db, username) {
   if (!username) return false;
   const { rows } = await db.query(
@@ -721,7 +721,7 @@ async function readArbitrageBadgePreference(db, username) {
     [username]
   );
   if (!rows[0]) return false;
-  return rows[0].enabled !== false;
+  return rows[0].enabled === true;
 }
 
 // ---------- 提醒偏好（按账号主体单行） ----------
@@ -789,7 +789,7 @@ async function insertPreferences(db, subjectId, values) {
     `INSERT INTO public.notification_preferences
        (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented,
         watched_security_article, arbitrage_unread_badge)
-     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, TRUE))
+     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, FALSE))
      ON CONFLICT (subject_id) DO NOTHING
      RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,

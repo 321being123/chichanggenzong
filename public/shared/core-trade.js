@@ -295,10 +295,15 @@ function editPosition(id) {
   const p = data.positions.find(x => x.id === id);
   if (!p) return;
   editingId = id;
-  // 恢复正常编辑模式，启用所有字段
-  ['modal-code','modal-name','modal-price','modal-qty','modal-cost','modal-note'].forEach(function(fid) {
+  // 线上反馈 #132：代码、名称、现价、数量由交易流水产生，编辑时只读；成本价、分类和备注仍可改
+  ['modal-code','modal-name','modal-price','modal-qty'].forEach(function(fid) {
+    document.getElementById(fid).disabled = true;
+  });
+  ['modal-cost','modal-note'].forEach(function(fid) {
     document.getElementById(fid).disabled = false;
   });
+  var lockHint = document.getElementById('modal-lock-hint');
+  if (lockHint) lockHint.hidden = false;
   document.getElementById('modal-title').textContent = '编辑持仓';
   document.getElementById('modal-save-btn').textContent = '更新';
   document.getElementById('modal-code').value = p.code || '';
@@ -314,6 +319,8 @@ function editPosition(id) {
 
 function editCash() {
   editingId = 'cash';
+  var cashLockHint = document.getElementById('modal-lock-hint');
+  if (cashLockHint) cashLockHint.hidden = true;
   // 禁用非类型/细类字段
   ['modal-code','modal-name','modal-price','modal-qty','modal-cost','modal-note'].forEach(function(fid) {
     document.getElementById(fid).disabled = true;
@@ -709,6 +716,14 @@ function isDuplicateVisionImage(base64) {
     if (tradeMode !== 'smart') return;
     var tradesPage = document.getElementById('page-trades');
     if (!tradesPage || !tradesPage.classList.contains('active')) return;
+    // 线上反馈 #139：只有焦点落在「智能导入」区域内才接管粘贴，且输入框/文本域内一律不接管。
+    // 之前在录入交易页任意位置粘贴截图都会被自动塞进智能导入队列，用户在别处复制的图片会被误识别。
+    var pasteTarget = e.target;
+    var smartSection = document.getElementById('trade-smart-section');
+    if (!smartSection) return;
+    if (!pasteTarget || !(smartSection === pasteTarget || smartSection.contains(pasteTarget))) return;
+    var tagName = pasteTarget.tagName ? String(pasteTarget.tagName).toUpperCase() : '';
+    if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT' || pasteTarget.isContentEditable) return;
     var items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
     var images = [];

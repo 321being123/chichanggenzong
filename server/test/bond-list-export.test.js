@@ -284,6 +284,33 @@ check('导出实现只序列化本地行，不新增 GET 分支、不回查/重�
   assert(app.includes('csrfMiddleware') && app.includes("express.json({ limit: '1mb'"), '全局来源校验与请求体大小限制必须保留');
 });
 
+// 线上反馈 #138：导出要保留列表的语义颜色——安全性标签的背景/字体色、涨跌红绿。
+check('导出保留安全性标签背景色与涨跌红绿，且不被斑马纹覆盖', async () => {
+  const workbook = await buildBondListWorkbook([ROW_A, ROW_B, ROW_MISSING]);
+  const sheet = workbook.getWorksheet('上市可转债');
+  const col = (key) => COLUMNS.findIndex(([k]) => k === key) + 1;
+  const rowA = sheet.getRow(2);   // 安全 / 涨
+  const rowB = sheet.getRow(3);   // 中风险 / 跌（斑马纹行）
+  const rowC = sheet.getRow(4);   // 未评级 / 缺失
+
+  const safeCell = rowA.getCell(col('safety'));
+  assert.strictEqual(safeCell.fill.fgColor.argb, 'FFDCFCE7', '安全性「安全」背景色');
+  assert.strictEqual(safeCell.font.color.argb, 'FF166534', '安全性「安全」字体色');
+
+  const mediumCell = rowB.getCell(col('safety'));
+  assert.strictEqual(mediumCell.fill.fgColor.argb, 'FFFEF9C3', '安全性「中风险」背景色必须与页面一致');
+  assert.notStrictEqual(mediumCell.fill.fgColor.argb, 'FFFBFCFE', '斑马纹不得覆盖安全性背景');
+
+  assert.strictEqual(rowC.getCell(col('safety')).fill.fgColor.argb, 'FFF1F5F9', '未评级保持中性底色');
+
+  assert.strictEqual(rowA.getCell(col('change_pct')).font.color.argb, 'FFDC2626', '涨跌幅为正必须红色');
+  assert.strictEqual(rowA.getCell(col('stock_change_pct')).font.color.argb, 'FFDC2626', '正股涨跌为正必须红色');
+  assert.strictEqual(rowB.getCell(col('change_pct')).font.color.argb, 'FF15803D', '涨跌幅为负必须绿色');
+  assert.strictEqual(rowB.getCell(col('stock_change_pct')).font.color.argb, 'FF15803D', '正股涨跌为负必须绿色');
+  const missingFont = rowC.getCell(col('change_pct')).font;
+  assert.ok(!missingFont || missingFont.color === undefined, '缺失值不着色');
+});
+
 (async () => {
   let pass = 0, fail = 0;
   for (const [name, fn] of queue) {

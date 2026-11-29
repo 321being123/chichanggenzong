@@ -380,6 +380,8 @@ async function loadStockSelection() {
 async function ssLoadRealtimeSelection() {
   var api = window.StockSelectionApi;
   if (!api || typeof api.screen !== 'function') { ssState.viewMode = 'archive'; return loadStockSelection(); }
+  // 线上反馈 #128：记录本次实时筛选从发起到拿到结果的真实耗时，供结果头黄条展示
+  var screenStartedAt = Date.now();
   var guard = ssBeginLoad('realtime:' + ssState.market + ':' + ssState.scheme + ':' + String(ssState.asOfDate || ''));
   if (!guard) return;
   var requestOwner = { ownerUser: ssState.ownerUser, ownerIdentity: ssState.ownerIdentity || '' };
@@ -426,6 +428,7 @@ async function ssLoadRealtimeSelection() {
     });
     if (!guard.current()) return;
     ssApplyRealtimeScreen(screen, false);
+    if (ssState.realtimeMeta) ssState.realtimeMeta.durationMs = Date.now() - screenStartedAt;
     if (typeof ssRenderCandidates === 'function') ssRenderCandidates(ssState);
     if (typeof ssRenderPortfolio === 'function') ssRenderPortfolio(ssState);
     if (typeof ssRenderExclusions === 'function') ssRenderExclusions(ssState);

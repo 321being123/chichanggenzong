@@ -13,7 +13,7 @@ var arbState = {
   unreadVersion: 0,
   unreadLoading: false,
   unreadTimer: null,
-  badgeEnabled: true,
+  badgeEnabled: false, // 线上反馈 #129：默认关闭，以服务端偏好为准
   // 请求序号守卫（防旧响应覆盖新状态）：列表/详情/未读/已看四条取数流各自领号，
   // 流内旧响应直接丢弃（不渲染、不写状态、不提示），流间互不作废（轮询/标记不得杀掉在途列表或详情）。
   seq: 0,
@@ -30,7 +30,7 @@ function stopArbUnreadPolling() {
 }
 
 function syncArbUnreadBadgePreference(enabled) {
-  arbState.badgeEnabled = enabled !== false;
+  arbState.badgeEnabled = enabled === true;
   if (typeof arbPaintBadgePrefButton === 'function') arbPaintBadgePrefButton(arbState.badgeEnabled);
   if (!arbState.badgeEnabled) {
     arbState.unreadSeq = (arbState.unreadSeq || 0) + 1;
@@ -62,7 +62,7 @@ async function toggleArbBadgePreference() {
     var getRes = await window.siteApi.get('/api/notifications/preferences', { cache: 'no-store' });
     if (!getRes.ok || !getRes.payload) throw new Error('读取设置失败');
     var cur = getRes.payload;
-    var nextVal = !(cur.arbitrageUnreadBadge !== false);
+    var nextVal = cur.arbitrageUnreadBadge !== true;
     var putRes = await window.siteApi.put('/api/notifications/preferences', {
       version: Number(cur.version) || 0,
       articleComment: cur.articleComment !== false,

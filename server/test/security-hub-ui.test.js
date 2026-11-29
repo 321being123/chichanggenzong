@@ -172,16 +172,19 @@ async function run() {
   assert.strictEqual(unreadCalls, 1);
   assert.strictEqual(w.arbState.badgeEnabled, false);
   assert.strictEqual(w.arbState.unreadTimer, null, '关闭红点后必须清理 60s 轮询定时器');
-  assert.strictEqual(w.document.getElementById('arb-badge-pref-btn').textContent, '红点提醒：关');
+  // 线上反馈 #129：套利页的快捷开关已下线，红点提醒只在「站内通知 → 提醒设置」里控制
+  assert.strictEqual(w.document.getElementById('arb-badge-pref-btn').textContent, '', '套利页快捷开关不再渲染文字');
 
   // 4) 全景渲染：溢价率百分数直显、A/H 不可比、选股周/日双结果、持仓分组、真实总数与查看更多
   await w.securityHubPresenter.loadSecurityHubContext('600745.SH');
   const bar = w.document.getElementById('security-hub-bar');
   assert.strictEqual(bar.hidden, false);
   assert.ok(bar.textContent.includes('A/H 不可比'), 'A/H 错期必须显示不可比');
-  assert.ok(bar.textContent.includes('投资要义 V2 · 周正式 第5席'));
-  assert.ok(bar.textContent.includes('未入选最新组合（2026-11-25）'));
-  assert.ok(bar.textContent.includes('查看选股规则体检'));
+  // 线上反馈 #127：跨模块信号整行关闭，选股席位/未入选/规则体检入口都不再渲染
+  assert.ok(!bar.textContent.includes('跨模块信号'), '跨模块信号行已关闭');
+  assert.ok(!bar.textContent.includes('投资要义 V2 · 周正式 第5席'));
+  assert.ok(!bar.textContent.includes('未入选最新组合'));
+  assert.ok(!bar.textContent.includes('查看选股规则体检'));
   assert.ok(bar.textContent.includes('闻泰科技（当前）'));
   assert.ok(bar.textContent.includes('闻泰转债'));
   assert.ok(!bar.textContent.includes('共 210'), '不同证券数量不得合并');

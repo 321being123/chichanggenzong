@@ -759,15 +759,10 @@
 <!-- 套利机会（一级页） -->
 <div class="main-page" id="main-arbitrage">
   <div class="bond-header">
-    <div class="nt-header-inner">
-      <div class="bond-sub-nav">
-        <button class="bond-sub-tab active" data-arb-tab="a_stock" data-act="switchArbTab" data-arg="a_stock">A 股套利</button>
-        <button class="bond-sub-tab" data-arb-tab="hk_privatisation" data-act="switchArbTab" data-arg="hk_privatisation">港股私有化</button>
-        <button class="bond-sub-tab" data-arb-tab="hk_rights" data-act="switchArbTab" data-arg="hk_rights">港股供股权</button>
-      </div>
-      <div class="nt-header-actions">
-        <button type="button" class="btn btn-outline btn-sm" id="arb-badge-pref-btn" data-act="toggleArbBadgePreference" hidden>红点提醒：开</button>
-      </div>
+    <div class="bond-sub-nav">
+      <button class="bond-sub-tab active" data-arb-tab="a_stock" data-act="switchArbTab" data-arg="a_stock">A 股套利</button>
+      <button class="bond-sub-tab" data-arb-tab="hk_privatisation" data-act="switchArbTab" data-arg="hk_privatisation">港股私有化</button>
+      <button class="bond-sub-tab" data-arb-tab="hk_rights" data-act="switchArbTab" data-arg="hk_rights">港股供股权</button>
     </div>
   </div>
   <div class="feature-page-shell">
@@ -1194,12 +1189,12 @@
 <!-- 编辑弹窗 -->
 <div class="modal-overlay" id="modal-overlay">
   <div class="modal">
-    <h2 id="modal-title">编辑持仓</h2>
+    <h2 id="legacy-modal-title">编辑持仓</h2>
     <button type="button" class="modal-close" aria-label="关闭" data-act="closeModal" data-arg="modal-overlay">&times;</button>
     <div id="modal-body"></div>
     <div class="modal-actions">
       <button class="btn btn-outline" data-act="closeModal" data-arg="modal-overlay">取消</button>
-      <button class="btn btn-primary" id="modal-save-btn">更新</button>
+      <button class="btn btn-primary" id="legacy-modal-save-btn">更新</button>
     </div>
   </div>
 </div>
@@ -1336,7 +1331,8 @@
   <div class="modal">
     <h2 id="modal-title">新增持仓</h2>
     <button type="button" class="modal-close" aria-label="关闭" data-act="closeModal" data-arg="modal-add">&times;</button>
-    <div class="form-row-2col">
+    <p class="u-fs-12 u-c-muted" id="modal-lock-hint" hidden>证券代码、名称、现价、数量由交易流水决定，不能在这里直接改；如需变更请录入交易。这里可修改成本价、分类和备注。</p>
+    <div class="form-row-2col" id="modal-add-fields">
       <div class="form-group"><label>证券代码</label><input id="modal-code" placeholder="如 601919"></div>
       <div class="form-group"><label>证券名称</label><input id="modal-name" placeholder="自动获取"></div>
       <div class="form-group"><label>现价</label><input id="modal-price" type="number" step="0.001" placeholder="0.000" inputmode="decimal"></div>

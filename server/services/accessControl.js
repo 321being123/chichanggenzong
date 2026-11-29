@@ -73,6 +73,13 @@ const BUILTIN_ROLES = [
       'feedback.update_status', 'feedback.manage_routing'],
   },
   {
+    // 私密反馈属于「单独授权」：不能顺带包含在反馈处理或主管角色里，
+    // 否则只要给某人派工就顺带让他看到私密内容。首期通过这个角色承载按需另授。
+    code: 'role.feedback_private', name: '私密反馈查看',
+    description: '在反馈管理中查看私密反馈与其附件。属额外授权，需与反馈处理员或反馈主管角色叠加使用。',
+    permissions: ['feedback.read_private'],
+  },
+  {
     code: 'role.system_admin', name: '系统管理员',
     description: '管理分配给自己的后台运营功能，预设包含平台概览、全站操作审计与发布回写。',
     permissions: ['system.overview_read', 'audit.read', 'ops.manage', 'users.manage', 'benchmark.publish', 'feedback.release'],

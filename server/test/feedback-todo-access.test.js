@@ -223,6 +223,26 @@ function baseConfig() {
       finally { client.release(); }
     });
 
+    await test('私密反馈须单独授权：处理员看不到，补授权后可见', async function () {
+      const created = await service.createFeedback(alice, {
+        type: 'bug', title: '私密反馈测试', description: '私密内容用于验证单独授权', pagePath: '/?main=home', visibility: 'private',
+      }, []);
+      const id = created.id;
+      // agent1 只有处理员角色，不含 feedback.read_private
+      const listBefore = await service.adminList(agent1, {});
+      assert.ok(!listBefore.items.some(function (i) { return String(i.id) === String(id); }),
+        '无私密权限时列表不应出现私密反馈');
+      await assert.rejects(function () { return service.adminDetail(id, agent1); }, /不存在|无权/);
+
+      await grantRoles(pool, 'agent1', ['role.feedback_private']);
+      const privateActor = service.actorFromGrants('agent1', GRANTS.agent.concat(['feedback.read_private']));
+      const listAfter = await service.adminList(privateActor, {});
+      assert.ok(listAfter.items.some(function (i) { return String(i.id) === String(id); }),
+        '补授私密查看后应能看到私密反馈');
+      const detail = await service.adminDetail(id, privateActor);
+      assert.strictEqual(String(detail.feedback.id), String(id));
+    });
+
     await test('处理员列表看不到他人负责的反馈，主管可以', async function () {
       const mine = await service.adminList(agent1, {});
       const all = await service.adminList(supervisor, {});

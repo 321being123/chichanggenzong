@@ -87,7 +87,7 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
     assert.ok(adminAccessSrc.includes("router.put('/routing'"), '缺少收件设置接口');
   });
   await check('后台前端按权限隐藏菜单（前端隐藏不作为安全边界）', () => {
-    assert.ok(/const VIEW_CAPABILITY = \{/.test(adminJsSrc), '缺少 VIEW_CAPABILITY 映射');
+    assert.ok(/const VIEW_PERMISSION = \{/.test(adminJsSrc), '缺少 VIEW_PERMISSION 映射');
     assert.ok(/function applyMenuPermissions/.test(adminJsSrc), '缺少 applyMenuPermissions');
     assert.ok(adminJsSrc.includes('applyMenuPermissions();'), '初始化未调用 applyMenuPermissions');
     assert.ok(adminJsSrc.indexOf("if (d.role !== 'admin') { window.location.href") === -1,
@@ -287,6 +287,20 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
     const after = await pool.query('SELECT reviewed_by FROM event.arbitrage_cases WHERE case_id=$1', [caseId]);
     assert.strictEqual(after.rows[0].reviewed_by, 'perm2_admin', '审核人必须是当前登录账号');
     await pool.query('DELETE FROM event.arbitrage_cases WHERE case_id=$1', [caseId]);
+  });
+
+  await check('私密反馈查看是独立角色，不随处理员或主管角色顺带给出', async () => {
+    const accessControl = require('../services/accessControl');
+    const supervisor = accessControl.roleDefinition('role.feedback_supervisor');
+    const agent = accessControl.roleDefinition('role.feedback_agent');
+    const privateRole = accessControl.roleDefinition('role.feedback_private');
+    assert.ok(privateRole, '缺少私密反馈查看角色');
+    assert.deepStrictEqual(privateRole.permissions, ['feedback.read_private'],
+      '私密反馈角色只应包含私密查看权限');
+    assert.ok(!supervisor.permissions.includes('feedback.read_private'),
+      '反馈主管不应顺带获得私密反馈访问');
+    assert.ok(!agent.permissions.includes('feedback.read_private'),
+      '反馈处理员不应顺带获得私密反馈访问');
   });
 
   await check('权限反查与后端裁决同源', async () => {

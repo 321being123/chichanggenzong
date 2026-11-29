@@ -38,6 +38,9 @@ function suggestedRoles(row, isAdminUserCandidate) {
   if (isAdminRole || isAdminUserCandidate || perms.content_manage) {
     roles.add('role.content_moderator');
     roles.add('role.feedback_supervisor');
+    // 旧的 content_manage 能看到私密反馈（含附件）；新体系把它拆成独立授权，
+    // 按「保留原有能力」原则给回填账号补上，否则迁移后现有私密反馈会谁都看不见。
+    roles.add('role.feedback_private');
   }
   return Array.from(roles);
 }

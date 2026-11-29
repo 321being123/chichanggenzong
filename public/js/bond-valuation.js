@@ -66,7 +66,7 @@ function bondValFilters() {
   };
 }
 // U-15c：原内联多语句事件抽为具名函数
-function bondValGotoStockAnalysis(code) { switchMain('stock-analysis'); setTimeout(function () { securityAnalysisSelect(code); }, 150); }
+function bondValGotoStockAnalysis(code) { if (typeof openSecurityAnalysis === 'function') openSecurityAnalysis(code); else if (typeof switchMain === 'function') switchMain('stock-analysis'); }
 
 function bondValApplyFilters() { renderBondValTable(); }
 function bondValClearFilters() {
@@ -240,7 +240,8 @@ function renderBondValDetail(d, hist, alerts) {
   var html = '';
   html += '<div class="bond-val-detail-bar"><button class="btn btn-outline btn-sm" data-act="closeBondValDetail">← 返回列表</button>' +
     '<span class="bond-val-detail-title">' + esc(d.bond_name) + bondLifecycleMark(cur) + '（' + esc(d.bond_code) + '）</span>' +
-    '<button class="btn btn-outline btn-sm" data-act="switchMain" data-arg1="\'stock-analysis\');setTimeout(function(){securityAnalysisSelect(\'' + esc(d.bond_code) + '\')}" data-arg2="150" title="查看完整债券分析（条款、评级、正股财务等）">📊 完整分析</button>' +
+    '<button type="button" class="btn btn-outline btn-sm" data-act="bondValGotoStockAnalysis" data-arg1="' + esc(d.bond_code) + '" title="查看完整债券分析（条款、评级、正股财务等）">📊 完整分析</button>' +
+    (d.stock_code ? '<button type="button" class="btn btn-outline btn-sm" data-act="bondValGotoStockAnalysis" data-arg1="' + esc(d.stock_code) + '" title="查看正股基本面与财报三表">查看正股</button>' : '') +
     '<span class="val-alert-tag ' + (EVAL_CLASS[cur.eval_class] || '') + '">' + esc(cur.final_evaluation) + '</span></div>';
 
   // 顶部摘要

@@ -146,8 +146,11 @@ ok(!html.includes('id="sub-bond-analysis"'), '不应再保留独立的可转债�
 // 统一证券分析入口：名称联想下拉框 + 提交/刷新回调
 ok(html.includes('id="stock-analysis-suggestions"') && html.includes('aria-autocomplete="list"'), '统一证券分析缺少名称联想下拉框');
 ok(html.includes('data-act="securityAnalysisSubmit"') && html.includes('data-act="securityAnalysisRefresh"'), '统一证券分析入口缺少提交/刷新回调');
-// 旧转债分析深链（main=stock-analysis&code=转债）自动映射到可转债分析
-ok(html.includes("securityAnalysisKind(maybeCode) === 'bond'"), '旧转债深链未做自动映射');
+// 证券分析深链（main=stock-analysis&code=股票/转债）统一在 stock-analysis 恢复，
+// 该页已内置可转债内容区，不再改写到 bond-safety 子页。
+ok(/initialMain === 'stock-analysis'/.test(html) && /securityAnalysisSelect\(stockReqCode\)/.test(html),
+  '股票与可转债深链应统一走 securityAnalysisSelect');
+ok(!html.includes("requestedMain = 'bond-safety'"), 'stock-analysis 转债深链不得再改写到 bond-safety');
 
 // ===== 反馈页子栏目使用全站二级标题导航（2026-10-25：去掉独立 FEEDBACK hero 卡片） =====
 ok(html.includes('class="bond-sub-nav fb-sub-nav"'), '反馈子栏目应复用全站二级标题导航 bond-sub-nav');
@@ -210,7 +213,7 @@ ok(/data-nt-sub="all"[\s\S]{0,200}?data-nt-sub="feedback"[\s\S]{0,200}?data-nt-s
 ok(/class="nt-header-actions"[\s\S]{0,200}?id="nt-settings-btn"[^>]*data-nt-act="settings"/.test(html),
   '提醒设置应放在通知页标题区右侧');
 // 2026-11-22（#40）：二级导航与通用正文 1240 容器同宽同缘，提醒设置贴正文右缘。
-ok(/class="nt-header-inner"[\s\S]{0,400}?class="bond-sub-nav nt-sub-nav"[\s\S]{0,700}?class="nt-header-actions"/.test(html),
+ok(/class="nt-header-inner"[\s\S]{0,400}?class="bond-sub-nav nt-sub-nav"[\s\S]{0,950}?class="nt-header-actions"/.test(html),
   '通知二级导航与提醒设置应共用一个正文宽度容器');
 ok(/\.nt-header-inner\s*\{[^}]*max-width:\s*1240px[^}]*padding:\s*0 20px/.test(styleCss),
   '通知标题区必须按通用正文 1240/20px 对齐');

@@ -99,6 +99,9 @@ function bondSafetyCell(row, key) {
   if (key === 'bond_code' || key === 'bond_name') {
     return '<span class="bond-safety-link" data-act="bondSafetyJump" data-arg1="' + row.bond_code + '" title="点击查看证券分析">' + escapeHtml(bondSafetyText(row[key])) + '</span>' + (key === 'bond_name' ? bondLifecycleMark(row) : '');
   }
+  if (key === 'stock_name' && row.stock_code) {
+    return '<span class="bond-safety-link" data-act="bondSafetyJump" data-arg1="' + escapeHtml(row.stock_code) + '" title="查看正股证券分析">' + escapeHtml(bondSafetyText(row[key])) + '</span>';
+  }
   if (key === 'safety') return bondSafetyRating(row[key]);
   if (key.indexOf('indicator_') === 0) return bondSafetyIndicator(row[key]);
   if (key === 'change_pct') return bondSafetyPercent(row[key], true);
@@ -111,8 +114,8 @@ function bondSafetyCell(row, key) {
 }
 
 function bondSafetyJump(code) {
-  switchMain('stock-analysis');
-  setTimeout(function(){ securityAnalysisSelect(code); }, 150);
+  if (typeof openSecurityAnalysis === 'function') openSecurityAnalysis(code);
+  else if (typeof switchMain === 'function') switchMain('stock-analysis');
 }
 
 function bondSafetyApplyFilters() {

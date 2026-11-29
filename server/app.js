@@ -28,6 +28,7 @@ const bondRevisionRouter = require('./routes/bondRevision');
 const stockAnalysisRouter = require('./routes/stockAnalysis');
 const stockSelectionRouter = require('./routes/stockSelection');
 const bondAnalysisRouter = require('./routes/bondAnalysis');
+const securityHubRouter = require('./routes/securityHub');
 const knowledgeRouter = require('./routes/knowledge');
 const marketVolatilityRouter = require('./routes/marketVolatility');
 const positionComparisonRouter = require('./routes/positionComparison');
@@ -165,6 +166,7 @@ async function start() {
   app.use('/api/admin', adminRouter);   // 管理后台：统一 /api/admin 前缀，路由内已 requireAdmin
   app.use('/api/stock-analysis', stockAnalysisRouter); // 股票分析：持仓/自选、三表快照和单股刷新
   app.use('/api/bond-analysis', bondAnalysisRouter); // 可转债分析：数据库快照读取和单债刷新
+  app.use('/api/security-hub', securityHubRouter); // 证券全景聚合：同公司谱系、转债、套利、选股、关联文章与本人持仓
   app.use('/api/ipo', ipoRouter);       // 打新日历：报告/历史列表/已上市表现
   app.use('/api/bond-safety', bondSafetyRouter); // 可转债安全性：数据库快照读取/管理员刷新
   app.use('/api/bond-cycle', bondCycleRouter);    // 可转债周期：只读聚合查询

@@ -37,6 +37,9 @@ function stockAnalysisResetAccount() {
   stockAnalysisState.stocks = [];
   stockAnalysisCancelSelection();
   stockAnalysisApplyRemoveVisibility(false);
+  if (window.securityHubPresenter && typeof window.securityHubPresenter.resetAccount === 'function') {
+    window.securityHubPresenter.resetAccount();
+  }
 }
 
 async function stockAnalysisSelect(tsCode) {
@@ -52,8 +55,10 @@ async function stockAnalysisSelect(tsCode) {
   if (!tsCode) {
     stockAnalysisSetMessage('从持仓或自选股中选择一只股票开始分析。');
     stockAnalysisShowContent(false);
+    if (window.securityHubPresenter) window.securityHubPresenter.loadSecurityHubContext('');
     return;
   }
+  if (window.securityHubPresenter) window.securityHubPresenter.loadSecurityHubContext(tsCode);
   stockAnalysisSetMessage('正在读取分析结果...');
   try {
     var snapshotResult = await stockAnalysisApi.getSnapshot(tsCode);

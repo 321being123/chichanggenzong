@@ -48,13 +48,18 @@ function stockAnalysisStatementFieldHelpText(field) {
 
 function stockAnalysisSwitchView(view) {
   var statements = ['balance','income','cashflow'].includes(view);
+  var articles = view === 'articles';
   if (!statements) stockStatementState.requestToken++;
   var analysisPane = document.getElementById('stock-analysis-analysis-pane');
   var statementsPane = document.getElementById('stock-analysis-statements-pane');
+  var articlesPane = document.getElementById('stock-analysis-articles-pane');
   var analysisTab = document.getElementById('stock-analysis-view-analysis');
-  if (analysisPane) { analysisPane.classList.remove('js-hidden'); analysisPane.style.display = statements ? 'none' : ''; }
+  var articlesTab = document.getElementById('stock-analysis-view-articles');
+  if (analysisPane) { analysisPane.classList.remove('js-hidden'); analysisPane.style.display = (statements || articles) ? 'none' : ''; }
   if (statementsPane) { statementsPane.classList.remove('js-hidden'); statementsPane.style.display = statements ? '' : 'none'; }
-  if (analysisTab) { analysisTab.classList.toggle('selected', !statements); analysisTab.setAttribute('aria-selected', String(!statements)); }
+  if (articlesPane) { articlesPane.classList.remove('js-hidden'); articlesPane.style.display = articles ? '' : 'none'; }
+  if (analysisTab) { analysisTab.classList.toggle('selected', !statements && !articles); analysisTab.setAttribute('aria-selected', String(!statements && !articles)); }
+  if (articlesTab) { articlesTab.classList.toggle('selected', articles); articlesTab.setAttribute('aria-selected', String(articles)); }
   document.querySelectorAll('[data-statement-view]').forEach(function(button) {
     var selected = statements && button.getAttribute('data-statement-view') === view;
     button.classList.toggle('selected', selected);

@@ -395,7 +395,7 @@ async function lockArticleForComment(params, tx) {
 async function lockArticleForWrite(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT id, status FROM articles WHERE id=$1 FOR UPDATE', [params.id],
+    'SELECT id, status, watcher_notified_at FROM articles WHERE id=$1 FOR UPDATE', [params.id],
   );
   return rows[0] || null;
 }
@@ -444,7 +444,197 @@ async function listArticleCommentIds(params, tx) {
   return rows.map(function (r) { return r.id; });
 }
 
+// ---------- 文章 ⇄ 证券 / 套利案件关联（迁移 213，2026-11-26） ----------
+// 公司归属：股票按 core.company_instruments；可转债自身无归属时经 convertible_bond_profiles.stock_instrument_id 回到正股公司。
+const INSTRUMENT_COMPANY_SQL = `COALESCE(
+    (SELECT ci.company_id FROM core.company_instruments ci
+      WHERE ci.instrument_id = i.instrument_id ORDER BY ci.valid_from DESC NULLS LAST LIMIT 1),
+    (SELECT ci2.company_id FROM fundamental.convertible_bond_profiles cbp
+       JOIN core.company_instruments ci2 ON ci2.instrument_id = cbp.stock_instrument_id
+      WHERE cbp.instrument_id = i.instrument_id ORDER BY ci2.valid_from DESC NULLS LAST LIMIT 1))`;
+
+// 校验并解析待绑定目标：只接受主档中的股票/可转债与已审核套利案件；不存在的一律不返回（由服务层判 400）
+async function resolveEntityLinkTargets(params, tx) {
+  const runner = tx || pool;
+  const codes = (params.instrumentCodes || []).map(function (c) { return String(c || '').trim().toUpperCase(); }).filter(Boolean);
+  const caseIds = (params.arbitrageCaseIds || []).map(Number).filter(function (n) { return Number.isSafeInteger(n) && n > 0; });
+  const instruments = codes.length ? (await runner.query(
+    `SELECT i.instrument_id::text AS instrument_id, i.canonical_code, i.name, i.asset_class,
+            ${INSTRUMENT_COMPANY_SQL}::text AS company_id
+       FROM core.instruments i
+      WHERE upper(i.canonical_code) = ANY($1::text[])
+        AND i.asset_class IN ('stock','convertible_bond')`,
+    [codes],
+  )).rows : [];
+  const cases = caseIds.length ? (await runner.query(
+    `SELECT c.case_id::text AS case_id, c.target_instrument_id::text AS instrument_id,
+            (SELECT ${INSTRUMENT_COMPANY_SQL} FROM core.instruments i WHERE i.instrument_id = c.target_instrument_id)::text AS company_id
+       FROM event.arbitrage_cases c
+      WHERE c.case_id = ANY($1::bigint[]) AND c.review_status = 'approved'`,
+    [caseIds],
+  )).rows : [];
+  return { instruments, cases };
+}
+
+// 整体替换某篇文章的关联（调用方在文章写入同一事务内调用）
+async function replaceArticleEntityLinks(params, tx) {
+  const runner = tx || pool;
+  await runner.query('DELETE FROM public.article_entity_links WHERE article_id=$1', [params.articleId]);
+  const links = params.links || [];
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    await runner.query(
+      `INSERT INTO public.article_entity_links (article_id, entity_type, instrument_id, company_id, arbitrage_case_id)
+       VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+      [params.articleId, l.entityType, l.instrumentId || null, l.companyId || null, l.arbitrageCaseId || null],
+    );
+  }
+}
+
+// 列表/详情展示用关联：证券显示代码与名称；套利显示案件类型与目标证券。
+// 套利胶囊必须复核案件当前仍满足公开可见口径（已审核、解析有效、未终结）；下架/未过审一律不返回。
+async function listEntityLinksForArticles(params, tx) {
+  const runner = tx || pool;
+  const ids = (params.articleIds || []).map(Number).filter(Number.isInteger);
+  if (!ids.length) return [];
+  const { rows } = await runner.query(
+    `SELECT l.article_id, l.entity_type, l.company_id::text AS company_id,
+            l.arbitrage_case_id::text AS case_id,
+            i.canonical_code AS code, regexp_replace(COALESCE(i.name,''),'<[^>]+>','','g') AS name, i.asset_class,
+            c.strategy_type
+       FROM public.article_entity_links l
+       LEFT JOIN core.instruments i ON i.instrument_id = l.instrument_id
+       LEFT JOIN event.arbitrage_cases c ON c.case_id = l.arbitrage_case_id
+      WHERE l.article_id = ANY($1::int[])
+        AND (
+          l.entity_type = 'instrument'
+          OR (l.entity_type = 'arbitrage_case'
+              AND c.review_status = 'approved'
+              AND (c.parser_version IS NULL OR c.parse_status = 'validated')
+              AND c.event_status NOT IN ('completed','terminated','expired'))
+        )
+      ORDER BY l.article_id, l.id`,
+    [ids],
+  );
+  return rows;
+}
+
+// 通知范围：关联证券本身 + 同公司全部股票/可转债 + 关联套利的目标与合并方（参考）证券
+// 同时返回 instrument_id 与标准代码：收件人匹配优先用 instrument_id，代码仅作精确兜底，避免裸码跨市场串标。
+async function listNotifyTargetsForArticle(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `WITH l AS (SELECT * FROM public.article_entity_links WHERE article_id = $1),
+     ids AS (
+       SELECT instrument_id FROM l WHERE instrument_id IS NOT NULL
+       UNION SELECT c.target_instrument_id FROM l JOIN event.arbitrage_cases c ON c.case_id = l.arbitrage_case_id
+       UNION SELECT c.reference_instrument_id FROM l JOIN event.arbitrage_cases c ON c.case_id = l.arbitrage_case_id
+       UNION SELECT ci.instrument_id FROM l JOIN core.company_instruments ci ON ci.company_id = l.company_id
+       UNION SELECT cbp.instrument_id FROM l
+               JOIN core.company_instruments ci ON ci.company_id = l.company_id
+               JOIN fundamental.convertible_bond_profiles cbp ON cbp.stock_instrument_id = ci.instrument_id
+     )
+     SELECT DISTINCT i.instrument_id::text AS instrument_id, upper(i.canonical_code) AS code
+       FROM ids JOIN core.instruments i ON i.instrument_id = ids.instrument_id
+      WHERE i.asset_class IN ('stock','convertible_bond')
+      ORDER BY code`,
+    [params.articleId],
+  );
+  return rows;
+}
+
+// 首次发布通知水位：只在 watcher_notified_at 仍为空时写入，返回是否由本次调用占用（true=首次）。
+async function markArticleWatcherNotified(params, tx) {
+  const runner = tx || pool;
+  const { rowCount } = await runner.query(
+    'UPDATE articles SET watcher_notified_at = now() WHERE id = $1 AND watcher_notified_at IS NULL',
+    [params.articleId],
+  );
+  return rowCount > 0;
+}
+
+// 证券分析/套利详情的关联文章：只取已发布；relation 标注命中来源（本券 / 同公司 / 关联套利）
+async function listPublishedArticlesForEntities(params, tx) {
+  const runner = tx || pool;
+  const instrumentIds = (params.instrumentIds || []).map(String).filter(Boolean);
+  const companyIds = (params.companyIds || []).map(String).filter(Boolean);
+  const caseIds = (params.arbitrageCaseIds || []).map(String).filter(Boolean);
+  if (!instrumentIds.length && !companyIds.length && !caseIds.length) return [];
+  const { rows } = await runner.query(
+    `SELECT a.id, a.title, a.summary, a.published_at, a.view_count, a.author_username,
+            COALESCE(NULLIF(u.nickname, ''), a.author_username) AS author_nickname,
+            (SELECT count(*)::int FROM article_comments ac WHERE ac.article_id = a.id) AS comment_count,
+            bool_or(l.instrument_id::text = ANY($1::text[])) AS hit_instrument,
+            bool_or(l.company_id::text = ANY($2::text[])) AS hit_company,
+            bool_or(l.arbitrage_case_id::text = ANY($3::text[])) AS hit_case,
+            count(*) OVER() AS total_count
+       FROM public.article_entity_links l
+       JOIN articles a ON a.id = l.article_id AND a.status = 'published'
+       LEFT JOIN users u ON u.username = a.author_username
+      WHERE l.instrument_id::text = ANY($1::text[])
+         OR l.company_id::text = ANY($2::text[])
+         OR l.arbitrage_case_id::text = ANY($3::text[])
+      GROUP BY a.id, u.nickname
+      ORDER BY a.published_at DESC NULLS LAST, a.id DESC
+      LIMIT $4 OFFSET $5`,
+    [instrumentIds, companyIds, caseIds, Math.min(Number(params.limit) || 30, 100), Math.max(Number(params.offset) || 0, 0)],
+  );
+  return rows;
+}
+
+// 投资笔记列表按标的筛选：返回命中文章编号集合（证券含同公司，套利按案件）
+async function listArticleIdsByEntity(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT DISTINCT l.article_id
+       FROM public.article_entity_links l
+      WHERE ($1::text IS NOT NULL AND (
+               l.instrument_id IN (SELECT instrument_id FROM core.instruments WHERE upper(canonical_code) = upper($1))
+               OR l.company_id IN (SELECT ${INSTRUMENT_COMPANY_SQL} FROM core.instruments i WHERE upper(i.canonical_code) = upper($1))))
+         OR ($2::bigint IS NOT NULL AND l.arbitrage_case_id = $2::bigint)`,
+    [params.instrumentCode || null, params.caseId || null],
+  );
+  return rows.map(function (r) { return r.article_id; });
+}
+
+// 编辑器关联选择器：股票（A/H）、可转债、已审核套利案件
+async function searchLinkableEntities(params, tx) {
+  const runner = tx || pool;
+  const like = '%' + params.q + '%';
+  const limit = Math.min(Number(params.limit) || 12, 30);
+  const { rows } = await runner.query(
+    `(SELECT 'instrument'::text AS entity_type, i.canonical_code AS code,
+             regexp_replace(COALESCE(i.name,''),'<[^>]+>','','g') AS name, i.asset_class,
+             NULL::text AS case_id, NULL::text AS strategy_type
+        FROM core.instruments i
+       WHERE i.asset_class IN ('stock','convertible_bond')
+         AND (i.canonical_code ILIKE $1 OR i.name ILIKE $1)
+         AND (i.delist_date IS NULL OR i.delist_date > CURRENT_DATE - INTERVAL '365 days')
+       ORDER BY CASE WHEN i.canonical_code ILIKE $2 THEN 0 ELSE 1 END, i.asset_class DESC, i.canonical_code
+       LIMIT $3)
+     UNION ALL
+     (SELECT 'arbitrage_case'::text, i.canonical_code, regexp_replace(COALESCE(i.name,''),'<[^>]+>','','g'),
+             i.asset_class, c.case_id::text, c.strategy_type
+        FROM event.arbitrage_cases c
+        JOIN core.instruments i ON i.instrument_id = c.target_instrument_id
+       WHERE c.review_status = 'approved'
+         AND (i.canonical_code ILIKE $1 OR i.name ILIKE $1)
+       ORDER BY c.announced_at DESC NULLS LAST
+       LIMIT 6)`,
+    [like, params.q + '%', limit],
+  );
+  return rows;
+}
+
 module.exports = {
+  resolveEntityLinkTargets,
+  replaceArticleEntityLinks,
+  listEntityLinksForArticles,
+  listNotifyTargetsForArticle,
+  markArticleWatcherNotified,
+  listPublishedArticlesForEntities,
+  listArticleIdsByEntity,
+  searchLinkableEntities,
   lockArticleForComment,
   lockArticleForWrite,
   lockCommentParentFull,

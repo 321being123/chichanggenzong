@@ -280,6 +280,18 @@ router.delete('/categories/:id', requireLogin, requireCategoryOwner, asyncHandle
   }
 }));
 
+// ---------- 文章关联目标搜索（股票/可转债/已审核套利案件） ----------
+router.get('/link-targets', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 40);
+    if (!q) return res.json({ data: [] });
+    const rows = await knowledgeRepository.searchLinkableEntities({ q, limit: 12 });
+    res.json({ data: rows });
+  } catch (e) {
+    res.status(500).json({ error: '搜索关联标的失败' });
+  }
+}));
+
 // ---------- 文章列表 ----------
 router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
   try {
@@ -289,6 +301,9 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
     const me = isLogin ? await getUserKsInfo(username) : { isAdmin: false, canWrite: false, username: null };
     const categoryId = req.query.category_id ? parseInt(req.query.category_id, 10) : null;
     const q = req.query.q ? String(req.query.q).trim() : '';
+    const instrumentCode = req.query.instrument_code ? String(req.query.instrument_code).trim().toUpperCase() : '';
+    const caseIdRaw = req.query.case_id ? String(req.query.case_id).trim() : '';
+    const caseId = /^[1-9]\d{0,17}$/.test(caseIdRaw) ? caseIdRaw : null;
     const params = [];
     let where = '';
     // 可见性规则（P0-2）
@@ -312,20 +327,28 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
       where += (where ? 'AND ' : 'WHERE ') + 'a.title ILIKE $' + (params.length + 1) + ' ';
       params.push('%' + q + '%');
     }
+    if (instrumentCode || caseId) {
+      const hitIds = await knowledgeRepository.listArticleIdsByEntity({
+        instrumentCode: instrumentCode || null,
+        caseId: caseId || null,
+      });
+      if (!hitIds.length) return res.json([]);
+      where += (where ? 'AND ' : 'WHERE ') + 'a.id = ANY($' + (params.length + 1) + '::int[]) ';
+      params.push(hitIds);
+    }
     // 列表不返回 share_token（P0-2.5）
-    const orderBy = 'a.sort_order ASC, a.id ASC';
-    const sql = `
-      SELECT a.id, a.title, a.summary, a.category_id, c.name AS category_name,
-             a.status, a.view_count, a.author_username,
-             a.created_at, a.updated_at, a.published_at, a.sort_order
-      FROM articles a
-      LEFT JOIN article_categories c ON c.id = a.category_id
-      ${where}
-      ORDER BY ${orderBy}
-      LIMIT 200
-    `;
-    const rows = (await knowledgeRepository.listArticles({ where, values: params })).map(a => ({
+    const rawRows = await knowledgeRepository.listArticles({ where, values: params });
+    const linkRows = rawRows.length
+      ? await knowledgeRepository.listEntityLinksForArticles({ articleIds: rawRows.map(a => a.id) })
+      : [];
+    const linksByArticle = new Map();
+    linkRows.forEach(l => {
+      if (!linksByArticle.has(l.article_id)) linksByArticle.set(l.article_id, []);
+      linksByArticle.get(l.article_id).push(l);
+    });
+    const rows = rawRows.map(a => ({
       ...a,
+      entity_links: linksByArticle.get(a.id) || [],
       can_edit: me.canWrite && a.author_username === username,
       can_delete: me.canWrite && a.author_username === username,
     }));
@@ -365,6 +388,7 @@ router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
     const isOwner = !!(me.canWrite && article.author_username === username);
     const out = { ...article };
     delete out.share_token;
+    out.entity_links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [id] });
     out.can_edit = isOwner;
     out.can_delete = isOwner;
     // share_token 仅作者/管理员读取已发布单篇时返回
@@ -381,7 +405,8 @@ router.get('/share/:token', asyncHandler(async (req, res) => {
     const token = String(req.params.token || '');
     const row = await knowledgeRepository.readArticleByShareToken({ token });
     if (!row || row.status !== 'published') return res.status(404).json({ error: '分享链接无效或文章未发布' });
-    res.json(row);
+    const links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [row.id] });
+    res.json({ ...row, entity_links: links });
   } catch (e) {
     res.status(500).json({ error: '读取分享文章失败' });
   }
@@ -403,14 +428,16 @@ router.post('/articles', requireLogin, requireKsWrite, asyncHandler(async (req, 
     const categoryId = req.body.category_id ? parseInt(req.body.category_id, 10) : null;
     const status = req.body.status === 'published' ? 'published' : 'draft';
     const shareToken = genToken();
-    const created = await knowledgeRepository.insertArticle({
+    const created = await commentService.createArticle({
       title, content, htmlContent, summary, categoryId, status,
       shareToken, authorUsername: req.session.user,
+      entityLinks: req.body.entity_links,
     });
     const newId = created.id;
     await auditLog(req.session.user, 'ks_article_create', newId, '新建' + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
-    res.json({ id: newId, share_token: shareToken, status });
+    res.json({ id: newId, share_token: shareToken, status, notified: created.notified || 0 });
   } catch (e) {
+    if (e && e.status) return res.status(e.status).json({ error: e.message });
     res.status(500).json({ error: '新建文章失败' });
   }
 }));
@@ -488,14 +515,17 @@ router.put('/articles/:id', requireLogin, requireArticleOwner, asyncHandler(asyn
       : req.body.status === 'draft' ? 'draft' : curRow.status;
     // P1-2：已发布文章普通编辑保留原发布时间；草稿首次发布才设为 now()
     const publishedAtSql = (status === 'published' && !curRow.published_at) ? 'now()' : 'published_at';
-    // 编辑同时可能改状态：改草稿时在通知同事务内失效（commentService.updateArticle）
-    await commentService.updateArticle({
+    // 编辑同时可能改状态：改草稿时在通知同事务内失效；草稿首发布时同事务通知关注者（commentService.updateArticle）
+    const hasEntityLinks = Object.prototype.hasOwnProperty.call(req.body, 'entity_links');
+    const updated = await commentService.updateArticle({
       title, content, summary, hasCategoryId, categoryId, status, id,
       setPublishedNow: publishedAtSql === 'now()',
+      entityLinks: hasEntityLinks ? req.body.entity_links : undefined,
     });
     await auditLog(req.session.user, 'ks_article_update', id, '编辑文章（状态：' + status + '）').catch(() => {});
-    res.json({ ok: true, status });
+    res.json({ ok: true, status, notified: updated.notified || 0 });
   } catch (e) {
+    if (e && e.status) return res.status(e.status).json({ error: e.message });
     res.status(500).json({ error: '更新文章失败' });
   }
 }));
@@ -520,11 +550,12 @@ router.post('/articles/:id/publish', requireLogin, requireArticleOwner, asyncHan
     const curRow = await knowledgeRepository.readArticleShareToken({ id });
     if (!curRow) return res.status(404).json({ error: '文章不存在' });
     const token = curRow.share_token || genToken();
-    // 保留原有发布时间；撤回后再发布则使用当前时间
-    await knowledgeRepository.publishArticle({ token, id });
+    // 保留原有发布时间；撤回后再发布则使用当前时间；同事务通知关注者（去重）
+    const pub = await commentService.publishArticle({ token, id });
     await auditLog(req.session.user, 'ks_article_publish', id, '发布文章').catch(() => {});
-    res.json({ ok: true, share_token: token });
+    res.json({ ok: true, share_token: token, notified: pub.notified || 0 });
   } catch (e) {
+    if (e && e.status) return res.status(e.status).json({ error: e.message });
     res.status(500).json({ error: '发布失败' });
   }
 }));

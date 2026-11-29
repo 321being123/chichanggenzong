@@ -133,10 +133,22 @@ function ksRenderNodes(nodes, depth) {
 function ksReadListQuery() {
   const filter = ksEl('ks-filter');
   const search = ksEl('ks-search');
+  const entity = ksEl('ks-entity-filter');
   return {
     status: filter ? filter.value : '',
     q: search ? search.value.trim() : '',
+    entityCode: entity ? entity.value.trim().toUpperCase() : '',
   };
+}
+
+function ksEntityBadgesHtml(links) {
+  if (!Array.isArray(links) || !links.length) return '';
+  return '<div class="ks-entity-badges">' + links.map(function (l) {
+    if (l.entity_type === 'arbitrage_case' && l.case_id) {
+      return '<button type="button" class="ks-entity-badge is-arb" data-ks-jump="arb" data-case="' + escapeHtml(l.case_id) + '" data-strategy="' + escapeHtml(l.strategy_type || '') + '">⚡ ' + escapeHtml(l.name || l.code || ('套利#' + l.case_id)) + '</button>';
+    }
+    return '<button type="button" class="ks-entity-badge" data-ks-jump="sec" data-code="' + escapeHtml(l.code || '') + '">' + escapeHtml((l.name || '') + (l.code ? ' ' + l.code : '')) + '</button>';
+  }).join('') + '</div>';
 }
 
 // ---------- 文章列表 ----------
@@ -189,6 +201,7 @@ function ksRenderList() {
         '<div class="ks-card-labels"><span class="ks-category-label">' + escapeHtml(a.category_name || '未分类') + '</span>' + statusTag + '</div>' +
       '</div>' +
       '<div class="ks-card-head"><h3>' + escapeHtml(a.title || '无标题') + '</h3></div>' +
+      ksEntityBadgesHtml(a.entity_links) +
       (a.summary ? '<p class="ks-card-sum">' + escapeHtml(a.summary) + '</p>' : '') +
       '<div class="ks-card-meta">' +
         '<span>' + (date || '日期未知') + '</span>' +
@@ -207,6 +220,17 @@ function ksRenderList() {
   box.innerHTML = html;
   box.querySelectorAll('.ks-card').forEach(card => {
     card.addEventListener('click', function (e) {
+      var jump = e.target.closest('[data-ks-jump]');
+      if (jump) {
+        e.stopPropagation();
+        if (jump.dataset.ksJump === 'arb' && typeof securityHubJumpArbitrage === 'function') {
+          return securityHubJumpArbitrage(jump.dataset.case, jump.dataset.strategy);
+        }
+        if (jump.dataset.ksJump === 'sec' && typeof openSecurityAnalysis === 'function') {
+          return openSecurityAnalysis(jump.dataset.code);
+        }
+        return;
+      }
       if (e.target.dataset.act) { e.stopPropagation(); return ksCardOp(e.target.dataset.act, parseInt(e.target.dataset.id, 10)); }
       ksOpenArticle(parseInt(card.dataset.id, 10));
     });
@@ -275,7 +299,20 @@ function ksPaintArticle(a) {
   let meta = '<span>' + escapeHtml(a.category_name || '未分类') + '</span>' +
     '<span>作者：' + escapeHtml(a.author_nickname || a.author_username || '未知') + '</span>' +
     '<span>' + date + '</span><span>' + (a.view_count || 0) + ' 次阅读</span>';
-  ksEl('ks-read-meta').innerHTML = meta;
+  ksEl('ks-read-meta').innerHTML = meta + ksEntityBadgesHtml(a.entity_links);
+  var readMeta = ksEl('ks-read-meta');
+  if (readMeta && !readMeta.__ksJumpBound) {
+    readMeta.__ksJumpBound = true;
+    readMeta.addEventListener('click', function (e) {
+      var jump = e.target.closest('[data-ks-jump]');
+      if (!jump) return;
+      if (jump.dataset.ksJump === 'arb' && typeof securityHubJumpArbitrage === 'function') {
+        securityHubJumpArbitrage(jump.dataset.case, jump.dataset.strategy);
+      } else if (jump.dataset.ksJump === 'sec' && typeof openSecurityAnalysis === 'function') {
+        openSecurityAnalysis(jump.dataset.code);
+      }
+    });
+  }
   // 渲染正文（统一安全渲染：Vditor 优先，marked+DOMPurify 兜底净化）
   const content = ksEl('ks-read-content');
   const outlineWrap = ksEl('ks-read-outline-wrap');
@@ -1102,7 +1139,71 @@ async function ksPaintEditor(article) {
     }
   }
   editor.setValue(article ? normalizeInlineEmphasis(article.content || '') : '');
+  ksRenderEditorEntities();
+  var snapBtn = ksEl('ks-insert-snapshot');
+  if (snapBtn) snapBtn.hidden = !ksState.snapshotMarkdown;
+  var retBtn = ksEl('ks-return-source');
+  if (retBtn) {
+    retBtn.hidden = !ksState.returnTarget;
+    if (ksState.returnTarget) retBtn.textContent = '← ' + ksState.returnTarget.label;
+  }
 }
+
+function ksRenderEditorEntities() {
+  var chips = ksEl('ks-entity-chips');
+  if (!chips) return;
+  var list = ksState.editingEntityLinks || [];
+  chips.innerHTML = list.map(function (l, idx) {
+    var label = l.entity_type === 'arbitrage_case'
+      ? ('⚡ ' + (l.name || l.code || ('套利#' + l.case_id)))
+      : ((l.name || '') + (l.code ? ' ' + l.code : ''));
+    return '<span class="ks-entity-chip">' + escapeHtml(label.trim())
+      + '<button type="button" class="ks-entity-chip-rm" data-ks-rm-entity="' + idx + '" aria-label="移除">×</button></span>';
+  }).join('');
+}
+
+function ksRenderEntitySuggestions(rows) {
+  var box = ksEl('ks-entity-suggestions');
+  if (!box) return;
+  if (!rows || !rows.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = rows.map(function (r, idx) {
+    var tag = r.entity_type === 'arbitrage_case' ? '套利' : (r.asset_class === 'convertible_bond' ? '转债' : '股票');
+    return '<button type="button" class="ks-entity-opt" data-ks-add-entity="' + idx + '"><span>' + tag + '</span><strong>' + escapeHtml(r.name || r.code) + '</strong><small>' + escapeHtml(r.code || '') + '</small></button>';
+  }).join('');
+  box.__rows = rows;
+}
+
+async function ksInsertSnapshot() {
+  if (!ksState.snapshotMarkdown) return;
+  try {
+    var editor = await ksEnsureVditor();
+    var cur = editor.getValue() || '';
+    editor.setValue(ksState.snapshotMarkdown + cur);
+    ksState.snapshotMarkdown = '';
+    var snapBtn = ksEl('ks-insert-snapshot');
+    if (snapBtn) snapBtn.hidden = true;
+    showToast('已插入当前客观数据快照');
+  } catch (_) {
+    showToast('编辑器尚未就绪');
+  }
+}
+
+function ksReturnToSource() {
+  var target = ksState.returnTarget;
+  if (!target) return;
+  ksState.returnTarget = null;
+  if (target.type === 'arbitrage' && typeof securityHubJumpArbitrage === 'function') {
+    securityHubJumpArbitrage(target.caseId, '');
+  } else if (target.type === 'security' && typeof openSecurityAnalysis === 'function') {
+    openSecurityAnalysis(target.code);
+  }
+}
+
+window.ksRenderEditorEntities = ksRenderEditorEntities;
+window.ksRenderEntitySuggestions = ksRenderEntitySuggestions;
+window.ksInsertSnapshot = ksInsertSnapshot;
+window.ksReturnToSource = ksReturnToSource;
 
 // 读取编辑表单与编辑器内容（ksSave 的 DOM 段）；返回 null 表示编辑器未就绪
 async function ksReadEditorForm() {
@@ -1400,8 +1501,49 @@ function initKnowledgeEvents() {
   bind('ks-publish', 'click', function () { ksSave('published'); });
   bind('ks-edit-cancel', 'click', function () { ksShowView('list'); });
   bind('ks-search', 'input', function () { clearTimeout(ksState._t); ksState._t = setTimeout(ksLoadArticles, 300); });
+  bind('ks-entity-filter', 'input', function () { clearTimeout(ksState._et); ksState._et = setTimeout(ksLoadArticles, 300); });
   bind('ks-filter', 'change', ksLoadArticles);
   bind('ks-comment-submit', 'click', function () { ksSubmitComment(null, ksEl('ks-comment').value, 'main'); });
+  bind('ks-insert-snapshot', 'click', ksInsertSnapshot);
+  bind('ks-return-source', 'click', ksReturnToSource);
+  bind('ks-entity-input', 'input', function (e) {
+    clearTimeout(ksState._lt);
+    var v = e.target.value;
+    ksState._lt = setTimeout(function () { ksSearchLinkTargets(v); }, 200);
+  });
+  var chipsBox = ksEl('ks-entity-chips');
+  if (chipsBox) {
+    chipsBox.addEventListener('click', function (e) {
+      var rm = e.target.closest('[data-ks-rm-entity]');
+      if (!rm) return;
+      var idx = parseInt(rm.getAttribute('data-ks-rm-entity'), 10);
+      if (Number.isInteger(idx) && ksState.editingEntityLinks[idx]) {
+        ksState.editingEntityLinks.splice(idx, 1);
+        ksRenderEditorEntities();
+      }
+    });
+  }
+  var sugBox = ksEl('ks-entity-suggestions');
+  if (sugBox) {
+    sugBox.addEventListener('click', function (e) {
+      var opt = e.target.closest('[data-ks-add-entity]');
+      if (!opt || !sugBox.__rows) return;
+      var row = sugBox.__rows[parseInt(opt.getAttribute('data-ks-add-entity'), 10)];
+      if (!row) return;
+      var exists = (ksState.editingEntityLinks || []).some(function (l) {
+        return row.entity_type === 'arbitrage_case'
+          ? (l.entity_type === 'arbitrage_case' && String(l.case_id) === String(row.case_id))
+          : (l.entity_type === 'instrument' && String(l.code).toUpperCase() === String(row.code).toUpperCase());
+      });
+      if (!exists) {
+        ksState.editingEntityLinks.push(row);
+        ksRenderEditorEntities();
+      }
+      var inp = ksEl('ks-entity-input');
+      if (inp) inp.value = '';
+      ksRenderEntitySuggestions([]);
+    });
+  }
   // 导入
   bind('ks-import-url', 'click', function () { ksToggleImport('url'); });
   bind('ks-import-file', 'click', function () { ksToggleImport('file'); });

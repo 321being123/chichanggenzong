@@ -154,12 +154,14 @@ async function settingsPanel() {
     await tick();
 
     const boxes = w.document.querySelectorAll('[data-nt-pref]');
-    assert.strictEqual(boxes.length, 4, '设置面板应有四项开关');
+    assert.strictEqual(boxes.length, 6, '设置面板应有六项开关');
     assert.ok(w.document.querySelector('[data-nt-pref="feedbackImplemented"]').checked, '默认开启时应勾选');
+    assert.ok(w.document.querySelector('[data-nt-pref="watchedSecurityArticle"]').checked, '关注标的新文章提醒默认开启');
+    assert.ok(w.document.querySelector('[data-nt-pref="arbitrageUnreadBadge"]').checked, '套利导航小红点默认开启');
     assert.ok(w.document.body.textContent.indexOf('自己反馈的处理结果') >= 0, '反馈项应面向用户命名');
     assert.ok(w.document.body.textContent.indexOf('不会补发') >= 0, '应说明重开不补发');
 
-    // 取消「文章收到评论」后保存：必须带上四项布尔与当前版本
+    // 取消「文章收到评论」后保存：必须带上六项布尔与当前版本
     w.document.querySelector('[data-nt-pref="articleComment"]').checked = false;
     w.document.querySelector('[data-nt-act="prefs-save"]').click();
     await tick();
@@ -170,6 +172,8 @@ async function settingsPanel() {
     assert.strictEqual(puts[0].commentReply, true);
     assert.strictEqual(puts[0].commentMention, true);
     assert.strictEqual(puts[0].feedbackImplemented, true);
+    assert.strictEqual(puts[0].watchedSecurityArticle, true);
+    assert.strictEqual(puts[0].arbitrageUnreadBadge, true);
     assert.strictEqual(w.appNotificationsPresenter.state.prefsVersion, 4, '保存成功后版本应更新');
     assert.ok(toasts.some(function (m) { return m.indexOf('已保存') >= 0; }));
 

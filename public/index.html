@@ -351,6 +351,7 @@
         <button type="button" class="bond-sub-tab" role="tab" aria-selected="false" data-nt-sub="feedback" data-nt-act="sub">反馈</button>
         <button type="button" class="bond-sub-tab" role="tab" aria-selected="false" data-nt-sub="system" data-nt-act="sub">系统</button>
         <button type="button" class="bond-sub-tab" role="tab" aria-selected="false" data-nt-sub="comment" data-nt-act="sub">评论</button>
+        <button type="button" class="bond-sub-tab" role="tab" aria-selected="false" data-nt-sub="article" data-nt-act="sub">文章</button>
       </nav>
       <div class="nt-header-actions">
         <button type="button" class="btn btn-outline btn-sm" id="nt-settings-btn" data-nt-act="settings">提醒设置</button>
@@ -427,6 +428,7 @@
               <span aria-hidden="true"></span>
               <input id="ks-search" type="search" placeholder="搜索文章标题">
             </label>
+            <input id="ks-entity-filter" class="ks-entity-filter" type="search" placeholder="按关联证券代码筛选（如 600745.SH）" aria-label="按关联证券代码筛选">
             <select id="ks-filter" aria-label="筛选文章状态">
               <option value="">全部状态</option>
               <option value="published">已发布</option>
@@ -474,8 +476,12 @@
         <!-- 编辑视图 -->
         <div id="ks-edit-view" class="hidden">
           <div class="ks-edit-topbar">
-            <button id="ks-edit-cancel" class="ks-back-btn">← 返回文章列表</button>
+            <div class="ks-edit-back-group">
+              <button id="ks-edit-cancel" class="ks-back-btn">← 返回文章列表</button>
+              <button id="ks-return-source" type="button" class="ks-back-btn" hidden>← 返回原分析页</button>
+            </div>
             <div class="ks-edit-actions">
+              <button id="ks-insert-snapshot" type="button" class="ks-btn-ghost" hidden>📌 插入客观快照</button>
               <button id="ks-import-url" class="ks-btn-ghost">导入链接</button>
               <button id="ks-import-file" class="ks-btn-ghost">导入文件</button>
               <span class="ks-toolbar-sep"></span>
@@ -487,6 +493,14 @@
             <div class="ks-edit-fields">
               <input id="ks-edit-title" placeholder="输入文章标题">
               <select id="ks-edit-cat" aria-label="选择文章分类"></select>
+            </div>
+            <div class="ks-entity-picker" id="ks-entity-picker">
+              <span class="ks-entity-picker-label">关联证券 / 套利</span>
+              <div id="ks-entity-chips" class="ks-entity-chips"></div>
+              <div class="ks-entity-input-wrap">
+                <input id="ks-entity-input" type="search" placeholder="搜索股票、可转债或套利标的以绑定（可选）" autocomplete="off">
+                <div id="ks-entity-suggestions" class="ks-entity-suggestions" hidden></div>
+              </div>
             </div>
             <div id="ks-import-panel" class="ks-import-panel hidden">
               <div id="ks-import-url-box">
@@ -525,7 +539,10 @@
       </div>
       <button class="btn btn-primary btn-sm" data-act="securityAnalysisSubmit">开始分析</button>
       <button class="btn btn-outline btn-sm" id="stock-analysis-refresh" data-act="securityAnalysisRefresh">刷新数据</button>
+      <button type="button" class="btn btn-outline btn-sm" id="security-watchlist-toggle" data-act="securityHubToggleWatchlist" hidden>☆ 加入自选</button>
+      <button type="button" class="btn btn-outline btn-sm" id="security-write-article-btn" data-act="securityHubWriteArticle" data-arg1="security" hidden>＋ 写分析</button>
     </div>
+    <div id="security-hub-bar" class="hub-bar" hidden></div>
     <div id="stock-analysis-message" class="stock-analysis-message">请输入股票、可转债名称或代码开始分析。</div>
     <div class="js-hidden" id="stock-analysis-content">
       <div class="stock-analysis-summary" id="stock-analysis-summary"></div>
@@ -534,16 +551,22 @@
         <button data-statement-view="balance" role="tab" aria-selected="false" data-act="stockAnalysisSwitchView" data-arg="balance">资产负债表</button>
         <button data-statement-view="income" role="tab" aria-selected="false" data-act="stockAnalysisSwitchView" data-arg="income">利润表</button>
         <button data-statement-view="cashflow" role="tab" aria-selected="false" data-act="stockAnalysisSwitchView" data-arg="cashflow">现金流量表</button>
+        <button id="stock-analysis-view-articles" role="tab" aria-selected="false" data-act="stockAnalysisSwitchView" data-arg="articles">研究讨论 (<span id="stock-analysis-articles-count">0</span>)</button>
       </div>
       <div id="stock-analysis-analysis-pane">
+        <div id="stock-hub-arbitrage" hidden></div>
         <section class="stock-analysis-section"><h3>股票基本信息</h3><div id="stock-analysis-valuation"></div></section>
         <section class="stock-analysis-section"><h3>盈利与分红稳定性</h3><div id="stock-analysis-stability"></div></section>
         <section class="stock-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="分位点从所选起始日累计计算，每个日期只使用当日及之前的数据；当前分位＝（当前排名－1）÷（有效样本数－1）。">股价及估值分位</span></h3><div class="stock-analysis-note" id="stock-analysis-percentile-note"></div><div class="stock-analysis-grid" id="stock-analysis-percentiles"></div></section>
         <section class="stock-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="展示归母净利润、扣非净利润的分期增长，以及两组三年均值的总增长率。">盈利增长</span></h3><div id="stock-analysis-growth"></div></section>
         <section class="stock-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="通过净现金、利息保障倍数和市值负债比观察企业偿债安全性。">财务安全性</span></h3><div class="stock-analysis-grid" id="stock-analysis-safety"></div></section>
+        <div id="stock-hub-bonds" hidden></div>
         <section class="stock-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="自由现金流＝经营现金流－资本开支；同时展示最近年度及三年、五年平均值。">经营现金流与自由现金流</span></h3><div class="stock-analysis-grid" id="stock-analysis-cashflow"></div></section>
         <section class="stock-analysis-section"><h3>公司公告</h3><div id="stock-analysis-events"></div></section>
         <div class="stock-analysis-foot" id="stock-analysis-quality"></div>
+      </div>
+      <div class="js-hidden" id="stock-analysis-articles-pane">
+        <section class="stock-analysis-section"><div id="stock-hub-articles"></div></section>
       </div>
       <div class="js-hidden" id="stock-analysis-statements-pane">
         <section class="stock-analysis-section">
@@ -564,6 +587,7 @@
     </div>
     <div id="bond-analysis-content" class="js-hidden bond-analysis-content">
       <div class="bond-analysis-summary" id="bond-analysis-summary"></div>
+      <div id="bond-hub-arbitrage" hidden></div>
       <section class="bond-analysis-section"><h3>可转债基本信息</h3><div id="bond-analysis-basic"></div></section>
       <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="根据募集说明书中的强赎、下修和回售条款，计算触发价格及观察窗口内满足条件的交易日数量。">触发价格与计数</span></h3><div id="bond-analysis-triggers"></div></section>
       <section class="bond-analysis-section"><h3>募集用途与条款</h3><div id="bond-analysis-terms"></div></section>
@@ -575,6 +599,7 @@
       <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="实际期权价值＝转债市价－纯债价值；理论期权价值使用Black-Scholes模型估算。">期权价值</span></h3><small class="bond-analysis-method" id="bond-analysis-option-method"></small><div id="bond-analysis-option"></div></section>
       <section class="bond-analysis-section"><h3>正股相关</h3><div id="bond-analysis-stock"></div></section>
       <section class="bond-analysis-section"><h3>评级历史</h3><div id="bond-analysis-ratings"></div></section>
+      <section class="bond-analysis-section"><div id="bond-hub-articles"></div></section>
       <div class="bond-analysis-status" id="bond-analysis-status"></div>
     </div>
   </div>
@@ -733,10 +758,15 @@
 <!-- 套利机会（一级页） -->
 <div class="main-page" id="main-arbitrage">
   <div class="bond-header">
-    <div class="bond-sub-nav">
-      <button class="bond-sub-tab active" data-arb-tab="a_stock" data-act="switchArbTab" data-arg="a_stock">A 股套利</button>
-      <button class="bond-sub-tab" data-arb-tab="hk_privatisation" data-act="switchArbTab" data-arg="hk_privatisation">港股私有化</button>
-      <button class="bond-sub-tab" data-arb-tab="hk_rights" data-act="switchArbTab" data-arg="hk_rights">港股供股权</button>
+    <div class="nt-header-inner">
+      <div class="bond-sub-nav">
+        <button class="bond-sub-tab active" data-arb-tab="a_stock" data-act="switchArbTab" data-arg="a_stock">A 股套利</button>
+        <button class="bond-sub-tab" data-arb-tab="hk_privatisation" data-act="switchArbTab" data-arg="hk_privatisation">港股私有化</button>
+        <button class="bond-sub-tab" data-arb-tab="hk_rights" data-act="switchArbTab" data-arg="hk_rights">港股供股权</button>
+      </div>
+      <div class="nt-header-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="arb-badge-pref-btn" data-act="toggleArbBadgePreference" hidden>红点提醒：开</button>
+      </div>
     </div>
   </div>
   <div class="feature-page-shell">
@@ -1144,6 +1174,14 @@
     </div>
 
     <div class="profile-card">
+      <div class="profile-card-head">
+        <h3>消息与提醒设置</h3>
+        <button type="button" class="btn btn-outline btn-sm" data-act="openNotificationSettings">管理提醒开关</button>
+      </div>
+      <p class="u-fs-12 u-c-muted u-m-0">可按个人需要开启或关闭评论互动、关注标的新分析文章，以及套利机会导航小红点提醒。</p>
+    </div>
+
+    <div class="profile-card">
       <h3>账号信息</h3>
       <div class="info-row"><span>登录账号</span><span id="info-username"></span></div>
       <div class="info-row"><span>最后登录</span><span id="info-lastlogin"></span></div>
@@ -1451,6 +1489,8 @@
 <script src="js/feedback-fab.js?v=__APP_VERSION__" defer></script>
 <script src="js/arbitrage.js?v=__APP_VERSION__" defer></script>
 <script src="js/presenters/arbitrage-presenter.js?v=__APP_VERSION__" defer></script>
+<script src="js/presenters/security-hub-presenter.js?v=__APP_VERSION__" defer></script>
+<script src="js/security-hub.js?v=__APP_VERSION__" defer></script>
 <script src="shared/lazy-sections.js?v=__APP_VERSION__" defer></script>
 <script src="js/navigation.js?v=__APP_VERSION__" defer></script>
 <script>
@@ -1872,16 +1912,9 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
     compatParams.set('sub', 'versions');
     history.replaceState(null, '', '/?' + compatParams.toString());
   }
-  // 旧转债分析深链（main=stock-analysis&code=转债）自动映射到可转债个券分析子页
-  if (requestedMain === 'stock-analysis') {
-    var maybeCode = startParams.get('code');
-    // U-5：securityAnalysisKind 在 bond-analysis.js（按栏目懒加载），深链带 code 时先确保脚本就绪
-    if (maybeCode && window.LazySections) await LazySections.ensureSection('stock-analysis');
-    if (maybeCode && typeof securityAnalysisKind === 'function' && securityAnalysisKind(maybeCode) === 'bond') {
-      requestedMain = 'bond-safety';
-      requestedSub = 'analysis';
-    }
-  }
+  // 证券分析页已内置可转债分析内容区：深链统一保留在 stock-analysis，
+  // 不再把 main=stock-analysis&code=转债 改写到 bond-safety（该子页已无独立分析容器）。
+  // 下方 bond-safety 分支仅保留旧参数解析，不再扩大兼容范围。
   var allowedMain = ACCESS_POLICY.allowedPages;
   var initialMain = 'home';
   if (allowedMain.includes(requestedMain)) {
@@ -1907,12 +1940,16 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
         if (reqCode) setTimeout(function(){ securityAnalysisSubmit(reqCode, 'bond'); }, 200);
       }
     }
-    // 股票分析深链恢复：直接打开、刷新或从历史记录进入时，按 URL 的 code 重新加载分析。
-    // 缺这段时栏目会激活但从不触发取数，各区块只剩标题、内容全空且控制台无报错。
+    // 股票/可转债分析深链恢复：直接打开、刷新或从历史记录进入时，按 URL 的 code 重新加载分析。
+    // 统一走 securityAnalysisSelect：证券分析页内置可转债内容区，不能再以 type!=='bond' 拦截，
+    // 否则 openSecurityAnalysis('110081.SH') 生成的 /?main=stock-analysis&code=110081.SH 刷新后为空。
     if (initialMain === 'stock-analysis') {
       var stockReqCode = startParams.get('code');
-      if (stockReqCode && typeof securityAnalysisKind === 'function' && securityAnalysisKind(stockReqCode) !== 'bond') {
-        setTimeout(function(){ securityAnalysisSubmit(stockReqCode, 'stock'); }, 200);
+      if (stockReqCode) {
+        setTimeout(function(){
+          if (typeof securityAnalysisSelect === 'function') securityAnalysisSelect(stockReqCode);
+          else if (typeof securityAnalysisSubmit === 'function') securityAnalysisSubmit(stockReqCode);
+        }, 200);
       }
     }
     // 评论通知深链：/?main=knowledge&article=<id>&comment=<id>&notification=<id>

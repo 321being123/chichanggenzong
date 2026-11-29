@@ -234,11 +234,16 @@
           commentReply: !!values.commentReply,
           commentMention: !!values.commentMention,
           feedbackImplemented: !!values.feedbackImplemented,
+          watchedSecurityArticle: values.watchedSecurityArticle !== false,
+          arbitrageUnreadBadge: values.arbitrageUnreadBadge !== false,
         }),
       });
       if (!currentRequest(seq, owner)) return false;
       state.prefs = data;
       state.prefsVersion = Number(data.version) || 0;
+      if (typeof window.syncArbUnreadBadgePreference === 'function') {
+        window.syncArbUnreadBadgePreference(data.arbitrageUnreadBadge !== false);
+      }
       window.appNotificationsRender();
       window.appNotificationsToast('提醒设置已保存');
       return true;

@@ -33,6 +33,7 @@ async function checkAuth() {
   function invalidateIfChanged() {
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
+    if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
   }
   try {
     const result = await window.siteApi.requestRaw('/api/me', { timeoutMs: 0, headers: {} });
@@ -59,6 +60,7 @@ async function logout() {
   window.clearNotificationCache();
   if (typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
   if (typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
+  if (typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
   accountIdentity = '';
   const result = await window.siteApi.requestRaw('/api/logout', { method: 'POST', timeoutMs: 0, headers: {} });
   if (!result.response) throw new Error(result.error || '网络异常');

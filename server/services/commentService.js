@@ -235,6 +235,7 @@ async function deleteArticle(articleId) {
     const locked = await knowledgeRepository.lockArticleForWrite({ id: id }, client);
     if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
     await store.invalidateCommentNotificationsByArticle(client, id, INVALIDATED_REASON);
+    await store.invalidateArticleNotifications(client, id, INVALIDATED_REASON);
     await knowledgeRepository.deleteArticle({ id: id }, client);
     await txControl.commit(client);
     return { ok: true };
@@ -246,7 +247,7 @@ async function deleteArticle(articleId) {
   }
 }
 
-// 撤回为草稿：同事务失效该文章的评论通知；重新发布不自动恢复
+// 撤回为草稿：同事务失效该文章的评论通知与关注标的新文章通知；重新发布不自动恢复
 async function unpublishArticle(articleId) {
   const id = parseInt(articleId, 10);
   const client = await pool.connect();
@@ -255,6 +256,7 @@ async function unpublishArticle(articleId) {
     const locked = await knowledgeRepository.lockArticleForWrite({ id: id }, client);
     if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
     await store.invalidateCommentNotificationsByArticle(client, id, INVALIDATED_REASON);
+    await store.invalidateArticleNotifications(client, id, INVALIDATED_REASON);
     await knowledgeRepository.unpublishArticle({ id: id }, client);
     await txControl.commit(client);
     return { ok: true };
@@ -266,21 +268,146 @@ async function unpublishArticle(articleId) {
   }
 }
 
-// 编辑文章：状态改为草稿时同事务失效评论通知，其余编辑不动通知。
-// 涉及状态变化时先取文章排它锁，避免「撤回期间提交的评论」在失效之后落库。
-async function updateArticle(params) {
+// ---------- 文章关联证券 / 套利案件（2026-11-26） ----------
+const MAX_ENTITY_LINKS = 10;
+
+// 入参格式：[{ entity_type: 'instrument', code }, { entity_type: 'arbitrage_case', case_id }]
+// undefined 表示「不修改关联」；空数组表示清空。
+function normalizeEntityLinks(raw) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return [];
+  if (!Array.isArray(raw)) throw createError(400, '关联标的格式不正确');
+  if (raw.length > MAX_ENTITY_LINKS) throw createError(400, '一篇文章最多关联 ' + MAX_ENTITY_LINKS + ' 个标的');
+  const codes = [];
+  const caseIds = [];
+  raw.forEach(function (item) {
+    if (!item || typeof item !== 'object') throw createError(400, '关联标的格式不正确');
+    const type = item.entity_type || item.entityType;
+    if (type === 'instrument') {
+      const code = String(item.code || '').trim().toUpperCase();
+      if (!/^[0-9A-Z]{4,8}\.(SH|SZ|BJ|HK)$/.test(code)) throw createError(400, '关联证券代码无效：' + (item.code || ''));
+      if (codes.indexOf(code) < 0) codes.push(code);
+    } else if (type === 'arbitrage_case') {
+      const caseId = String(item.case_id || item.caseId || '');
+      if (!/^[1-9]\d{0,17}$/.test(caseId)) throw createError(400, '关联套利案件编号无效');
+      if (caseIds.indexOf(caseId) < 0) caseIds.push(caseId);
+    } else {
+      throw createError(400, '关联标的类型不支持');
+    }
+  });
+  return { codes: codes, caseIds: caseIds };
+}
+
+async function resolveLinks(client, normalized) {
+  const resolved = await knowledgeRepository.resolveEntityLinkTargets({
+    instrumentCodes: normalized.codes, arbitrageCaseIds: normalized.caseIds,
+  }, client);
+  if (resolved.instruments.length !== normalized.codes.length) throw createError(400, '关联证券不存在或不支持');
+  if (resolved.cases.length !== normalized.caseIds.length) throw createError(400, '关联套利案件不存在或尚未审核');
+  return resolved.instruments.map(function (i) {
+    return { entityType: 'instrument', instrumentId: i.instrument_id, companyId: i.company_id, label: i.name || i.canonical_code };
+  }).concat(resolved.cases.map(function (c) {
+    return { entityType: 'arbitrage_case', arbitrageCaseId: c.case_id, instrumentId: c.instrument_id, companyId: c.company_id, label: '' };
+  }));
+}
+
+// 首次进入已发布状态时通知关注者（同事务；通知失败整体回滚）。
+// 首次语义由 articles.watcher_notified_at 锁定：只有该字段为空才投递，并在同一事务内写 now()。
+// 撤回后再发布（含撤回期间新增关注者）与已发布后编辑追加新标的都不再补发。
+async function notifyWatchersOnPublish(client, articleId) {
+  const article = await knowledgeRepository.readArticleById({ id: articleId }, client);
+  if (!article || article.status !== 'published') return { notified: 0 };
+  if (article.watcher_notified_at) return { notified: 0, alreadyNotified: true };
+  const targets = await knowledgeRepository.listNotifyTargetsForArticle({ articleId: articleId }, client);
+  if (!targets.length) {
+    // 没有关联标的也要占用首次水位，避免之后追加标的时被当成首次发布补发
+    await knowledgeRepository.markArticleWatcherNotified({ articleId: articleId }, client);
+    return { notified: 0 };
+  }
+  const author = article.author_username ? await store.readAccountByUsername(client, article.author_username) : null;
+  const claimed = await knowledgeRepository.markArticleWatcherNotified({ articleId: articleId }, client);
+  if (!claimed) return { notified: 0, alreadyNotified: true };
+  return notificationService.createArticlePublishedNotices(client, {
+    articleId: articleId,
+    articleTitle: article.title || '',
+    authorSubjectId: author ? author.subjectId : null,
+    instrumentIds: targets.map(function (t) { return t.instrument_id; }),
+    canonicalCodes: targets.map(function (t) { return t.code; }),
+  });
+}
+
+// 新建文章（含关联）：文章、关联、首发通知同事务
+async function createArticle(params) {
   const p = params || {};
+  const normalized = normalizeEntityLinks(p.entityLinks);
   const client = await pool.connect();
   try {
     await txControl.begin(client);
+    const links = normalized ? await resolveLinks(client, normalized) : [];
+    const created = await knowledgeRepository.insertArticle(p, client);
+    if (links.length) await knowledgeRepository.replaceArticleEntityLinks({ articleId: created.id, links: links }, client);
+    let notified = 0;
+    if (p.status === 'published') {
+      notified = (await notifyWatchersOnPublish(client, created.id)).notified;
+    }
+    await txControl.commit(client);
+    return { id: created.id, notified: notified };
+  } catch (e) {
+    await txControl.rollback(client).catch(function () {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+// 发布（草稿 → 已发布）：首次进入已发布才通知；已发布文章重复点发布不再通知
+async function publishArticle(params) {
+  const p = params || {};
+  const id = parseInt(p.id, 10);
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const locked = await knowledgeRepository.lockArticleForWrite({ id: id }, client);
+    if (!locked) { await txControl.rollback(client); return { ok: false, missing: true }; }
+    await knowledgeRepository.publishArticle({ token: p.token, id: id }, client);
+    let notified = 0;
+    if (locked.status !== 'published') notified = (await notifyWatchersOnPublish(client, id)).notified;
+    await txControl.commit(client);
+    return { ok: true, notified: notified };
+  } catch (e) {
+    await txControl.rollback(client).catch(function () {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+// 编辑文章：状态改为草稿时同事务失效评论通知与新文章通知；草稿首次发布时同事务通知关注者。
+// 统一先取文章排它锁读当前状态，避免「撤回期间提交的评论」在失效之后落库，也保证只在状态真正切换时通知。
+async function updateArticle(params) {
+  const p = params || {};
+  const normalized = normalizeEntityLinks(p.entityLinks);
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const locked = await knowledgeRepository.lockArticleForWrite({ id: p.id }, client);
+    if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
     if (p.status === 'draft') {
-      const locked = await knowledgeRepository.lockArticleForWrite({ id: p.id }, client);
-      if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
       await store.invalidateCommentNotificationsByArticle(client, p.id, INVALIDATED_REASON);
+      await store.invalidateArticleNotifications(client, p.id, INVALIDATED_REASON);
+    }
+    let links = null;
+    if (normalized) {
+      links = await resolveLinks(client, normalized);
+      await knowledgeRepository.replaceArticleEntityLinks({ articleId: p.id, links: links }, client);
     }
     await knowledgeRepository.updateArticle(p, client);
+    let notified = 0;
+    if (p.status === 'published' && locked.status !== 'published') {
+      notified = (await notifyWatchersOnPublish(client, p.id)).notified;
+    }
     await txControl.commit(client);
-    return { ok: true };
+    return { ok: true, notified: notified };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -302,5 +429,6 @@ module.exports = {
   MAX_MENTIONS, MENTION_RESULT_LIMIT, INVALIDATED_REASON,
   createError, hashRequest, normalizeMentions,
   createComment, deleteComment, deleteArticle, unpublishArticle, updateArticle,
+  MAX_ENTITY_LINKS, normalizeEntityLinks, createArticle, publishArticle,
   listMentionCandidates,
 };

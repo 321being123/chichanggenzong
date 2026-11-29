@@ -7,13 +7,17 @@
 const store = require('../db/notifications');
 const repository = require('../repositories/notificationServiceRepository.js');
 
-const CATEGORIES = ['all', 'feedback', 'system', 'comment'];
+const CATEGORIES = ['all', 'feedback', 'system', 'comment', 'article'];
 const PAGE_LIMIT_DEFAULT = 20;
 const PAGE_LIMIT_MAX = 50;
 // 反馈完成通知的唯一收件槽位：作者删号也保留一行，不能改投同名新账号
 const FEEDBACK_AUTHOR_SLOT = 'feedback_author';
 // 评论通知：每个收件人一条通知，槽位固定（一条通知只有一个收件人）
 const COMMENT_RECIPIENT_SLOT = 'comment_recipient';
+// 关注标的新文章通知：每个收件人一条通知，槽位固定
+const ARTICLE_WATCHER_SLOT = 'article_watcher';
+// 单篇文章最多通知的关注者数量（防止热门标的一次写入过多行拖长事务）
+const ARTICLE_WATCHER_MAX = 500;
 const SYSTEM_TITLE_MAX = 100;
 const SYSTEM_BODY_MAX = 2000;
 // 评论通知的原因与展示优先级：@ ＞ 回复 ＞ 文章评论
@@ -67,6 +71,15 @@ function buildTarget(row) {
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }
+  if (row.targetKind === 'article' && row.targetId) {
+    return {
+      kind: 'article',
+      articleId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=knowledge&article=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
   if (row.type === 'system') {
     return {
       kind: 'notification',
@@ -81,7 +94,7 @@ function projectInboxItem(row) {
   const invalidated = row.invalidated === true;
   // 评论通知的正文含文章标题：失效（评论/文章已删或撤回）后不再回传正文与跳转目标，
   // 只保留「内容已不可用」的结论，避免用已失效标题泄露原内容。
-  const isComment = row.targetKind === 'article_comment';
+  const isComment = row.targetKind === 'article_comment' || row.targetKind === 'article';
   const hideContent = invalidated && isComment;
   return {
     id: row.notificationId,
@@ -293,6 +306,72 @@ function commentBody(topReason, articleTitle) {
   return '你的文章' + title + '收到了新评论';
 }
 
+// ---------- 关注标的新文章通知（文章首次发布，同事务写入） ----------
+// 收件人：持有（数量>0）或自选了文章关联证券/同公司股债/关联套利目标与合并方证券的其他活跃账号。
+// 偏好 watchedSecurityArticle 关闭则跳过；去重键按「文章+收件主体」，重复发布/撤回再发布不重复生成。
+function articleDedupeKey(articleId, subjectId) {
+  return 'article.pub:' + String(articleId) + ':' + String(subjectId);
+}
+
+async function createArticlePublishedNotices(client, ctx) {
+  const context = ctx || {};
+  const articleId = String(context.articleId || '');
+  if (!articleId) throw createError(400, '生成文章通知缺少文章编号');
+  const instrumentIds = Array.from(new Set((context.instrumentIds || []).map(String).filter(Boolean)));
+  const codes = Array.from(new Set((context.canonicalCodes || []).filter(Boolean)));
+  if (!instrumentIds.length && !codes.length) return { notified: 0, recipients: [] };
+  // 候选在库内一次算清：active、排除作者、偏好开启、防串标命中；绝不先截断再过滤。
+  const accounts = await store.listArticleWatchRecipients(client, {
+    instrumentIds: instrumentIds,
+    canonicalCodes: codes,
+    excludeSubjectId: context.authorSubjectId || null,
+  });
+  if (!accounts.length) return { notified: 0, recipients: [] };
+  // 偏好按主体稳定顺序加锁，与评论/反馈事务共用同一锁序
+  await store.lockPreferences(client, accounts.map(function (a) { return a.subjectId; }));
+  const title = cleanText(context.articleTitle, 60);
+  const rows = accounts.map(function (account) {
+    const hits = articleHitLabels(account);
+    return {
+      subjectId: account.subjectId,
+      username: account.username,
+      identity: account.identity || '',
+      articleId: articleId,
+      title: '你关注的标的有新分析文章',
+      body: articleWatchBody(hits, title),
+      dedupeKey: articleDedupeKey(articleId, account.subjectId),
+      payload: { articleId: articleId, codes: hits },
+    };
+  });
+  const result = await store.insertArticleNotificationBatch(client, rows);
+  if (result.inserted !== rows.length) {
+    // 去重键已存在说明这些主体此前已收到过首发通知（撤回后再发布/重复提交）；仍然成功，只是不新增。
+    return { notified: result.inserted, recipients: result.notificationIds, skippedExisting: rows.length - result.inserted };
+  }
+  return { notified: result.inserted, recipients: result.notificationIds };
+}
+
+// 命中标的按「持仓优先于自选、再按代码升序」排序并去重。
+function articleHitLabels(account) {
+  const pos = (account.positionCodes || []).map(function (c) { return String(c).toUpperCase(); });
+  const watch = (account.watchCodes || []).map(function (c) { return String(c).toUpperCase(); });
+  const posSorted = Array.from(new Set(pos)).sort();
+  const watchSorted = Array.from(new Set(watch.filter(function (c) { return posSorted.indexOf(c) < 0; }))).sort();
+  return posSorted.concat(watchSorted);
+}
+
+// 1 个：「A」；2 个：「A」「B」；3 个及以上：「A」「B」等 N 个标的
+function articleWatchBody(labels, title) {
+  const list = labels || [];
+  const quoted = list.map(function (c) { return '「' + c + '」'; });
+  let subject;
+  if (!quoted.length) subject = '你持仓或自选的标的';
+  else if (quoted.length === 1) subject = quoted[0];
+  else if (quoted.length === 2) subject = quoted[0] + quoted[1];
+  else subject = quoted[0] + quoted[1] + '等 ' + quoted.length + ' 个标的';
+  return subject + '有新分析文章' + (title ? '：《' + title + '》' : '');
+}
+
 // ---------- 本人收件箱 ----------
 async function listInbox(username, query, subjectId) {
   if (!username) throw createError(401, '请先登录');
@@ -354,5 +433,6 @@ module.exports = {
   createError, cleanText, clampLimit, normalizeCategory, buildTarget, projectInboxItem,
   feedbackDedupeKey, createFeedbackImplementedNotice, invalidateFeedbackNotifications,
   commentDedupeKey, createCommentNotices,
+  ARTICLE_WATCHER_SLOT, articleDedupeKey, createArticlePublishedNotices,
   listInbox, unreadCountSummary, detail, markRead, markAllRead,
 };

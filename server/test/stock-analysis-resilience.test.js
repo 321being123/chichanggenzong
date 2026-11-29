@@ -77,8 +77,8 @@ test('股票深链（?main=stock-analysis&code=）会触发分析', () => {
   const guard = indexHtml.match(/if \(initialMain === 'stock-analysis'\) \{[\s\S]{0,400}?\n    \}/);
   assert.ok(guard, 'switchMain 后置逻辑应处理 stock-analysis 深链');
   assert.ok(/startParams\.get\('code'\)/.test(guard[0]), '应读取 URL 的 code');
-  assert.ok(/securityAnalysisSubmit\(stockReqCode, 'stock'\)/.test(guard[0]), '应按股票类型触发 securityAnalysisSubmit');
-  assert.ok(/securityAnalysisKind\(stockReqCode\) !== 'bond'/.test(guard[0]), '转债代码不应在此分支重复处理（已映射到 bond-safety）');
+  assert.ok(/securityAnalysisSelect\(stockReqCode\)/.test(guard[0]), '股票与可转债深链应统一走 securityAnalysisSelect');
+  assert.ok(!/securityAnalysisKind\(stockReqCode\) !== 'bond'/.test(guard[0]), '不得再以 !bond 拦截可转债深链');
 });
 
 test('可转债深链恢复逻辑未被破坏', () => {

@@ -13,6 +13,7 @@ var arbState = {
   unreadVersion: 0,
   unreadLoading: false,
   unreadTimer: null,
+  badgeEnabled: true,
   // 请求序号守卫（防旧响应覆盖新状态）：列表/详情/未读/已看四条取数流各自领号，
   // 流内旧响应直接丢弃（不渲染、不写状态、不提示），流间互不作废（轮询/标记不得杀掉在途列表或详情）。
   seq: 0,
@@ -21,8 +22,70 @@ var arbState = {
   seenSeq: 0,
 };
 
+function stopArbUnreadPolling() {
+  if (arbState.unreadTimer) {
+    clearInterval(arbState.unreadTimer);
+    arbState.unreadTimer = null;
+  }
+}
+
+function syncArbUnreadBadgePreference(enabled) {
+  arbState.badgeEnabled = enabled !== false;
+  if (typeof arbPaintBadgePrefButton === 'function') arbPaintBadgePrefButton(arbState.badgeEnabled);
+  if (!arbState.badgeEnabled) {
+    arbState.unreadSeq = (arbState.unreadSeq || 0) + 1;
+    stopArbUnreadPolling();
+    renderArbUnreadCount(0);
+    return;
+  }
+  if (typeof username !== 'undefined' && username) {
+    loadArbUnreadCount();
+    if (!arbState.unreadTimer) arbState.unreadTimer = setInterval(loadArbUnreadCount, 60000);
+  }
+}
+
+function resetArbUnreadAccount() {
+  arbState.unreadSeq = (arbState.unreadSeq || 0) + 1;
+  stopArbUnreadPolling();
+  arbState.badgeEnabled = true;
+  renderArbUnreadCount(0);
+  if (typeof arbPaintBadgePrefButton === 'function') arbPaintBadgePrefButton(true);
+  if (typeof username !== 'undefined' && username) {
+    loadArbUnreadCount();
+    arbState.unreadTimer = setInterval(loadArbUnreadCount, 60000);
+  }
+}
+
+async function toggleArbBadgePreference() {
+  if (typeof username === 'undefined' || !username) return;
+  try {
+    var getRes = await window.siteApi.get('/api/notifications/preferences', { cache: 'no-store' });
+    if (!getRes.ok || !getRes.payload) throw new Error('读取设置失败');
+    var cur = getRes.payload;
+    var nextVal = !(cur.arbitrageUnreadBadge !== false);
+    var putRes = await window.siteApi.put('/api/notifications/preferences', {
+      version: Number(cur.version) || 0,
+      articleComment: cur.articleComment !== false,
+      commentReply: cur.commentReply !== false,
+      commentMention: cur.commentMention !== false,
+      feedbackImplemented: cur.feedbackImplemented !== false,
+      watchedSecurityArticle: cur.watchedSecurityArticle !== false,
+      arbitrageUnreadBadge: nextVal,
+    });
+    if (!putRes.ok) throw new Error((putRes.payload && putRes.payload.error) || '保存设置失败');
+    syncArbUnreadBadgePreference(nextVal);
+    if (typeof showToast === 'function') {
+      showToast(nextVal ? '已开启套利导航小红点提醒' : '已关闭套利导航小红点提醒（页内“新”标记仍保留）');
+    }
+  } catch (e) {
+    if (typeof openNotificationSettings === 'function') openNotificationSettings();
+    else if (typeof showToast === 'function') showToast(e.message || '切换失败，请到通知设置中调整');
+  }
+}
+
 async function loadArbUnreadCount() {
   if (typeof username === 'undefined' || !username) { renderArbUnreadCount(0); return; }
+  if (!arbState.badgeEnabled) { renderArbUnreadCount(0); stopArbUnreadPolling(); return; }
   if (arbPageHidden()) return;
   var seq = (arbState.unreadSeq = (arbState.unreadSeq || 0) + 1);
   arbState.unreadLoading = true;
@@ -31,6 +94,12 @@ async function loadArbUnreadCount() {
     var res = await window.siteApi.get('/api/arbitrage/unread-count', { cache: 'no-store' });
     if (arbState.unreadSeq !== seq) return;
     if (!res.ok) return;
+    if (res.payload && res.payload.badgeEnabled === false) {
+      syncArbUnreadBadgePreference(false);
+      return;
+    }
+    arbState.badgeEnabled = true;
+    if (typeof arbPaintBadgePrefButton === 'function') arbPaintBadgePrefButton(true);
     if (version === arbState.unreadVersion) renderArbUnreadCount(res.payload.unreadCount);
   } catch (error) { /* 查询失败保留已确认的计数 */ }
   finally { if (arbState.unreadSeq === seq) arbState.unreadLoading = false; }
@@ -80,7 +149,12 @@ async function loadArbitrage() {
     if (!res.ok) throw new Error('\u63a5\u53e3\u8fd4\u56de ' + res.status);
     var json = res.payload;
     arbState.data = json;
-    renderArbUnreadCount(json.unreadCount);
+    if (json.badgeEnabled === false) syncArbUnreadBadgePreference(false);
+    else {
+      arbState.badgeEnabled = true;
+      if (typeof arbPaintBadgePrefButton === 'function') arbPaintBadgePrefButton(true);
+      renderArbUnreadCount(json.unreadCount);
+    }
     renderArbTable(json);
     arbOpenDetailFromUrl();
     arbSetStatus('');
@@ -108,6 +182,9 @@ async function openArbDetail(caseId, skipPush) {
     var d = res.payload;
     arbState.detailData = d;
     renderArbDetail(d);
+    if (window.securityHubPresenter && typeof window.securityHubPresenter.loadArbitrageArticles === 'function') {
+      window.securityHubPresenter.loadArbitrageArticles(caseId, d);
+    }
     if (window.SiteTelemetry && window.SiteTelemetry.trackDetail) window.SiteTelemetry.trackDetail({ page_key: 'arbitrage.detail', module: 'arbitrage', entry: 'list', detail_key: String(caseId), properties: { detail_type: 'arbitrage' } });
   } catch (e) {
     if (arbState.detailSeq !== seq) return;

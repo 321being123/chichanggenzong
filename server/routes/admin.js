@@ -599,7 +599,7 @@ router.put('/knowledge/articles/:id/status', asyncHandler(async (req, res) => {
     const curRow = await knowledgeRepository.readArticleShareToken({ id });
     if (!curRow) return res.status(404).json({ error: '文章不存在' });
     const token = curRow.share_token || crypto.randomBytes(24).toString('hex');
-    await knowledgeRepository.publishArticle({ token, id });
+    await commentService.publishArticle({ token, id });
   } else {
     await commentService.unpublishArticle(id);
   }

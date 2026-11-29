@@ -284,7 +284,10 @@ function bondAnalysisRender(d, ctx) {
   var resetNetAssetText=bondAnalysisResetNetAssetText(b);
   var change=q.bond_change_pct, changeClass=Number(change)>0?'bond-analysis-up':Number(change)<0?'bond-analysis-down':'';
   var delistedTag=d.is_delisted?'<span class="bond-analysis-delisted">已退市</span>':'';
-  bondAnalysisSet('bond-analysis-summary','<strong>'+escapeHtml(d.name||d.ts_code||'可转债')+'</strong>'+delistedTag+'<span>'+escapeHtml(d.ts_code||'')+'</span><span>现价：'+bondAnalysisNumber(q.bond_price,3,' 元')+'</span><span class="'+changeClass+'">涨跌：'+(change==null?'暂无数据':bondAnalysisNumber(change,2,'%'))+'</span><span>正股：'+escapeHtml(d.stock_name||d.stock_code||'暂无数据')+'</span>');
+  var stockLink = d.stock_code
+    ? '<button type="button" class="hub-inline-link" data-act="openSecurityAnalysis" data-arg1="' + escapeHtml(d.stock_code) + '" title="查看正股深度分析与财报三表">正股：' + escapeHtml(d.stock_name || d.stock_code) + ' →</button>'
+    : '<span>正股：' + escapeHtml(d.stock_name || d.stock_code || '暂无数据') + '</span>';
+  bondAnalysisSet('bond-analysis-summary','<strong>'+escapeHtml(d.name||d.ts_code||'可转债')+'</strong>'+delistedTag+'<span>'+escapeHtml(d.ts_code||'')+'</span><span>现价：'+bondAnalysisNumber(q.bond_price,3,' 元')+'</span><span class="'+changeClass+'">涨跌：'+(change==null?'暂无数据':bondAnalysisNumber(change,2,'%'))+'</span>'+stockLink);
   var updated=document.getElementById((ctx==='bond'?'bond-analysis-':'stock-analysis-')+'updated'); if(updated){
     var utxt='数据日期：'+(d.as_of||'--')+' · '+(q.source==='tencent'?'实时行情':'收盘数据');
     if(d.completeness&&d.completeness.status==='partial'){

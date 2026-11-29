@@ -9,15 +9,17 @@
 (function () {
   'use strict';
 
-  var SUBS = ['all', 'feedback', 'system', 'comment'];
-  var SUB_LABELS = { all: '全部', feedback: '反馈', system: '系统', comment: '评论' };
+  var SUBS = ['all', 'feedback', 'system', 'comment', 'article'];
+  var SUB_LABELS = { all: '全部', feedback: '反馈', system: '系统', comment: '评论', article: '文章' };
   var SNAPSHOT_KEY = 'nt-state-v1';
-  // 提醒设置四项：键名与接口一致，顺序即展示顺序；说明文字面向非技术用户
+  // 提醒设置六项：键名与接口一致，顺序即展示顺序；说明文字面向非技术用户
   var PREF_ITEMS = [
     { key: 'articleComment', label: '我的文章收到新评论', hint: '别人评论你发布的文章时提醒' },
     { key: 'commentReply', label: '有人回复我的评论', hint: '直接回复你的评论时提醒' },
     { key: 'commentMention', label: '有人在评论中提到我', hint: '在评论里明确选择你时提醒' },
     { key: 'feedbackImplemented', label: '自己反馈的处理结果', hint: '反馈确认解决并随版本发布时提醒' },
+    { key: 'watchedSecurityArticle', label: '我持仓或自选的标的有新分析文章', hint: '关联证券或同公司发布新研究文章时提醒' },
+    { key: 'arbitrageUnreadBadge', label: '套利机会导航小红点提醒', hint: '在顶部导航栏显示未看套利数量红点；关闭后仅隐藏小红点，页内标记保留' },
   ];
 
   function esc(v) { return escapeHtml(String(v == null ? '' : v)); }
@@ -270,9 +272,9 @@
     var target = item.target || {};
     // 已失效的评论通知不再跳转（服务端已隐藏正文与目标），只给结论
     if (item.unavailable) { toast('内容已不可用'); return; }
-    // 评论互动：先跳到目标（文章 + 评论定位），由目标页在加载并定位成功后才回标已读；
+    // 评论互动与关注标的新文章：先跳到目标文章（与评论定位），加载成功后才回标已读；
     // 加载失败或内容已不可用时通知保持未读，可以重试——不能用「点过」冒充「看到」。
-    if (target.kind === 'article_comment' && target.commentId) {
+    if ((target.kind === 'article_comment' && target.commentId) || (target.kind === 'article' && target.articleId)) {
       saveSnapshot();
       window.location.href = api(target.path);
       return;
@@ -451,5 +453,16 @@
     load: loadNotificationsPage,
     refresh: function () { return window.appNotificationsPresenter.loadFirst(); },
     clearCache: clearCache,
+    openPreferences: function () { return window.appNotificationsPresenter.openPreferences(); },
+  };
+
+  window.openNotificationSettings = function () {
+    if (typeof switchMain === 'function') {
+      return Promise.resolve(switchMain('notifications')).then(function () {
+        if (window.appNotificationsPresenter && typeof window.appNotificationsPresenter.openPreferences === 'function') {
+          return window.appNotificationsPresenter.openPreferences();
+        }
+      });
+    }
   };
 })();

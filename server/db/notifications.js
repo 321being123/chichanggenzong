@@ -227,7 +227,7 @@ async function unreadCounts(db, username, subjectId) {
       GROUP BY n.type`,
     params
   );
-  const byType = { feedback: 0, system: 0, comment: 0 };
+  const byType = { feedback: 0, system: 0, comment: 0, article: 0 };
   let total = 0;
   rows.forEach(function (r) {
     if (byType[r.type] === undefined) byType[r.type] = 0;
@@ -236,7 +236,7 @@ async function unreadCounts(db, username, subjectId) {
   });
   return {
     total: total, feedback: byType.feedback || 0, system: byType.system || 0,
-    comment: byType.comment || 0, byType: byType,
+    comment: byType.comment || 0, article: byType.article || 0, byType: byType,
   };
 }
 
@@ -588,13 +588,151 @@ async function invalidateCommentNotificationsByArticle(db, articleId, reason) {
   return rowCount;
 }
 
-// ---------- 提醒偏好（四项独立开关，按账号主体单行） ----------
+// 文章级「关注标的新文章」通知失效：文章撤回/改草稿/删除时与业务写入同事务调用。
+async function invalidateArticleNotifications(db, articleId, reason) {
+  const { rowCount } = await db.query(
+    `UPDATE public.notifications
+        SET invalidated_at = COALESCE(invalidated_at, now()), invalidation_reason = $2
+      WHERE target_kind = 'article'
+        AND target_id = $1::text
+        AND invalidated_at IS NULL`,
+    [String(articleId), String(reason || '').slice(0, 200)]
+  );
+  return rowCount;
+}
+
+// 关注标的的候选收件人：活跃账号中持有（数量>0）或自选了任一目标证券的人。
+// 关键约束（P0）：在 SQL 内完成 active / 排除作者 / 偏好开启 / 防串标过滤，绝不先截断再过滤；
+// 按 subject_id 稳定排序，供调用方在同一事务内按同序加锁偏好。
+// 每个候选返回实际命中的证券：position_codes（持仓）与 watch_codes（自选），供正文按“持仓优先于自选、再按代码升序”展示。
+async function listArticleWatchRecipients(db, params) {
+  const ids = (params.instrumentIds || []).map(String).filter(Boolean);
+  const canonical = (params.canonicalCodes || []).map(function (c) { return String(c).toUpperCase(); }).filter(Boolean);
+  if (!ids.length && !canonical.length) return [];
+  const { rows } = await db.query(
+    `WITH      targets AS (
+       SELECT i.instrument_id, upper(i.canonical_code) AS code, upper(i.market) AS market,
+              upper(split_part(i.canonical_code, '.', 1)) AS bare
+         FROM core.instruments i
+        WHERE i.instrument_id = ANY($1::bigint[])
+           OR upper(i.canonical_code) = ANY($2::text[])
+     ),
+     globally_unique_bares AS (
+       SELECT upper(split_part(i.canonical_code, '.', 1)) AS bare
+         FROM core.instruments i
+        GROUP BY 1
+       HAVING count(DISTINCT upper(i.canonical_code)) = 1
+     ),
+     matches AS (
+       SELECT u.subject_id, 'position'::text AS source, t.code
+         FROM public.users u
+         JOIN public.positions p ON p.username = u.username AND p.quantity > 0
+         JOIN targets t ON (
+           p.instrument_id = t.instrument_id
+           OR (p.instrument_id IS NULL AND upper(p.code) = t.code)
+           OR (p.instrument_id IS NULL AND COALESCE(p.code, '') <> ''
+               AND t.bare = upper(split_part(p.code, '.', 1))
+               AND ((strpos(p.code, '.') > 0 AND t.market = upper(split_part(p.code, '.', 2)))
+                   OR (strpos(p.code, '.') = 0
+                       AND EXISTS (SELECT 1 FROM globally_unique_bares g WHERE g.bare = upper(p.code)))))
+         )
+        WHERE u.status = 'active' AND u.subject_id IS NOT NULL
+          AND ($3::uuid IS NULL OR u.subject_id <> $3::uuid)
+       UNION
+       SELECT u.subject_id, 'watchlist'::text AS source, t.code
+         FROM public.users u
+         JOIN public.stock_watchlist w ON w.username = u.username
+         JOIN targets t ON upper(w.ts_code) = t.code
+        WHERE u.status = 'active' AND u.subject_id IS NOT NULL
+          AND ($3::uuid IS NULL OR u.subject_id <> $3::uuid)
+     )
+     SELECT u.subject_id::text AS "subjectId", u.username,
+            COALESCE(NULLIF(BTRIM(u.nickname), ''), u.username) AS nickname,
+            u.status,
+            COALESCE(extract(epoch FROM u.created_at)::text, '') AS identity,
+            array_agg(DISTINCT m.code) FILTER (WHERE m.source = 'position') AS "positionCodes",
+            array_agg(DISTINCT m.code) FILTER (WHERE m.source = 'watchlist') AS "watchCodes"
+       FROM matches m
+       JOIN public.users u ON u.subject_id = m.subject_id
+       LEFT JOIN public.notification_preferences np ON np.subject_id = u.subject_id
+      WHERE COALESCE(np.watched_security_article, TRUE) = TRUE
+      GROUP BY u.subject_id, u.username, u.nickname, u.status, u.created_at
+      ORDER BY u.subject_id ASC`,
+    [ids, canonical, params.excludeSubjectId || null]
+  );
+  return rows;
+}
+
+// 批量写入文章通知与收件人（同一事务内，unnest 一次入库；任一步失败由调用方整笔回滚）。
+// 只对真正插入的通知（dedupe_key 未命中过）写收件人：撤回后再发布/已发布追加标的不重复投递。
+async function insertArticleNotificationBatch(db, rows) {
+  const list = (rows || []).filter(function (r) { return r && r.subjectId && r.dedupeKey; });
+  if (!list.length) return { inserted: 0, notificationIds: [] };
+  const titles = list.map(function (r) { return r.title || ''; });
+  const bodies = list.map(function (r) { return r.body || ''; });
+  const targets = list.map(function (r) { return String(r.articleId); });
+  const keys = list.map(function (r) { return r.dedupeKey; });
+  const payloads = list.map(function (r) { return JSON.stringify(r.payload || {}); });
+  const { rows: inserted } = await db.query(
+    `INSERT INTO public.notifications (type, title, body, target_kind, target_id, dedupe_key, payload)
+     SELECT 'article', t.title, t.body, 'article', t.target_id, t.dedupe_key, t.payload::jsonb
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+            AS t(title, body, target_id, dedupe_key, payload)
+     ON CONFLICT (dedupe_key) DO NOTHING
+     RETURNING id::text AS id, dedupe_key AS "dedupeKey"`,
+    [titles, bodies, targets, keys, payloads]
+  );
+  if (!inserted.length) return { inserted: 0, notificationIds: [] };
+  const byKey = new Map();
+  list.forEach(function (r) { byKey.set(r.dedupeKey, r); });
+  const noticeIds = [];
+  const usernames = [];
+  const identities = [];
+  const subjectIds = [];
+  inserted.forEach(function (n) {
+    const src = byKey.get(n.dedupeKey);
+    if (!src) return;
+    noticeIds.push(n.id);
+    usernames.push(src.username || null);
+    identities.push(src.identity || '');
+    subjectIds.push(src.subjectId);
+  });
+  await db.query(
+    `INSERT INTO public.notification_recipients
+       (notification_id, recipient_slot_key, recipient_username, recipient_identity,
+        recipient_subject_id, status, delivered_at)
+     SELECT t.nid, 'article_watcher', t.username, t.identity, t.subject_id, 'delivered', now()
+       FROM unnest($1::bigint[], $2::text[], $3::text[], $4::uuid[])
+            AS t(nid, username, identity, subject_id)
+     ON CONFLICT (notification_id, recipient_slot_key) DO NOTHING`,
+    [noticeIds, usernames, identities, subjectIds]
+  );
+  return { inserted: noticeIds.length, notificationIds: noticeIds };
+}
+
+// 套利导航红点开关：按用户名读取当前活跃账号的偏好（无行视为默认开启）
+async function readArbitrageBadgePreference(db, username) {
+  if (!username) return false;
+  const { rows } = await db.query(
+    `SELECT np.arbitrage_unread_badge AS enabled
+       FROM public.users u
+       LEFT JOIN public.notification_preferences np ON np.subject_id = u.subject_id
+      WHERE u.username = $1 AND u.status = 'active'`,
+    [username]
+  );
+  if (!rows[0]) return false;
+  return rows[0].enabled !== false;
+}
+
+// ---------- 提醒偏好（按账号主体单行） ----------
 const PREFERENCE_COLUMNS = `
   subject_id::text AS "subjectId",
   article_comment AS "articleComment",
   comment_reply AS "commentReply",
   comment_mention AS "commentMention",
   feedback_implemented AS "feedbackImplemented",
+  watched_security_article AS "watchedSecurityArticle",
+  arbitrage_unread_badge AS "arbitrageUnreadBadge",
   version::text AS version,
   updated_at AS "updatedAt"`;
 
@@ -627,15 +765,21 @@ async function lockPreferences(db, subjectIds) {
 }
 
 // 条件更新：版本不匹配返回 null（调用方按 409 处理，要求重新获取，避免覆盖其他设备改动）
+// 新增两项开关允许旧客户端不传（null）：COALESCE 保留库内现值，不被静默重置。
 async function updatePreferences(db, subjectId, values, expectedVersion) {
   const { rows } = await db.query(
     `UPDATE public.notification_preferences
         SET article_comment = $2, comment_reply = $3, comment_mention = $4,
-            feedback_implemented = $5, version = version + 1, updated_at = now()
+            feedback_implemented = $5,
+            watched_security_article = COALESCE($7::boolean, watched_security_article),
+            arbitrage_unread_badge = COALESCE($8::boolean, arbitrage_unread_badge),
+            version = version + 1, updated_at = now()
       WHERE subject_id = $1 AND version = $6
       RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
-      values.feedbackImplemented, expectedVersion]
+      values.feedbackImplemented, expectedVersion,
+      typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
   );
   return rows[0] || null;
 }
@@ -643,12 +787,15 @@ async function updatePreferences(db, subjectId, values, expectedVersion) {
 async function insertPreferences(db, subjectId, values) {
   const { rows } = await db.query(
     `INSERT INTO public.notification_preferences
-       (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented)
-     VALUES ($1,$2,$3,$4,$5)
+       (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented,
+        watched_security_article, arbitrage_unread_badge)
+     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, TRUE))
      ON CONFLICT (subject_id) DO NOTHING
      RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
-      values.feedbackImplemented]
+      values.feedbackImplemented,
+      typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
   );
   return rows[0] || null;
 }
@@ -740,6 +887,7 @@ module.exports = {
   findOperation, insertOperation, listActiveUsernames,
   searchUsers, listAudience, insertRecipientsBulk, listActiveAccounts,
   invalidateCommentNotificationsByComments, invalidateCommentNotificationsByArticle,
+  invalidateArticleNotifications, listArticleWatchRecipients, insertArticleNotificationBatch, readArbitrageBadgePreference,
   readPreferences, lockPreferences, updatePreferences, insertPreferences,
   findCommentRequest, insertCommentRequest,
   listAccountsByUsernames, listAccountsBySubjects, readAccountByUsername, listMentionCandidates,

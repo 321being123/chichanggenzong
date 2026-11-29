@@ -51,6 +51,9 @@ function bondRedemptionCell(row, key) {
     var lifecycle = key === 'bond_name' ? bondLifecycleMark({ call_status: row.business_status, maturity_date: row.maturity_date }) : '';
     return '<span class="bond-redemption-link" data-act="bondRedemptionJump" data-arg1="' + escapeHtml(row.ts_code || row.security_code) + '">' + escapeHtml(bondRedemptionText(row[key])) + '</span>' + lifecycle;
   }
+  if (key === 'stock_name' && row.stock_code) {
+    return '<span class="bond-redemption-link" data-act="bondRedemptionJump" data-arg1="' + escapeHtml(row.stock_code) + '" title="查看正股证券分析">' + escapeHtml(bondRedemptionText(row[key])) + '</span>';
+  }
   if (key === 'business_status') return bondRedemptionStatus(row[key], row);
   if (key === 'distance_to_trigger_pct') return escapeHtml(bondRedemptionPct(row[key]));
   if (key === 'bond_close' || key === 'stock_close' || key === 'current_conv_price' || key === 'trigger_price') return escapeHtml(bondRedemptionNum(row[key], 2));
@@ -83,9 +86,8 @@ function bondRedemptionRenderSummary(summary) {
   document.querySelectorAll('[data-call-status]').forEach(function (el) { el.textContent = String((summary || {})[el.dataset.callStatus] || 0); });
 }
 function bondRedemptionJump(code) {
-  if (typeof switchMain !== 'function') return;
-  switchMain('stock-analysis');
-  setTimeout(function () { if (typeof securityAnalysisSelect === 'function') securityAnalysisSelect(code); }, 150);
+  if (typeof openSecurityAnalysis === 'function') openSecurityAnalysis(code);
+  else if (typeof switchMain === 'function') switchMain('stock-analysis');
 }
 // View 对外入口（批次4）：Presenter 只调这些函数改界面，自己不碰 DOM。
 function bondRedemptionShowUpdated(data) {

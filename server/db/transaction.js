@@ -45,13 +45,30 @@ async function withTransaction(fn, options = {}) {
   }
 }
 
+/** 实时只读计算并发：只接受 1～4 的整数，其他值回落到 fallback（默认 4）。 */
+function normalizeQueryConcurrency(value, fallback = 4) {
+  const number = Number(value);
+  if (Number.isInteger(number) && number >= 1 && number <= 4) return number;
+  return fallback;
+}
+
+/** 局部 work_mem：只接受有界的 1～32MB，返回规范大小写；空/0/超大/非法一律关闭。 */
+function normalizeReadOnlyWorkMem(value) {
+  if (value === undefined || value === null) return '';
+  const match = /^(\d+)MB$/i.exec(String(value).trim());
+  if (!match) return '';
+  const megabytes = Number(match[1]);
+  return megabytes >= 1 && megabytes <= 32 ? `${megabytes}MB` : '';
+}
+
 /**
  * 只读超时并行查询执行器：允许只读聚合流程以受控并发并行跑多段 SQL，
  * 同时每条语句独立套用 BEGIN TRANSACTION READ ONLY + SET LOCAL statement_timeout，
  * 避免单连接串行放大墙钟，且不把会话级超时残留到连接池。
  */
-function createReadOnlyTimeoutExecutor(timeoutMs) {
+function createReadOnlyTimeoutExecutor(timeoutMs, options = {}) {
   const safeTimeout = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
+  const workMem = normalizeReadOnlyWorkMem(options.workMem) || null;
   return {
     isParallelReadPool: true,
     async query(sql, params) {
@@ -59,6 +76,8 @@ function createReadOnlyTimeoutExecutor(timeoutMs) {
       try {
         await client.query('BEGIN TRANSACTION READ ONLY');
         await client.query(`SET LOCAL statement_timeout = ${safeTimeout}`);
+        // 只作用于本只读事务；参数化 set_config(..., true) 不拼接、不残留到连接池。
+        if (workMem) await client.query('SELECT set_config($1, $2, true)', ['work_mem', workMem]);
         const result = await client.query(sql, params);
         await client.query('COMMIT');
         return result;
@@ -74,4 +93,9 @@ function createReadOnlyTimeoutExecutor(timeoutMs) {
   };
 }
 
-module.exports = { withTransaction, createReadOnlyTimeoutExecutor };
+module.exports = {
+  withTransaction,
+  createReadOnlyTimeoutExecutor,
+  normalizeQueryConcurrency,
+  normalizeReadOnlyWorkMem,
+};

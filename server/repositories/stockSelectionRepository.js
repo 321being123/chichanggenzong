@@ -976,22 +976,19 @@ async function loadDividendWindow({ instrumentIds, windowStart, asOfDate, market
   return map;
 }
 
-/** 按公司财年汇总的现金分红（A/H 同一发行人按经济事件去重），只认目标日当时可见的事实（SSV-04）。
- *  - 可见性：公告日严格早于目标日；公告日缺失但除息日已发生（除息必然在公告之后）视为可见；
- *  - 金额只统计目标日之前已除息且状态为"实施"的现金，后续状态变化不会回灌旧季度；
- *  - 完整性独立于行数（R3-03）：只有"财年末那笔分红已实施、已除息且总额已知"才构成该财年完整证据。
- *    只有预案（未实施）= 之后可能再实施一笔；只有中期记录 = 末期可能尚未采集；
- *    已实施但 total_cash_amount 为 NULL = 金额未知。这三种都保留 dividend=NULL、dividendKnown=false，
- *    绝不把"未知"折成 0 参与年度比较；行数只用于诊断，不用于判定。
- *  - 财年末按公司**实际年报期末**识别（R4-03）：港股/变更财年可能是 3/6 月结束，
- *    写死 12-31 会把整段年度分红判成"只有中期"，所以用同期 `period_type='annual'` 的
- *    `financial_reports.period_end` 作为该财年期末集合。
- *  - 明确零分红也算已知（R4-04）：官方"无股息"落成"实施 + 每股 0 + 无除息日"，
- *    这类年度零分红证据要与"金额未知"区分开，不能为了放行零值又回到"有记录即完整"。
+/**
+ * 分红 CTE 投影列（方案 §3.1.4 实验）：'all' 保持现行 ca.*；'narrow' 只投影 CTE 实际引用的列。
+ * 必须同时覆盖过滤、去重排序、金额口径、币种与 action_id 计数所需的列；少一列就会改变结果。
  */
-async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, market }, tx) {
-  if (!companyIds.length) return new Map();
-  const exec = executorOf(tx);
+const ANNUAL_DIVIDEND_ACTION_COLUMNS = Object.freeze({
+  all: 'ca.*',
+  narrow: `ca.instrument_id, ca.action_id, ca.ex_date, ca.fiscal_period_end, ca.source_id, ca.status,
+           ca.cash_per_share_pre_tax, ca.total_cash_amount, ca.stock_dividend_ratio,
+           ca.capitalization_ratio, ca.currency_code`,
+});
+
+/** 构建年度分红 SQL（导出给对照实验；默认调用方仍用 all）。 */
+function buildAnnualDividendsSql(market, projection = 'all') {
   const normalizedMarket = market ? String(market).toUpperCase() : null;
   const marketReportPredicate = normalizedMarket
     ? marketFinancialMatchPredicate('r', normalizedMarket, 'income')
@@ -1023,7 +1020,8 @@ async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, mark
   // 金额不同就是两笔真实的钱（601966 的 2024 年报 0.014 元与 2025 一季报 0.070 元同为 2025-07-10 除息）。
   // 用「总额优先、退到每股」的文本指纹，同一笔在两个来源间口径统一时能对上。
   const amountKey = `COALESCE(ca.total_cash_amount::text, ca.cash_per_share_pre_tax::text, '0')`;
-  const { rows } = await exec(`
+  const actionColumns = ANNUAL_DIVIDEND_ACTION_COLUMNS[projection] || ANNUAL_DIVIDEND_ACTION_COLUMNS.all;
+  const text = `
     WITH annual_ends AS (
       -- R5-02：财年期末集合必须与利润查询用**同一套信息截止**。
       -- 只过滤公告日会让"公告在目标日前、但目标日之后才可取到"的年报版本混进来，
@@ -1065,7 +1063,7 @@ async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, mark
       -- 可见性先于去重：同一笔分红备源公告更晚时，不能因为"官方那条还没到公告日"
       -- 就把一条本来可见的记录整笔丢掉，否则旧季度会把已可见分红当成"该年没有分红"。
       -- 同步按本批公司关联的同市场证券裁剪，避免每 500 家一批都全表扫描并去重全市场 corporate_actions。
-      SELECT ca.*
+      SELECT ${actionColumns}
         FROM fundamental.corporate_actions ca
         JOIN scoped_instruments si ON si.instrument_id = ca.instrument_id
        WHERE ca.action_type = 'dividend'
@@ -1078,14 +1076,14 @@ async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, mark
       -- 财年相同的两条不论金额是否一致都要合并：2026-11-08 生产实测同财年重复组 321 个，
       -- 其中 147 组两个来源金额不一致（一条写 0、一条写空，或港股 0.034 与 0.046），
       -- 按金额判重会在这些组里各留两行、把同一笔钱算两遍。
-      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ca.fiscal_period_end) ca.*
+      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ca.fiscal_period_end) ${actionColumns}
         FROM visible_actions ca
        WHERE ca.ex_date IS NOT NULL AND ca.fiscal_period_end IS NOT NULL
        ORDER BY ca.instrument_id, ca.ex_date, ca.fiscal_period_end, ca.source_id DESC
     ), same_day_no_fy AS (
       -- 缺财年的备源行（港股常见）：只有同一证券同一除息日完全没有带财年的记录时才留，
       -- 否则它就是上面那条的重复登记；留着会让这笔钱被算两遍。
-      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date) ca.*
+      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date) ${actionColumns}
         FROM visible_actions ca
        WHERE ca.ex_date IS NOT NULL AND ca.fiscal_period_end IS NULL
          AND NOT EXISTS (
@@ -1098,7 +1096,7 @@ async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, mark
       -- 第二步：同证券同除息日但分属不同财年的记录，金额相同 → 同一笔重复打标，留较早财年那条；
       -- 金额不同 → 两笔真实的钱，都保留（2026-11-08 生产实测 601966，原按除息日一刀切把年报那笔吞掉，
       -- 该财年因此永远判"分红未知"；全库同类 22 组）。
-      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ${amountKey}) ca.*
+      SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ${amountKey}) ${actionColumns}
         FROM same_fiscal_year ca
        ORDER BY ca.instrument_id, ca.ex_date, ${amountKey}, ca.fiscal_period_end ASC, ca.source_id DESC
     ), ca_kept AS (
@@ -1216,7 +1214,27 @@ async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, mark
            BOOL_OR(has_any_implemented) AS has_any_implemented,
            SUM(year_end_implemented_count)::int AS year_end_implemented_count
       FROM per_instrument
-     GROUP BY 1, 2`, [companyIds, asOfDate, availableBefore || null]);
+     GROUP BY 1, 2`;
+  return { text, perShareBasis };
+}
+
+/** 按公司财年汇总的现金分红（A/H 同一发行人按经济事件去重），只认目标日当时可见的事实（SSV-04）。
+ *  - 可见性：公告日严格早于目标日；公告日缺失但除息日已发生（除息必然在公告之后）视为可见；
+ *  - 金额只统计目标日之前已除息且状态为"实施"的现金，后续状态变化不会回灌旧季度；
+ *  - 完整性独立于行数（R3-03）：只有"财年末那笔分红已实施、已除息且总额已知"才构成该财年完整证据。
+ *    只有预案（未实施）= 之后可能再实施一笔；只有中期记录 = 末期可能尚未采集；
+ *    已实施但 total_cash_amount 为 NULL = 金额未知。这三种都保留 dividend=NULL、dividendKnown=false，
+ *    绝不把"未知"折成 0 参与年度比较；行数只用于诊断，不用于判定。
+ *  - 财年末按公司**实际年报期末**识别（R4-03）：港股/变更财年可能是 3/6 月结束，
+ *    写死 12-31 会把整段年度分红判成"只有中期"，所以用同期 `period_type='annual'` 的
+ *    `financial_reports.period_end` 作为该财年期末集合。
+ *  - 明确零分红也算已知（R4-04）：官方"无股息"落成"实施 + 每股 0 + 无除息日"，
+ *    这类年度零分红证据要与"金额未知"区分开，不能为了放行零值又回到"有记录即完整"。
+ */
+async function loadAnnualDividends({ companyIds, asOfDate, availableBefore, market }, tx, options = {}) {
+  if (!companyIds.length) return new Map();
+  const { text, perShareBasis } = buildAnnualDividendsSql(market, options.projection);
+  const { rows } = await executorOf(tx)(text, [companyIds, asOfDate, availableBefore || null]);
   const map = new Map();
   rows.forEach(row => {
     const key = String(row.company_id);
@@ -1845,6 +1863,17 @@ function compactCandidateDetail(item) {
     });
   }
   return detail;
+}
+
+/**
+ * 按需明细的内存闸门：淘汰/风险股的年史会被 compactCandidateDetail 裁掉，
+ * 若延迟生成就得把完整 annual.years 常驻缓存（20 键实测反例 +50%）。
+ * 这些行必须复用现行裁剪与指纹先做紧凑摘要，其余行才允许 lazy。
+ */
+function candidateDetailNeedsAnnualTrim(item) {
+  const annual = item && item.detail && item.detail.annual;
+  return ELIMINATED_FILTER_STATUSES.has(String(item && item.filterStatus))
+    && !!annual && Array.isArray(annual.years) && annual.years.length > 0;
 }
 
 async function insertCandidates(tx, runId, candidates) {
@@ -3308,14 +3337,16 @@ async function copyMemberCandidates({ sourceRunId, targetRunId }, tx) {
 
 /**
  * 实时筛选缓存键的“目标市场 + 目标日”分区水位：只统计该市场、且分区日期不晚于目标日的
- * 实际依赖数据集。禁止用全站最新入库水位，否则今日凌晨入库会让所有历史日期缓存一起失效。
+ * 实际依赖数据集。published_at 与 updated_at 分别纳入：同分区补数只刷新 updated_at 时也必须失效。
+ * 禁止用全站最新入库水位，否则今日凌晨入库会让所有历史日期缓存一起失效。
  */
 async function loadSelectionPartitionWatermark({ market, asOfDate, datasetCodes }, tx) {
   const exec = executorOf(tx);
   const codes = Array.isArray(datasetCodes) && datasetCodes.length ? datasetCodes : [];
   const { rows } = await exec(`
     SELECT dataset_code, scope_key,
-           COALESCE(MAX(published_at), MAX(updated_at))::text AS watermark_at,
+           COALESCE(MAX(published_at)::text, '') AS max_published_at,
+           COALESCE(MAX(updated_at)::text, '') AS max_updated_at,
            MAX(partition_key)::text AS max_partition_key
       FROM ops.dataset_partitions
      WHERE dataset_code = ANY($1::text[])
@@ -3323,7 +3354,9 @@ async function loadSelectionPartitionWatermark({ market, asOfDate, datasetCodes 
        AND partition_key <= $3::date
      GROUP BY dataset_code, scope_key
      ORDER BY dataset_code, scope_key`, [codes, market, asOfDate]);
-  return rows.map(row => `${row.dataset_code}:${row.scope_key}:${row.watermark_at || ''}:${row.max_partition_key || ''}`).join(';');
+  return rows.map(row => [
+    row.dataset_code, row.scope_key, row.max_published_at || '', row.max_updated_at || '', row.max_partition_key || '',
+  ].join(':')).join(';');
 }
 
 /** 周度受控复用（B4-1A / F-13）：把源 daily 的组合成员原样复制到新 weekly 批次。 */
@@ -3382,7 +3415,8 @@ module.exports = {
   listRuns, findRun, findRunForUpdate, listReusableDailyRuns, loadComputationInputWatermark,
   listCandidates, listIndustryIdentityCounts, findCandidate, listMembers, latestPublishedRun, copyCandidates, copyMembers,
   copyMemberCandidates, loadSelectionPartitionWatermark,
-  resolveCandidateRunId, compactCandidateDetail, annualYearsDigest,
+  resolveCandidateRunId, compactCandidateDetail, candidateDetailNeedsAnnualTrim, annualYearsDigest,
+  buildAnnualDividendsSql, ANNUAL_DIVIDEND_ACTION_COLUMNS,
   hasPeriodRun,
   hasNoPeriodRunAtAll,
   listCandidatesForProjection,

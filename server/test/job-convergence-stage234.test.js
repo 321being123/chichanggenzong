@@ -374,6 +374,99 @@ async function failureIsolationChecks() {
       assert.ok(hk && ['succeeded', 'skipped'].includes(hk.status), 'HK 分析不得因 CN 失败而失败');
     });
 
+    // 失败归属不能拿阶段声明兜底：未启用的影子分区和本轮已发布的正式分区都不是缺口，
+    // 否则一条 HK 未就绪会被放大成 6 个数据集故障并凭虚假缺口触发数据集熔断。
+    await checkAsync('子阶段失败只记自报清单，不放大到全部声明数据集', async () => {
+      // 只给"本轮实际尝试的数据集"，不给 failedDatasets：这正是兜底分支的入口。
+      const result = await convergence.runStockAnalyticsRefresh('test', '2027-01-16', {}, async (code, reason, businessDate, context) => {
+        if (context.mode === 'selection_archive_light') {
+          return {
+            ok: false, status: 'partial', error: 'selection_archive_light_partial',
+            publishDatasetCodes: ['stock_selection_daily_cn', 'stock_selection_daily_hk',
+              'stock_selection_weekly_cn', 'stock_selection_weekly_hk'],
+          };
+        }
+        return fakeSuccess(context.mode, ['stock_analysis_snapshot'], target);
+      });
+      assert.deepStrictEqual(result.failedDatasets, ['stock_selection_daily_cn', 'stock_selection_daily_hk',
+        'stock_selection_weekly_cn', 'stock_selection_weekly_hk'],
+      '失败数据集只能取本轮实际尝试的集合');
+      assert.ok(!result.failedDatasets.includes('stock_selection_shadow_cn'), '未启用的影子数据集不得计入失败');
+      assert.ok(!result.failedDatasets.includes('stock_selection_shadow_hk'), '未启用的影子数据集不得计入失败');
+      assert.strictEqual(result.ok, false);
+    });
+
+    await checkAsync('子阶段自报失败清单优先于阶段声明', async () => {
+      const result = await convergence.runStockAnalyticsRefresh('test', '2027-01-16', {}, async (code, reason, businessDate, context) => {
+        if (context.mode === 'selection_archive_light') {
+          return {
+            ok: false, status: 'partial', error: 'selection_archive_light_partial',
+            failedDatasets: ['stock_selection_daily_hk', 'stock_selection_weekly_hk'],
+            publishDatasetCodes: ['stock_selection_daily_cn', 'stock_selection_daily_hk',
+              'stock_selection_weekly_cn', 'stock_selection_weekly_hk'],
+          };
+        }
+        return fakeSuccess(context.mode, ['stock_analysis_snapshot'], target);
+      });
+      assert.deepStrictEqual(result.failedDatasets, ['stock_selection_daily_hk', 'stock_selection_weekly_hk'],
+        '有精确失败清单时不得回退到整个尝试集合');
+      assert.ok(!result.failedDatasets.includes('stock_selection_daily_cn'), '本轮已发布的 CN 分区不得计入失败');
+      assert.strictEqual(result.ok, false);
+    });
+
+    await checkAsync('选股归档未就绪按等待处理，不写数据集失败', async () => {
+      const refresh = require('../jobs/stockAnalysisRefresh');
+      const selectionService = require('../services/stockSelectionService');
+      const originRunPeriodic = selectionService.runPeriodic;
+      const originResolveTarget = selectionService.resolvePeriodTarget;
+      try {
+        selectionService.runPeriodic = async () => ({
+          ok: true, status: 'not_ready', reason: 'selection_not_ready',
+          nextCheckAt: '2027-01-18T01:05:00.000Z', runId: null,
+        });
+        selectionService.resolvePeriodTarget = async ({ periodType, date }) => (periodType === 'quarter'
+          ? { asOfDate: '2027-03-31', reason: 'period_not_finished' }
+          : { asOfDate: date, periodKey: (periodType === 'week' ? 'W:' : 'D:') + date, periodStart: date, periodEnd: date, reason: null });
+        const result = await refresh.runSelectionArchiveLight('test', { targetDate: '2027-01-15' });
+        assert.strictEqual(result.ok, true, '未就绪不得判为任务失败');
+        assert.strictEqual(result.status, 'partial');
+        assert.deepStrictEqual(result.failedDatasets, [], '未就绪不得写数据集失败');
+        assert.ok(result.notReadyDatasets.length > 0, '必须记录未就绪数据集');
+        assert.strictEqual(result.waitReason, 'selection_not_ready');
+        assert.strictEqual(result.nextCheckAt, '2027-01-18T01:05:00.000Z', '必须透传下一次复查时刻');
+        assert.ok(Object.values(result.datasetDiagnostics).every(item => item.query_status === 'not_run'),
+          '未就绪不得标成接口失败');
+      } finally {
+        selectionService.runPeriodic = originRunPeriodic;
+        selectionService.resolvePeriodTarget = originResolveTarget;
+      }
+    });
+
+    await checkAsync('选股归档真失败仍上报对应数据集，不含影子', async () => {
+      const refresh = require('../jobs/stockAnalysisRefresh');
+      const selectionService = require('../services/stockSelectionService');
+      const originRunPeriodic = selectionService.runPeriodic;
+      const originResolveTarget = selectionService.resolvePeriodTarget;
+      try {
+        selectionService.runPeriodic = async ({ market }) => {
+          if (String(market).toUpperCase() === 'HK') throw new Error('模拟港股选股失败');
+          return { ok: true, status: 'daily_recorded', runId: null, selectedCount: 1, stageCompletedKind: 'daily_recorded' };
+        };
+        selectionService.resolvePeriodTarget = async ({ periodType, date }) => (periodType === 'quarter'
+          ? { asOfDate: '2027-03-31', reason: 'period_not_finished' }
+          : { asOfDate: date, periodKey: (periodType === 'week' ? 'W:' : 'D:') + date, periodStart: date, periodEnd: date, reason: null });
+        const result = await refresh.runSelectionArchiveLight('test', { targetDate: '2027-01-15' });
+        assert.strictEqual(result.ok, false);
+        assert.ok(result.failedDatasets.includes('stock_selection_daily_hk'), '港股日度失败必须上报');
+        assert.ok(result.failedDatasets.includes('stock_selection_weekly_hk'), '港股周度失败必须上报');
+        assert.ok(!result.failedDatasets.some(code => code.includes('shadow')), '未启用的影子数据集不得上报');
+        assert.ok(!result.failedDatasets.some(code => code.endsWith('_cn')), 'CN 成功项不得上报');
+      } finally {
+        selectionService.runPeriodic = originRunPeriodic;
+        selectionService.resolvePeriodTarget = originResolveTarget;
+      }
+    });
+
     await checkAsync('续跑只重试 pendingStages，已成功子阶段不重复执行', async () => {
       const calls = [];
       const result = await convergence.runExchangeAnnouncementsSync('test', '2027-01-16',

@@ -58,6 +58,16 @@ async function runSelectionArchiveLight(reason, context = {}) {
   let partial = false;
   let anySession = false;
   const datasetCodes = new Set();
+  // 未就绪（输入缺口尚未补齐）与真实失败必须分开：前者是"等数据"，按既有等待原因
+  // selection_not_ready 续批等待，不能记成数据集故障；只有后者才允许进入失败与熔断统计。
+  const notReadyItems = [];
+  const failedItems = [];
+  let nextCheckAt = null;
+  const markNotReady = item => {
+    notReadyItems.push(item);
+    const candidate = item && item.nextCheckAt ? new Date(item.nextCheckAt).getTime() : NaN;
+    if (Number.isFinite(candidate) && (!nextCheckAt || candidate < nextCheckAt)) nextCheckAt = candidate;
+  };
   // 续跑时只跳过同一目标日已成功的子项；不同业务日绝不能因同名键被误跳过。
   const completedKeys = new Set(Array.isArray(context.completedKeys)
     ? context.completedKeys.map(String).filter(Boolean) : []);
@@ -81,6 +91,7 @@ async function runSelectionArchiveLight(reason, context = {}) {
             weekTarget = await service.resolvePeriodTarget({ market, periodType: 'week', date: targetDate });
           } catch (error) {
             partial = true;
+            failedItems.push({ market, periodType: 'week', datasetCode: datasetFor(market, 'weekly'), error: error.message });
             items.push({ market, strategyCode, periodType, mode, status: 'failed', ok: false, error: error.message });
             continue;
           }
@@ -145,8 +156,16 @@ async function runSelectionArchiveLight(reason, context = {}) {
             if (result.ok === true && result.status !== 'not_ready') completedKeys.add(key);
             // 整周期休市是正常运营证据，不算失败；未就绪/日历缺档才需要续跑。
             if (result.status !== 'no_session' && (result.ok !== true || result.status === 'not_ready')) partial = true;
+            // 未就绪按"等数据"处理（等待原因 selection_not_ready + nextCheckAt 复查），
+            // 只有接口真的失败/抛错才记成数据集失败，避免把缺口等待放大成故障与熔断。
+            if (result.status === 'not_ready') {
+              markNotReady({ market, periodType, shadow, datasetCode: shadowCode, nextCheckAt: result.nextCheckAt || null });
+            } else if (result.ok !== true) {
+              failedItems.push({ market, periodType, shadow, datasetCode: shadowCode, error: result.reason || result.error || null });
+            }
           } catch (error) {
             partial = true;
+            failedItems.push({ market, periodType, shadow, datasetCode: shadowCode, error: error.message });
             items.push({
               market, strategyCode, periodType, shadow, mode, datasetCode: shadowCode,
               status: 'failed', ok: false, error: error.message,
@@ -201,18 +220,27 @@ async function runSelectionArchiveLight(reason, context = {}) {
             runId: result.runId || null, selectedCount: result.selectedCount || 0, reason: result.reason || null,
           });
           anySession = true;
-          if (result.ok !== true) partial = true;
+          if (result.ok !== true) {
+            partial = true;
+            failedItems.push({ market, periodType: 'quarter', datasetCode: snapshotCode, error: result.reason || result.error || null });
+          }
         }
       } catch (error) {
         partial = true;
+        failedItems.push({ market, periodType: 'quarter', datasetCode: datasetFor(market, 'snapshot'), error: error.message });
         items.push({ market, strategyCode, periodType: 'quarter', status: 'failed', ok: false, error: error.message });
       }
     }
   }
 
   const complete = !partial;
+  const failedDatasets = Array.from(new Set(failedItems.map(item => item.datasetCode).filter(Boolean)));
+  const notReadyDatasets = Array.from(new Set(notReadyItems.map(item => item.datasetCode).filter(Boolean)));
+  // 只有"未就绪、没有真失败"时按等待处理：ok 保持 true，交给编排层按 selection_not_ready
+  // 续批等待，不写数据集失败、不触发数据集熔断；否则仍按真实失败上报精确的数据集清单。
+  const waitingOnReadiness = !complete && failedDatasets.length === 0 && notReadyDatasets.length > 0;
   return {
-    ok: complete,
+    ok: complete || waitingOnReadiness,
     status: complete ? 'succeeded' : 'partial',
     mode: 'selection_archive_light',
     targetDate,
@@ -224,14 +252,23 @@ async function runSelectionArchiveLight(reason, context = {}) {
     stageCompletedKind: complete ? (anySession ? 'archive_light_completed' : 'archive_light_no_session') : undefined,
     ...(complete ? {} : {
       continuationRequired: true,
-      reason: 'selection_archive_light_partial',
+      reason: waitingOnReadiness ? undefined : 'selection_archive_light_partial',
+      waitReason: waitingOnReadiness ? 'selection_not_ready' : undefined,
       pendingStages: ['selection_archive_light'],
+      failedDatasets,
+      notReadyDatasets,
+      ...(waitingOnReadiness && nextCheckAt ? { nextCheckAt: new Date(nextCheckAt).toISOString() } : {}),
+      ...(waitingOnReadiness ? { remaining: notReadyDatasets.length } : {}),
     }),
     datasetDiagnostics: Object.fromEntries(Array.from(datasetCodes).map(code => [code, {
-      query_status: 'success',
-      coverage_status: partial ? 'partial' : 'released',
+      // 未就绪只是"还没有数据"，不是接口失败：query_status 记为 not_run，避免把缺口
+      // 当成接口降级发包；真正失败的数据集才标 incomplete。
+      query_status: !failedDatasets.includes(code) && notReadyDatasets.includes(code) ? 'not_run' : 'success',
+      coverage_status: failedDatasets.includes(code) ? 'incomplete'
+        : (notReadyDatasets.includes(code) ? 'pending' : 'released'),
       archive_mode: 'light',
-      stage_completed_kind: complete ? (anySession ? 'archive_light_completed' : 'archive_light_no_session') : 'archive_light_partial',
+      stage_completed_kind: complete ? (anySession ? 'archive_light_completed' : 'archive_light_no_session')
+        : 'archive_light_partial',
     }])),
     externalCalls: 0,
   };

@@ -96,8 +96,13 @@ async function runAggregate({ stages, targetDate, runChild, pendingStages = [] }
       const message = String(error && error.message || error).slice(0, 500);
       if (!firstError) firstError = error instanceof Error ? error : { message };
       const declared = Array.isArray(stage.datasets) && stage.datasets.length ? stage.datasets : [stage.jobCode];
+      // 失败归属按"子阶段自己报的失败清单 → 本轮实际尝试的数据集 → 阶段声明"逐级收敛：
+      // 直接拿 stage.datasets 兜底会把未启用的数据集（如未开影子的 shadow 分区）和本轮已经
+      // 发布成功的数据集一起记成未完成，既放大告警，也会凭虚假缺口触发数据集熔断。
       const childFailed = Array.isArray(result && result.failedDatasets) && result.failedDatasets.length
-        ? result.failedDatasets.map(String) : declared;
+        ? result.failedDatasets.map(String)
+        : (Array.isArray(result && result.publishDatasetCodes) && result.publishDatasetCodes.length
+          ? result.publishDatasetCodes.map(String) : declared);
       for (const dataset of childFailed) if (!failedDatasets.includes(dataset)) failedDatasets.push(dataset);
       pendingStageIds.push(stage.id);
       const missingDates = Array.isArray(result && (result.missingDates || result.missing_dates))

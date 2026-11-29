@@ -1,7 +1,29 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-11-27",
+  "lastReviewed": "2026-11-29",
   "rules": [
+    {
+      "id": "JOB-DATASET-FAILURE-ATTRIBUTION-001",
+      "title": "子阶段失败的数据集归属必须按“自报失败清单 → 本轮实际尝试集合 → 阶段声明”逐级收敛，禁止用阶段声明兜底把未启用数据集或本轮已发布数据集记成未完成",
+      "implementation": { "file": "server/services/jobConvergence.js", "symbol": "runAggregate" },
+      "tests": [
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "子阶段失败只记自报清单，不放大到全部声明数据集" },
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "子阶段自报失败清单优先于阶段声明" }
+      ],
+      "owner": "任务与告警治理",
+      "status": "implemented"
+    },
+    {
+      "id": "SELECTION-ARCHIVE-NOT-READY-WAIT-001",
+      "title": "选股轻量归档的 not_ready 属输入未就绪，必须按 selection_not_ready 续批等待并透传复查时刻，不得写 failedDatasets、不得触发数据集熔断或降级告警",
+      "implementation": { "file": "server/jobs/stockAnalysisRefresh.js", "symbol": "runSelectionArchiveLight" },
+      "tests": [
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "选股归档未就绪按等待处理，不写数据集失败" },
+        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "选股归档真失败仍上报对应数据集，不含影子" }
+      ],
+      "owner": "任务与告警治理",
+      "status": "implemented"
+    },
     {
       "id": "BOND-RATING-ISSUER-ONLY-001",
       "title": "纯主体/发行人信用评级结果公告不含债项语义时不得入选可转债必选债项评级文档",

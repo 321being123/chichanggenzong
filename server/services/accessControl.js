@@ -5,6 +5,8 @@
 // 裁决口径：只读显式角色关系（auth_member_roles → auth_roles → auth_role_permissions），
 // role=admin 与 ADMIN_USERS 不参与新动作判定；旧 permissions 字段仅供过渡期兼容调用方与对照展示。
 const { pool } = require('../db/connection');
+const repo = require('../repositories/accessControlRepository');
+const txControl = require('../repositories/transactionControl');
 
 // 授权类错误统一带 status，交由现有错误中间件转成响应码
 function createError(status, message, extra) {
@@ -112,35 +114,16 @@ function roleDefinition(code) {
   return BUILTIN_ROLES.find(function (r) { return r.code === code; }) || null;
 }
 
-function runQuery(executor, sql, params) {
-  const target = executor && typeof executor.query === 'function' ? executor : pool;
-  return target.query(sql, params);
-}
-
 // ---------- 内置角色同步（幂等；启动与测试前置调用）----------
 // 内置角色的权限由代码定义，同步时以代码为准覆盖库内记录：代码删掉的权限会同步删除，
 // 避免库里残留已下线的动作。自定义角色不在同步范围（首期未开放）。
 async function syncBuiltinRoles(executor) {
   for (const role of BUILTIN_ROLES) {
-    await runQuery(executor,
-      `INSERT INTO public.auth_roles (code, name, kind, description, is_active)
-       VALUES ($1,$2,'builtin',$3,TRUE)
-       ON CONFLICT (code) DO UPDATE
-         SET name=EXCLUDED.name, description=EXCLUDED.description, kind='builtin', updated_at=now()`,
-      [role.code, role.name, role.description]
-    );
-    await runQuery(executor,
-      `DELETE FROM public.auth_role_permissions
-        WHERE role_code=$1 AND NOT (permission = ANY($2::text[]))`,
-      [role.code, role.permissions]
-    );
+    await repo.upsertBuiltinRole(executor, role);
+    await repo.deleteRolePermissionsExcept(executor, role.code, role.permissions);
     for (const perm of role.permissions) {
       if (!isKnownPermission(perm)) continue;
-      await runQuery(executor,
-        `INSERT INTO public.auth_role_permissions (role_code, permission)
-         VALUES ($1,$2) ON CONFLICT (role_code, permission) DO NOTHING`,
-        [role.code, perm]
-      );
+      await repo.insertRolePermission(executor, role.code, perm);
     }
   }
 }
@@ -148,17 +131,7 @@ async function syncBuiltinRoles(executor) {
 // ---------- 账号有效权限（每请求算一次，同请求复用）----------
 // 覆盖口径：只认当前主体（subject_id）的有效绑定，角色停用即不贡献权限。
 async function loadSubjectAccess(username, executor) {
-  const { rows } = await runQuery(executor,
-    `SELECT COALESCE(array_agg(DISTINCT ar.code) FILTER (WHERE ar.code IS NOT NULL), '{}') AS roles,
-            COALESCE(array_agg(DISTINCT rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
-       FROM public.auth_member_roles mr
-       JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-       JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-       LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE u.username = $1`,
-    [username]
-  );
-  const row = rows[0] || { roles: [], permissions: [] };
+  const row = await repo.selectSubjectAccess(username, executor);
   return { roles: row.roles || [], permissions: row.permissions || [] };
 }
 
@@ -201,46 +174,16 @@ function isStaffActor(actor) {
 // ---------- 严格审计（授权变更失败必须回滚）----------
 // 与 db/config.auditEvent 的「吞异常」不同：授权类操作要求审计与业务同事务，审计写失败即整体回滚。
 async function auditStrict(client, evt) {
-  const e = evt || {};
-  await client.query(
-    `INSERT INTO admin_audit_log (actor, action, target, detail, result, request_id, metadata, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,now())`,
-    [e.actor || '', e.action || '', e.target == null ? '' : String(e.target),
-      String(e.detail || '').slice(0, 500), e.result === 'failure' ? 'failure' : 'success',
-      e.requestId || '', JSON.stringify(e.metadata || {})]
-  );
+  await repo.insertAudit(client, evt || {});
 }
 
 // ---------- 角色与成员读取 ----------
 async function listRoles(executor) {
-  const { rows } = await runQuery(executor,
-    `SELECT ar.code, ar.name, ar.kind, ar.description, ar.is_active,
-            COALESCE(array_agg(rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
-       FROM public.auth_roles ar
-       LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE ar.is_active = TRUE
-      GROUP BY ar.code, ar.name, ar.kind, ar.description, ar.is_active
-      ORDER BY ar.kind, ar.code`,
-    []
-  );
-  return rows;
+  return repo.selectRoles(executor);
 }
 
 async function readMemberRoles(username, executor) {
-  const { rows } = await runQuery(executor,
-    `SELECT u.username, u.subject_id::text AS subject_id, u.status, u.role,
-            u.access_config_version::text AS config_version,
-            COALESCE(array_agg(DISTINCT mr.role_code) FILTER (WHERE mr.role_code IS NOT NULL), '{}') AS roles,
-            COALESCE(array_agg(DISTINCT rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
-       FROM public.users u
-       LEFT JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
-       JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-       LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE u.username = $1
-      GROUP BY u.username, u.subject_id, u.status, u.role, u.access_config_version`,
-    [username]
-  );
-  return rows[0] || null;
+  return repo.selectMemberAccess(username, executor);
 }
 
 // 成员列表：只读展示账号、角色与配置版本（后台分配界面用）
@@ -248,54 +191,23 @@ async function listMembers(opts, executor) {
   const o = opts || {};
   const limit = Math.min(parseInt(o.limit, 10) || 20, 100);
   const offset = Math.max(parseInt(o.offset, 10) || 0, 0);
-  const params = [];
-  let where = '';
-  if (o.search) { params.push('%' + String(o.search).trim() + '%'); where = 'WHERE u.username ILIKE $1'; }
-  const totalSql = 'SELECT COUNT(*)::int AS c FROM public.users u ' + where;
-  const total = (await runQuery(executor, totalSql, params)).rows[0].c;
-
-  params.push(limit, offset);
-  const { rows } = await runQuery(executor,
-    `SELECT u.username, u.status, u.role, u.access_config_version::text AS config_version,
-            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL), '{}') AS roles
-       FROM public.users u
-       LEFT JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
-       LEFT JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-       ${where}
-      GROUP BY u.username, u.status, u.role, u.access_config_version
-      ORDER BY (array_length(array_agg(DISTINCT ar.code), 1) IS NULL), u.username
-      LIMIT $${params.length - 1} OFFSET $${params.length}`,
-    params
-  );
-  return { total: total, list: rows, limit: limit, offset: offset };
+  const search = o.search ? String(o.search).trim() : '';
+  const total = await repo.countMembers(search, executor);
+  const list = await repo.selectMembers({ search: search, limit: limit, offset: offset }, executor);
+  return { total: total, list: list, limit: limit, offset: offset };
 }
 
 // ---------- 权限反查：哪些角色与账号拥有某动作 ----------
 async function reverseLookup(permission, executor) {
   if (!isKnownPermission(permission)) throw createError(400, '未知的权限编码');
-  const roles = (await runQuery(executor,
-    `SELECT ar.code, ar.name FROM public.auth_roles ar
-       JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE ar.is_active = TRUE AND rp.permission = $1
-      ORDER BY ar.code`, [permission])).rows;
-  const members = (await runQuery(executor,
-    `SELECT DISTINCT u.username, u.status, mr.role_code, mr.source
-       FROM public.auth_member_roles mr
-       JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-       JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-       JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE rp.permission = $1
-      ORDER BY u.username`, [permission])).rows;
+  const roles = await repo.selectRolesByPermission(permission, executor);
+  const members = await repo.selectMembersByPermission(permission, executor);
   return { permission: permission, roles: roles, members: members };
 }
 
 // ---------- 最后一任站点所有者保护 ----------
 async function countActiveOwners(executor) {
-  const { rows } = await runQuery(executor,
-    `SELECT COUNT(*)::int AS c FROM public.auth_member_roles mr
-       JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-      WHERE mr.role_code = $1 AND u.status = 'active'`, [OWNER_ROLE]);
-  return rows[0].c;
+  return repo.countActiveOwners(OWNER_ROLE, executor);
 }
 
 // ---------- 所有者引导候选（只提示，不授权）----------
@@ -321,18 +233,14 @@ async function reportOwnerBootstrapCandidates() {
 
 // 移除所有者角色、禁用或删除账号前统一调用：任何操作都不得让有效所有者归零
 async function assertOwnerRemains(client, username, nextRoleCodes, nextStatus) {
-  const current = await client.query(
-    `SELECT mr.role_code FROM public.auth_member_roles mr
-       JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-      WHERE u.username = $1`, [username]);
-  const currentRoles = current.rows.map(function (r) { return r.role_code; });
+  const currentRoles = await repo.selectMemberRoleCodes(username, client);
   if (currentRoles.indexOf(OWNER_ROLE) < 0) return; // 目标本来不是所有者，不影响所有者计数
   const keepsOwner = Array.isArray(nextRoleCodes)
     ? nextRoleCodes.indexOf(OWNER_ROLE) >= 0
     : currentRoles.indexOf(OWNER_ROLE) >= 0;
   const activeAfter = nextStatus ? nextStatus === 'active' : true;
   if (keepsOwner && activeAfter) return;
-  const owners = await countActiveOwners(client);
+  const owners = await repo.countActiveOwners(OWNER_ROLE, client);
   if (owners <= 1) throw createError(409, '不能移除或停用最后一个有效的站点所有者');
 }
 
@@ -350,58 +258,48 @@ async function setMemberRoles(params) {
 
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await txControl.begin(client);
     // 锁账号行：并发分配同一账号时串行执行，后提交者按版本冲突退出
-    const { rows } = await client.query(
-      'SELECT username, subject_id::text AS subject_id, status, access_config_version::text AS config_version FROM public.users WHERE username=$1 FOR UPDATE',
-      [username]
-    );
-    const user = rows[0];
+    const user = await repo.lockUserRow(client, username);
     if (!user) throw createError(404, '账号不存在');
     if (user.config_version !== expectedVersion) throw createError(409, '授权配置已被其他操作修改，请刷新后重新核对');
 
     await assertOwnerRemains(client, username, roleCodes, null);
 
-    const before = (await client.query(
-      'SELECT role_code FROM public.auth_member_roles WHERE username=$1 AND subject_id=$2', [username, user.subject_id]
-    )).rows.map(function (r) { return r.role_code; }).sort();
+    const before = (await repo.selectRoleCodesBySubject(client, username, user.subject_id)).sort();
     const next = roleCodes.slice().sort();
 
     const removed = before.filter(function (c) { return next.indexOf(c) < 0; });
     const added = next.filter(function (c) { return before.indexOf(c) < 0; });
 
     for (const code of removed) {
-      await client.query('DELETE FROM public.auth_member_roles WHERE username=$1 AND subject_id=$2 AND role_code=$3',
-        [username, user.subject_id, code]);
+      await repo.deleteMemberRole(client, username, user.subject_id, code);
     }
+    const source = p.source === 'bootstrap' ? 'bootstrap' : 'manual';
     for (const code of added) {
-      await client.query(
-        `INSERT INTO public.auth_member_roles (username, subject_id, role_code, source, granted_by)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (subject_id, role_code) DO NOTHING`,
-        [username, user.subject_id, code, p.source === 'bootstrap' ? 'bootstrap' : 'manual', p.actor || '']
-      );
+      await repo.insertMemberRole(client, {
+        username: username, subjectId: user.subject_id, roleCode: code,
+        source: source, grantedBy: p.actor || '',
+      });
     }
     // 授权变化立即让旧会话重新加载权限（auth_version 递增 → 其他设备重新登录）
-    const bumped = await client.query(
-      'UPDATE public.users SET access_config_version = access_config_version + 1, auth_version = auth_version + 1 WHERE username=$1 RETURNING access_config_version::text AS config_version',
-      [username]
-    );
+    const configVersion = await repo.bumpAccessVersion(client, username);
 
     await auditStrict(client, {
       actor: p.actor || '', action: 'access_member_roles', target: username,
       requestId: p.requestId, detail: '角色变更 增' + added.length + ' 删' + removed.length,
       metadata: { before: before, after: next, source: p.source || 'manual' },
     });
-    await client.query('COMMIT');
+    await txControl.commit(client);
     return {
       username: username,
       roles: next,
-      configVersion: bumped.rows[0].config_version,
+      configVersion: configVersion,
       added: added,
       removed: removed,
     };
   } catch (e) {
-    await client.query('ROLLBACK');
+    await txControl.rollback(client);
     throw e;
   } finally {
     client.release();
@@ -410,12 +308,8 @@ async function setMemberRoles(params) {
 
 // ---------- 反馈待领收件设置 ----------
 async function readRouting(executor) {
-  const setting = (await runQuery(executor,
-    'SELECT config_version::text AS config_version, include_private, updated_by, updated_at FROM public.feedback_routing_settings WHERE id=1', [])).rows[0];
-  const recipients = (await runQuery(executor,
-    `SELECT r.username, u.status FROM public.feedback_routing_recipients r
-       LEFT JOIN public.users u ON u.username = r.username
-      ORDER BY r.username`, [])).rows;
+  const setting = await repo.selectRoutingSetting(executor);
+  const recipients = await repo.selectRoutingRecipients(executor);
   return {
     configVersion: setting ? setting.config_version : '1',
     includePrivate: !!(setting && setting.include_private),
@@ -427,15 +321,7 @@ async function readRouting(executor) {
 
 // 收件预览：只有真正具备处理能力的账号才会实际收件（停用账号自动排除）
 async function previewRouting(executor) {
-  const { rows } = await runQuery(executor,
-    `SELECT r.username, u.status,
-            (SELECT COUNT(*)::int FROM public.auth_member_roles mr
-               JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-               JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-              WHERE mr.username = r.username AND mr.subject_id = u.subject_id AND rp.permission = 'feedback.handle') AS handle_roles
-       FROM public.feedback_routing_recipients r
-       LEFT JOIN public.users u ON u.username = r.username
-      ORDER BY r.username`, []);
+  const rows = await repo.selectRoutingPreview(executor);
   const effective = rows.filter(function (r) { return r.status === 'active' && Number(r.handle_roles) > 0; });
   return { configured: rows, effectiveCount: effective.length, effective: effective.map(function (r) { return r.username; }) };
 }
@@ -448,52 +334,43 @@ async function saveRouting(params) {
 
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    const locked = await client.query('SELECT config_version::text AS config_version FROM public.feedback_routing_settings WHERE id=1 FOR UPDATE');
-    if (!locked.rows[0]) throw createError(500, '收件设置尚未初始化');
-    if (locked.rows[0].config_version !== expectedVersion) {
+    await txControl.begin(client);
+    const locked = await repo.lockRoutingSetting(client);
+    if (!locked) throw createError(500, '收件设置尚未初始化');
+    if (locked.config_version !== expectedVersion) {
       throw createError(409, '收件设置已被其他操作修改，请刷新后重新核对');
     }
     // 收件人必须是有处理能力的有效账号，避免把待办投给无法处理的人
     if (recipients.length) {
-      const valid = await client.query(
-        `SELECT DISTINCT u.username FROM public.users u
-           JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
-           JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
-           JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-          WHERE u.username = ANY($1::text[]) AND u.status='active' AND rp.permission='feedback.handle'`,
-        [recipients]
-      );
-      const okSet = new Set(valid.rows.map(function (r) { return r.username; }));
+      const valid = await repo.selectCapableUsernames(recipients, client);
+      const okSet = new Set(valid);
       const rejected = recipients.filter(function (u) { return !okSet.has(u); });
       if (rejected.length) throw createError(400, '以下账号没有反馈处理能力，不能作为收件人：' + rejected.join('、'));
     }
 
-    await client.query('DELETE FROM public.feedback_routing_recipients');
+    await repo.deleteRoutingRecipients(client);
     for (const username of recipients) {
-      await client.query('INSERT INTO public.feedback_routing_recipients (username, created_by) VALUES ($1,$2)',
-        [username, p.actor || '']);
+      await repo.insertRoutingRecipient(client, username, p.actor);
     }
-    const bumped = await client.query(
-      `UPDATE public.feedback_routing_settings
-          SET config_version = config_version + 1, include_private = $1, updated_by = $2, updated_at = now()
-        WHERE id = 1
-        RETURNING config_version::text AS config_version`,
-      [!!p.includePrivate, p.actor || '']
-    );
+    const configVersion = await repo.updateRoutingSetting(client, p.includePrivate, p.actor);
     await auditStrict(client, {
       actor: p.actor || '', action: 'access_feedback_routing', target: 'feedback_routing',
       requestId: p.requestId, detail: '收件人 ' + recipients.length + ' 个',
       metadata: { recipients: recipients, includePrivate: !!p.includePrivate },
     });
-    await client.query('COMMIT');
-    return { configVersion: bumped.rows[0].config_version, recipients: recipients, includePrivate: !!p.includePrivate };
+    await txControl.commit(client);
+    return { configVersion: configVersion, recipients: recipients, includePrivate: !!p.includePrivate };
   } catch (e) {
-    await client.query('ROLLBACK');
+    await txControl.rollback(client);
     throw e;
   } finally {
     client.release();
   }
+}
+
+// 这批账号里哪些真正具备反馈处理能力（收件人校验与改派目标校验共用）
+async function capableUsernames(usernames, executor) {
+  return repo.selectCapableUsernames(usernames || [], executor);
 }
 
 // 本次留言应投递的收件人：配置清单 ∩ 当前有效处理能力（停用或撤权即不再收件）
@@ -508,5 +385,5 @@ module.exports = {
   syncBuiltinRoles, loadSubjectAccess, attachAccess, hasPermission, hasAnyPermission, isStaffActor,
   auditStrict, listRoles, listMembers, readMemberRoles, reverseLookup,
   countActiveOwners, ownerCandidates, reportOwnerBootstrapCandidates, assertOwnerRemains, setMemberRoles,
-  readRouting, previewRouting, saveRouting, routingRecipients,
+  readRouting, previewRouting, saveRouting, routingRecipients, capableUsernames,
 };

@@ -88,6 +88,10 @@ const PERMISSIONS = {
     feature: '反馈管理', scope: 'admin', assignableToCustomRole: true,
     label: '把反馈标记为已实施并回写发布版本',
   },
+  'feedback.verify': {
+    feature: '反馈管理', scope: 'admin', assignableToCustomRole: true,
+    label: '验收通过或打回修订已实施的反馈',
+  },
 
   // ---- A01 用户管理（scope: 'admin'）----
   'users.read': {
@@ -210,7 +214,7 @@ const SYSTEM_ADMIN_PERMISSIONS = [
   'integrations.read', 'integrations.write',
   'jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts',
   'arbitrage.read', 'arbitrage.review', 'arbitrage.sync',
-  'ops.manage', 'benchmark.publish', 'feedback.release',
+  'ops.manage', 'benchmark.publish', 'feedback.release', 'feedback.verify',
 ];
 
 // ---------- 内置角色 ----------
@@ -247,9 +251,9 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.feedback_supervisor', name: '反馈主管',
-    description: '在反馈处理员之上增加分派、审核、业务状态与收件策略管理。私密反馈与发布回写仍须显式授权。',
+    description: '在反馈处理员之上增加分派、审核、业务状态、验收与收件策略管理。私密反馈与发布回写仍须显式授权。',
     permissions: ['feedback.read', 'feedback.handle', 'feedback.assign', 'feedback.moderate',
-      'feedback.update_status', 'feedback.manage_routing'],
+      'feedback.update_status', 'feedback.manage_routing', 'feedback.verify'],
   },
   {
     code: 'role.feedback_private', name: '私密反馈查看',
@@ -258,7 +262,7 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.system_admin', name: '系统管理员',
-    description: '管理已分配的后台运营、用户、数据运维、概览、审计与发布回写；不含授权管理、群发与沙盘授课。',
+    description: '管理已分配的后台运营、用户、数据运维、概览、审计、反馈验收与发布回写；不含授权管理、群发与沙盘授课。',
     permissions: SYSTEM_ADMIN_PERMISSIONS,
   },
   {
@@ -275,7 +279,7 @@ const BUILTIN_ROLE_CODES = BUILTIN_ROLES.map(function (r) { return r.code; });
 const LEGACY_CAPABILITY_MAP = {
   knowledge_write: ['notes.write_own', 'notes.publish_own', 'research.write_own', 'research.publish_own'],
   content_manage: ['articles.moderate', 'feedback.read', 'feedback.handle', 'feedback.assign',
-    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing'],
+    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing', 'feedback.verify'],
   ops_manage: ['ops.manage'],
   user_manage: ['users.manage', 'users.read', 'users.status', 'users.reset_password', 'users.delete'],
   benchmark_publish: ['benchmark.publish'],
@@ -1153,6 +1157,19 @@ async function listEffectiveRoutingRecipients(executor) {
   return routingRecipients(executor);
 }
 
+// 反馈留言全量通知管理员名单（#133）：仅面向有效站点所有者（role.site_owner），
+// 不影响普通反馈处理员（routingRecipients）按轮次收敛的工作台待办提醒；
+// 私密反馈只投递给同时具备 feedback.read_private 权限的账号，严守私密内容隔离。
+async function commentAdminRecipients(executor, options) {
+  const opts = options || {};
+  const owners = await repo.selectActiveRoleUsernames(OWNER_ROLE, executor);
+  if (!owners.length) return [];
+  if (opts.isPrivate) {
+    return repo.selectPrivateReadableUsernames(owners, executor);
+  }
+  return owners;
+}
+
 module.exports = {
   PERMISSIONS,
   BUILTIN_ROLES,
@@ -1196,6 +1213,7 @@ module.exports = {
   routingRecipients,
   capableUsernames,
   listEffectiveRoutingRecipients,
+  commentAdminRecipients,
   auditStrict,
   registerRevocationHook,
   pausePushForSubjects,

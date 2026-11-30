@@ -410,7 +410,14 @@ function buildStatementPresentation(visibleFields, { metrics = [], statement = '
   for (const groupPath of orderedGroups) {
     const groupFields = resolvedFields
       .filter(field => (field.group_path || field.section || CONFLICT_GROUP_PATH) === groupPath)
-      .sort((a, b) => (a.catalog_order ?? 0) - (b.catalog_order ?? 0));
+      .sort((a, b) => {
+        if (statement !== 'cashflow') {
+          const aRep = a.rep_group === groupPath && !a.parent ? 0 : 1;
+          const bRep = b.rep_group === groupPath && !b.parent ? 0 : 1;
+          if (aRep !== bRep) return aRep - bRep;
+        }
+        return (a.catalog_order ?? 0) - (b.catalog_order ?? 0);
+      });
     const groupSet = new Set(groupFields.map(field => field.code));
     const childrenByParent = new Map();
     const roots = [];

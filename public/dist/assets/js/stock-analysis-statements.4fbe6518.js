@@ -22,6 +22,7 @@ var stockAnalysisStatementFieldHelpCodes = {
   'ps.se': '销售费用：企业销售商品、提供劳务过程中发生的费用，包括运输、装卸、广告、销售人员薪酬等。',
   'ps.ae': '管理费用：企业为组织和管理生产经营活动发生的费用，包括管理人员薪酬、办公费、折旧摊销等。',
   'ps.rade': '研发费用：企业进行研究与开发活动发生的费用化支出；资本化部分通常不计入本项目。',
+  'ps.crade': '资本化研发支出：研发投入中满足资本化条件、计入开发支出/无形资产的部分，作为研发费用的补充备注项列示。',
   'ps.fe': '财务费用：企业为筹集生产经营所需资金等发生的筹资费用，包括利息支出（减利息收入）、汇兑损益及相关手续费等；具体构成以报表列报为准。',
   'ps.ieife': '利息费用：财务费用中归属于利息支出的部分，通常作为“财务费用”的其中项列示。',
   'ps.iiife': '利息收入：财务费用中冲减利息支出的利息收入，通常作为“财务费用”的其中项列示。',
@@ -31,13 +32,19 @@ var stockAnalysisStatementFieldHelpCodes = {
   'ps.iftdofamaac': '以摊余成本计量的金融资产终止确认产生的投资收益：处置或转移该类金融资产时确认的投资收益，通常作为“投资收益”的其中项列示。',
   'ps.ei': '汇兑收益：外币货币性项目折算产生的汇兑收益，损失以负号或“汇兑损失”列示。',
   'ps.op': '营业利润：营业收入减去营业成本、税金及附加、期间费用、减值损失，加上其他收益、投资收益等后的经营成果。',
+  'ps.cp': '核心利润：营业收入减去营业成本、税金及附加与四项期间费用（销售、管理、研发、财务费用），用于衡量主营经营盈利能力。',
+  'ps.cp_r': '核心利润率：核心利润 ÷ 营业收入，反映主营业务本身创造利润的效率。',
   'ps.noi': '营业外收入：与企业日常经营活动无直接关系的各项收入，如非流动资产毁损报废利得、政府补助等。',
   'ps.ncadarg': '非流动资产毁损报废利得：非流动资产毁损、报废清理产生的净收益，通常作为“营业外收入”的其中项列示。',
   'ps.noe': '营业外支出：与企业日常经营活动无直接关系的各项支出，如非流动资产毁损报废损失、捐赠支出等。',
   'ps.ncadarl': '非流动资产毁损报废损失：非流动资产毁损、报废清理产生的净损失，通常作为“营业外支出”的其中项列示。',
   'ps.tp': '利润总额：营业利润加上营业外收入、减去营业外支出后的利润，尚未扣除所得税费用。',
+  'ps.ebit': '息税前净利润（EBIT）：未扣除利息支出和所得税费用前的利润，用于跨资本结构比较经营盈利能力。',
+  'ps.ebitda': '息税折旧及摊销前盈利（EBITDA）：EBIT 加上固定资产折旧与无形资产摊销，近似反映经营现金盈利能力。',
   'ps.ite': '所得税费用：企业按税法规定确认的当期所得税和递延所得税费用。',
   'ps.np': '净利润：利润总额扣除所得税费用后的净利润，包含归属于母公司股东和少数股东的损益。',
+  'ps.npadnrpatoshaopc': '扣非归母净利润：归属于母公司普通股股东的净利润扣除政府补助、资产处置等非经常性损益后的利润。',
+  'ps.npatoshopc_ded': '扣非归母净利润：归属于母公司普通股股东的净利润扣除政府补助、资产处置等非经常性损益后的利润。',
 };
 
 function stockAnalysisStatementFieldHelpText(field) {
@@ -343,18 +350,20 @@ function stockAnalysisRenderStatements(data) {
 
   var headLayer2 = data.periods.map(function(period, periodIndex) {
     var notes = [];
-    if (period.end_date) notes.push('期末 ' + period.end_date);
+    if (period.end_date) notes.push('期末日期：' + period.end_date);
     var periodText = stockAnalysisFormatPeriodLabel(period.report_type_label || period.report_type);
-    if (periodText) notes.push(periodText);
+    if (periodText) notes.push('报告期：' + periodText);
     var tableTypes = { non_financial:'非金融', bank:'银行', insurance:'保险', security:'证券', other_financial:'其他金融', reit:'房地产投资信托' };
     if (tableTypes[period.fs_table_type]) notes.push('报表类型：' + tableTypes[period.fs_table_type]);
     var scopes = { consolidated:'合并口径', parent:'母公司口径' };
-    notes.push(scopes[period.scope] || (period.scope ? '口径：' + period.scope : '口径待确认'));
-    if (period.currency) notes.push(period.currency);
-    if (period.announced_at) notes.push('公告 ' + period.announced_at);
+    notes.push('统计口径：' + (scopes[period.scope] || (period.scope ? period.scope : '待确认')));
+    if (period.currency) notes.push('币种：' + period.currency);
+    if (period.announced_at) notes.push('公告日期：' + period.announced_at);
     var qLabel = stockAnalysisPeriodQuarterLabel(period);
+    var yrLabel = String(period.fiscal_year || period.year || String(period.end_date || '').slice(0, 4) || '');
+    var tipTitle = (yrLabel ? yrLabel + ' ' : '') + qLabel + ' 报告期详情';
     var tipHtml = notes.length
-      ? '<details class="statement-period-tip"><summary aria-label="查看报告期详情">' + escapeHtml(qLabel) + '</summary><div class="statement-period-tip-body">' + escapeHtml(notes.join(' · ')) + '</div></details>'
+      ? '<span class="analysis-help statement-period-help" tabindex="0" role="button" aria-label="查看报告期详情" data-help-title="' + escapeHtml(tipTitle) + '" data-help="' + escapeHtml(notes.join('\n')) + '">' + escapeHtml(qLabel) + '</span>'
       : escapeHtml(qLabel);
     var isYearEnd = yearGroups.some(function(g, gi) { return gi < yearGroups.length - 1 && g.endIdx === periodIndex; });
     return '<th id="stmt-period-' + periodIndex + '" class="statement-period' + (isYearEnd ? ' statement-year-end' : '') + '" scope="colgroup" colspan="' + columnsPerPeriod + '">' + tipHtml + '</th>';
@@ -480,14 +489,19 @@ function stockAnalysisRenderStatements(data) {
     if (!field) return '';
     var statusGroups = {};
     var statusOrder = [];
+    var scopeLabels = { consolidated: '合并口径', parent: '母公司口径' };
+    var allScopes = [];
+    (data.periods || []).forEach(function(p) {
+      if (p && p.scope && allScopes.indexOf(p.scope) < 0) allScopes.push(p.scope);
+    });
+    var uniformScope = allScopes.length === 1 ? (scopeLabels[allScopes[0]] || allScopes[0]) : '';
     function addStatusMessage(index, prefix, reason) {
       var reasonText = stockAnalysisStatementReason(reason);
       var period = data.periods[index] || {};
       var periodLabel = period.end_date || period.fiscal_year || period.year || ('第' + (index + 1) + '期');
-      var scopeLabels = { consolidated: '合并口径', parent: '母公司口径' };
       var periodTypeText = stockAnalysisFormatPeriodLabel(period.report_type_label || period.report_type);
       if (periodTypeText) periodLabel += ' ' + periodTypeText;
-      if (period.scope) periodLabel += ' ' + (scopeLabels[period.scope] || period.scope);
+      if (!uniformScope && period.scope) periodLabel += ' ' + (scopeLabels[period.scope] || period.scope);
       var groupKey = prefix + '：' + reasonText;
       if (!statusGroups[groupKey]) {
         statusGroups[groupKey] = [];
@@ -522,16 +536,26 @@ function stockAnalysisRenderStatements(data) {
         }
       }
     });
-    var statusMessages = statusOrder.map(function(groupKey) {
-      return statusGroups[groupKey].join('、') + ' ' + groupKey;
+    var helpSections = [];
+    var statusBlocks = statusOrder.map(function(groupKey) {
+      var periods = statusGroups[groupKey];
+      var lines = [groupKey + (uniformScope ? '（' + uniformScope + '）' : '')];
+      // 每行最多排 2 个报告期，换行对齐，避免挤成一整段
+      for (var pi = 0; pi < periods.length; pi += 2) {
+        lines.push('· ' + periods.slice(pi, pi + 2).join('　|　'));
+      }
+      return lines.join('\n');
     });
     var relationReason = stockAnalysisStatementRelationReason(entry.relation_status);
-    if (relationReason) statusMessages.push('层级关系：' + relationReason);
-    // #114：科目含义放在说明最前；数据状态/层级降级原因随后，悬停、键盘聚焦和点按都能读到。
-    // 只为已有点击说明的行、以及金融/保险专项科目补语义说明，避免给所有正常科目新增下划线。
+    // #114/#134/#137：科目含义放首段；数据状态与层级说明分段换行对齐，桌面悬停即显、移动端可点按。
     var fieldHelp = stockAnalysisStatementFieldHelpText(field);
-    var alwaysHelp = /^ps\.(ie|face|iiicr|phdrfpip|s|ce|rie)$/.test(String(field.code || ''));
-    if (fieldHelp && (statusMessages.length || alwaysHelp)) statusMessages.unshift(fieldHelp);
+    var alwaysHelp = /^ps\.(ie|face|iiicr|phdrfpip|s|ce|rie|crade|cp|cp_r|ebit|ebitda|npadnrpatoshaopc|npatoshopc_ded)$/.test(String(field.code || ''));
+    if (fieldHelp && (statusBlocks.length || relationReason || alwaysHelp)) {
+      helpSections.push(fieldHelp);
+    }
+    if (statusBlocks.length) helpSections.push(statusBlocks.join('\n\n'));
+    if (relationReason) helpSections.push('层级关系：' + relationReason);
+    var helpText = helpSections.join('\n\n');
 
     var cells = (field.values || []).map(function(item, periodIndex) {
       var isYearEnd = yearGroups.some(function(g, gi) { return gi < yearGroups.length - 1 && g.endIdx === periodIndex; });
@@ -568,8 +592,8 @@ function stockAnalysisRenderStatements(data) {
     var keepUnit = stockAnalysisKeepUnitTag(field);
     var unit = keepUnit ? '<small class="statement-unit">' + escapeHtml(keepUnit) + '</small>' : '';
     var srParent = parentField ? '<span class="statement-sr-parent">（隶属：' + escapeHtml(parentField.label) + '）</span>' : '';
-    var labelHtml = statusMessages.length
-      ? '<details class="statement-label-tip"><summary class="statement-label statement-label-has-tip" aria-label="' + escapeHtml(field.label + '：查看科目说明与数据状态') + '">' + escapeHtml(field.label) + '</summary><div class="statement-label-tip-body">' + escapeHtml(statusMessages.join('；')) + '</div></details>'
+    var labelHtml = helpText
+      ? '<span class="analysis-help statement-label statement-label-has-tip" tabindex="0" aria-label="' + escapeHtml(field.label + '：查看科目说明与数据状态') + '" data-help-title="' + escapeHtml(field.label) + '" data-help="' + escapeHtml(helpText) + '">' + escapeHtml(field.label) + '</span>'
       : '<span class="statement-label">' + escapeHtml(field.label) + '</span>';
     var basisCell = dualStickyCols ? '<th scope="row" class="statement-col-basis">当期</th>' : '';
     // #109：当期/单季（或当期/半年）两行的指标名称共用同一单元格，垂直合并而不是留空单元格。

@@ -55,11 +55,11 @@ function runtimeVersion() {
 // 公开响应一律只输出这里列出的字段；作者额外可见自己的可见性/隐藏状态；管理员才看内部证据字段。
 const PUBLIC_FIELDS = [
   'id', 'type', 'typeLabel', 'title', 'description', 'pagePath', 'submittedVersion',
-  'status', 'statusLabel', 'implementedVersion', 'revision', 'createdAt', 'updatedAt',
+  'status', 'statusLabel', 'implementedVersion', 'verifiedAt', 'revision', 'createdAt', 'updatedAt',
   'withdrawnAt', 'commentCount', 'latestSummary', 'lastEventAt', 'nickname', 'attachments',
 ];
 const AUTHOR_FIELDS = ['visibility', 'moderation', 'moderationReason'];
-const ADMIN_FIELDS = ['authorUsername', 'duplicateOf', 'implementedReleaseSha', 'internalAccountId'];
+const ADMIN_FIELDS = ['authorUsername', 'duplicateOf', 'implementedReleaseSha', 'internalAccountId', 'verifiedBy'];
 
 function pickFields(row, fields) {
   const out = {};
@@ -164,6 +164,7 @@ function actorFromGrants(username, granted) {
     canUpdateStatus: can('feedback.update_status'),
     canRelease: can('feedback.release'),
     canManageRouting: can('feedback.manage_routing'),
+    canVerify: can('feedback.verify'),
   };
 }
 
@@ -213,6 +214,18 @@ function canEditOwn(fb, actor) {
   if (actor.username !== fb.authorUsername) return false;
   if (fb.withdrawnAt) return false;
   return AUTHOR_EDITABLE_STATUSES.indexOf(fb.status) >= 0;
+}
+// 验收通过 / 打回修订权限（#133）：仅在 status === 'implemented'、未撤回、未验收时开放；
+// 允许提交人本人，或具备 feedback.verify 权限且满足后台可见范围（私密反馈另需 feedback.read_private）。
+function canVerifyOrReopen(fb, actor) {
+  if (!fb || !actor || !actor.username) return false;
+  if (fb.withdrawnAt) return false;
+  if (fb.status !== 'implemented') return false;
+  if (fb.verifiedAt) return false;
+  if (actor.username === fb.authorUsername) return true;
+  if (!actor.canVerify) return false;
+  if (fb.visibility === 'private' && !actor.canReadPrivate) return false;
+  return true;
 }
 function assertRevision(fb, expectedRevision) {
   if (expectedRevision == null) throw createError(400, '缺少并发版本 expectedRevision');
@@ -482,6 +495,8 @@ async function detail(id, actor) {
     visibility: !!(actor.username && actor.username === fb.authorUsername && !fb.withdrawnAt),
     comment: !!(actor.username && !fb.withdrawnAt && canView(fb, actor)),
     completeInfo: !!(actor.username && actor.username === fb.authorUsername && fb.status === 'needs_info'),
+    verify: canVerifyOrReopen(fb, actor),
+    reopenEdit: canVerifyOrReopen(fb, actor),
     moderate: !!actor.canModerate,
     handle: !!(actor.canHandle && canAdminSee(fb, actor)),
     assign: !!actor.canAssign,
@@ -655,6 +670,141 @@ async function completeInfo(id, actor, expectedRevision) {
   }
 }
 
+// 验收通过（#133）：仅在 status === 'implemented' 且未撤回、未验收时开放，
+// 允许提交人本人或具备 feedback.verify 权限的管理员（私密反馈另需 feedback.read_private）。
+async function verifyImplemented(id, actor, expectedRevision) {
+  if (!actor.username) throw createError(401, '请先登录');
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const fb = await store.lockFeedback(client, id);
+    if (!canView(fb, actor)) throw notFound();
+    if (fb.withdrawnAt) throw createError(400, '该反馈已撤回，不能验收');
+    if (fb.status !== 'implemented') throw createError(400, '只有已实施的反馈可以验收通过');
+    if (fb.verifiedAt) throw createError(400, '该反馈已验收通过');
+    if (!canVerifyOrReopen(fb, actor)) throw createError(403, '无权限：仅提交人本人或具备 feedback.verify 权限的成员可以验收');
+    assertRevision(fb, expectedRevision);
+    const verifiedAt = new Date();
+    const revision = await store.updateFeedbackFields(client, id, {
+      verifiedAt: verifiedAt,
+      verifiedBy: actor.username,
+    });
+    const isAuthor = actor.username === fb.authorUsername;
+    await store.insertEvent(client, {
+      feedbackId: id,
+      actorUsername: actor.username,
+      actorSource: isAuthor ? 'user' : 'admin',
+      eventType: 'verify',
+      statusFrom: 'implemented',
+      statusTo: 'implemented',
+      summary: isAuthor ? '提交人验收通过' : '管理员验收通过',
+      revision: revision,
+    });
+    await feedbackTodo.closeTodo(client, id, '反馈已验收通过');
+    await txControl.commit(client);
+    return { id: id, revision: revision, verifiedAt: verifiedAt.toISOString() };
+  } catch (e) {
+    await txControl.rollback(client).catch(function () {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+// 打回修订并编辑（#133）：仅在 status === 'implemented' 且未撤回、未验收时开放，
+// 必填打回说明；允许同步编辑标题/描述/种类，状态回退为进行中，清空实施版本并失效旧完成通知，同时唤醒待办与管理员通知。
+async function reopenAndEdit(id, actor, patch, expectedRevision) {
+  if (!actor.username) throw createError(401, '请先登录');
+  const p = patch || {};
+  const reason = cleanText(p.reason, 1000);
+  if (!reason.length) throw createError(400, '请填写打回修订说明（1—1000 字）');
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const fb = await store.lockFeedback(client, id);
+    if (!canView(fb, actor)) throw notFound();
+    if (fb.withdrawnAt) throw createError(400, '该反馈已撤回，不能打回修订');
+    if (fb.status !== 'implemented') throw createError(400, '只有已实施的反馈可以打回修订');
+    if (fb.verifiedAt) throw createError(400, '该反馈已验收通过，不能打回修订');
+    if (!canVerifyOrReopen(fb, actor)) throw createError(403, '无权限：仅提交人本人或具备 feedback.verify 权限的成员可以打回修订');
+    assertRevision(fb, expectedRevision);
+
+    const fields = {
+      status: 'in_progress',
+      implementedVersion: null,
+      implementedReleaseSha: null,
+      verifiedAt: null,
+      verifiedBy: null,
+    };
+    if (p.title != null) {
+      const title = cleanText(p.title, 100);
+      if (!title.length) throw createError(400, '请填写标题（1—100 字）');
+      fields.title = title;
+    }
+    if (p.description != null) {
+      const description = cleanText(p.description, 5000);
+      if (!description.length) throw createError(400, '请填写描述（1—5000 字）');
+      fields.description = description;
+    }
+    if (p.type != null) {
+      if (TYPES.indexOf(p.type) < 0) throw createError(400, '反馈类型不合法');
+      fields.type = p.type;
+    }
+    if (p.pagePath != null) fields.pagePath = normalizePagePath(p.pagePath);
+
+    const revision = await store.updateFeedbackFields(client, id, fields);
+    const isAuthor = actor.username === fb.authorUsername;
+    const nickname = await nicknameOf(client, actor.username);
+    const commentBody = '【打回修订说明】' + reason;
+    const createdComment = await store.insertComment(client, {
+      feedbackId: id,
+      authorUsername: actor.username,
+      authorNicknameSnapshot: nickname,
+      content: commentBody,
+      isOfficial: !isAuthor && !!actor.canHandle,
+      clientRequestId: null,
+      requestHash: hashRequest({ feedbackId: id, reopenReason: reason, revision: revision }),
+    });
+    await store.insertEvent(client, {
+      feedbackId: id,
+      actorUsername: actor.username,
+      actorSource: isAuthor ? 'user' : 'admin',
+      eventType: 'reopen',
+      statusFrom: 'implemented',
+      statusTo: 'in_progress',
+      summary: isAuthor ? '提交人打回修订' : '管理员打回修订',
+      note: reason,
+      revision: revision,
+    });
+    await notificationService.invalidateFeedbackNotifications(client, {
+      feedbackId: id,
+      reason: '反馈已打回修订，状态回到「进行中」',
+    });
+    const todo = await feedbackTodo.noteComment(client, {
+      feedbackId: id,
+      commentId: createdComment.id,
+      isStaff: false,
+    });
+    await feedbackTodo.notifyAdminComment(client, {
+      feedbackId: id,
+      commentId: createdComment.id,
+      authorUsername: actor.username,
+      authorNickname: nickname || actor.username,
+      isPrivate: fb.visibility === 'private',
+      title: fields.title || fb.title || '',
+      content: commentBody,
+      alreadyNotified: todo.notifiedUsernames || [],
+    });
+    await txControl.commit(client);
+    return { id: id, revision: revision, status: 'in_progress' };
+  } catch (e) {
+    await txControl.rollback(client).catch(function () {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 // ---------- 回复 ----------
 async function addComment(id, actor, content, clientRequestId) {
   if (!actor.username) throw createError(401, '请先登录');
@@ -697,8 +847,19 @@ async function addComment(id, actor, content, clientRequestId) {
     const todo = await feedbackTodo.noteComment(client, {
       feedbackId: id, commentId: created.id, isStaff: !!actor.canHandle,
     });
+    // #133：反馈中心任何人留言都通知管理员账号（排除留言者本人与刚由 noteComment 投递过的账号；私密反馈严守 read_private）
+    const adminNotice = await feedbackTodo.notifyAdminComment(client, {
+      feedbackId: id,
+      commentId: created.id,
+      authorUsername: actor.username,
+      authorNickname: nickname || actor.username,
+      isPrivate: fb.visibility === 'private',
+      title: fb.title || '',
+      content: body,
+      alreadyNotified: todo.notifiedUsernames || [],
+    });
     await txControl.commit(client);
-    return { id: created.id, feedbackId: id, created: true, revision: revision, claimed: claimed, todo: todo };
+    return { id: created.id, feedbackId: id, created: true, revision: revision, claimed: claimed, todo: todo, adminNotice: adminNotice };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -1030,6 +1191,10 @@ async function adminUpdate(id, actor, patch) {
         duplicateOf: patch.duplicateOf,
       });
       Object.assign(fields, validated.fields);
+      if (fb.status === 'implemented' && fields.status && fields.status !== 'implemented') {
+        fields.verifiedAt = null;
+        fields.verifiedBy = null;
+      }
       note = validated.reason || note;
     }
     if (!Object.keys(fields).length) throw createError(400, '没有需要保存的变更');
@@ -1062,8 +1227,8 @@ module.exports = {
   MAX_IMAGES, MAX_FILE_BYTES, MAX_REQUEST_BYTES, COMPRESSION_VERSION,
   createError, conflict, notFound,
   uploadDir, ensureUploadDir, normalizePagePath, hashRequest, hashContent,
-  loadActor, actorFromRequest, actorFromGrants, canAdminSee, isPublicVisible, canView, canEditOwn,  createFeedback, listPublic, listMine, counts, detail, ranking, versionLinkMap,
-  updateOwn, withdraw, setVisibility, completeInfo,
+  loadActor, actorFromRequest, actorFromGrants, canAdminSee, isPublicVisible, canView, canEditOwn, canVerifyOrReopen, createFeedback, listPublic, listMine, counts, detail, ranking, versionLinkMap,
+  updateOwn, withdraw, setVisibility, completeInfo, verifyImplemented, reopenAndEdit,
   addComment, deleteOwnComment, moderateComment,
   addAttachments, deleteAttachment, readAttachment,
   adminList, adminDetail, adminUpdate, validateStatusChange,

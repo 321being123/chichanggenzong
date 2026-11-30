@@ -58,6 +58,7 @@
 .fb-badge--accepted { background: var(--primary-soft); color: var(--primary-text); }
 .fb-badge--in_progress { background: var(--primary-soft); color: var(--primary-hover); }
 .fb-badge--implemented { background: var(--down-soft); color: var(--down); }
+.fb-badge--verified { background: #ecfdf3; color: #027a48; border: 1px solid #abefc6; }
 .fb-badge--duplicate { background: var(--purple-soft); color: var(--purple); }
 .fb-badge--declined { background: var(--bg-muted); color: var(--text-muted); }
 .fb-badge--private { background: #fdf2f8; color: #be185d; }
@@ -103,6 +104,7 @@
   transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .fb-field textarea { min-height: 140px; resize: vertical; line-height: 1.7; }
+#fb-form-reopen-reason { min-height: 88px; }
 .fb-field input::placeholder, .fb-field textarea::placeholder { color: var(--text-placeholder); }
 .fb-field input:focus, .fb-field textarea:focus, .fb-field select:focus {
   border-color: var(--primary); box-shadow: var(--focus-ring);

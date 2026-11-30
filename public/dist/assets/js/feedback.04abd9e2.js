@@ -124,6 +124,7 @@
 
   function cardHtml(item) {
     var badges = typeBadge(item.type) + statusBadge(item.status);
+    if (item.status === 'implemented' && item.verifiedAt) badges += '<span class="fb-badge fb-badge--verified">已验收</span>';
     if (item.visibility === 'private') badges += '<span class="fb-badge fb-badge--private">私密</span>';
     if (item.moderation === 'hidden') badges += '<span class="fb-badge fb-badge--withdrawn">已隐藏</span>';
     if (item.withdrawnAt) badges += '<span class="fb-badge fb-badge--withdrawn">已撤回</span>';
@@ -212,6 +213,7 @@
     var fb = data.feedback;
     var perms = data.permissions || {};
     var badges = typeBadge(fb.type) + statusBadge(fb.status);
+    if (fb.status === 'implemented' && fb.verifiedAt) badges += '<span class="fb-badge fb-badge--verified">已验收</span>';
     if (fb.visibility === 'private') badges += '<span class="fb-badge fb-badge--private">私密</span>';
     if (fb.moderation === 'hidden') badges += '<span class="fb-badge fb-badge--withdrawn">已隐藏</span>';
     if (fb.withdrawnAt) badges += '<span class="fb-badge fb-badge--withdrawn">已撤回</span>';
@@ -265,6 +267,8 @@
         + (fb.visibility === 'public' ? '收为私密' : '设为公开') + '</button>');
     }
     if (perms.withdraw) actions.push('<button type="button" class="btn btn-danger btn-sm" data-fb-act="withdraw">撤回反馈</button>');
+    if (perms.verify) actions.push('<button type="button" class="btn btn-success btn-sm" data-fb-act="verify">验收通过</button>');
+    if (perms.reopenEdit) actions.push('<button type="button" class="btn btn-warning btn-sm" data-fb-act="reopen-edit">打回修订</button>');
     if (actions.length) html += '<div class="fb-toolbar u-mb-12" data-style="margin-top:14px">' + actions.join('') + '</div>';
 
     // 回复
@@ -499,7 +503,8 @@
     }
     if (state.form && state.form.submitting) return;
     closeForm(true);
-    var editing = mode === 'edit';
+    var editing = mode === 'edit' || mode === 'reopen';
+    var reopening = mode === 'reopen';
     var fb = (data && data.feedback) || null;
     state.form = {
       mode: mode,
@@ -523,10 +528,14 @@
     var html = '<div class="fb-float" id="fb-form-overlay">'
       + '<div class="fb-float-panel" role="dialog" aria-modal="true" aria-labelledby="fb-form-title">'
       + '<div class="fb-float-head">'
-      + '<h2 id="fb-form-title">' + (editing ? '编辑反馈' : '提交反馈') + '</h2>'
+      + '<h2 id="fb-form-title">' + (reopening ? '打回修订并编辑反馈' : (editing ? '编辑反馈' : '提交反馈')) + '</h2>'
       + '<button type="button" class="fb-float-close" data-fb-act="close-form" aria-label="关闭">&times;</button>'
       + '</div>'
       + '<div class="fb-form">'
+      + (reopening
+        ? '<div class="fb-field fb-field--row"><span class="fb-label">打回说明<i>*</i></span>'
+        + '<textarea id="fb-form-reopen-reason" maxlength="1000" placeholder="请说明未通过验收的原因或需要继续修订的具体点（1—1000 字）"></textarea></div>'
+        : '')
       + '<div class="fb-field fb-field--row"><span class="fb-label">种类<i>*</i></span>'
       + '<div class="fb-type-group" id="fb-form-type-group" role="group" aria-label="种类">' + typeBtns + '</div>'
       + '<input type="hidden" id="fb-form-type" value="' + esc(type) + '"></div>'
@@ -551,7 +560,7 @@
         : '')
       + '<div class="fb-form-actions">'
       + '<button type="button" class="btn btn-outline" data-fb-act="close-form">取消</button>'
-      + '<button type="button" class="btn btn-primary" id="fb-form-submit" data-fb-act="submit-form">' + (editing ? '保存' : '提交') + '</button>'
+      + '<button type="button" class="btn btn-primary" id="fb-form-submit" data-fb-act="submit-form">' + (reopening ? '提交打回修订' : (editing ? '保存' : '提交')) + '</button>'
       + '</div></div></div></div>';
     document.body.insertAdjacentHTML('beforeend', html);
     var fileInput = byId('fb-form-files');
@@ -617,7 +626,8 @@
     var description = (byId('fb-form-desc') || {}).value || '';
     var type = (byId('fb-form-type') || {}).value || 'bug';
     var pagePath = (byId('fb-form-page') || {}).value || '';
-    return { title: title, description: description, type: type, pagePath: pagePath };
+    var reason = (byId('fb-form-reopen-reason') || {}).value || '';
+    return { title: title, description: description, type: type, pagePath: pagePath, reason: reason };
   }
 
   function feedbackFormMatchesSession(form) {
@@ -631,7 +641,7 @@
 
   function feedbackEndSubmit(form) {
     var btn = byId('fb-form-submit');
-    if (btn) { btn.disabled = false; btn.textContent = form.mode === 'edit' ? '保存' : '提交'; }
+    if (btn) { btn.disabled = false; btn.textContent = form.mode === 'reopen' ? '提交打回修订' : (form.mode === 'edit' ? '保存' : '提交'); }
   }
 
   function feedbackReadVisibility() {
@@ -662,6 +672,12 @@
   // ---------- 详情动作的 DOM 读取（批次4：Presenter 经 window 调用） ----------
   function feedbackOpenEditForm(data) {
     openForm('edit', data);
+  }
+
+  function feedbackOpenReopenForm(data) {
+    openForm('reopen', data);
+    var reasonEl = byId('fb-form-reopen-reason');
+    if (reasonEl) reasonEl.focus();
   }
 
   function feedbackReadActionTo(el) {
@@ -794,7 +810,7 @@
         switchFeedbackSub('versions');
         return;
       }
-      if (['withdraw', 'visibility', 'complete-info', 'edit', 'reply', 'del-comment', 'del-shot', 'add-shots'].indexOf(act) >= 0) {
+      if (['withdraw', 'visibility', 'complete-info', 'edit', 'verify', 'reopen-edit', 'reply', 'del-comment', 'del-shot', 'add-shots'].indexOf(act) >= 0) {
         detailAction(act, el).catch(function (err) { toast(err.message || '操作失败'); });
       }
     });
@@ -885,6 +901,7 @@
   window.feedbackEndSubmit = feedbackEndSubmit;
   window.feedbackReadVisibility = feedbackReadVisibility;
   window.feedbackOpenEditForm = feedbackOpenEditForm;
+  window.feedbackOpenReopenForm = feedbackOpenReopenForm;
   window.feedbackReadActionTo = feedbackReadActionTo;
   window.feedbackReadActionCid = feedbackReadActionCid;
   window.feedbackReadActionAid = feedbackReadActionAid;

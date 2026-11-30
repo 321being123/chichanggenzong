@@ -161,13 +161,13 @@ CN|non_financial|balance|bs.pb_wo_gw|股本、股东以及估值|supplement||unv
 CN|non_financial|balance|bs.ps_ttm|股本、股东以及估值|supplement||unverified|||2026-11-23
 CN|non_financial|balance|bs.pcf_ttm|股本、股东以及估值|supplement||unverified|||2026-11-23
 CN|non_financial|balance|bs.dyr|股本、股东以及估值|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.toi|营业收入|subtotal||unverified||营业收入|2026-11-23
+CN|non_financial|income|ps.toi|营业收入|total||unverified||营业收入|2026-11-23
 CN|non_financial|income|ps.oi|营业收入|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ii|营业总收入|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ep|营业总收入|line||unverified|||2026-11-23
-CN|non_financial|income|ps.faci|营业总收入|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ooi|营业总收入|line||unverified|||2026-11-23
-CN|non_financial|income|ps.toc|营业成本及费用|subtotal||unverified||营业成本及费用|2026-11-23
+CN|non_financial|income|ps.ii|营业收入|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ep|营业收入|line||unverified|||2026-11-23
+CN|non_financial|income|ps.faci|营业收入|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ooi|营业收入|line||unverified|||2026-11-23
+CN|non_financial|income|ps.toc|营业成本及费用|total||unverified||营业成本及费用|2026-11-23
 CN|non_financial|income|ps.oc|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.gp_m|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.ie|营业成本及费用|line||unverified|||2026-11-23
@@ -181,7 +181,7 @@ CN|non_financial|income|ps.tas|营业成本及费用|line||unverified|||2026-11-
 CN|non_financial|income|ps.se|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.ae|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.rade|营业成本及费用|line||unverified|||2026-11-23
-CN|non_financial|income|ps.crade|补充指标|supplement||unverified|||2026-11-23
+CN|non_financial|income|ps.crade|营业成本及费用|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.crade_r|营业成本及费用|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.fe|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.ieife|营业成本及费用|detail|ps.fe|source_verified|||2026-11-23
@@ -192,31 +192,31 @@ CN|non_financial|income|ps.rade_r|营业成本及费用|supplement||unverified||
 CN|non_financial|income|ps.fe_r|营业成本及费用|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.oe_r|营业成本及费用|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.foe_r|营业成本及费用|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.oic|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.iifaajv|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|non_financial|income|ps.iftdofamaac|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|non_financial|income|ps.ei|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.nehb|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.cilor|其他损益|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ailor|其他损益|line||unverified|||2026-11-23
+CN|non_financial|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.iifaajv|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|non_financial|income|ps.iftdofamaac|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|non_financial|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.nehb|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.oail|营业成本及费用|line||unverified|||2026-11-23
-CN|non_financial|income|ps.adi|其他损益|line||unverified|||2026-11-23
+CN|non_financial|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
 CN|non_financial|income|ps.ooe|营业成本及费用|line||unverified|||2026-11-23
-CN|non_financial|income|ps.cp|补充指标|supplement||unverified|||2026-11-23
+CN|non_financial|income|ps.cp|营业利润|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.cp_r|营业成本及费用|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.op|营业利润|subtotal||unverified||营业利润|2026-11-23
+CN|non_financial|income|ps.op|营业利润|total||unverified||营业利润|2026-11-23
 CN|non_financial|income|ps.op_s_r|营业利润|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.op_op_r|营业利润|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.noi|营业外收支|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ncadarg|营业外收支|detail|ps.noi|source_verified|||2026-11-23
-CN|non_financial|income|ps.noe|营业外收支|line||unverified|||2026-11-23
-CN|non_financial|income|ps.ncadarl|营业外收支|detail|ps.noe|source_verified|||2026-11-23
-CN|non_financial|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+CN|non_financial|income|ps.noi|营业利润|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ncadarg|营业利润|detail|ps.noi|source_verified|||2026-11-23
+CN|non_financial|income|ps.noe|营业利润|line||unverified|||2026-11-23
+CN|non_financial|income|ps.ncadarl|营业利润|detail|ps.noe|source_verified|||2026-11-23
+CN|non_financial|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 CN|non_financial|income|ps.rade_tp_r|利润总额|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.ebit|补充指标|supplement||unverified|||2026-11-23
-CN|non_financial|income|ps.ebitda|补充指标|supplement||unverified|||2026-11-23
+CN|non_financial|income|ps.ebit|利润总额|supplement||unverified|||2026-11-23
+CN|non_financial|income|ps.ebitda|利润总额|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 CN|non_financial|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -226,7 +226,7 @@ CN|non_financial|income|ps.npfdco|净利润 › 按经营持续性|line||unverif
 CN|non_financial|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|non_financial|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|non_financial|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
-CN|non_financial|income|ps.npadnrpatoshaopc|补充指标|supplement||unverified|||2026-11-23
+CN|non_financial|income|ps.npadnrpatoshaopc|净利润|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.npadnrpatoshaopc_npatoshopc_r|净利润|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.wroe|净利润|supplement||unverified|||2026-11-23
 CN|non_financial|income|ps.wdroe|净利润|supplement||unverified|||2026-11-23
@@ -481,24 +481,24 @@ CN|bank|income|ps.nonii_bi_r|营业收入|supplement||unverified|||2026-11-23
 CN|bank|income|ps.nfaci|营业收入|line||unverified|||2026-11-23
 CN|bank|income|ps.faci|营业收入|line||issuer_sample|ps.nfaci||2026-11-23
 CN|bank|income|ps.face|营业收入|line||issuer_sample|ps.nfaci||2026-11-23
-CN|bank|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-CN|bank|income|ps.ivi|其他损益|line||unverified|||2026-11-23
+CN|bank|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+CN|bank|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
 CN|bank|income|ps.iifaajv|营业收入|line||candidate|ps.ivi（待对照原报告）||2026-11-23
-CN|bank|income|ps.ei|其他损益|line||unverified|||2026-11-23
+CN|bank|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
 CN|bank|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 CN|bank|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 CN|bank|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 CN|bank|income|ps.baae|营业支出|line||unverified|||2026-11-23
 CN|bank|income|ps.ooe|营业支出|line||unverified|||2026-11-23
 CN|bank|income|ps.c_i_r|营业支出|supplement||unverified|||2026-11-23
-CN|bank|income|ps.cilor|其他损益|line||unverified|||2026-11-23
-CN|bank|income|ps.ailor|其他损益|line||unverified|||2026-11-23
+CN|bank|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
+CN|bank|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
 CN|bank|income|ps.oail|营业支出|line||unverified|||2026-11-23
-CN|bank|income|ps.op|营业利润|subtotal||unverified||营业利润|2026-11-23
+CN|bank|income|ps.op|营业利润|total||unverified||营业利润|2026-11-23
 CN|bank|income|ps.op_s_r|营业利润|supplement||unverified|||2026-11-23
-CN|bank|income|ps.noi|营业外收支|line||unverified|||2026-11-23
-CN|bank|income|ps.noe|营业外收支|line||unverified|||2026-11-23
-CN|bank|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+CN|bank|income|ps.noi|营业利润|line||unverified|||2026-11-23
+CN|bank|income|ps.noe|营业利润|line||unverified|||2026-11-23
+CN|bank|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 CN|bank|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 CN|bank|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 CN|bank|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -508,7 +508,7 @@ CN|bank|income|ps.npfdco|净利润 › 按经营持续性|line||unverified|||202
 CN|bank|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|bank|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|bank|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
-CN|bank|income|ps.npadnrpatoshaopc|补充指标|supplement||unverified|||2026-11-23
+CN|bank|income|ps.npadnrpatoshaopc|净利润|supplement||unverified|||2026-11-23
 CN|bank|income|ps.npadnrpatoshaopc_npatoshopc_r|净利润|supplement||unverified|||2026-11-23
 CN|bank|income|ps.wroe|净利润|supplement||unverified|||2026-11-23
 CN|bank|income|ps.wdroe|净利润|supplement||unverified|||2026-11-23
@@ -786,13 +786,13 @@ CN|insurance|income|ps.nnifaci|营业收入|line||unverified|||2026-11-23
 CN|insurance|income|ps.nifaci|营业收入|detail|ps.nnifaci|source_verified|||2026-11-23
 CN|insurance|income|ps.niface|营业收入|detail|ps.nnifaci|source_verified|||2026-11-23
 CN|insurance|income|ps.nbii|营业收入|line||unverified|||2026-11-23
-CN|insurance|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-CN|insurance|income|ps.iifaajv|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|insurance|income|ps.iftdofamaac|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|insurance|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-CN|insurance|income|ps.ei|其他损益|line||unverified|||2026-11-23
-CN|insurance|income|ps.adi|其他损益|line||unverified|||2026-11-23
-CN|insurance|income|ps.oic|其他损益|line||unverified|||2026-11-23
+CN|insurance|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+CN|insurance|income|ps.iifaajv|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|insurance|income|ps.iftdofamaac|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|insurance|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+CN|insurance|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
+CN|insurance|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
+CN|insurance|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
 CN|insurance|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 CN|insurance|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 CN|insurance|income|ps.s|营业支出|line||unverified|||2026-11-23
@@ -814,14 +814,14 @@ CN|insurance|income|ps.wdopr|营业支出|line||unverified|||2026-11-23
 CN|insurance|income|ps.ercfri|营业支出|line||unverified|||2026-11-23
 CN|insurance|income|ps.nbie|营业支出|line||unverified|||2026-11-23
 CN|insurance|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-CN|insurance|income|ps.cilor|其他损益|line||unverified|||2026-11-23
-CN|insurance|income|ps.ailor|其他损益|line||unverified|||2026-11-23
+CN|insurance|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
+CN|insurance|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
 CN|insurance|income|ps.oail|营业支出|line||unverified|||2026-11-23
-CN|insurance|income|ps.op|营业利润|subtotal||unverified||营业利润|2026-11-23
+CN|insurance|income|ps.op|营业利润|total||unverified||营业利润|2026-11-23
 CN|insurance|income|ps.op_s_r|营业利润|supplement||unverified|||2026-11-23
-CN|insurance|income|ps.noi|营业外收支|line||unverified|||2026-11-23
-CN|insurance|income|ps.noe|营业外收支|line||unverified|||2026-11-23
-CN|insurance|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+CN|insurance|income|ps.noi|营业利润|line||unverified|||2026-11-23
+CN|insurance|income|ps.noe|营业利润|line||unverified|||2026-11-23
+CN|insurance|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 CN|insurance|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 CN|insurance|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 CN|insurance|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -832,7 +832,7 @@ CN|insurance|income|ps.opatshopc|净利润|line||unverified|||2026-11-23
 CN|insurance|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|insurance|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|insurance|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
-CN|insurance|income|ps.npadnrpatoshaopc|补充指标|supplement||unverified|||2026-11-23
+CN|insurance|income|ps.npadnrpatoshaopc|净利润|supplement||unverified|||2026-11-23
 CN|insurance|income|ps.npadnrpatoshaopc_npatoshopc_r|净利润|supplement||unverified|||2026-11-23
 CN|insurance|income|ps.nbv|净利润|line||unverified|||2026-11-23
 CN|insurance|income|ps.wroe|净利润|supplement||unverified|||2026-11-23
@@ -1077,26 +1077,26 @@ CN|security|income|ps.nfaci|营业收入|line||unverified|||2026-11-23
 CN|security|income|ps.nfifb|营业收入|detail|ps.nfaci|source_verified|||2026-11-23
 CN|security|income|ps.nfifib|营业收入|detail|ps.nfaci|source_verified|||2026-11-23
 CN|security|income|ps.nfifam|营业收入|detail|ps.nfaci|source_verified|||2026-11-23
-CN|security|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-CN|security|income|ps.iifaajv|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|security|income|ps.iftdofamaac|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|security|income|ps.oic|其他损益|line||unverified|||2026-11-23
-CN|security|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-CN|security|income|ps.ei|其他损益|line||unverified|||2026-11-23
+CN|security|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+CN|security|income|ps.iifaajv|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|security|income|ps.iftdofamaac|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|security|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
+CN|security|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+CN|security|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
 CN|security|income|ps.ooi|营业收入|line||unverified|||2026-11-23
-CN|security|income|ps.adi|其他损益|line||unverified|||2026-11-23
+CN|security|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
 CN|security|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 CN|security|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 CN|security|income|ps.baae|营业支出|line||unverified|||2026-11-23
-CN|security|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-CN|security|income|ps.cilor|其他损益|line||unverified|||2026-11-23
+CN|security|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+CN|security|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
 CN|security|income|ps.oail|营业支出|line||unverified|||2026-11-23
 CN|security|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-CN|security|income|ps.op|营业利润|subtotal||unverified||营业利润|2026-11-23
+CN|security|income|ps.op|营业利润|total||unverified||营业利润|2026-11-23
 CN|security|income|ps.op_s_r|营业利润|supplement||unverified|||2026-11-23
-CN|security|income|ps.noi|营业外收支|line||unverified|||2026-11-23
-CN|security|income|ps.noe|营业外收支|line||unverified|||2026-11-23
-CN|security|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+CN|security|income|ps.noi|营业利润|line||unverified|||2026-11-23
+CN|security|income|ps.noe|营业利润|line||unverified|||2026-11-23
+CN|security|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 CN|security|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 CN|security|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 CN|security|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -1106,7 +1106,7 @@ CN|security|income|ps.npfdco|净利润 › 按经营持续性|line||unverified||
 CN|security|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|security|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|security|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
-CN|security|income|ps.npadnrpatoshaopc|补充指标|supplement||unverified|||2026-11-23
+CN|security|income|ps.npadnrpatoshaopc|净利润|supplement||unverified|||2026-11-23
 CN|security|income|ps.npadnrpatoshaopc_npatoshopc_r|净利润|supplement||unverified|||2026-11-23
 CN|security|income|ps.wroe|净利润|supplement||unverified|||2026-11-23
 CN|security|income|ps.wdroe|净利润|supplement||unverified|||2026-11-23
@@ -1292,26 +1292,26 @@ CN|other_financial|income|ps.ie|营业收入|detail|ps.nii|source_verified|||202
 CN|other_financial|income|ps.nfaci|营业收入|line||unverified|||2026-11-23
 CN|other_financial|income|ps.faci|营业收入|detail|ps.nfaci|source_verified|||2026-11-23
 CN|other_financial|income|ps.face|营业收入|detail|ps.nfaci|source_verified|||2026-11-23
-CN|other_financial|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-CN|other_financial|income|ps.iifaajv|其他损益|detail|ps.ivi|source_verified|||2026-11-23
-CN|other_financial|income|ps.oic|其他损益|line||unverified|||2026-11-23
-CN|other_financial|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-CN|other_financial|income|ps.ei|其他损益|line||unverified|||2026-11-23
-CN|other_financial|income|ps.adi|其他损益|line||unverified|||2026-11-23
+CN|other_financial|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+CN|other_financial|income|ps.iifaajv|营业成本及费用|detail|ps.ivi|source_verified|||2026-11-23
+CN|other_financial|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
+CN|other_financial|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+CN|other_financial|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
+CN|other_financial|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
 CN|other_financial|income|ps.loi|营业收入|line||unverified|||2026-11-23
 CN|other_financial|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 CN|other_financial|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 CN|other_financial|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 CN|other_financial|income|ps.baae|营业支出|line||unverified|||2026-11-23
 CN|other_financial|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-CN|other_financial|income|ps.cilor|其他损益|line||unverified|||2026-11-23
-CN|other_financial|income|ps.ailor|其他损益|line||unverified|||2026-11-23
+CN|other_financial|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
+CN|other_financial|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
 CN|other_financial|income|ps.oail|营业支出|line||unverified|||2026-11-23
-CN|other_financial|income|ps.op|营业利润|subtotal||unverified||营业利润|2026-11-23
+CN|other_financial|income|ps.op|营业利润|total||unverified||营业利润|2026-11-23
 CN|other_financial|income|ps.op_s_r|营业利润|supplement||unverified|||2026-11-23
-CN|other_financial|income|ps.noi|营业外收支|line||unverified|||2026-11-23
-CN|other_financial|income|ps.noe|营业外收支|line||unverified|||2026-11-23
-CN|other_financial|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+CN|other_financial|income|ps.noi|营业利润|line||unverified|||2026-11-23
+CN|other_financial|income|ps.noe|营业利润|line||unverified|||2026-11-23
+CN|other_financial|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 CN|other_financial|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 CN|other_financial|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 CN|other_financial|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -1321,7 +1321,7 @@ CN|other_financial|income|ps.npfdco|净利润 › 按经营持续性|line||unver
 CN|other_financial|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|other_financial|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 CN|other_financial|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
-CN|other_financial|income|ps.npadnrpatoshaopc|补充指标|supplement||unverified|||2026-11-23
+CN|other_financial|income|ps.npadnrpatoshaopc|净利润|supplement||unverified|||2026-11-23
 CN|other_financial|income|ps.npadnrpatoshaopc_npatoshopc_r|净利润|supplement||unverified|||2026-11-23
 CN|other_financial|income|ps.wroe|净利润|supplement||unverified|||2026-11-23
 CN|other_financial|income|ps.wdroe|净利润|supplement||unverified|||2026-11-23
@@ -1526,16 +1526,16 @@ HK|non_financial|balance|bs.pb|股本、股东以及估值|supplement||unverifie
 HK|non_financial|balance|bs.ps_ttm|股本、股东以及估值|supplement||unverified|||2026-11-23
 HK|non_financial|balance|bs.pcf_ttm|股本、股东以及估值|supplement||unverified|||2026-11-23
 HK|non_financial|balance|bs.dyr|股本、股东以及估值|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.toi|营业收入|subtotal||unverified||营业收入|2026-11-23
+HK|non_financial|income|ps.toi|营业收入|total||unverified||营业收入|2026-11-23
 HK|non_financial|income|ps.oi|营业收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ii|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.faci|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.or|营业总收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ii|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.faci|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.or|营业收入|line||unverified|||2026-11-23
 HK|non_financial|income|ps.oc|营业成本及费用|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ie|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.face|营业总收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ie|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.face|营业收入|line||unverified|||2026-11-23
 HK|non_financial|income|ps.gp|毛利|subtotal||unverified||毛利|2026-11-23
-HK|non_financial|income|ps.gp_m|营业总收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.gp_m|营业收入|line||unverified|||2026-11-23
 HK|non_financial|income|ps.se|营业成本及费用|line||unverified|||2026-11-23
 HK|non_financial|income|ps.ae|营业成本及费用|line||unverified|||2026-11-23
 HK|non_financial|income|ps.fe|营业成本及费用|line||unverified|||2026-11-23
@@ -1543,24 +1543,24 @@ HK|non_financial|income|ps.fc|营业成本及费用|detail|ps.fe|source_verified
 HK|non_financial|income|ps.iiife|营业成本及费用|detail|ps.fe|source_verified|||2026-11-23
 HK|non_financial|income|ps.nfceg|营业成本及费用|detail|ps.fe|source_verified|||2026-11-23
 HK|non_financial|income|ps.rade|营业成本及费用|line||unverified|||2026-11-23
-HK|non_financial|income|ps.sbcc|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.se_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.ae_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.oe_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.fe_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.rade_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.foe_r|营业总收入|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.iifaajv|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.iifa|营业总收入|detail|ps.iifaajv|source_verified|||2026-11-23
-HK|non_financial|income|ps.iifjv|营业总收入|detail|ps.iifaajv|source_verified|||2026-11-23
-HK|non_financial|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-HK|non_financial|income|ps.fvcoip|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-HK|non_financial|income|ps.cilor|其他损益|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ooi|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.ooe|营业总收入|line||unverified|||2026-11-23
-HK|non_financial|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|non_financial|income|ps.sbcc|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.se_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.ae_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.oe_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.fe_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.rade_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.foe_r|营业收入|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.iifaajv|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.iifa|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
+HK|non_financial|income|ps.iifjv|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
+HK|non_financial|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+HK|non_financial|income|ps.fvcoip|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+HK|non_financial|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ooi|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.ooe|营业收入|line||unverified|||2026-11-23
+HK|non_financial|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|non_financial|income|ps.rade_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|non_financial|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|non_financial|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
@@ -1570,8 +1570,8 @@ HK|non_financial|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||
 HK|non_financial|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|non_financial|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|non_financial|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|non_financial|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|non_financial|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|non_financial|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|non_financial|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|non_financial|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|non_financial|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23
@@ -1673,16 +1673,16 @@ HK|bank|income|ps.ep|营业收入|line||unverified|||2026-11-23
 HK|bank|income|ps.iifaajv|营业收入|line||unverified|||2026-11-23
 HK|bank|income|ps.iifa|营业收入|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
 HK|bank|income|ps.iifjv|营业收入|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
-HK|bank|income|ps.ivi|其他损益|line||unverified|||2026-11-23
+HK|bank|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
 HK|bank|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 HK|bank|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 HK|bank|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 HK|bank|income|ps.baae|营业支出|line||unverified|||2026-11-23
-HK|bank|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-HK|bank|income|ps.cilor|其他损益|line||unverified|||2026-11-23
+HK|bank|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+HK|bank|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
 HK|bank|income|ps.oail|营业支出|line||unverified|||2026-11-23
 HK|bank|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-HK|bank|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|bank|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|bank|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|bank|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|bank|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -1691,8 +1691,8 @@ HK|bank|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverifie
 HK|bank|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|bank|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|bank|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|bank|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|bank|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|bank|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|bank|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|bank|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|bank|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|bank|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23
@@ -1827,11 +1827,11 @@ HK|insurance|income|ps.nifaci|营业收入|line||unverified|||2026-11-23
 HK|insurance|income|ps.iifaajv|营业收入|line||unverified|||2026-11-23
 HK|insurance|income|ps.iifa|营业收入|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
 HK|insurance|income|ps.iifjv|营业收入|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
-HK|insurance|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-HK|insurance|income|ps.oic|其他损益|line||unverified|||2026-11-23
-HK|insurance|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-HK|insurance|income|ps.ei|其他损益|line||unverified|||2026-11-23
-HK|insurance|income|ps.adi|其他损益|line||unverified|||2026-11-23
+HK|insurance|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+HK|insurance|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
+HK|insurance|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+HK|insurance|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
+HK|insurance|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
 HK|insurance|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 HK|insurance|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 HK|insurance|income|ps.s|营业支出|line||unverified|||2026-11-23
@@ -1853,10 +1853,10 @@ HK|insurance|income|ps.niface|营业支出|line||unverified|||2026-11-23
 HK|insurance|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 HK|insurance|income|ps.baae|营业支出|line||unverified|||2026-11-23
 HK|insurance|income|ps.ercfri|营业支出|line||unverified|||2026-11-23
-HK|insurance|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-HK|insurance|income|ps.cilor|其他损益|line||unverified|||2026-11-23
+HK|insurance|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+HK|insurance|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
 HK|insurance|income|ps.oail|营业支出|line||unverified|||2026-11-23
-HK|insurance|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|insurance|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|insurance|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|insurance|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|insurance|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -1865,8 +1865,8 @@ HK|insurance|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unve
 HK|insurance|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|insurance|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|insurance|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|insurance|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|insurance|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|insurance|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|insurance|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|insurance|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|insurance|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|insurance|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23
@@ -1975,20 +1975,20 @@ HK|security|income|ps.nfifam|营业收入|detail|ps.nfaci|source_verified|||2026
 HK|security|income|ps.iifaajv|营业收入|line||unverified|||2026-11-23
 HK|security|income|ps.iifa|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
 HK|security|income|ps.iifjv|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
-HK|security|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-HK|security|income|ps.oic|其他损益|line||unverified|||2026-11-23
-HK|security|income|ps.ciofv|其他损益|line||unverified|||2026-11-23
-HK|security|income|ps.ei|其他损益|line||unverified|||2026-11-23
-HK|security|income|ps.adi|其他损益|line||unverified|||2026-11-23
+HK|security|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+HK|security|income|ps.oic|营业成本及费用|line||unverified|||2026-11-23
+HK|security|income|ps.ciofv|营业成本及费用|line||unverified|||2026-11-23
+HK|security|income|ps.ei|营业成本及费用|line||unverified|||2026-11-23
+HK|security|income|ps.adi|营业成本及费用|line||unverified|||2026-11-23
 HK|security|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 HK|security|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 HK|security|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 HK|security|income|ps.baae|营业支出|line||unverified|||2026-11-23
-HK|security|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-HK|security|income|ps.cilor|其他损益|line||unverified|||2026-11-23
+HK|security|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+HK|security|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
 HK|security|income|ps.oail|营业支出|line||unverified|||2026-11-23
 HK|security|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-HK|security|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|security|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|security|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|security|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|security|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -1997,8 +1997,8 @@ HK|security|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unver
 HK|security|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|security|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|security|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|security|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|security|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|security|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|security|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|security|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|security|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|security|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23
@@ -2081,16 +2081,16 @@ HK|other_financial|income|ps.ep|营业收入|line||unverified|||2026-11-23
 HK|other_financial|income|ps.iifaajv|营业收入|line||unverified|||2026-11-23
 HK|other_financial|income|ps.iifa|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
 HK|other_financial|income|ps.iifjv|营业收入|detail|ps.iifaajv|source_verified|||2026-11-23
-HK|other_financial|income|ps.ivi|其他损益|line||unverified|||2026-11-23
+HK|other_financial|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
 HK|other_financial|income|ps.ooi|营业收入|line||unverified|||2026-11-23
 HK|other_financial|income|ps.oe|营业支出|subtotal||unverified||营业支出|2026-11-23
 HK|other_financial|income|ps.tas|营业成本及费用|line||unverified|||2026-11-23
 HK|other_financial|income|ps.baae|营业支出|line||unverified|||2026-11-23
-HK|other_financial|income|ps.ailor|其他损益|line||unverified|||2026-11-23
-HK|other_financial|income|ps.cilor|其他损益|line||unverified|||2026-11-23
+HK|other_financial|income|ps.ailor|营业成本及费用|line||unverified|||2026-11-23
+HK|other_financial|income|ps.cilor|营业成本及费用|line||unverified|||2026-11-23
 HK|other_financial|income|ps.oail|营业支出|line||unverified|||2026-11-23
 HK|other_financial|income|ps.ooe|营业支出|line||unverified|||2026-11-23
-HK|other_financial|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|other_financial|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|other_financial|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|other_financial|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|other_financial|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -2099,8 +2099,8 @@ HK|other_financial|income|ps.npatshaoehopc|净利润 › 按所有权归属|line
 HK|other_financial|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|other_financial|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|other_financial|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|other_financial|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|other_financial|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|other_financial|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|other_financial|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|other_financial|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|other_financial|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|other_financial|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23
@@ -2208,8 +2208,8 @@ HK|reit|income|ps.fvcoip|物业收入净额|line||unverified|||2026-11-23
 HK|reit|income|ps.iifaajv|物业收入净额|line||unverified|||2026-11-23
 HK|reit|income|ps.iifa|物业收入净额|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
 HK|reit|income|ps.iifjv|物业收入净额|line||candidate|ps.iifaajv（待对照原报告）||2026-11-23
-HK|reit|income|ps.ivi|其他损益|line||unverified|||2026-11-23
-HK|reit|income|ps.tp|利润总额|subtotal||unverified||利润总额|2026-11-23
+HK|reit|income|ps.ivi|营业成本及费用|line||unverified|||2026-11-23
+HK|reit|income|ps.tp|利润总额|total||unverified||利润总额|2026-11-23
 HK|reit|income|ps.ite|所得税费用|line||unverified||所得税费用|2026-11-23
 HK|reit|income|ps.ite_tp_r|利润总额|supplement||unverified|||2026-11-23
 HK|reit|income|ps.np|净利润|total||unverified||净利润|2026-11-23
@@ -2218,8 +2218,8 @@ HK|reit|income|ps.npatshaoehopc|净利润 › 按所有权归属|line||unverifie
 HK|reit|income|ps.npatoshopc|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|reit|income|ps.npatmsh|净利润 › 按所有权归属|line||unverified|||2026-11-23
 HK|reit|income|ps.adddicwrornci|净利润|line||unverified|||2026-11-23
-HK|reit|income|ps.nonifrs_op|补充指标|supplement||unverified|||2026-11-23
-HK|reit|income|ps.nonifrs_opatoehopc|补充指标|supplement||unverified|||2026-11-23
+HK|reit|income|ps.nonifrs_op|净利润|supplement||unverified|||2026-11-23
+HK|reit|income|ps.nonifrs_opatoehopc|净利润|supplement||unverified|||2026-11-23
 HK|reit|income|ps.beps|每股收益|supplement||unverified|||2026-11-23
 HK|reit|income|ps.deps|每股收益|supplement||unverified|||2026-11-23
 HK|reit|income|ps.tci|综合收益|total||unverified||综合收益|2026-11-23

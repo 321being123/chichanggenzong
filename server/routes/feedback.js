@@ -174,6 +174,24 @@ router.post('/:id/complete-info', requireLogin, asyncHandler(async function (req
   res.json(result);
 }));
 
+router.post('/:id/verify', requireLogin, asyncHandler(async function (req, res) {
+  const actor = service.actorFromRequest(req);
+  const result = await service.verifyImplemented(req.params.id, actor, (req.body || {}).expectedRevision);
+  noStore(res);
+  res.json(result);
+}));
+
+router.post('/:id/reopen-edit', requireLogin, asyncHandler(async function (req, res) {
+  const actor = service.actorFromRequest(req);
+  const body = req.body || {};
+  const result = await service.reopenAndEdit(req.params.id, actor, {
+    title: body.title, description: body.description, type: body.type,
+    pagePath: body.pagePath, reason: body.reason,
+  }, body.expectedRevision);
+  noStore(res);
+  res.json(result);
+}));
+
 router.get('/:id/events', optionalLogin, asyncHandler(async function (req, res) {
   const actor = service.actorFromRequest(req);
   const data = await service.detail(req.params.id, actor);

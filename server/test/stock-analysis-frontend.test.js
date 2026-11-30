@@ -204,9 +204,9 @@ assert.ok(statementsPresenter.includes('stockAnalysisState.selected !== code'), 
     },
   });
   assert.strictEqual(doc.querySelector('tr[data-statement-code="ps.iiife"] details.statement-status-help'), null, '#91: 降级关系行不渲染感叹号');
-  const labelTip = doc.querySelector('tr[data-statement-code="ps.iiife"] details.statement-label-tip');
-  assert.ok(labelTip && labelTip.querySelector('summary.statement-label-has-tip'), '#91/F-03: 降级关系行通过可键盘/触屏展开的标题说明保留提示');
-  assert.match(labelTip.textContent, /列报版本尚未核实/);
+  const labelTip = doc.querySelector('tr[data-statement-code="ps.iiife"] span.analysis-help.statement-label-has-tip');
+  assert.ok(labelTip, '#91/F-03/#134: 降级关系行通过全站统一悬停/键盘/触屏提示保留说明');
+  assert.match(labelTip.getAttribute('data-help') || '', /列报版本尚未核实/);
   dom.window.close();
 }
 (async () => {
@@ -248,7 +248,10 @@ assert.ok(statementsPresenter.includes('stockAnalysisState.selected !== code'), 
   ], fields: [{ label: '资产', section: '资产', values: [
     { value: 1, status: 'available', change: null }, { value: 2, status: 'available', change: null }
   ] }] });
-  const headers = [...dom.window.document.querySelectorAll('thead th')].map(cell => cell.textContent).join(' ');
+  const headers = [...dom.window.document.querySelectorAll('thead th')].map(cell => {
+    const help = cell.querySelector('[data-help]');
+    return cell.textContent + ' ' + (help ? help.getAttribute('data-help') : '');
+  }).join(' ');
   assert.ok(headers.includes('合并口径') && headers.includes('母公司口径'), '全部口径报告列必须显示各自报表口径');
   dom.window.close();
 }
@@ -314,12 +317,12 @@ assert.ok(statementsPresenter.includes('stockAnalysisState.selected !== code'), 
   });
   const f02Text = dom.window.document.getElementById('stock-analysis-statements-wrap').textContent;
   assert.ok(f02Text.includes('仅同比有值项') && f02Text.includes('采集不完整项') && !f02Text.includes('普通全零项'), 'F-02: 保留仅比较列有值与采集不完整项，隐藏普通全零项');
-  const incompleteTip = dom.window.document.querySelector('tr[data-statement-code="ps.incomplete"] details.statement-label-tip');
-  assert.ok(incompleteTip && incompleteTip.querySelector('summary.statement-label-has-tip') && /来源采集不完整/.test(incompleteTip.textContent), 'F-03: 逐期采集不完整原因必须可通过标题键盘/触屏展开');
+  const incompleteTip = dom.window.document.querySelector('tr[data-statement-code="ps.incomplete"] span.analysis-help.statement-label-has-tip');
+  assert.ok(incompleteTip && /来源采集不完整/.test(incompleteTip.getAttribute('data-help') || ''), 'F-03/#134: 逐期采集不完整原因必须可通过标题悬停/键盘/触屏查看');
   const subValCell = dom.window.document.querySelector('tr[data-statement-code="ps.oi"].statement-subperiod-row td.statement-subperiod-val');
   assert.ok(subValCell && /累计报告期起始日及重述口径尚未核实/.test(subValCell.getAttribute('aria-label') || ''), 'F-03: 单季不可比时 subperiod 单元格必须渲染 single_reason');
-  const singleTip = dom.window.document.querySelector('tr[data-statement-code="ps.oi"] details.statement-label-tip');
-  assert.ok(singleTip && /累计报告期起始日及重述口径尚未核实/.test(singleTip.textContent), 'F-03: 单季不可比原因必须可通过标题键盘/触屏展开');
+  const singleTip = dom.window.document.querySelector('tr[data-statement-code="ps.oi"] span.analysis-help.statement-label-has-tip');
+  assert.ok(singleTip && /累计报告期起始日及重述口径尚未核实/.test(singleTip.getAttribute('data-help') || ''), 'F-03/#134: 单季不可比原因必须可通过标题悬停/键盘/触屏查看');
   view.stockAnalysisRenderStatements({
     name: '利润表', type: 'income', compare: 'yoy', unit_label: '原值',
     periods: [{ end_date: '2026-09-30', period_type: 'q3', report_type_label: 'third_quarterly_report', scope: 'consolidated', currency: 'CNY' }],
@@ -327,8 +330,8 @@ assert.ok(statementsPresenter.includes('stockAnalysisState.selected !== code'), 
       { code: 'ps.oi', label: '营业收入', measure_type: 'currency', section: '营业收入', values: [{ value: 100, status: 'available', yoy: 0.1, yoy_status: 'available', single_value: null, single_reason: 'comparison_basis_uncomparable' }] },
     ],
   });
-  const uncompTip = dom.window.document.querySelector('tr[data-statement-code="ps.oi"] details.statement-label-tip');
-  assert.ok(uncompTip && /口径不可比/.test(uncompTip.textContent) && !/暂无可用数据/.test(uncompTip.textContent), 'F-03: comparison_basis_uncomparable 必须显示具体口径不可比原因');
+  const uncompTip = dom.window.document.querySelector('tr[data-statement-code="ps.oi"] span.analysis-help.statement-label-has-tip');
+  assert.ok(uncompTip && /口径不可比/.test(uncompTip.getAttribute('data-help') || '') && !/暂无可用数据/.test(uncompTip.getAttribute('data-help') || ''), 'F-03/#134: comparison_basis_uncomparable 必须显示具体口径不可比原因');
 
   // F-07: 资产总计缺值、流动资产子分组有值时，必须保留独立「资产」分组标题
   const presDomain = require(path.join(root, 'server', 'domain', 'statementPresentation'));
@@ -498,7 +501,7 @@ assert.ok(utilsScript.includes('function appChartTooltip(') && holdingsCharts.sp
   const rulesText = fs.readFileSync(path.join(root, 'server', 'dataAccess', 'catalog', 'statementHierarchyRules_20261123.txt'), 'utf8');
   assert.ok(!rulesText.includes('|营业总成本|'), '#93: 利润表分组不得重复出现「营业总成本」');
   assert.ok(!rulesText.includes('|营业利润至利润总额|') && !rulesText.includes('|利润总额至净利润|'), '#94: 利润表分组标题不得使用晦涩的「X至Y」写法');
-  assert.ok(rulesText.includes('|营业外收支|') && rulesText.includes('|所得税费用|'), '#94: 应使用清晰的「营业外收支」「所得税费用」分组标题');
+  assert.ok(!rulesText.includes('|营业外收支|') && !rulesText.includes('|其他损益|') && !rulesText.includes('|补充指标|') && rulesText.includes('|所得税费用|'), '#137: 已移除营业外收支/其他损益/补充指标冗余分组，保留所得税费用');
   const dict = require(path.join(root, 'server', 'dataAccess', 'lixingerReportMetrics'));
   const pres = require(path.join(root, 'server', 'domain', 'statementPresentation'));
   for (const [mkt, tbl] of [

@@ -348,7 +348,10 @@ function buildStatementPayload({ market = 'CN', type = 'balance', rows = [], com
   const expectedBaselineFormats = String(market || '').toUpperCase() === 'CN'
     ? new Set(['CAS_2019', 'DEFAULT'])
     : new Set(['HKAS_1', 'HKFRS_LEGACY', 'DEFAULT']);
-  const hasUnknownFormat = rows.length > 0 && rowFormatVersions.some(fmt => !fmt);
+  // #135：HKFRS 18 最早于 2026-12-31 年报起允许提前采用；现行 A 股与 2026-12-31 之前的港股存量财报
+  // 理杏仁官方接口不返回 presentation_version，不得误判为未知新准则而剥夺 ps.fe/ps.ivi/ps.noi/ps.noe 的「其中」子项缩进。
+  const isHk2026OrLater = (row) => String(market || '').toUpperCase() === 'HK' && String(dateKey(row && row.period_end) || '') >= '2026-12-31';
+  const hasUnknownFormat = rows.length > 0 && rows.some((row, idx) => !rowFormatVersions[idx] && isHk2026OrLater(row));
   const hasBasisConflict = rows.length > 0 && (
     rowStandards.some(std => !validStandards.has(std))
     || standards.length !== 1

@@ -29,20 +29,20 @@ async function roundRecipients(client, fb) {
   return accessControl.routingRecipients(client);
 }
 
-// 给一组账号投递一条待办提醒（站内即时投递），返回成功投递人数
-async function deliverNotice(client, params) {
+// 给一组账号投递一条站内通知（即时投递），返回投递人数与实际投递名单
+async function deliverNoticeDetailed(client, params) {
   const created = await notifications.insertNotification(client, {
     type: 'feedback',
-    title: '反馈待处理',
-    body: '反馈#' + params.feedbackId + '有新的留言需要处理',
+    title: params.title || '反馈待处理',
+    body: params.body || ('反馈#' + params.feedbackId + '有新的留言需要处理'),
     targetKind: 'feedback',
     targetId: params.feedbackId,
     feedbackId: params.feedbackId,
     dedupeKey: params.dedupeKey,
     payload: params.payload || {},
   });
-  if (!created || !created.inserted) return 0;
-  let notified = 0;
+  if (!created || !created.inserted) return { notified: 0, usernames: [] };
+  const usernames = [];
   for (const username of params.recipients) {
     const account = await notifications.getActiveAccount(client, username);
     if (!account) continue;
@@ -54,39 +54,75 @@ async function deliverNotice(client, params) {
       recipientSubjectId: account.subjectId,
       status: 'pending',
     });
-    if (rec && await notifications.deliverRecipient(client, rec.id, 0)) notified++;
+    if (rec && await notifications.deliverRecipient(client, rec.id, 0)) {
+      usernames.push(account.username);
+    }
   }
-  return notified;
+  return { notified: usernames.length, usernames: usernames };
+}
+
+async function deliverNotice(client, params) {
+  const res = await deliverNoticeDetailed(client, params);
+  return res.notified;
 }
 
 // 留言进入待办（在留言写入的同一事务内调用）
-// 返回 { newRound, notified }：newRound=false 表示同一轮内的追加，只推进水位。
+// 返回 { newRound, notified, notifiedUsernames }：newRound=false 表示同一轮内的追加，只推进水位。
 async function noteComment(client, params) {
   const p = params || {};
   const feedbackId = String(p.feedbackId || '');
   // commentId 为空表示「反馈本身进入待办」（提交时即入队），此时不推进待处理水位
   const commentId = p.commentId ? String(p.commentId) : null;
-  if (!feedbackId) return { newRound: false, notified: 0 };
+  if (!feedbackId) return { newRound: false, notified: 0, notifiedUsernames: [] };
 
   const fb = await repo.selectTodoState(feedbackId, client);
-  if (!fb) return { newRound: false, notified: 0 };
+  if (!fb) return { newRound: false, notified: 0, notifiedUsernames: [] };
 
   const newRound = fb.todo_state !== 'pending';
   const nextRound = newRound ? (Number(fb.todo_round) || 0) + 1 : (Number(fb.todo_round) || 0);
   await repo.markPending(client, { feedbackId: feedbackId, round: nextRound, commentId: commentId, newRound: newRound });
 
   // 官方回复本身不给自己发待办提醒；只有新一轮的「用户留言」才投递
-  if (!newRound || p.isStaff) return { newRound: newRound, notified: 0 };
+  if (!newRound || p.isStaff) return { newRound: newRound, notified: 0, notifiedUsernames: [] };
 
   const recipients = await roundRecipients(client, { assigneeUsername: fb.assignee_username });
-  if (!recipients.length) return { newRound: true, notified: 0 };
-  const notified = await deliverNotice(client, {
+  if (!recipients.length) return { newRound: true, notified: 0, notifiedUsernames: [] };
+  const delivered = await deliverNoticeDetailed(client, {
     feedbackId: feedbackId,
     recipients: recipients,
     dedupeKey: 'feedback.todo:' + feedbackId + ':' + nextRound,
     payload: { round: nextRound, commentId: commentId },
   });
-  return { newRound: true, notified: notified };
+  return { newRound: true, notified: delivered.notified, notifiedUsernames: delivered.usernames };
+}
+
+// 反馈留言全量通知管理员（#133）：无论当前待办轮次是否 pending、无论留言者是否工作人员，
+// 只要在反馈中心发表留言，就向有效站点所有者 ∪ 有效收件人投递站内通知；
+// 排除留言者本人与同一事务中刚由 noteComment 投递过的收件人，私密反馈严格要求 feedback.read_private。
+async function notifyAdminComment(client, params) {
+  const p = params || {};
+  const feedbackId = String(p.feedbackId || '');
+  const commentId = String(p.commentId || '');
+  if (!feedbackId || !commentId) return { notified: 0, usernames: [] };
+
+  const candidates = await accessControl.commentAdminRecipients(client, { isPrivate: !!p.isPrivate });
+  const skip = new Set((p.alreadyNotified || []).concat(p.authorUsername ? [p.authorUsername] : []));
+  const recipients = candidates.filter(function (u) { return !skip.has(u); });
+  if (!recipients.length) return { notified: 0, usernames: [] };
+
+  const actorLabel = String(p.authorNickname || p.authorUsername || '用户').slice(0, 40);
+  const titleText = String(p.title || '').trim().slice(0, 40);
+  const snippet = String(p.content || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const body = '反馈#' + feedbackId + (titleText ? '「' + titleText + '」' : '')
+    + '收到来自 ' + actorLabel + ' 的新留言' + (snippet ? '：' + snippet : '');
+  return deliverNoticeDetailed(client, {
+    feedbackId: feedbackId,
+    recipients: recipients,
+    title: '反馈有新留言',
+    body: body,
+    dedupeKey: 'feedback.comment_admin:' + feedbackId + ':' + commentId,
+    payload: { commentId: commentId, authorUsername: p.authorUsername || '' },
+  });
 }
 
 // ---------- 本轮提醒收敛（认领/改派/退回/撤回共用）----------
@@ -198,6 +234,6 @@ async function backlog(actor) {
 }
 
 module.exports = {
-  noteComment, claim, assignTo, releaseToQueue, completeTodo, closeTodo, recountWatermark,
+  noteComment, notifyAdminComment, claim, assignTo, releaseToQueue, completeTodo, closeTodo, recountWatermark,
   syncRoundNotice, todoCount, backlog, roundRecipients,
 };

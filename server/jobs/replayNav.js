@@ -89,6 +89,35 @@ function selectBackfillRows(byDate, options = {}) {
   return picked;
 }
 
+// 补价只允许写「终盘已经确定的交易日」：盘中向历史日线接口要数据时，当日那一行是
+// 未完成的动态 K 线（收盘＝最新价），一旦按 confirmed/final 落库就再也修不回来，
+// 还会被其它账户的共享复用扩散成同一个错值（2026-11-27 港股 14 只即因此被写成盘中价，
+// 基准总资产少记约 6,460 元，今日盈亏虚高同一金额）。
+// 收盘后仍允许补当天：那时接口当日行就是终盘事实，也是导入后补行情的既有用法。
+// 收盘时点与 jobs/marketClose.js 的 MARKET_CLOSE_TIMES 保持一致；不能直接引用该模块
+// （它反过来 require 本模块，会形成循环依赖）。
+const SETTLED_CLOSE_CLOCK = { CN: [15, 30], HK: [16, 30] };
+
+function isSettledBusinessDay(date, market, now = new Date()) {
+  const value = String(date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const today = cnDate(now);
+  if (value < today) return true;
+  if (value > today) return false;
+  const [closeHour, closeMinute] = SETTLED_CLOSE_CLOCK[market === 'HK' ? 'HK' : 'CN'];
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(now);
+  const [hour, minute] = clock.split(':').map(Number);
+  return hour * 60 + minute >= closeHour * 60 + closeMinute;
+}
+
+// 判定「终盘是否已确定」的时点：默认取真实当前时间；补算脚本与测试可用 options.now
+// 显式指定时点，避免用运行时刻冒充业务时点。
+function settledNow(options = {}) {
+  return options.now ? new Date(options.now) : new Date();
+}
+
 async function reuseSharedConfirmedInRange({ username, accountName, code, market, start, end, businessDate }) {
   const variants = codeVariants(code, market === 'HK');
   const { rows: sharedRows } = await navAttributionRepository.listSharedConfirmedRange(
@@ -184,6 +213,8 @@ async function backfillHkDailyPrices(username, accountName, code, start, end, op
   for (const row of rows) {
     const date = normDate(row.trade_date);
     if (!date || reused.handledDates.has(date)) continue;
+    // 历史日线接口在盘中会把「当日未完成 K 线」一起返回，收盘字段就是最新价，不能当终盘收盘价。
+    if (!isSettledBusinessDay(date, 'HK', settledNow(options))) continue;
     const close = Number(row.close);
     if (!(close > 0)) continue;
     (byDate[date] = byDate[date] || []).push(historyBackfillRow({
@@ -219,6 +250,8 @@ async function backfillDailyPrices(username, accountName, code, start, end, posi
   for (const r of rows) {
     const d = normDate(r.trade_date);
     if (!d || reused.handledDates.has(d)) continue;
+    // 同港股：当日未收盘行一律不写，避免把盘中价当终盘收盘价。
+    if (!isSettledBusinessDay(d, 'CN', settledNow(options))) continue;
     const c = parseFloat(r.close);
     if (isNaN(c) || c <= 0) continue;
     (byDate[d] = byDate[d] || []).push(historyBackfillRow({
@@ -573,4 +606,5 @@ module.exports = {
   historyBackfillRow,
   isTradingDay,
   cnDate,
+  isSettledBusinessDay,
 };

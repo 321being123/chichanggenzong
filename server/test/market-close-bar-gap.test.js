@@ -826,7 +826,7 @@ async function scenarioBackfillReusesTodayConfirmed() {
   ];
   try {
     const { backfillDailyPrices } = require('../jobs/replayNav');
-    const ok = await backfillDailyPrices(USER, accountTwo, code, TODAY, TODAY, { subtype: '沪市' });
+    const ok = await backfillDailyPrices(USER, accountTwo, code, TODAY, TODAY, { subtype: '沪市' }, { now: new Date(TODAY_AFTER_CLOSE) });
     assert.strictEqual(ok, true, '历史补价包含当天且他账户已有确认价时应复用成功');
     const { rows } = await pool.query(
       `SELECT price::float8 AS price, quality, is_final FROM daily_prices
@@ -878,7 +878,7 @@ async function scenarioConcurrentMarketCloseAndBackfill() {
   };
   try {
     const { backfillDailyPrices } = require('../jobs/replayNav');
-    const backfillPromise = backfillDailyPrices(USER, accountTwo, code, TODAY, TODAY, { subtype: '沪市' });
+    const backfillPromise = backfillDailyPrices(USER, accountTwo, code, TODAY, TODAY, { subtype: '沪市' }, { now: new Date(TODAY_AFTER_CLOSE) });
     await historyEntered;
 
     const closeRes = await marketClose.runMarketCloseByLabel('A股', TODAY, {
@@ -951,7 +951,7 @@ async function scenarioLocalConfirmedWhenUpstreamUnavailable() {
     assert.strictEqual(closeTwo.ok, true, '本地已有确认价时即使腾讯失败也应复用补齐');
 
     const { backfillDailyPrices } = require('../jobs/replayNav');
-    const backfillThree = await backfillDailyPrices(USER, accountThree, code, TODAY, TODAY, { subtype: '沪市' });
+    const backfillThree = await backfillDailyPrices(USER, accountThree, code, TODAY, TODAY, { subtype: '沪市' }, { now: new Date(TODAY_AFTER_CLOSE) });
     assert.strictEqual(backfillThree, true, '本地已有确认价时即使历史日线为空也应复用补齐');
 
     const { rows } = await pool.query(
@@ -1094,7 +1094,7 @@ async function scenarioSameAccountHkAliasReuse() {
   ];
   try {
     const { backfillDailyPrices } = require('../jobs/replayNav');
-    const ok = await backfillDailyPrices(USER, ACCOUNT, '008888', TODAY, TODAY, { subtype: '港股' });
+    const ok = await backfillDailyPrices(USER, ACCOUNT, '008888', TODAY, TODAY, { subtype: '港股' }, { now: new Date(TODAY_AFTER_CLOSE) });
     assert.strictEqual(ok, true);
     const { rows } = await pool.query(
       `SELECT code, price::float8 AS price, quality, is_final FROM daily_prices

@@ -319,6 +319,34 @@ const MIDDLE_AGGREGATE_ARRAY_SQL = `
        AND (m.cal_year, m.cal_month) < ($5::smallint, $6::smallint)
      GROUP BY m.instrument_id`;
 
+const MIDDLE_AGGREGATE_SCOPED_ARRAY_SQL = `
+    SELECT m.instrument_id,
+           SUM(m.listed_days)::int AS listed_days,
+           SUM(m.exempt_days)::int AS exempt_days,
+           SUM(m.covered_days)::int AS covered_days,
+           SUM(m.observed_days)::int AS observed_days,
+           SUM(m.non_positive_days)::int AS non_positive_days,
+           SUM(m.invalid_days)::int AS invalid_days,
+           MAX(m.max_pb) AS max_pb,
+           MAX(m.max_positive_pb) AS max_positive_pb,
+           MIN(m.min_positive_pb) AS min_positive_pb,
+           (ARRAY_AGG(m.min_pb_date ORDER BY m.min_positive_pb ASC, m.min_pb_date ASC)
+             FILTER (WHERE m.min_positive_pb IS NOT NULL))[1]::text AS min_pb_date,
+           (ARRAY_AGG(m.max_pb_date ORDER BY m.max_positive_pb DESC, m.max_pb_date ASC)
+             FILTER (WHERE m.max_positive_pb IS NOT NULL))[1]::text AS max_pb_date,
+           MIN(m.effective_start)::text AS effective_start,
+           SUM(m.series_digest)::bigint AS series_digest,
+           SUM(m.series_rows)::int AS series_rows
+      FROM (SELECT DISTINCT instrument_id FROM unnest($2::bigint[]) AS u(instrument_id)) s_id
+      JOIN core.instruments i ON i.instrument_id = s_id.instrument_id
+      JOIN analytics.instrument_pb_monthly_summary m ON m.instrument_id = i.instrument_id
+     WHERE m.market = $1
+       AND i.market = $1 AND i.asset_class = 'stock'
+       AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+       AND (m.cal_year, m.cal_month) > ($3::smallint, $4::smallint)
+       AND (m.cal_year, m.cal_month) < ($5::smallint, $6::smallint)
+     GROUP BY m.instrument_id`;
+
 const MIDDLE_AGGREGATE_SET_SQL = `
     WITH scoped_m AS (
       SELECT m.instrument_id, m.listed_days, m.exempt_days, m.covered_days,
@@ -370,6 +398,57 @@ const MIDDLE_AGGREGATE_SET_SQL = `
       LEFT JOIN min_dates mn ON mn.instrument_id = a.instrument_id
       LEFT JOIN max_dates mx ON mx.instrument_id = a.instrument_id`;
 
+const MIDDLE_AGGREGATE_SCOPED_SET_SQL = `
+    WITH scoped_m AS (
+      SELECT m.instrument_id, m.listed_days, m.exempt_days, m.covered_days,
+             m.observed_days, m.non_positive_days, m.invalid_days,
+             m.max_pb, m.max_positive_pb, m.min_positive_pb,
+             m.min_pb_date, m.max_pb_date, m.effective_start,
+             m.series_digest, m.series_rows
+        FROM (SELECT DISTINCT instrument_id FROM unnest($2::bigint[]) AS u(instrument_id)) s_id
+        JOIN core.instruments i ON i.instrument_id = s_id.instrument_id
+        JOIN analytics.instrument_pb_monthly_summary m ON m.instrument_id = i.instrument_id
+       WHERE m.market = $1
+         AND i.market = $1 AND i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND (m.cal_year, m.cal_month) > ($3::smallint, $4::smallint)
+         AND (m.cal_year, m.cal_month) < ($5::smallint, $6::smallint)
+    ), agg AS (
+      SELECT instrument_id,
+             SUM(listed_days)::int AS listed_days,
+             SUM(exempt_days)::int AS exempt_days,
+             SUM(covered_days)::int AS covered_days,
+             SUM(observed_days)::int AS observed_days,
+             SUM(non_positive_days)::int AS non_positive_days,
+             SUM(invalid_days)::int AS invalid_days,
+             MAX(max_pb) AS max_pb,
+             MAX(max_positive_pb) AS max_positive_pb,
+             MIN(min_positive_pb) AS min_positive_pb,
+             MIN(effective_start)::text AS effective_start,
+             SUM(series_digest)::bigint AS series_digest,
+             SUM(series_rows)::int AS series_rows
+        FROM scoped_m
+       GROUP BY instrument_id
+    ), min_dates AS (
+      SELECT s.instrument_id, MIN(s.min_pb_date)::text AS min_pb_date
+        FROM scoped_m s
+        JOIN agg a ON a.instrument_id = s.instrument_id AND s.min_positive_pb = a.min_positive_pb
+       GROUP BY s.instrument_id
+    ), max_dates AS (
+      SELECT s.instrument_id, MIN(s.max_pb_date)::text AS max_pb_date
+        FROM scoped_m s
+        JOIN agg a ON a.instrument_id = s.instrument_id AND s.max_positive_pb = a.max_positive_pb
+       GROUP BY s.instrument_id
+    )
+    SELECT a.instrument_id, a.listed_days, a.exempt_days, a.covered_days,
+           a.observed_days, a.non_positive_days, a.invalid_days,
+           a.max_pb, a.max_positive_pb, a.min_positive_pb,
+           mn.min_pb_date, mx.max_pb_date, a.effective_start,
+           a.series_digest, a.series_rows
+      FROM agg a
+      LEFT JOIN min_dates mn ON mn.instrument_id = a.instrument_id
+      LEFT JOIN max_dates mx ON mx.instrument_id = a.instrument_id`;
+
 function buildMiddleAggregateQuery({ market, windowStart, asOfDate, instrumentIds = null, strategy = 'array' }) {
   const start = parseDateParts(windowStart);
   const end = parseDateParts(asOfDate);
@@ -377,8 +456,12 @@ function buildMiddleAggregateQuery({ market, windowStart, asOfDate, instrumentId
   const scoped = Array.isArray(instrumentIds) && instrumentIds.length
     ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
     : null;
+  const useSet = strategy === 'set';
+  const text = scoped
+    ? (useSet ? MIDDLE_AGGREGATE_SCOPED_SET_SQL : MIDDLE_AGGREGATE_SCOPED_ARRAY_SQL)
+    : (useSet ? MIDDLE_AGGREGATE_SET_SQL : MIDDLE_AGGREGATE_ARRAY_SQL);
   return {
-    text: strategy === 'set' ? MIDDLE_AGGREGATE_SET_SQL : MIDDLE_AGGREGATE_ARRAY_SQL,
+    text,
     params: [market, scoped, start.year, start.month, end.year, end.month],
   };
 }
@@ -396,39 +479,29 @@ async function loadMiddleAggregates({ market, windowStart, asOfDate, instrumentI
 /**
  * 头尾非完整月：严格按精确日期边界查 picked，并现算 listed_days / exempt_days。
  * 禁止读当月/当年汇总行——那会把 asOfDate 之后的更极端 PB 泄漏进窗口。
+ * 当传入 scoped 证券列表时，直接以 unnest($4::bigint[]) 驱动主键 Nested Loop，
+ * 避免 `$4 IS NULL OR ...` 导致规划器退回全市场扫描，同时 exempt 按 inst 提前收窄。
  */
-async function loadEdgeAggregates({ market, windowStart, asOfDate, instrumentIds = null }, tx) {
-  const config = marketConfig(market);
-  const exec = executorOf(tx);
-  const start = parseDateParts(windowStart);
-  const end = parseDateParts(asOfDate);
-  const sameOrEmpty = start.date >= end.date || (start.year === end.year && start.month === end.month);
-  const headEnd = sameOrEmpty ? end.date : start.monthEnd;
-  const tailStart = sameOrEmpty ? '9999-12-31' : end.monthStart;
-  const scoped = Array.isArray(instrumentIds) && instrumentIds.length
-    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
-    : null;
-  const { rows } = await exec(`
+const EDGE_AGGREGATE_ALL_SQL = `
     WITH inst AS (
       SELECT instrument_id, COALESCE(list_date, DATE '1900-01-01') AS list_date
         FROM core.instruments
        WHERE market = $1 AND asset_class = 'stock'
          AND COALESCE(raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
-         AND ($4::bigint[] IS NULL OR instrument_id = ANY($4::bigint[]))
     ),
     edge_cal AS (
       SELECT trade_date FROM market.trade_calendar
-       WHERE exchange = ANY($5::text[]) AND COALESCE(is_open, true) = true
-         AND ((trade_date > $2::date AND trade_date <= $6::date)
-           OR (trade_date >= $7::date AND trade_date <= $3::date))
+       WHERE exchange = ANY($4::text[]) AND COALESCE(is_open, true) = true
+         AND ((trade_date > $2::date AND trade_date <= $5::date)
+           OR (trade_date >= $6::date AND trade_date <= $3::date))
     ),
     edge_picked AS (
       SELECT p.instrument_id, p.trade_date, p.pb
         FROM analytics.stock_daily_pb_picked p
         JOIN inst i ON i.instrument_id = p.instrument_id
        WHERE p.market = $1
-         AND ((p.trade_date > $2::date AND p.trade_date <= $6::date)
-           OR (p.trade_date >= $7::date AND p.trade_date <= $3::date))
+         AND ((p.trade_date > $2::date AND p.trade_date <= $5::date)
+           OR (p.trade_date >= $6::date AND p.trade_date <= $3::date))
     ),
     agg AS (
       SELECT p.instrument_id,
@@ -451,6 +524,7 @@ async function loadEdgeAggregates({ market, windowStart, asOfDate, instrumentIds
     exempt AS (
       SELECT sc.instrument_id, COUNT(DISTINCT sc.trade_date)::int AS exempt_days
         FROM market.stock_suspend_calendar sc
+        JOIN inst i_ex ON i_ex.instrument_id = sc.instrument_id
         JOIN edge_cal c ON c.trade_date = sc.trade_date
        WHERE sc.suspend_type = 'S'
          AND NOT EXISTS (
@@ -478,8 +552,95 @@ async function loadEdgeAggregates({ market, windowStart, asOfDate, instrumentIds
       FROM inst i
       LEFT JOIN listed l ON l.instrument_id = i.instrument_id
       LEFT JOIN exempt e ON e.instrument_id = i.instrument_id
-      LEFT JOIN agg a ON a.instrument_id = i.instrument_id`,
-  [market, windowStart, asOfDate, scoped, config.calendarExchanges, headEnd, tailStart]);
+      LEFT JOIN agg a ON a.instrument_id = i.instrument_id`;
+
+const EDGE_AGGREGATE_SCOPED_SQL = `
+    WITH inst AS (
+      SELECT i.instrument_id, COALESCE(i.list_date, DATE '1900-01-01') AS list_date
+        FROM (SELECT DISTINCT instrument_id FROM unnest($4::bigint[]) AS u(instrument_id)) s_id
+        JOIN core.instruments i ON i.instrument_id = s_id.instrument_id
+       WHERE i.market = $1 AND i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+    ),
+    edge_cal AS (
+      SELECT trade_date FROM market.trade_calendar
+       WHERE exchange = ANY($5::text[]) AND COALESCE(is_open, true) = true
+         AND ((trade_date > $2::date AND trade_date <= $6::date)
+           OR (trade_date >= $7::date AND trade_date <= $3::date))
+    ),
+    edge_picked AS (
+      SELECT p.instrument_id, p.trade_date, p.pb
+        FROM inst i
+        JOIN analytics.stock_daily_pb_picked p ON p.instrument_id = i.instrument_id
+       WHERE p.market = $1
+         AND ((p.trade_date > $2::date AND p.trade_date <= $6::date)
+           OR (p.trade_date >= $7::date AND p.trade_date <= $3::date))
+    ),
+    agg AS (
+      SELECT p.instrument_id,
+             COUNT(*) FILTER (WHERE p.pb > 0)::int AS covered_days,
+             COUNT(*)::int AS observed_days,
+             COUNT(*) FILTER (WHERE p.pb <= 0)::int AS non_positive_days,
+             MAX(p.pb) AS max_pb,
+             MAX(p.pb) FILTER (WHERE p.pb > 0) AS max_positive_pb,
+             MIN(p.pb) FILTER (WHERE p.pb > 0) AS min_positive_pb,
+             MIN(p.trade_date) FILTER (WHERE p.pb > 0) AS effective_start,
+             (ARRAY_AGG(p.trade_date ORDER BY p.pb ASC, p.trade_date ASC)
+               FILTER (WHERE p.pb > 0))[1] AS min_pb_date,
+             (ARRAY_AGG(p.trade_date ORDER BY p.pb DESC, p.trade_date ASC)
+               FILTER (WHERE p.pb > 0))[1] AS max_pb_date,
+             SUM(('x' || substr(md5(p.trade_date::text || ':' || p.pb::text), 1, 8))::bit(32)::bigint) AS series_digest,
+             COUNT(*)::int AS series_rows
+        FROM edge_picked p
+       GROUP BY 1
+    ),
+    exempt AS (
+      SELECT sc.instrument_id, COUNT(DISTINCT sc.trade_date)::int AS exempt_days
+        FROM market.stock_suspend_calendar sc
+        JOIN inst i_ex ON i_ex.instrument_id = sc.instrument_id
+        JOIN edge_cal c ON c.trade_date = sc.trade_date
+       WHERE sc.suspend_type = 'S'
+         AND NOT EXISTS (
+               SELECT 1 FROM analytics.stock_daily_pb_picked p
+                WHERE p.instrument_id = sc.instrument_id AND p.trade_date = sc.trade_date)
+       GROUP BY 1
+    ),
+    listed AS (
+      SELECT i.instrument_id, COUNT(c.trade_date)::int AS listed_days
+        FROM inst i LEFT JOIN edge_cal c ON c.trade_date > i.list_date
+       GROUP BY 1
+    )
+    SELECT i.instrument_id, to_char(i.list_date, 'YYYY-MM-DD') AS list_date,
+           COALESCE(l.listed_days, 0)::int AS listed_days,
+           COALESCE(e.exempt_days, 0)::int AS exempt_days,
+           COALESCE(a.covered_days, 0)::int AS covered_days,
+           COALESCE(a.observed_days, 0)::int AS observed_days,
+           COALESCE(a.non_positive_days, 0)::int AS non_positive_days,
+           COALESCE(a.observed_days, 0) - COALESCE(a.covered_days, 0) - COALESCE(a.non_positive_days, 0) AS invalid_days,
+           a.max_pb, a.max_positive_pb, a.min_positive_pb,
+           a.min_pb_date::text AS min_pb_date, a.max_pb_date::text AS max_pb_date,
+           a.effective_start::text AS effective_start,
+           COALESCE(a.series_digest, 0)::bigint AS series_digest,
+           COALESCE(a.series_rows, 0)::int AS series_rows
+      FROM inst i
+      LEFT JOIN listed l ON l.instrument_id = i.instrument_id
+      LEFT JOIN exempt e ON e.instrument_id = i.instrument_id
+      LEFT JOIN agg a ON a.instrument_id = i.instrument_id`;
+
+async function loadEdgeAggregates({ market, windowStart, asOfDate, instrumentIds = null }, tx) {
+  const config = marketConfig(market);
+  const exec = executorOf(tx);
+  const start = parseDateParts(windowStart);
+  const end = parseDateParts(asOfDate);
+  const sameOrEmpty = start.date >= end.date || (start.year === end.year && start.month === end.month);
+  const headEnd = sameOrEmpty ? end.date : start.monthEnd;
+  const tailStart = sameOrEmpty ? '9999-12-31' : end.monthStart;
+  const scoped = Array.isArray(instrumentIds) && instrumentIds.length
+    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
+    : null;
+  const { rows } = scoped
+    ? await exec(EDGE_AGGREGATE_SCOPED_SQL, [market, windowStart, asOfDate, scoped, config.calendarExchanges, headEnd, tailStart])
+    : await exec(EDGE_AGGREGATE_ALL_SQL, [market, windowStart, asOfDate, config.calendarExchanges, headEnd, tailStart]);
   return rows.map(row => ({ ...row, segment: 'edge' }));
 }
 

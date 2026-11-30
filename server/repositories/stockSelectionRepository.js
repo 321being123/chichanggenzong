@@ -77,36 +77,36 @@ const RISK_NAME_SQL = `(i.name ~ '(^|\\s|\\*)ST' OR i.name LIKE '%退市%' OR i.
 
 // 216 迁移：优先读取 financial_reports 上的物化标量元数据列，避免逐行解压 3.0 GB raw_payload TOAST；
 // 历史未回填行（payload_meta_synced=false）自动回退原 JSONB 表达式，保证部署窗口内语义 100% 一致。
-function payloadTsCodeSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_ts_code, '') ELSE upper(COALESCE(${alias}.raw_payload->>'ts_code','')) END)`;
+function payloadTsCodeSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_ts_code, '') ELSE upper(COALESCE(${rawAlias}.raw_payload->>'ts_code','')) END)`;
 }
 
-function payloadMarketSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_market, '') ELSE upper(COALESCE(${alias}.raw_payload->'__statement_coverage'->>'market','')) END)`;
+function payloadMarketSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_market, '') ELSE upper(COALESCE(${rawAlias}.raw_payload->'__statement_coverage'->>'market','')) END)`;
 }
 
-function payloadCurrencySql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_currency, '') ELSE upper(COALESCE(trim(${alias}.raw_payload->>'currency'),'')) END)`;
+function payloadCurrencySql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_currency, '') ELSE upper(COALESCE(trim(${rawAlias}.raw_payload->>'currency'),'')) END)`;
 }
 
-function payloadValueBasisSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_value_basis, '') ELSE COALESCE(${alias}.raw_payload->'__statement_coverage'->>'value_basis','') END)`;
+function payloadValueBasisSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN COALESCE(${alias}.payload_value_basis, '') ELSE COALESCE(${rawAlias}.raw_payload->'__statement_coverage'->>'value_basis','') END)`;
 }
 
-function payloadReportPeriodLabelSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_period_label ELSE ${alias}.raw_payload->>'report_period_label' END)`;
+function payloadReportPeriodLabelSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_period_label ELSE ${rawAlias}.raw_payload->>'report_period_label' END)`;
 }
 
-function payloadReportTypeSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_type ELSE ${alias}.raw_payload->>'reportType' END)`;
+function payloadReportTypeSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_type ELSE ${rawAlias}.raw_payload->>'reportType' END)`;
 }
 
-function payloadReportTypeLabelSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_type_label ELSE ${alias}.raw_payload->>'report_type_label' END)`;
+function payloadReportTypeLabelSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_report_type_label ELSE ${rawAlias}.raw_payload->>'report_type_label' END)`;
 }
 
-function payloadFsTableTypeSql(alias = 'r') {
-  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_fs_table_type ELSE COALESCE(NULLIF(lower(trim(${alias}.raw_payload->'__statement_coverage'->>'fs_table_type')),''), NULLIF(lower(trim(${alias}.raw_payload->>'fs_table_type')),'')) END)`;
+function payloadFsTableTypeSql(alias = 'r', rawAlias = alias) {
+  return `(CASE WHEN ${alias}.payload_meta_synced THEN ${alias}.payload_fs_table_type ELSE COALESCE(NULLIF(lower(trim(${rawAlias}.raw_payload->'__statement_coverage'->>'fs_table_type')),''), NULLIF(lower(trim(${rawAlias}.raw_payload->>'fs_table_type')),'')) END)`;
 }
 
 // 港股旧 .t 非原币。报告身份不明但发行人关联港股时宁可屏蔽，不能猜成 A 股；
@@ -114,31 +114,31 @@ function payloadFsTableTypeSql(alias = 'r') {
 // 币种表达式必须由调用方注入：多数查询里有 `financial_facts f`，格雷厄姆取数没有 `f`
 // （只有 f_ca/f_cl，且币种以宽表为准）。2026-11-22 隔离 PG 实测：此处写死 `f.currency_code`
 // 会让没有 `f` 别名的查询直接报 42703「缺少表 f 的 FROM 子句项」，整套选股无法取数。
-function unverifiedFinancialCurrencySql(currencyExpr = 'f.currency_code') {
-  const tsCode = payloadTsCodeSql('r');
-  const market = payloadMarketSql('r');
-  const currency = payloadCurrencySql('r');
-  const valueBasis = payloadValueBasisSql('r');
+function unverifiedFinancialCurrencySql(currencyExpr = 'f.currency_code', alias = 'r', rawAlias = alias) {
+  const tsCode = payloadTsCodeSql(alias, rawAlias);
+  const market = payloadMarketSql(alias, rawAlias);
+  const currency = payloadCurrencySql(alias, rawAlias);
+  const valueBasis = payloadValueBasisSql(alias, rawAlias);
   return `(${tsCode} LIKE '%.HK'
     OR ${market} = 'HK'
     OR (${tsCode} !~ '^[0-9]{6}\\.(SH|SZ|BJ)$'
         AND EXISTS (SELECT 1 FROM core.company_instruments currency_ci
           JOIN core.instruments currency_i ON currency_i.instrument_id=currency_ci.instrument_id
-          WHERE currency_ci.company_id=r.company_id AND currency_i.market='HK')))
+          WHERE currency_ci.company_id=${alias}.company_id AND currency_i.market='HK')))
   AND (${currency} !~ '^[A-Z]{3}$'
        OR upper(COALESCE(trim(${currencyExpr}),'')) <> ${currency}
        OR (${currency} <> 'HKD'
            AND ${valueBasis} <> 'source_original_t_o'))
-  AND r.source_id = (SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official')`;
+  AND ${alias}.source_id = (SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official')`;
 }
 const UNVERIFIED_FINANCIAL_CURRENCY_SQL = unverifiedFinancialCurrencySql();
 const SAFE_FINANCIAL_FACT_SQL = `CASE WHEN ${UNVERIFIED_FINANCIAL_CURRENCY_SQL} THEN NULL ELSE f.numeric_value END`;
 
 // A/H 同一公司可能各有一份同期期报。原始报告有明确代码/覆盖标记时必须与目标市场一致；
 // 身份不明的报告只有对应市场专用宽表能证明归属，否则保留为候选但把事实置空，不能回退到旧报告。
-function reportMarketParts(report, market, wideTable) {
-  const code = payloadTsCodeSql(report);
-  const sourceMarket = payloadMarketSql(report);
+function reportMarketParts(report, market, wideTable, rawAlias = report) {
+  const code = payloadTsCodeSql(report, rawAlias);
+  const sourceMarket = payloadMarketSql(report, rawAlias);
   const target = String(market || '').toUpperCase();
   const oppositeCode = target === 'HK' ? `${code} ~ '^[0-9]{6}[.](SH|SZ|BJ)$'` : `${code} LIKE '%.HK'`;
   const targetCode = target === 'HK' ? `${code} LIKE '%.HK'` : `${code} ~ '^[0-9]{6}[.](SH|SZ|BJ)$'`;
@@ -179,8 +179,8 @@ function marketFinancialCandidatePredicate(report, market, statement) {
   return reportMarketParts(report, market, reportMetrics.tableNameOf(market, statement)).candidate;
 }
 
-function marketFinancialUnverifiedForMarket(report, market, statement) {
-  return reportMarketParts(report, market, reportMetrics.tableNameOf(market, statement)).unverified;
+function marketFinancialUnverifiedForMarket(report, market, statement, rawAlias = report) {
+  return reportMarketParts(report, market, reportMetrics.tableNameOf(market, statement), rawAlias).unverified;
 }
 
 function marketConfig(market) {
@@ -265,12 +265,8 @@ async function loadUniverse({ market, asOfDate, codes = null }, tx) {
        AND (i.delist_date IS NULL OR i.delist_date > $2::date)
        -- 续批定点复核：只评估本批对象（$4 为空时保持全市场）。
        AND ($4::text[] IS NULL OR upper(i.canonical_code) = ANY($4::text[]))
-       -- 从未有过任何行情/估值的证券（已退市、已摘牌、吸收合并后残留主档）不构成可评估对象。
-       -- 真停牌的历史上一定有成交记录，所以按"有没有过数据"区分，不看名称、也不依赖主档 status 是否已更新。
-       AND (EXISTS (SELECT 1 FROM market.daily_bars bx WHERE bx.instrument_id = i.instrument_id)
-         OR EXISTS (SELECT 1 FROM market.daily_valuations vx WHERE vx.instrument_id = i.instrument_id))
-       -- 目标日前 60 天内没有任何行情 = 已经停止交易（退市整理、长期停牌）。这类证券买不到，
-       -- 留着只会让它们以"缺 PB / 缺股价"的名义反复阻断整批发布（2026-11-04）。
+       -- 目标日前 60 天内没有任何行情 = 已经停止交易（退市整理、长期停牌）或从未有过任何行情。
+       -- 60 天窗口内存在行情已严格蕴含历史上存在行情，无需再单独扫一次全历史行情/估值表。
        AND EXISTS (SELECT 1 FROM market.daily_bars bt
                    WHERE bt.instrument_id = i.instrument_id
                      AND bt.trade_date <= $2::date
@@ -896,7 +892,7 @@ async function loadDividendWindow({ instrumentIds, windowStart, asOfDate, market
          AND ca.status = '实施'
          AND ca.ex_date IS NOT NULL
          AND ca.ex_date > $2::date AND ca.ex_date <= $3::date
-       ORDER BY ca.instrument_id, ca.ex_date DESC, ca.source_id DESC`, [instrumentIds, windowStart, asOfDate]);
+       ORDER BY ca.instrument_id, ca.ex_date DESC, ca.source_id DESC, ca.action_id DESC`, [instrumentIds, windowStart, asOfDate]);
   const byInstrument = new Map();
   for (const row of detail.rows) {
     const key = String(row.instrument_id);
@@ -1079,7 +1075,7 @@ function buildAnnualDividendsSql(market, projection = 'all') {
       SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ca.fiscal_period_end) ${actionColumns}
         FROM visible_actions ca
        WHERE ca.ex_date IS NOT NULL AND ca.fiscal_period_end IS NOT NULL
-       ORDER BY ca.instrument_id, ca.ex_date, ca.fiscal_period_end, ca.source_id DESC
+       ORDER BY ca.instrument_id, ca.ex_date, ca.fiscal_period_end, ca.source_id DESC, ca.action_id DESC
     ), same_day_no_fy AS (
       -- 缺财年的备源行（港股常见）：只有同一证券同一除息日完全没有带财年的记录时才留，
       -- 否则它就是上面那条的重复登记；留着会让这笔钱被算两遍。
@@ -1091,14 +1087,14 @@ function buildAnnualDividendsSql(market, projection = 'all') {
             WHERE other.instrument_id = ca.instrument_id
               AND other.ex_date = ca.ex_date
               AND other.fiscal_period_end IS NOT NULL)
-       ORDER BY ca.instrument_id, ca.ex_date, ca.source_id DESC
+       ORDER BY ca.instrument_id, ca.ex_date, ca.source_id DESC, ca.action_id DESC
     ), dedup_actions AS (
       -- 第二步：同证券同除息日但分属不同财年的记录，金额相同 → 同一笔重复打标，留较早财年那条；
       -- 金额不同 → 两笔真实的钱，都保留（2026-11-08 生产实测 601966，原按除息日一刀切把年报那笔吞掉，
       -- 该财年因此永远判"分红未知"；全库同类 22 组）。
       SELECT DISTINCT ON (ca.instrument_id, ca.ex_date, ${amountKey}) ${actionColumns}
         FROM same_fiscal_year ca
-       ORDER BY ca.instrument_id, ca.ex_date, ${amountKey}, ca.fiscal_period_end ASC, ca.source_id DESC
+       ORDER BY ca.instrument_id, ca.ex_date, ${amountKey}, ca.fiscal_period_end ASC, ca.source_id DESC, ca.action_id DESC
     ), ca_kept AS (
       SELECT * FROM dedup_actions
       UNION ALL
@@ -1361,23 +1357,28 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
   const mkt = String(market || 'CN').toUpperCase();
   const wideTable = mkt === 'HK' ? 'fundamental.statement_balance_hkfrs' : 'fundamental.statement_balance_cas';
   const lateralMarketPredicate = marketFinancialCandidatePredicate('fr', mkt, 'balance');
-  const marketUnverified = marketFinancialUnverifiedForMarket('r', mkt, 'balance');
-  const tushareCaExpr = mkt === 'CN' ? `NULLIF(r.raw_payload->>'total_cur_assets', '')::numeric` : 'NULL::numeric';
-  const tushareClExpr = mkt === 'CN' ? `NULLIF(r.raw_payload->>'total_cur_liab', '')::numeric` : 'NULL::numeric';
+  const marketUnverified = marketFinancialUnverifiedForMarket('r', mkt, 'balance', 'raw_r');
+  const tushareCaExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_assets', '')::numeric` : 'NULL::numeric';
+  const tushareClExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_liab', '')::numeric` : 'NULL::numeric';
   // 币种口径与 stockStatementsRepository 一致：宽表 → facts → 原件声明，A 股再兜底 CNY。
   // financial_reports 没有 currency_code 列，宽表也没有 statement_coverage 列，两处都不能直接取。
   const grahamCurrencyExpr = `COALESCE(NULLIF(upper(trim(wide.currency_code)),''),
       NULLIF(upper(trim(f_ca.currency_code)),''),
       NULLIF(upper(trim(f_cl.currency_code)),''),
-      NULLIF(${payloadCurrencySql('r')},''),
+      NULLIF(${payloadCurrencySql('r', 'raw_r')},''),
       ${mkt === 'CN' ? `'CNY'` : 'NULL'})`;
   // 金融企业判定：理杏仁口径的 fs_table_type 在库中不存在（实测 0 条），
   // Tushare 报告只带 comp_type，用它回落，否则银行/保险/证券没有流动科目结构，
   // 会被误判成「缺数据 PENDING」并阻塞整批发布。
   // comp_type 编码经真实数据核验：2=银行(平安银行)、4=证券(信达/东兴证券)、1=一般商业(五粮液)。
   const grahamFsTypeExpr = `COALESCE(
-      ${payloadFsTableTypeSql('r')},
+      ${payloadFsTableTypeSql('r', 'raw_r')},
       CASE trim(COALESCE(r.comp_type,'')) WHEN '2' THEN 'bank' WHEN '3' THEN 'insurance' WHEN '4' THEN 'security' ELSE NULL END)`;
+  // 避免在 LATERAL 投影里无条件携带 3.0 GB 的 raw_payload TOAST：只有元数据未同步的历史行，
+  // 或 A 股宽表与 facts 同时缺失流动科目时，才按主键回表读取原件 JSONB。
+  const rawPayloadJoinGuard = mkt === 'CN'
+    ? `(NOT r.payload_meta_synced OR (wide.bs_tca IS NULL AND f_ca.numeric_value IS NULL) OR (wide.bs_tcl IS NULL AND f_cl.numeric_value IS NULL))`
+    : `(NOT r.payload_meta_synced)`;
 
   const { rows } = await exec(`
     SELECT r.company_id,
@@ -1390,12 +1391,12 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
                 ELSE COALESCE(wide.bs_tca, f_ca.numeric_value, ${tushareCaExpr}) END AS current_assets,
            CASE WHEN ${marketUnverified} THEN NULL
                 ELSE COALESCE(wide.bs_tcl, f_cl.numeric_value, ${tushareClExpr}) END AS current_liabilities,
-           ((${unverifiedFinancialCurrencySql(grahamCurrencyExpr)}) OR ${marketUnverified}) AS currency_unverified
+           ((${unverifiedFinancialCurrencySql(grahamCurrencyExpr, 'r', 'raw_r')}) OR ${marketUnverified}) AS currency_unverified
       FROM (SELECT DISTINCT company_id FROM unnest($1::bigint[]) AS cid(company_id)) c
       CROSS JOIN LATERAL (
         SELECT fr.company_id, fr.report_id, fr.period_end, fr.announced_at, fr.source_id, fr.comp_type,
                fr.payload_meta_synced, fr.payload_ts_code, fr.payload_market, fr.payload_currency,
-               fr.payload_value_basis, fr.payload_fs_table_type, fr.raw_payload
+               fr.payload_value_basis, fr.payload_fs_table_type
           FROM fundamental.financial_reports fr
          WHERE fr.company_id = c.company_id
            AND fr.report_kind = 'balance'
@@ -1411,6 +1412,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
       LEFT JOIN ${wideTable} wide ON wide.report_id = r.report_id
       LEFT JOIN fundamental.financial_facts f_ca ON f_ca.report_id = r.report_id AND f_ca.metric_code = 'total_current_assets'
       LEFT JOIN fundamental.financial_facts f_cl ON f_cl.report_id = r.report_id AND f_cl.metric_code = 'total_current_liabilities'
+      LEFT JOIN fundamental.financial_reports raw_r ON raw_r.report_id = r.report_id AND ${rawPayloadJoinGuard}
   `, [companyIds, asOfDate, availableBefore || null]);
 
   return new Map(rows.map(row => [String(row.company_id), {

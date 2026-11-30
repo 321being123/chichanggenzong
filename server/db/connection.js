@@ -1,19 +1,17 @@
 // 数据库连接与基础依赖（原 server/db.js 头部，物理拆分）
-require('dotenv').config();
+const { isTestProcess, assertExplicitTestTarget } = require('./testDatabaseTarget');
+
+if (isTestProcess()) {
+  assertExplicitTestTarget(process.env);
+} else {
+  require('dotenv').config();
+  if (isTestProcess()) throw new Error('测试模式必须在进程启动时显式指定，不能从 .env 加载');
+}
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const { DEFAULT_FEE_SETTINGS } = require('../../public/shared/core-fees');
-
-if (String(process.env.NODE_ENV || '').toLowerCase() === 'test') {
-  const databaseName = process.env.DATABASE_URL
-    ? (() => { try { return new URL(process.env.DATABASE_URL).pathname.slice(1); } catch (_) { return ''; } })()
-    : (process.env.PGDATABASE || '');
-  if (!/(^|_)(test|migtest)(_|$)/i.test(databaseName)) {
-    throw new Error(`测试进程拒绝连接非隔离数据库：${databaseName || '(未设置)'}`);
-  }
-}
 
 // N0-A.4：直接 `node server/test/*.test.js` 会绕过统一入口（没有隔离测试库、没有本机资源互斥），
 // 在没有 NODE_ENV=test 时甚至可能连到业务库。测试文件的唯一受控入口是

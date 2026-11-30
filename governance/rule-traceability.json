@@ -5,10 +5,19 @@
     {
       "id": "HK-DAILY-CLOSE-SNAPSHOT-001",
       "title": "港股每个交易日必须由 hk_stock_eod_sync 的 hk_close_snapshot 阶段按当日可评估目标池（在册、近60天有行情、当日有成交且未停牌）补当日缺失的 K 线与 PB；逐只串行复用既有数据层与写入入口，阶段不发布分区，失败只续跑本阶段且不阻断 PB 投影",
-      "implementation": { "file": "server/services/stockSelectionInputsSync.js", "symbol": "syncHkTargetDaySnapshot" },
+      "implementation": {
+        "file": "server/services/stockSelectionInputsSync.js",
+        "symbol": "syncHkTargetDaySnapshot"
+      },
       "tests": [
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股日终包含当日快照阶段，失败不阻断估值投影" },
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "港股当日快照只补当日缺口并按目标池口径判完成" }
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "港股日终包含当日快照阶段，失败不阻断估值投影"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "港股当日快照只补当日缺口并按目标池口径判完成"
+        }
       ],
       "owner": "投资策略选股",
       "status": "implemented"
@@ -16,11 +25,23 @@
     {
       "id": "HK-READINESS-VALUATION-TOLERANCE-001",
       "title": "港股当日就绪：停牌/无成交标的（K 线有价无量）不计入缺口分母并单独回传代码；当日估值缺口不超过 1% 时放行但仍回传明细；行情缺口任何时候都阻断",
-      "implementation": { "file": "server/services/stockSelectionReadiness.js", "symbol": "assessHkReadiness" },
+      "implementation": {
+        "file": "server/services/stockSelectionReadiness.js",
+        "symbol": "assessHkReadiness"
+      },
       "tests": [
-        { "file": "server/test/stock-selection-period-readiness.test.js", "pattern": "估值缺口在 1% 容忍额度内必须放行" },
-        { "file": "server/test/stock-selection-period-readiness.test.js", "pattern": "估值缺口超过 1% 必须仍判未就绪" },
-        { "file": "server/test/stock-selection-readiness-db.test.js", "pattern": "停牌（无成交量）标的不计入目标池分母" }
+        {
+          "file": "server/test/stock-selection-period-readiness.test.js",
+          "pattern": "估值缺口在 1% 容忍额度内必须放行"
+        },
+        {
+          "file": "server/test/stock-selection-period-readiness.test.js",
+          "pattern": "估值缺口超过 1% 必须仍判未就绪"
+        },
+        {
+          "file": "server/test/stock-selection-readiness-db.test.js",
+          "pattern": "停牌（无成交量）标的不计入目标池分母"
+        }
       ],
       "owner": "投资策略选股",
       "status": "implemented"
@@ -28,10 +49,19 @@
     {
       "id": "JOB-DATASET-FAILURE-ATTRIBUTION-001",
       "title": "子阶段失败的数据集归属必须按“自报失败清单 → 本轮实际尝试集合 → 阶段声明”逐级收敛，禁止用阶段声明兜底把未启用数据集或本轮已发布数据集记成未完成",
-      "implementation": { "file": "server/services/jobConvergence.js", "symbol": "runAggregate" },
+      "implementation": {
+        "file": "server/services/jobConvergence.js",
+        "symbol": "runAggregate"
+      },
       "tests": [
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "子阶段失败只记自报清单，不放大到全部声明数据集" },
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "子阶段自报失败清单优先于阶段声明" }
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "子阶段失败只记自报清单，不放大到全部声明数据集"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "子阶段自报失败清单优先于阶段声明"
+        }
       ],
       "owner": "任务与告警治理",
       "status": "implemented"
@@ -39,10 +69,19 @@
     {
       "id": "SELECTION-ARCHIVE-NOT-READY-WAIT-001",
       "title": "选股轻量归档的 not_ready 属输入未就绪，必须按 selection_not_ready 续批等待并透传复查时刻，不得写 failedDatasets、不得触发数据集熔断或降级告警",
-      "implementation": { "file": "server/jobs/stockAnalysisRefresh.js", "symbol": "runSelectionArchiveLight" },
+      "implementation": {
+        "file": "server/jobs/stockAnalysisRefresh.js",
+        "symbol": "runSelectionArchiveLight"
+      },
       "tests": [
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "选股归档未就绪按等待处理，不写数据集失败" },
-        { "file": "server/test/job-convergence-stage234.test.js", "pattern": "选股归档真失败仍上报对应数据集，不含影子" }
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "选股归档未就绪按等待处理，不写数据集失败"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "选股归档真失败仍上报对应数据集，不含影子"
+        }
       ],
       "owner": "任务与告警治理",
       "status": "implemented"
@@ -50,9 +89,15 @@
     {
       "id": "BOND-RATING-ISSUER-ONLY-001",
       "title": "纯主体/发行人信用评级结果公告不含债项语义时不得入选可转债必选债项评级文档",
-      "implementation": { "file": "server/domain/convertibleBondAnalysisRules.js", "symbol": "isBondRatingDocument" },
+      "implementation": {
+        "file": "server/domain/convertibleBondAnalysisRules.js",
+        "symbol": "isBondRatingDocument"
+      },
       "tests": [
-        { "file": "server/test/online-alerts-20261124.test.js", "pattern": "纯主体信用评级结果公告不得纳入债项评级文档" }
+        {
+          "file": "server/test/online-alerts-20261124.test.js",
+          "pattern": "纯主体信用评级结果公告不得纳入债项评级文档"
+        }
       ],
       "owner": "可转债分析",
       "status": "implemented"
@@ -60,9 +105,15 @@
     {
       "id": "DATASET-DIAGNOSTIC-QUERY-STATUS-001",
       "title": "数据集诊断须显式声明 query_status，verified_no_change 不误报降级、缺失 query_status 仍拦截",
-      "implementation": { "file": "server/services/jobOrchestrator.js", "symbol": "buildDatasetDiagnosticAlerts" },
+      "implementation": {
+        "file": "server/services/jobOrchestrator.js",
+        "symbol": "buildDatasetDiagnosticAlerts"
+      },
       "tests": [
-        { "file": "server/test/online-alerts-20261124.test.js", "pattern": "缺失 query_status 仍必须报降级告警" }
+        {
+          "file": "server/test/online-alerts-20261124.test.js",
+          "pattern": "缺失 query_status 仍必须报降级告警"
+        }
       ],
       "owner": "任务与告警治理",
       "status": "implemented"
@@ -70,10 +121,19 @@
     {
       "id": "HOLDINGS-NAV-SWAP-014",
       "title": "换股过渡参考估值须同时验证已实施结算单、官方公告、账本和合并方确认终盘，并保留实际记账日",
-      "implementation": { "file": "server/services/effectivePrice.js", "symbol": "resolveSwapReference" },
+      "implementation": {
+        "file": "server/services/effectivePrice.js",
+        "symbol": "resolveSwapReference"
+      },
       "tests": [
-        { "file": "server/test/swap-reference-valuation.test.js", "pattern": "HOLDINGS-NAV-SWAP-014" },
-        { "file": "server/test/swap-snapshot-integration.test.js", "pattern": "HOLDINGS-NAV-SWAP-014" }
+        {
+          "file": "server/test/swap-reference-valuation.test.js",
+          "pattern": "HOLDINGS-NAV-SWAP-014"
+        },
+        {
+          "file": "server/test/swap-snapshot-integration.test.js",
+          "pattern": "HOLDINGS-NAV-SWAP-014"
+        }
       ],
       "owner": "持仓估值",
       "status": "implemented"
@@ -81,18 +141,35 @@
     {
       "id": "CASH-DIVIDEND-REPROCESS-001",
       "title": "单份官方分红公告重解析必须核对身份且不得发布全局分区",
-      "implementation": { "file": "server/services/cashDividendFacts.js", "symbol": "reprocessKnownDividendDocument" },
-      "tests": [ { "file": "server/test/cash-income-db.test.js", "pattern": "CASH-DIVIDEND-REPROCESS-001" } ],
+      "implementation": {
+        "file": "server/services/cashDividendFacts.js",
+        "symbol": "reprocessKnownDividendDocument"
+      },
+      "tests": [
+        {
+          "file": "server/test/cash-income-db.test.js",
+          "pattern": "CASH-DIVIDEND-REPROCESS-001"
+        }
+      ],
       "owner": "现金收益",
       "status": "implemented"
     },
     {
       "id": "HOLDINGS-NAV-SUSPENSION-001",
       "title": "历史停牌估值须完整逐日证据并保留真实成交日，退市及已知除权除息不沿用",
-      "implementation": { "file": "server/services/effectivePrice.js", "symbol": "resolveSuspendedReference" },
+      "implementation": {
+        "file": "server/services/effectivePrice.js",
+        "symbol": "resolveSuspendedReference"
+      },
       "tests": [
-        { "file": "server/test/suspension-reference-valuation.test.js", "pattern": "HOLDINGS-NAV-SUSPENSION-001" },
-        { "file": "server/test/suspension-snapshot-integration.test.js", "pattern": "HOLDINGS-NAV-SUSPENSION-001" }
+        {
+          "file": "server/test/suspension-reference-valuation.test.js",
+          "pattern": "HOLDINGS-NAV-SUSPENSION-001"
+        },
+        {
+          "file": "server/test/suspension-snapshot-integration.test.js",
+          "pattern": "HOLDINGS-NAV-SUSPENSION-001"
+        }
       ],
       "owner": "持仓估值",
       "status": "implemented"
@@ -105,11 +182,26 @@
         "symbol": "recoverCredentialAuthentication"
       },
       "tests": [
-        { "file": "server/test/credential-auth-recovery.test.js", "pattern": "CREDENTIAL-AUTH-RECOVERY-001" },
-        { "file": "server/test/python-credential-recovery.test.js", "pattern": "CREDENTIAL-AUTH-RECOVERY-001" },
-        { "file": "server/test/tushare-auth-evidence.test.js", "pattern": "CREDENTIAL-AUTH-RECOVERY-001" },
-        { "file": "server/test/external-api-probe-scope.test.js", "pattern": "CREDENTIAL-AUTH-RECOVERY-001" },
-        { "file": "ipo-report/test_unit_fixes.py", "pattern": "CREDENTIAL-AUTH-RECOVERY-001" }
+        {
+          "file": "server/test/credential-auth-recovery.test.js",
+          "pattern": "CREDENTIAL-AUTH-RECOVERY-001"
+        },
+        {
+          "file": "server/test/python-credential-recovery.test.js",
+          "pattern": "CREDENTIAL-AUTH-RECOVERY-001"
+        },
+        {
+          "file": "server/test/tushare-auth-evidence.test.js",
+          "pattern": "CREDENTIAL-AUTH-RECOVERY-001"
+        },
+        {
+          "file": "server/test/external-api-probe-scope.test.js",
+          "pattern": "CREDENTIAL-AUTH-RECOVERY-001"
+        },
+        {
+          "file": "ipo-report/test_unit_fixes.py",
+          "pattern": "CREDENTIAL-AUTH-RECOVERY-001"
+        }
       ],
       "owner": "Codex",
       "status": "implemented"
@@ -1357,8 +1449,14 @@
       "sharedLayerProductionEvidence": {
         "codeCommit": "cc2a8902",
         "job": "ipo_history_sync",
-        "slotIds": ["2568046", "2616836"],
-        "runIds": [8385, 8387],
+        "slotIds": [
+          "2568046",
+          "2616836"
+        ],
+        "runIds": [
+          8385,
+          8387
+        ],
         "targetCode": "920309.BJ",
         "sharedMembershipId": 14262,
         "classificationDate": "2026-11-18",
@@ -6879,12 +6977,30 @@
         "symbol": "resolveCandidateRunId"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "个人测算只写与成员一一对应的候选（≤30 行）" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "个人批次必须标记轻量归档" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "旧已复制个人批次仍读自有候选" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "个人测算候选必须与成员一一对应" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "同 clientRequestId 必须幂等复用个人批次" },
-        { "file": "server/test/stock-selection-b3.test.js", "pattern": "createSimulation 不得再物理复制候选" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "个人测算只写与成员一一对应的候选（≤30 行）"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "个人批次必须标记轻量归档"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "旧已复制个人批次仍读自有候选"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "个人测算候选必须与成员一一对应"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "同 clientRequestId 必须幂等复用个人批次"
+        },
+        {
+          "file": "server/test/stock-selection-b3.test.js",
+          "pattern": "createSimulation 不得再物理复制候选"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -6897,11 +7013,26 @@
         "symbol": "screenStocksRealtime"
       },
       "tests": [
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "未登录 POST /screen 必须 401" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "同键并发必须 single-flight，DB 只查 1 次" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "超过并发信号量必须返回 503 中文提示" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "SQL 超时必须触发 statement_timeout" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "更晚日期的分区入库不得让历史日期缓存失效" }
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "未登录 POST /screen 必须 401"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "同键并发必须 single-flight，DB 只查 1 次"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "超过并发信号量必须返回 503 中文提示"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "SQL 超时必须触发 statement_timeout"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "更晚日期的分区入库不得让历史日期缓存失效"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -6914,10 +7045,22 @@
         "symbol": "getCandidates"
       },
       "tests": [
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "正式日归档必须标记 archiveMode=light" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "正式归档只落入选成员对应候选" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "轻量归档批次的候选列表必须由实时引擎还原全市场" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "轻量批次未入选单股必须由实时引擎还原排除原因" }
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "正式日归档必须标记 archiveMode=light"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "正式归档只落入选成员对应候选"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "轻量归档批次的候选列表必须由实时引擎还原全市场"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "轻量批次未入选单股必须由实时引擎还原排除原因"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -6930,10 +7073,22 @@
         "symbol": "runSelectionArchiveLight"
       },
       "tests": [
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "默认 STOCK_SELECTION_LEGACY_SLOTS=0 时 18:40 必须启用 selection_archive_light 单槽" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "STOCK_SELECTION_LEGACY_SLOTS=1 必须恢复 18:40 selection_periodic" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "全部分市场/策略成功后 archive_light 必须完成" },
-        { "file": "server/test/stock-selection-realtime-and-light-archive.test.js", "pattern": "必须串行跑 2 市场×策略集合×日/周 + 影子" }
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "默认 STOCK_SELECTION_LEGACY_SLOTS=0 时 18:40 必须启用 selection_archive_light 单槽"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "STOCK_SELECTION_LEGACY_SLOTS=1 必须恢复 18:40 selection_periodic"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "全部分市场/策略成功后 archive_light 必须完成"
+        },
+        {
+          "file": "server/test/stock-selection-realtime-and-light-archive.test.js",
+          "pattern": "必须串行跑 2 市场×策略集合×日/周 + 影子"
+        }
       ],
       "owner": "任务编排与选股中心",
       "status": "local_verified"
@@ -6946,10 +7101,22 @@
         "symbol": "compactCandidateDetail"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "淘汰股必须裁剪 11 年年度数组" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "淘汰规则原因必须保留" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "淘汰详情受控裁剪必须实测减小" },
-        { "file": "server/test/stock-selection-b3.test.js", "pattern": "重复的 detail.ttm.evidenceRef 必须去掉" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "淘汰股必须裁剪 11 年年度数组"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "淘汰规则原因必须保留"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "淘汰详情受控裁剪必须实测减小"
+        },
+        {
+          "file": "server/test/stock-selection-b3.test.js",
+          "pattern": "重复的 detail.ttm.evidenceRef 必须去掉"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -6962,9 +7129,18 @@
         "symbol": "historicalAnnualReplayOf"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "指纹一致时允许历史回放" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "事实版本变化后必须拒绝把今日数据当历史回放" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "版本不一致必须显式 false" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "指纹一致时允许历史回放"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "事实版本变化后必须拒绝把今日数据当历史回放"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "版本不一致必须显式 false"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -6977,9 +7153,18 @@
         "symbol": "PROTECTED_RAW_DATASETS"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "超过 7 天的 dividends 原文不得被常规清理删除" },
-        { "file": "server/test/stock-selection-b3.test.js", "pattern": "dividends 不得进入常规原文清理白名单" },
-        { "file": "server/test/storage-retention.test.js", "pattern": "受保护数据集被拒绝时不得执行任何仓储删除" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "超过 7 天的 dividends 原文不得被常规清理删除"
+        },
+        {
+          "file": "server/test/stock-selection-b3.test.js",
+          "pattern": "dividends 不得进入常规原文清理白名单"
+        },
+        {
+          "file": "server/test/storage-retention.test.js",
+          "pattern": "受保护数据集被拒绝时不得执行任何仓储删除"
+        }
       ],
       "owner": "任务治理",
       "status": "local_verified"
@@ -6992,9 +7177,18 @@
         "symbol": "pruneStaleSelectionRuns"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "批次必须永久保留" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "批次必须被清理" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "dry-run 不得删除任何批次" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "批次必须永久保留"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "批次必须被清理"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "dry-run 不得删除任何批次"
+        }
       ],
       "owner": "任务治理",
       "status": "local_verified"
@@ -7007,8 +7201,14 @@
         "symbol": "measureSelectionStorage"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "容量核算必须给出 pg_column_size 指标" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "容量核算不得安排 VACUUM FULL" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "容量核算必须给出 pg_column_size 指标"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "容量核算不得安排 VACUUM FULL"
+        }
       ],
       "owner": "任务治理",
       "status": "local_verified"
@@ -7021,16 +7221,46 @@
         "symbol": "computationInputHashOf"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "同一冻结事实下 daily 与 weekly 的 computation_input_hash 必须相同" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "PB 变化必须改变 computation_input_hash" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "年度利润变化必须改变 computation_input_hash" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "分红变化必须改变 computation_input_hash" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "行业版本变化必须改变 computation_input_hash" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "同输入/同输出的 passed daily 存在时 weekly 必须命中复用" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "复用也必须新建独立 weekly run" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "必须拒绝复用" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "影子 daily 不得进入复用候选" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "只有 passed 且无缺口的非影子 daily 可进入复用候选" }
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "同一冻结事实下 daily 与 weekly 的 computation_input_hash 必须相同"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "PB 变化必须改变 computation_input_hash"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "年度利润变化必须改变 computation_input_hash"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "分红变化必须改变 computation_input_hash"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "行业版本变化必须改变 computation_input_hash"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "同输入/同输出的 passed daily 存在时 weekly 必须命中复用"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "复用也必须新建独立 weekly run"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "必须拒绝复用"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "影子 daily 不得进入复用候选"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "只有 passed 且无缺口的非影子 daily 可进入复用候选"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7043,12 +7273,30 @@
         "symbol": "applyEquityPbFallback"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "同币种非零净资产：PB 空值回退得到负 PB" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "非 balance 报表携带的归母净资产同样参与回退" },
-        { "file": "server/test/stock-selection-b4.test.js", "pattern": "源站已有 PB 一律不动" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "loadUniverse 不得再跑 PB 空值回退的归母净资产 LATERAL" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "非 balance 报表的净资产：6 亿 ÷ 3 亿 = 2" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "异币种（HKD 报表 / CNY 估值）不得相除" }
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "同币种非零净资产：PB 空值回退得到负 PB"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "非 balance 报表携带的归母净资产同样参与回退"
+        },
+        {
+          "file": "server/test/stock-selection-b4.test.js",
+          "pattern": "源站已有 PB 一律不动"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "loadUniverse 不得再跑 PB 空值回退的归母净资产 LATERAL"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "非 balance 报表的净资产：6 亿 ÷ 3 亿 = 2"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "异币种（HKD 报表 / CNY 估值）不得相除"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7061,14 +7309,38 @@
         "symbol": "loadComputationInputWatermark"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "daily 必须持久化 computationInputWatermark 与哈希" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "命中复用时本次 weekly 不得调用 loadPbWindow" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "PB 原地变化必须立即改变轻量水印" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "年度利润原地变化必须立即改变轻量水印" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "分红原地变化必须立即改变轻量水印" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "行业版本原地变化必须立即改变轻量水印" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "复用候选必须与源 daily 逐行一致" },
-        { "file": "server/test/stock-selection-b4-db.test.js", "pattern": "复用成员必须与源 daily 逐行一致" }
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "daily 必须持久化 computationInputWatermark 与哈希"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "命中复用时本次 weekly 不得调用 loadPbWindow"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "PB 原地变化必须立即改变轻量水印"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "年度利润原地变化必须立即改变轻量水印"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "分红原地变化必须立即改变轻量水印"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "行业版本原地变化必须立即改变轻量水印"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "复用候选必须与源 daily 逐行一致"
+        },
+        {
+          "file": "server/test/stock-selection-b4-db.test.js",
+          "pattern": "复用成员必须与源 daily 逐行一致"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7081,9 +7353,18 @@
         "symbol": "readValuationSnapshotDetailed"
       },
       "tests": [
-        { "file": "server/test/stock-selection-inputs-hk.test.js", "pattern": "F-11 港股目标日多端点批量估值快照" },
-        { "file": "server/test/stock-selection-inputs-hk.test.js", "pattern": "目标日已补齐的港股不得再逐股拉序列" },
-        { "file": "server/test/stock-selection-inputs-hk.test.js", "pattern": "未知类型与未补齐的港股必须继续留在剩余缺口" }
+        {
+          "file": "server/test/stock-selection-inputs-hk.test.js",
+          "pattern": "F-11 港股目标日多端点批量估值快照"
+        },
+        {
+          "file": "server/test/stock-selection-inputs-hk.test.js",
+          "pattern": "目标日已补齐的港股不得再逐股拉序列"
+        },
+        {
+          "file": "server/test/stock-selection-inputs-hk.test.js",
+          "pattern": "未知类型与未补齐的港股必须继续留在剩余缺口"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7096,9 +7377,18 @@
         "symbol": "purgeStorageData"
       },
       "tests": [
-        { "file": "server/test/storage-retention.test.js", "pattern": "默认 purgeStorageData 必须是 dry-run" },
-        { "file": "server/test/storage-retention.test.js", "pattern": "显式 selectionDryRun:false 才透传真实删除" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "默认 purgeStorageData 必须 dry-run" }
+        {
+          "file": "server/test/storage-retention.test.js",
+          "pattern": "默认 purgeStorageData 必须是 dry-run"
+        },
+        {
+          "file": "server/test/storage-retention.test.js",
+          "pattern": "显式 selectionDryRun:false 才透传真实删除"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "默认 purgeStorageData 必须 dry-run"
+        }
       ],
       "owner": "任务治理",
       "status": "local_verified"
@@ -7111,11 +7401,26 @@
         "symbol": "deleteStaleDailySelectionRuns"
       },
       "tests": [
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "被发布指针引用的 daily" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "仅有 published_at 无任何引用的旧 daily" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "被请求绑定引用的 daily" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "被请求绑定引用的 preview" },
-        { "file": "server/test/stock-selection-b3-db.test.js", "pattern": "被请求绑定引用的 personal" }
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "被发布指针引用的 daily"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "仅有 published_at 无任何引用的旧 daily"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "被请求绑定引用的 daily"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "被请求绑定引用的 preview"
+        },
+        {
+          "file": "server/test/stock-selection-b3-db.test.js",
+          "pattern": "被请求绑定引用的 personal"
+        }
       ],
       "owner": "任务治理",
       "status": "local_verified"
@@ -7128,7 +7433,10 @@
         "symbol": "collectOne"
       },
       "tests": [
-        { "file": "server/test/stock-selection-inputs-hk.test.js", "pattern": "F-14 批量已查档案仍无类型时" }
+        {
+          "file": "server/test/stock-selection-inputs-hk.test.js",
+          "pattern": "F-14 批量已查档案仍无类型时"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7141,8 +7449,14 @@
         "symbol": "updatePositionFields"
       },
       "tests": [
-        { "file": "server/test/feedback-online-121-125.test.js", "pattern": "SQL 中不得残留把列值写成数字常量的占位" },
-        { "file": "server/test/feedback-online-121-125.test.js", "pattern": "占位符数量必须与参数数组长度一致" }
+        {
+          "file": "server/test/feedback-online-121-125.test.js",
+          "pattern": "SQL 中不得残留把列值写成数字常量的占位"
+        },
+        {
+          "file": "server/test/feedback-online-121-125.test.js",
+          "pattern": "占位符数量必须与参数数组长度一致"
+        }
       ],
       "owner": "账户与持仓",
       "status": "local_verified"
@@ -7155,8 +7469,14 @@
         "symbol": "classifyCode"
       },
       "tests": [
-        { "file": "server/test/feedback-online-121-125.test.js", "pattern": "可转债 ETF 必须识别为债权资产" },
-        { "file": "server/test/feedback-online-121-125.test.js", "pattern": "债券基金仍必须走基金日线" }
+        {
+          "file": "server/test/feedback-online-121-125.test.js",
+          "pattern": "可转债 ETF 必须识别为债权资产"
+        },
+        {
+          "file": "server/test/feedback-online-121-125.test.js",
+          "pattern": "债券基金仍必须走基金日线"
+        }
       ],
       "owner": "账户与持仓",
       "status": "local_verified"
@@ -7164,9 +7484,15 @@
     {
       "id": "STOCK-ANALYSIS-CHART-DATE-001",
       "title": "个股分析估值图日期刻度与 tooltip 统一显示 YYYY/M/D，禁止把 YYYYMMDD 截成 7 位",
-      "implementation": { "file": "public/js/stock-analysis-valuation-chart.js", "symbol": "chartDate" },
+      "implementation": {
+        "file": "public/js/stock-analysis-valuation-chart.js",
+        "symbol": "chartDate"
+      },
       "tests": [
-        { "file": "server/test/feedback-online-115-118.test.js", "pattern": "#117: 禁止再截断成 2025093" }
+        {
+          "file": "server/test/feedback-online-115-118.test.js",
+          "pattern": "#117: 禁止再截断成 2025093"
+        }
       ],
       "owner": "证券分析",
       "status": "local_verified"
@@ -7179,9 +7505,18 @@
         "symbol": "ssLoadRealtimeSelection"
       },
       "tests": [
-        { "file": "server/test/stock-selection-ux-behavior.test.js", "pattern": "实时模式默认取最近可用估值日调用 /screen 并渲染组合与候选" },
-        { "file": "server/test/stock-selection-ux-behavior.test.js", "pattern": "STOCK_SELECTION_REALTIME_DISABLED 平滑回退历史归档快照" },
-        { "file": "server/test/stock-selection-frontend.test.js", "pattern": "页面提供实时/归档切换、日期选择器和归档提示" }
+        {
+          "file": "server/test/stock-selection-ux-behavior.test.js",
+          "pattern": "实时模式默认取最近可用估值日调用 /screen 并渲染组合与候选"
+        },
+        {
+          "file": "server/test/stock-selection-ux-behavior.test.js",
+          "pattern": "STOCK_SELECTION_REALTIME_DISABLED 平滑回退历史归档快照"
+        },
+        {
+          "file": "server/test/stock-selection-frontend.test.js",
+          "pattern": "页面提供实时/归档切换、日期选择器和归档提示"
+        }
       ],
       "owner": "投资策略选股中心",
       "status": "local_verified"
@@ -7194,95 +7529,101 @@
         "symbol": "formatSlotDisplayName"
       },
       "tests": [
-        { "file": "server/test/admin-layer-presenter.test.js", "pattern": "个股分析刷新（选股轻量归档 · A股）" },
-        { "file": "server/test/admin-layer-presenter.test.js", "pattern": "个股分析刷新（港股）" }
+        {
+          "file": "server/test/admin-layer-presenter.test.js",
+          "pattern": "个股分析刷新（选股轻量归档 · A股）"
+        },
+        {
+          "file": "server/test/admin-layer-presenter.test.js",
+          "pattern": "个股分析刷新（港股）"
+        }
       ],
-    "owner": "任务治理",
-    "status": "local_verified"
-  },
-  {
-    "id": "JOB-CONVERGENCE-NIGHTLY-001",
-    "title": "波次二凌晨任务收敛：7 个新任务码按 afterTradingDay + previous_trading_day 串行复用既有 Runner，逐子阶段失败隔离且受 JOB_CONVERGENCE_ENABLED 控制，旧任务码保留手工入口但不再自动排槽",
-    "implementation": {
-      "file": "server/services/jobConvergence.js",
-      "symbol": "runCnStockEodSync"
+      "owner": "任务治理",
+      "status": "local_verified"
     },
-    "tests": [
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "JOB_CONVERGENCE_ENABLED=1/0 槽位收敛与回滚"
+    {
+      "id": "JOB-CONVERGENCE-NIGHTLY-001",
+      "title": "波次二凌晨任务收敛：7 个新任务码按 afterTradingDay + previous_trading_day 串行复用既有 Runner，逐子阶段失败隔离且受 JOB_CONVERGENCE_ENABLED 控制，旧任务码保留手工入口但不再自动排槽",
+      "implementation": {
+        "file": "server/services/jobConvergence.js",
+        "symbol": "runCnStockEodSync"
       },
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "现金分红失败不阻断换股结算"
-      },
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "安全评分失败不回滚已发布估值分区"
-      }
-    ],
-    "owner": "任务治理",
-    "status": "local_verified"
-  },
-  {
-    "id": "JOB-CONVERGENCE-ALIAS-001",
-    "title": "阶段 3 旧任务码历史告警只按 LEGACY_JOB_ALIAS_MAP 的同数据集分区证据或新任务连续 3 次成功且 data_as_of 达标证据归档，禁止空证据、跨作用域和批量清零",
-    "implementation": {
-      "file": "server/services/jobRecoveryEvidence.js",
-      "symbol": "LEGACY_JOB_ALIAS_MAP"
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "JOB_CONVERGENCE_ENABLED=1/0 槽位收敛与回滚"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "现金分红失败不阻断换股结算"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "安全评分失败不回滚已发布估值分区"
+        }
+      ],
+      "owner": "任务治理",
+      "status": "local_verified"
     },
-    "tests": [
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "同数据集分区已发布且质量通过才允许归档"
+    {
+      "id": "JOB-CONVERGENCE-ALIAS-001",
+      "title": "阶段 3 旧任务码历史告警只按 LEGACY_JOB_ALIAS_MAP 的同数据集分区证据或新任务连续 3 次成功且 data_as_of 达标证据归档，禁止空证据、跨作用域和批量清零",
+      "implementation": {
+        "file": "server/services/jobRecoveryEvidence.js",
+        "symbol": "LEGACY_JOB_ALIAS_MAP"
       },
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "连续序列最新一条失败即拒绝归档"
-      },
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "跨作用域拒绝：任务码不变家族与数据质量告警不参与别名归档"
-      }
-    ],
-    "owner": "任务治理",
-    "status": "local_verified"
-  },
-  {
-    "id": "SELECTION-CANDIDATE-PRUNE-001",
-    "title": "阶段 4 存量冗余候选清理只删除未入选 portfolio_members 的历史 daily/weekly 行，默认 dry-run、生产需 --allow-production，清理后断链必须为 0 且不执行 CREATE EXTENSION",
-    "implementation": {
-      "file": "server/scripts/pruneSelectionCandidates.js",
-      "symbol": "PRUNABLE_PREDICATE"
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "同数据集分区已发布且质量通过才允许归档"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "连续序列最新一条失败即拒绝归档"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "跨作用域拒绝：任务码不变家族与数据质量告警不参与别名归档"
+        }
+      ],
+      "owner": "任务治理",
+      "status": "local_verified"
     },
-    "tests": [
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "--execute 只删未入选行，入选行与季度批次全保留"
+    {
+      "id": "SELECTION-CANDIDATE-PRUNE-001",
+      "title": "阶段 4 存量冗余候选清理只删除未入选 portfolio_members 的历史 daily/weekly 行，默认 dry-run、生产需 --allow-production，清理后断链必须为 0 且不执行 CREATE EXTENSION",
+      "implementation": {
+        "file": "server/scripts/pruneSelectionCandidates.js",
+        "symbol": "PRUNABLE_PREDICATE"
       },
-      {
-        "file": "server/test/job-convergence-stage234.test.js",
-        "pattern": "NODE_ENV=production 缺少 --allow-production 必须拒绝执行"
-      }
-    ],
-    "owner": "投资策略选股中心",
-    "status": "local_verified"
-  },
-  {
-    "id": "FEEDBACK-138-EXPORT-COLOR-001",
-    "title": "上市可转债导出的语义颜色必须与列表一致：安全性标签的背景/字体色取自 --rating-*-bg/fg 且不被斑马纹覆盖，涨跌幅与正股涨跌按涨红跌绿着色，缺失值不着色",
-    "implementation": {
-      "file": "server/services/bondListExport.js",
-      "symbol": "buildBondListWorkbook"
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "--execute 只删未入选行，入选行与季度批次全保留"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "NODE_ENV=production 缺少 --allow-production 必须拒绝执行"
+        }
+      ],
+      "owner": "投资策略选股中心",
+      "status": "local_verified"
     },
-    "tests": [
-      {
-        "file": "server/test/bond-list-export.test.js",
-        "pattern": "导出保留安全性标签背景色与涨跌红绿，且不被斑马纹覆盖"
-      }
-    ],
-    "owner": "可转债安全性",
-    "status": "local_verified"
-  }
-]
+    {
+      "id": "FEEDBACK-138-EXPORT-COLOR-001",
+      "title": "上市可转债导出的语义颜色必须与列表一致：安全性标签的背景/字体色取自 --rating-*-bg/fg 且不被斑马纹覆盖，涨跌幅与正股涨跌按涨红跌绿着色，缺失值不着色",
+      "implementation": {
+        "file": "server/services/bondListExport.js",
+        "symbol": "buildBondListWorkbook"
+      },
+      "tests": [
+        {
+          "file": "server/test/bond-list-export.test.js",
+          "pattern": "导出保留安全性标签背景色与涨跌红绿，且不被斑马纹覆盖"
+        }
+      ],
+      "owner": "可转债安全性",
+      "status": "local_verified"
+    }
+  ]
 }

@@ -50,19 +50,23 @@ function getFeeGroup(subtype) {
 }
 
 // 取某账户的费用设置（用户设定覆盖内置默认，缺项用默认补全）
-function getFeeSettings() {
+function getFeeSettings(accountData) {
   const out = {};
-  const user = (data && data.feeSettings) || {};
+  const source = accountData !== undefined ? accountData : (typeof data !== 'undefined' ? data : null);
+  const user = (source && source.feeSettings) || {};
   for (const k in DEFAULT_FEE_SETTINGS) {
     out[k] = Object.assign({}, DEFAULT_FEE_SETTINGS[k], PLATFORM_FEE[k] || {}, user[k] || {});
   }
   return out;
 }
 
-// 计算单笔交易四费用：direction('buy'|'sell')、amount(成交额)、subtype(细类)
-function calcTradeFees(direction, amount, subtype) {
+// 计算单笔交易四费用：direction('buy'|'sell')、amount(成交额)、subtype(细类)、feeSettings(可选显式费率对象)
+function calcTradeFees(direction, amount, subtype, feeSettings) {
   const g = getFeeGroup(subtype);
-  const s = (data && data.feeSettings && data.feeSettings[g]) || {};
+  const resolved = feeSettings !== undefined
+    ? feeSettings
+    : (typeof data !== 'undefined' && data && data.feeSettings ? data.feeSettings : null);
+  const s = (resolved && resolved[g]) || {};
   const cfg = Object.assign({}, DEFAULT_FEE_SETTINGS[g], PLATFORM_FEE[g] || {}, s);
   let commission = 0, stamp_tax = 0, transfer_fee = 0, other_fee = 0;
 

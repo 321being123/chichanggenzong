@@ -1,8 +1,8 @@
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
 const { pool, tryClaimJob, releaseJob, startJobRun, finishJobRun } = require('../db');
 const { syncConvertibleBondUniverse } = require('../services/convertibleBondAnalysis');
+const { runDailyValuation: runNodeDailyValuation } = require('../services/convertibleBondValuationSync');
 const { buildDailyMetrics } = require('../services/convertibleBondListService');
 const { calculateConvertibleBondCallStatus } = require('../services/convertibleBondRedemptionService');
 const { calculateConvertibleBondRevisionStatus, CALCULATION_LOGIC_VERSION } = require('../services/convertibleBondRevisionService');
@@ -22,32 +22,9 @@ async function runDailyValuation(reason = 'scheduled', expectedDate = expectedTr
   let runId = null;
   try {
     runId = await startJobRun(VALUATION_JOB);
-    const root = path.join(__dirname, '..', '..');
-    const script = path.join(root, 'server', 'scripts', 'convertibleBondValuation.py');
-    const pythonCandidates = [
-      process.env.VALUATION_PYTHON,
-      path.join(root, 'venv', 'Scripts', 'python.exe'),
-      path.join(root, 'venv', 'bin', 'python'),
-      path.join(root, 'ipo-report', 'venv', 'bin', 'python'),
-      'python3',
-    ].filter(Boolean);
-    const py = pythonCandidates.find(candidate => candidate === 'python3' || fs.existsSync(candidate)) || pythonCandidates[pythonCandidates.length - 1];
-    const output = await new Promise((resolve, reject) => {
-      execFile(py, [script, 'refresh'], {
-        cwd: root,
-        timeout: 15 * 60 * 1000,
-        maxBuffer: 10 * 1024 * 1024,
-        env: { ...process.env, VALUATION_EXPECTED_TRADE_DATE: expectedDate },
-      }, (err, stdout, stderr) => {
-        if (err) {
-          err.detail = String(stderr || err.message).trim().split('\n').slice(-5).join(' | ');
-          reject(err);
-          return;
-        }
-        resolve(String(stdout || '').trim());
-      });
-    });
-    const detail = output.split('\n').slice(-3).join(' | ') || `${reason}: ok`;
+    // Python 4A 纯推理算子：由 Node 侧装配事实、调用无库无网 cb_valuation_infer.py 并单事务落库与推进游标
+    const result = await runNodeDailyValuation(reason, expectedDate);
+    const detail = (result && result.detail) || `${reason}: ok`;
     const { rows: countRows } = await repository.select_analytics_convertible_bond_valuation_daily([expectedDate]);
     await publishDatasetPartition('bond_valuation', 'CN', {
       partitionKey: expectedDate, dataAsOf: expectedDate, rowCount: Number(countRows[0]?.count || 0),

@@ -20,6 +20,7 @@ const { formatDuration, summarizeTimings } = require('./lib/testTimings');
 
 const testDir = __dirname;
 const rootDir = path.join(__dirname, '..', '..');
+const PURE_FILES = new Set(['nav-math.test.js', 'stock-selection-rules.test.js']);
 
 let pass = 0, fail = 0, skip = 0;
 // 部分跳过（文件里有 [SKIP] 段，但整份文件仍跑完并正常退出）单独计数：
@@ -117,10 +118,9 @@ function childTimeoutMs(base) {
   return Math.max(1000, Math.min(base, remainingBudgetMs()));
 }
 
-async function runNode(file) {
-  const budget = childTimeoutMs(NODE_TEST_TIMEOUT_MS);
+async function runNode(file, env = testEnv, budget = childTimeoutMs(NODE_TEST_TIMEOUT_MS)) {
   const r = await runControl.spawnWithTimeout(process.execPath, [file], {
-    cwd: rootDir, env: testEnv, timeoutMs: budget,
+    cwd: rootDir, env, timeoutMs: budget,
     onSpawn: pid => trackChild(pid, path.basename(file)),
   });
   // 只有确认已退出才注销登记；否则保留，交给释放判据决定是否放行
@@ -157,13 +157,30 @@ async function runNode(file) {
 }
 
 async function runNodeGlob() {
-  const files = fs.readdirSync(testDir).filter(f => f.endsWith('.test.js')).sort();
+  const files = fs.readdirSync(testDir).filter(f => f.endsWith('.test.js') && !PURE_FILES.has(f)).sort();
   console.log('【1/4 单元·集成测试】共 ' + files.length + ' 个文件');
   for (const f of files) {
     const file = path.join(testDir, f);
     if (deadlineExceeded()) { fail++; failed.push(f); console.log('  ✗ ' + deadlineEvidence(f)); continue; }
     await runNode(file);
   }
+}
+
+async function runPurePhase() {
+  const env = {
+    NODE_ENV: 'test',
+    TEST_RUN_ID: runId || 'pure-phase',
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR,
+    PATH: process.env.PATH,
+  };
+  const files = Array.from(PURE_FILES, name => path.join(testDir, name)).filter(f => fs.existsSync(f));
+  console.log('【纯单测】' + files.length + ' 个文件并行执行，不领取 PostgreSQL 资源');
+  for (let offset = 0; offset < files.length; offset += 2) {
+    const budget = Math.max(1, Math.min(NODE_TEST_TIMEOUT_MS, remainingBudgetMs()));
+    await Promise.all(files.slice(offset, offset + 2).map(file => runNode(file, env, budget)));
+  }
+  return JSON.stringify({ pass, fail, skip, partialSkip, allowedSkip, failed, timings });
 }
 
 async function runExtraNode() {
@@ -276,6 +293,12 @@ async function runWorker() {
     return 2;
   }
   runId = inherited.runId;
+  if (process.env.TEST_ALL_PURE_RESULT) {
+    const pure = JSON.parse(process.env.TEST_ALL_PURE_RESULT);
+    ({ pass, fail, skip, partialSkip, allowedSkip } = pure);
+    failed.push(...pure.failed);
+    timings.push(...pure.timings);
+  }
   // 工作进程也执行模板清理等测试库操作，不能只给测试子文件设置 NODE_ENV。
   process.env.NODE_ENV = 'test';
   testEnv.TEST_RUN_ID = runId;
@@ -374,6 +397,7 @@ console.log('\n========================================');
 // ===== 监督者：只持有资源、计时、终止；绝不做任何可能阻塞的工作 =====
 async function runSupervisor() {
   runStartedAt = Date.now();
+  const pureResult = await runPurePhase();
   let lease;
   try {
     lease = await runControl.acquireLock({
@@ -391,7 +415,7 @@ async function runSupervisor() {
     (lease.waitMs > 0 ? ' · 排队 ' + Math.round(lease.waitMs / 1000) + 's' : '') +
     ' · 硬截止 ' + Math.round(TOTAL_DEADLINE_MS / 60000) + ' 分钟 · 独立监督进程 pid=' + process.pid);
 
-  const env = { ...process.env, TEST_RUN_ID: runId, TEST_RUN_LOCK_OWNER_PID: String(process.pid) };
+  const env = { ...process.env, TEST_RUN_ID: runId, TEST_RUN_LOCK_OWNER_PID: String(process.pid), TEST_ALL_PURE_RESULT: pureResult };
   // F14：worker 自成进程组，超时终止能一并带走它启动的测试子进程（含孙进程）。
   const useGroup = process.platform !== 'win32';
   const child = spawn(process.execPath, [__filename, '--worker'], {

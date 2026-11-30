@@ -1141,6 +1141,8 @@ async function completeSlot(slotId, status, resultSummary, errorMessage, runId, 
   const finalError = nextStatus === 'degraded' && !errorMessage
     ? (dataAsOf ? `任务数据日期过旧：${normalizeBusinessDate(dataAsOf)}，未达到计划要求；请检查受影响证券明细和上游数据` : '任务完成但数据日期缺失，请检查上游返回和入库结果')
     : errorMessage;
+  const { assertValidSlotTransition } = require('../domain/jobSlotStateMachine');
+  assertValidSlotTransition(current.rows[0].status, nextStatus, `completeSlot:${slotId}`);
   const { rows } = await repository.update_ops_job_schedule_slots_11([slotId, nextStatus, JSON.stringify(sanitizeJobResult(resultSummary || {})), finalError ? sanitizeJobError(finalError) : null, runId || null, dataAsOf,
       expectedToken || null]);
   const completed = rows[0] || null;

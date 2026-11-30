@@ -21,10 +21,20 @@ function parseClock(value) {
   return hour < 24 && minute < 60 ? hour * 60 + minute : null;
 }
 
-function isCnTradingDate(date) {
+function isWeekendDate(date) {
   if (!validDate(date)) return false;
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-  return weekday >= 1 && weekday <= 5 && !isCnHoliday(date);
+  return weekday === 0 || weekday === 6;
+}
+
+function isWeekdayDate(date) {
+  if (!validDate(date)) return false;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return weekday >= 1 && weekday <= 5;
+}
+
+function isCnTradingDate(date) {
+  return isWeekdayDate(date) && !isCnHoliday(date);
 }
 
 function isPotentialHkTradingTime(date, time) {
@@ -194,6 +204,8 @@ module.exports = {
   HK_CLOSE_QUOTE_BUFFER_MINUTES,
   validDate,
   parseClock,
+  isWeekendDate,
+  isWeekdayDate,
   isCnTradingDate,
   isPotentialHkTradingTime,
   prefetchMarketFacts,

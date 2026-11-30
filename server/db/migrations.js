@@ -248,6 +248,27 @@ const MIGRATIONS = [
   { version: '219_article_kind', up: () => require('./migrations/era19AccessControl').migration219ArticleKind(pool) },
   { version: '220_arbitrage_badge_default_off', up: () => require('./migrations/era18SecurityHub').migration220ArbitrageBadgeDefaultOff(pool) },
   { version: '221_user_display_preferences', up: () => require('./migrations/era20DisplayPreferences').migration221UserDisplayPreferences(pool) },
+  { version: '222_architecture_expand_schema', up: () => require('./migrations/era21ArchitectureRefactor').migration222ArchitectureExpandSchema(pool) },
+  { version: '223_architecture_nav_date_index', nonTransactional: true,
+    index: { schema: 'public', table: 'nav_history', name: 'idx_nav_history_account_nav_date', columns: ['account_id', 'nav_date'] } },
+  { version: '224_architecture_price_date_index', nonTransactional: true,
+    index: { schema: 'public', table: 'daily_prices', name: 'idx_daily_prices_account_price_date', columns: ['account_id', 'price_date'] } },
+  { version: '225_architecture_trade_date_index', nonTransactional: true,
+    index: { schema: 'public', table: 'trades', name: 'idx_trades_account_trade_date_d', columns: ['account_id', 'trade_date_d'] } },
+  { version: '226_architecture_alert_outbox_dedupe_index', nonTransactional: true,
+    index: { schema: 'ops', table: 'alert_notifications', name: 'uq_alert_notifications_dedupe_key', columns: ['dedupe_key'], unique: true, whereNotNull: 'dedupe_key' } },
+  { version: '227_architecture_identifier_null_key', nonTransactional: true,
+    index: { schema: 'core', table: 'instrument_identifiers', name: 'uq_instrument_identifiers_null_key', columns: ['source_id', 'identifier_type', 'identifier_value', 'valid_from'], unique: true, nullsNotDistinct: true } },
+  { version: '228_architecture_valuation_alert_null_key', nonTransactional: true,
+    index: { schema: 'analytics', table: 'convertible_bond_valuation_alerts', name: 'uq_cbva_event_state_null_key', columns: ['instrument_id', 'trade_date', 'alert_type', 'current_state', 'model_version'], unique: true, nullsNotDistinct: true } },
+  // 注：analytics.metric_statistics 存在存量空窗口重复行（待独立数据留证去重窗口处理），本批不启用 229 唯一索引以免阻断生产上线。
+  { version: '230_architecture_open_quality_issue_scope_key', nonTransactional: true,
+    index: { schema: 'ops', table: 'quality_issue_scope', name: 'uq_quality_issue_scope_open', columns: ['scope_kind', 'subject_scope_key', 'dataset_code', 'field_code', 'issue_type'], unique: true, whereTextEquals: { column: 'status', value: 'open' } } },
+  { version: '231_architecture_slot_request_key', nonTransactional: true,
+    index: { schema: 'ops', table: 'job_schedule_slots', name: 'uq_architecture_slot_request_id', columns: ['job_code', 'request_id'], unique: true, whereNotNull: 'request_id' } },
+  { version: '232_architecture_selection_running_key', nonTransactional: true,
+    index: { schema: 'ops', table: 'job_schedule_slots', name: 'uq_architecture_selection_running_key', columns: ['job_code', 'selection_business_key'], unique: true, whereNotNull: 'selection_business_key', whereTextEquals: { column: 'status', value: 'running' } } },
+  { version: '233_architecture_bidirectional_date_mirrors', up: () => require('./migrations/era21ArchitectureRefactor').migration233ArchitectureBidirectionalDateMirrors(pool) },
 ];
 
 async function ensureMigrationsTable() {
@@ -260,9 +281,15 @@ async function ensureMigrationsTable() {
 }
 
 // 执行单个迁移步骤；单步失败记录日志，下次启动会重试（SQL 均幂等可重跑）
-async function runMigration(up, version) {
+async function runMigration(up, version, options = {}) {
   try {
-    await up();
+    if (options.nonTransactional === true) {
+      const { applyConcurrentIndex } = require('./migrations/concurrentIndexMigration');
+      if (options.preflight) await options.preflight();
+      await applyConcurrentIndex(pool, options.index);
+    } else {
+      await up();
+    }
     await pool.query('INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING', [version]);
   } catch (e) {
     console.warn('[migrate] 步骤', version, '执行失败，下次启动将重试:', e.message);
@@ -270,7 +297,9 @@ async function runMigration(up, version) {
   }
 }
 
-async function runMigrations() {
+async function runMigrations({ through } = {}) {
+  const targetIndex = through === undefined ? MIGRATIONS.length - 1 : MIGRATIONS.findIndex(m => m.version === through);
+  if (targetIndex < 0) throw new Error('未知的迁移上界：' + through);
   // Web 与 Worker 会并行启动；迁移函数使用连接池，必须用独立会话锁住整个迁移序列，
   // 否则两个进程可能同时创建同一唯一索引或重复执行同一迁移。
   const lockClient = await pool.connect();
@@ -279,10 +308,10 @@ async function runMigrations() {
     await ensureMigrationsTable();
     const { rows } = await pool.query('SELECT version FROM schema_migrations');
     const applied = new Set(rows.map(r => r.version));
-    for (const m of MIGRATIONS) {
+    for (const m of MIGRATIONS.slice(0, targetIndex + 1)) {
       if (applied.has(m.version)) continue;
       console.log('[migrate] 执行升级步骤', m.version);
-      await runMigration(m.up, m.version);
+      await runMigration(m.up, m.version, m);
     }
   } finally {
     await lockClient.query('SELECT pg_advisory_unlock(904000)').catch(() => {});

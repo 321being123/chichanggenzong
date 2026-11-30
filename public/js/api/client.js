@@ -57,14 +57,24 @@
   async function request(path, options) {
     var opts = Object.assign({}, options || {});
     var timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
+    var externalSignal = opts.signal || null;
     delete opts.timeoutMs;
-    if (!opts.headers) opts.headers = withTelemetry();
+    opts.headers = withTelemetry(opts.headers);
     var controller = null;
     var timer = null;
-    if (timeoutMs > 0 && typeof AbortController === 'function') {
+    var onExternalAbort = null;
+    if ((timeoutMs > 0 || externalSignal) && typeof AbortController === 'function') {
       controller = new AbortController();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+        } else {
+          onExternalAbort = function () { controller.abort(); };
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
       opts.signal = controller.signal;
-      timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+      if (timeoutMs > 0) timer = setTimeout(function () { controller.abort(); }, timeoutMs);
     }
     try {
       var response = await fetch(endpoint(path), opts);
@@ -75,15 +85,17 @@
       }
       return { ok: response.ok, status: response.status, payload: payload };
     } catch (error) {
-      var aborted = error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0);
+      var aborted = Boolean((externalSignal && externalSignal.aborted) || (error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0)));
       return {
         ok: false,
         status: 0,
         payload: {},
-        error: aborted ? '请求超时，请稍后重试' : (error && error.message) || '网络异常',
+        aborted: aborted,
+        error: aborted ? '请求已取消或超时' : (error && error.message) || '网络异常',
       };
     } finally {
       if (timer) clearTimeout(timer);
+      if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -95,29 +107,40 @@
     var opts = Object.assign({}, options || {});
     var timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
     var relativePath = opts.relativePath === true;
+    var externalSignal = opts.signal || null;
     delete opts.timeoutMs;
     delete opts.relativePath;
-    if (!opts.headers) opts.headers = withTelemetry();
+    opts.headers = withTelemetry(opts.headers);
     var controller = null;
     var timer = null;
-    if (timeoutMs > 0 && typeof AbortController === 'function') {
+    var onExternalAbort = null;
+    if ((timeoutMs > 0 || externalSignal) && typeof AbortController === 'function') {
       controller = new AbortController();
+      if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else {
+          onExternalAbort = function () { controller.abort(); };
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
       opts.signal = controller.signal;
-      timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+      if (timeoutMs > 0) timer = setTimeout(function () { controller.abort(); }, timeoutMs);
     }
     try {
       var response = await fetch(relativePath ? path : endpoint(path), opts);
       return { ok: response.ok, status: response.status, response: response };
     } catch (error) {
-      var aborted = error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0);
+      var aborted = Boolean((externalSignal && externalSignal.aborted) || (error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0)));
       return {
         ok: false,
         status: 0,
         response: null,
-        error: aborted ? '请求超时，请稍后重试' : (error && error.message) || '网络异常',
+        aborted: aborted,
+        error: aborted ? '请求已取消或超时' : (error && error.message) || '网络异常',
       };
     } finally {
       if (timer) clearTimeout(timer);
+      if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -134,12 +157,51 @@
     return result.payload;
   }
 
-  // 兼容既有页面的 Response 消费方式；调用方已完成同源路径拼接。
+  // 兼容既有页面的 Response 消费方式；调用方已完成同源路径拼接（FIX-22：保留遥测头）。
   async function fetchResponse(url, options) {
-    var opts = Object.assign({ timeoutMs: 0, relativePath: true, headers: {} }, options || {});
+    var opts = Object.assign({ timeoutMs: 0, relativePath: true }, options || {});
+    opts.headers = withTelemetry(opts.headers);
     var result = await requestRaw(url, opts);
     if (!result.response) throw new Error(result.error || '网络异常');
     return result.response;
+  }
+
+  // FIX-22：统一并发请求作用域（AbortController + 不可变会话/视角序号），切账号或快切视图自动取消旧请求防回填
+  function createRequestScope(meta) {
+    var info = Object.assign({ username: '', accountIdentity: '', sessionEpoch: 0, viewId: '' }, meta || {});
+    var seq = 0;
+    var currentController = null;
+    var disposed = false;
+
+    function abortInFlight() {
+      if (currentController) {
+        try { currentController.abort(); } catch (_) {}
+        currentController = null;
+      }
+    }
+
+    return {
+      meta: function () { return Object.assign({}, info, { scopeSeq: seq }); },
+      abort: abortInFlight,
+      dispose: function () { disposed = true; seq++; abortInFlight(); },
+      isCurrent: function (tokenSeq) { return !disposed && tokenSeq === seq; },
+      run: async function (fn) {
+        if (disposed) return { stale: true, aborted: true, result: null };
+        abortInFlight();
+        var mySeq = ++seq;
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        currentController = ctrl;
+        try {
+          var res = await fn({ signal: ctrl ? ctrl.signal : undefined, seq: mySeq, meta: Object.assign({}, info, { scopeSeq: mySeq }) });
+          if (disposed || mySeq !== seq || (ctrl && ctrl.signal.aborted)) {
+            return { stale: true, aborted: Boolean(ctrl && ctrl.signal.aborted), result: null };
+          }
+          return { stale: false, aborted: false, result: res };
+        } finally {
+          if (currentController === ctrl) currentController = null;
+        }
+      },
+    };
   }
 
   global.siteApi = {
@@ -147,6 +209,7 @@
     requestRaw: requestRaw,
     requestOrThrow: requestOrThrow,
     fetchResponse: fetchResponse,
+    createRequestScope: createRequestScope,
     jsonHeaders: jsonHeaders,
     get: function (path, options) { return request(path, Object.assign({ method: 'GET' }, options || {})); },
     getRaw: function (path, options) { return requestRaw(path, Object.assign({ method: 'GET' }, options || {})); },

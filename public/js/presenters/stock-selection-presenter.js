@@ -56,6 +56,17 @@ var ssSimulationRetrying = false;
 var ssLastSettingsRecovery = null;
 var ssCandidateLoadSeq = 0;
 var ssRunLoadSeq = 0;
+var ssCandidateScope = null;
+var ssDetailScope = null;
+function ssGetRequestScope(kind) {
+  if (typeof window === 'undefined' || !window.siteApi || typeof window.siteApi.createRequestScope !== 'function') return null;
+  if (kind === 'detail') {
+    if (!ssDetailScope) ssDetailScope = window.siteApi.createRequestScope({ viewId: 'stock-selection-detail' });
+    return ssDetailScope;
+  }
+  if (!ssCandidateScope) ssCandidateScope = window.siteApi.createRequestScope({ viewId: 'stock-selection-candidates' });
+  return ssCandidateScope;
+}
 var ssSourceSelectionCache = Object.create(null);
 var ssAuthFailureKey = null;
 var SS_ERR_SETTINGS_REVISION = 'STOCK_SELECTION_SETTINGS_REVISION_CONFLICT';
@@ -521,11 +532,23 @@ async function ssLoadMoreRealtimeCandidates() {
   var contextVersion = ssState.contextVersion;
   var seq = ++ssCandidateLoadSeq;
   var requestOwner = { ownerUser: typeof username === 'string' ? username : '', ownerIdentity: typeof accountIdentity === 'string' ? accountIdentity : '' };
+  var scope = ssGetRequestScope('candidates');
   try {
-    var screen = await window.StockSelectionApi.screen({
-      market: ssState.market, asOfDate: ssState.asOfDate, strategyCode: ssRealtimeStrategyCode(),
-      limit: SS_PAGE_SIZE, offset: ssState.candidates.length, personalFlags: true,
-    });
+    var runner = function (scopeCtx) {
+      return window.StockSelectionApi.screen({
+        market: ssState.market, asOfDate: ssState.asOfDate, strategyCode: ssRealtimeStrategyCode(),
+        limit: SS_PAGE_SIZE, offset: ssState.candidates.length, personalFlags: true,
+        signal: scopeCtx && scopeCtx.signal,
+      });
+    };
+    var screen;
+    if (scope) {
+      var wrapped = await scope.run(runner);
+      if (wrapped.stale) return;
+      screen = wrapped.result;
+    } else {
+      screen = await runner(null);
+    }
     if (seq !== ssCandidateLoadSeq || ssState.contextVersion !== contextVersion) return;
     ssState.candidates = ssState.candidates.concat(screen.candidates || []);
     ssState.candidateOffset = ssState.candidates.length;
@@ -542,10 +565,22 @@ async function ssOpenRealtimeStock(code) {
   var detailVersion = ++ssState.detailVersion; var contextVersion = ssState.contextVersion;
   var requestOwner = { ownerUser: typeof username === 'string' ? username : '', ownerIdentity: typeof accountIdentity === 'string' ? accountIdentity : '' };
   var isCurrent = function () { return detailVersion === ssState.detailVersion && contextVersion === ssState.contextVersion; };
+  var scope = ssGetRequestScope('detail');
   try {
-    var detail = await window.StockSelectionApi.getScreenStock(code, {
-      market: ssState.market, asOfDate: ssState.asOfDate, strategyCode: ssRealtimeStrategyCode(),
-    });
+    var runner = function (scopeCtx) {
+      return window.StockSelectionApi.getScreenStock(code, {
+        market: ssState.market, asOfDate: ssState.asOfDate, strategyCode: ssRealtimeStrategyCode(),
+        signal: scopeCtx && scopeCtx.signal,
+      });
+    };
+    var detail;
+    if (scope) {
+      var wrapped = await scope.run(runner);
+      if (wrapped.stale) return;
+      detail = wrapped.result;
+    } else {
+      detail = await runner(null);
+    }
     if (!isCurrent()) return;
     ssState.detail = detail; if (typeof ssRenderDetail === 'function') ssRenderDetail(ssState);
   } catch (error) {

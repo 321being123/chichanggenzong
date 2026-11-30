@@ -1,0 +1,14 @@
+/* 下修监控页面专属布局；基础视觉沿用 shared/style.css。 */
+.bond-revision-stats { display:grid; grid-template-columns:repeat(6,minmax(120px,1fr)); gap:10px; margin-bottom:16px; }
+.bond-revision-toolbar input[type=search] { min-width:220px; }
+.bond-revision-empty { padding:32px; text-align:center; color:var(--text-muted); }
+.bond-revision-link { color:var(--primary); cursor:pointer; }
+.bond-revision-status { display:inline-block; padding:2px 7px; border-radius:var(--r-full); font-size:12px; white-space:nowrap; }
+.bond-revision-status-implemented,.bond-revision-status-approved { color:var(--down); background:var(--down-bg); }
+.bond-revision-status-proposed,.bond-revision-status-meeting_pending { color:var(--warn); background:var(--warn-bg); }
+.bond-revision-status-met_pending,.bond-revision-status-near { color:var(--up); background:var(--up-bg); }
+.bond-revision-status-locked { color:var(--text-secondary); background:var(--bg-muted); }
+.bond-revision-status-floor_blocked { color:var(--warn); background:var(--warn-bg); }
+.bond-revision-status-tracking { color:var(--primary); background:var(--primary-50); }
+.bond-revision-status-terminated,.bond-revision-status-incomplete { color:var(--text-muted); background:var(--bg-muted); }
+@media (max-width: 760px) { .bond-revision-stats { grid-template-columns:repeat(2,minmax(100px,1fr)); } .bond-revision-toolbar input[type=search] { min-width:0; flex:1 1 170px; } }

@@ -20,11 +20,9 @@ const {
 function cnDate(d) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(d));
 }
-// 交易日：周一至五 且 非法定节假日
+// 交易日：周一至五 且 非法定节假日（FIX-06C：统一上海业务日判定，避免非 +08 容器漂移）
 function isTradingDay(d) {
-  const day = (d || new Date()).getDay();
-  if (day < 1 || day > 5) return false;
-  return !isCnHoliday(cnDate(d || new Date()));
+  return require('../services/marketState').isCnTradingDate(cnDate(d || new Date()));
 }
 
 function historicalKindFor(code, position = {}) {
@@ -459,21 +457,35 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
     })
     .map(tradeDay);
 
-  // daily_prices → map "code|date" → price
+  // daily_prices → 索引（FIX-03：市场|代码|日期 + 只采信 confirmed 或 is_final 终盘价）
+  const { priceRowMarket, priceKey } = require('../services/effectivePrice');
   const dpRows = await accountsRepository.listAllDailyPrices({ username, accountName });
   const dpMap = new Map();
-  dpRows.forEach(function (r) { dpMap.set(r.code + '|' + r.date, r.price); });
+  function priceIndexKey(market, code, date) { return priceKey(market, code) + '|' + String(date).slice(0, 10); }
+  function indexPriceRow(row) {
+    const market = priceRowMarket(row);
+    const qualified = String(row.quality || '') === 'confirmed' || row.is_final === true;
+    dpMap.set(priceIndexKey(market, row.code, row.date), { price: Number(row.price), qualified });
+  }
+  dpRows.forEach(indexPriceRow);
+  function confirmedPriceAt(market, code, date) {
+    const hit = dpMap.get(priceIndexKey(market, code, date));
+    return hit && hit.qualified && Number.isFinite(hit.price) ? hit.price : null;
+  }
   const backfilled = new Set(); // 本run已回填过的代码，避免重复拉 Tushare
 
   // 复刻 investedAt(date)（与前端 core-earnings.js:116 一致）—— 已收口到 public/shared/nav-math.js
 
-  // 持仓-as-of 某日：重放 tradeDay<=d 的事件（纯日期比较，修复当日带时间交易漏算）
+  // 持仓-as-of 某日（FIX-02/FIX-03：按「市场|代码」建桶，避免 A/H 同形代码互相覆盖）
   // 方向语义：buy/open 累加数量；sell 减数量；adjust 数量=调整后目标数量（绝对设置，P0-2）
   function heldQty(date) {
     const m = new Map();
     trades.forEach(function (t) {
       if (tradeDay(t) > date) return;
-      const cur = m.get(t.code) || { qty: 0, subtype: t.subtype };
+      const currency = String(t.quote_currency || t.quoteCurrency || '').toUpperCase();
+      const market = (t.subtype === '港股' || currency === 'HKD' || String(t.code || '').trim().length === 5) ? 'HK' : 'CN';
+      const key = market + '|' + String(t.code || '').trim();
+      const cur = m.get(key) || { code: t.code, market, qty: 0, subtype: t.subtype };
       if (t.direction === 'sell') {
         cur.qty -= (t.quantity || 0);
       } else if (t.direction === 'adjust') {
@@ -482,7 +494,7 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
         cur.qty += (t.quantity || 0); // buy / open 累加
       }
       cur.subtype = t.subtype || cur.subtype;
-      m.set(t.code, cur);
+      m.set(key, cur);
     });
     return m;
   }
@@ -526,24 +538,27 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
     // 未解决港股结算金额会使现金重建不可信；对应日期保留原快照，不允许自动覆盖。
     let missing = unresolvedHkdDays.some(function (td) { return td <= d; });
     const mvList = [];
-    for (const [code, info] of held) {
+    for (const [, info] of held) {
       if (info.qty === 0) continue;
-      let price = dpMap.get(code + '|' + d);
+      const code = info.code;
+      const market = info.market || (info.subtype === '港股' ? 'HK' : 'CN');
+      let price = confirmedPriceAt(market, code, d);
       if (price == null) {
-        // 缺价 → 按既有默认范围尝试历史回补（本run每代码一次）；回补后从库重载该代码价格
-        if (!backfilled.has(code)) {
-          backfilled.add(code);
+        // 缺合格价 → 按既有默认范围尝试历史回补（本run每代码一次）；回补后从库重载该代码价格
+        const backfillKey = market + '|' + code;
+        if (!backfilled.has(backfillKey)) {
+          backfilled.add(backfillKey);
           const ok = await backfillDailyPrices(username, accountName, code, fromDate, today);
           if (ok) {
             const rows = await accountsRepository.listDailyPricesByCode({ username, accountName, code });
-            rows.forEach(function (r) { dpMap.set(code + '|' + r.date, r.price); });
+            rows.forEach(indexPriceRow);
           }
         }
-        price = dpMap.get(code + '|' + d);
+        price = confirmedPriceAt(market, code, d);
         if (price == null) { missing = true; continue; }
       }
-      if (info.subtype === '港股' && !(hkRate > 0)) { missing = true; continue; }
-      const mv = price * info.qty * (info.subtype === '港股' ? hkRate : 1);
+      if (market === 'HK' && !(hkRate > 0)) { missing = true; continue; }
+      const mv = price * info.qty * (market === 'HK' ? hkRate : 1);
       mvList.push(mv);
     }
     if (missing) {

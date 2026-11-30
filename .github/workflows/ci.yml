@@ -38,6 +38,12 @@ jobs:
       # 静态分层门禁：依赖/角色/全局契约/耦合与 C0 基线比对，不连数据库、不设 continue-on-error。
       - name: 应用分层静态架构门禁
         run: npm run check:data-architecture -- --static
+      - name: TypeScript 跨边界类型契约检查
+        run: npm run check:types
+      - name: 日期边界静态门禁
+        run: npm run check:date
+      - name: 前端内容哈希构建产物一致性校验
+        run: npm run build:frontend -- --check
 
   # 统一测试入口：单元/集成（PostgreSQL）/安全专项/IPO前端/Python功能，全部纳入
   full-test:

@@ -246,17 +246,23 @@ async function readIndexCloseSeries({ tsCode, startDate, endDate, market = 'cn' 
   if (primary.value && primary.value.length) return primary.value.map(point => ({ ...point, source_code: official.SOURCE }));
 
   if (market === 'hk') {
-    // 港股指数（恒指）备源：腾讯历史日 K。
+    // 港股指数（恒指）备源：腾讯历史日 K（FIX-16：去掉错误 qfq，接入统一 Guard，失败留痕 FIX-15）。
     const from = String(startDate).slice(0, 10), to = String(endDate).slice(0, 10);
-    const url = `https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?param=hkHSI,day,${from},${to},4000,qfq`;
+    const url = `https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?param=hkHSI,day,${from},${to},4000`;
     try {
-      const txt = await require('../services/marketHttpSource').getText('tencent', url, { timeout: 10000 });
+      const { withExternalCallGuard } = require('../services/externalCallGuard');
+      const txt = await withExternalCallGuard(
+        { source: 'tencent', endpoint: 'hk_index_kline', dataset: `index_close:hk:${from}:${to}` },
+        () => require('../services/marketHttpSource').getText('tencent', url, { timeout: 10000 }),
+      );
       const json = JSON.parse(txt);
       const dayArr = json && json.data && json.data.hkHSI && json.data.hkHSI.day;
       if (!Array.isArray(dayArr)) return [];
-      return dayArr.map(it => ({ date: normDate(it[0]), close: parseFloat(it[2]), source_code: 'tencent' }))
+      return dayArr.map(it => ({ date: normDate(it[0]), close: parseFloat(it[2]), source_code: 'tencent', price_adjust: 'none' }))
         .filter(item => item.date && !isNaN(item.close) && item.close > 0);
     } catch (error) {
+      if (require('./AdapterError').isAdapterAbort(error)) throw error;
+      require('./degradedLog').recordDegraded({ dataset: 'index_close', source: 'tencent', scope: `${from}:${to}`, error });
       if (error && error.code) throw error;
       return [];
     }
@@ -264,22 +270,33 @@ async function readIndexCloseSeries({ tsCode, startDate, endDate, market = 'cn' 
   const rows = tsRows(await tushareQuery('index_daily',
     { ts_code: tsCode, start_date: String(startDate).replace(/-/g, ''), end_date: String(endDate).replace(/-/g, '') },
     'trade_date,close'));
-  const series = rows.map(row => ({ date: normDate(row.trade_date), close: parseFloat(row.close), source_code: 'tushare' }))
+  const series = rows.map(row => ({ date: normDate(row.trade_date), close: parseFloat(row.close), source_code: 'tushare', price_adjust: 'none' }))
     .filter(item => item.date && !isNaN(item.close) && item.close > 0);
   if (series.length) return series;
-  // 最后一层备源（仅 A 股指数）：新浪历史 K 线，避免页面指数线整段空白。
+  // 最后一层备源（仅 A 股指数）：新浪历史 K 线（FIX-16：按请求区间计算 datalen 而非硬截 500，接入统一 Guard）。
   const match = String(tsCode || '').match(/^(\d{6})\.(SH|SZ)$/i);
   if (!match) return [];
   const symbol = `${match[2].toLowerCase()}${match[1]}`;
-  const datalen = Math.min(500, 2500);
+  const fromMs = Date.parse(String(startDate).slice(0, 10));
+  const toMs = Date.parse(String(endDate).slice(0, 10));
+  const spanDays = Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs >= fromMs
+    ? Math.ceil((toMs - fromMs) / 86400000) + 30
+    : 500;
+  const datalen = Math.max(60, Math.min(2500, spanDays));
   const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${encodeURIComponent(symbol)}&scale=240&ma=no&datalen=${datalen}`;
   try {
-    const txt = await require('../services/marketHttpSource').getText('sina', url, { timeout: 10000 });
+    const { withExternalCallGuard } = require('../services/externalCallGuard');
+    const txt = await withExternalCallGuard(
+      { source: 'sina', endpoint: 'cn_index_kline', dataset: `index_close:${symbol}:${String(startDate).slice(0, 10)}:${String(endDate).slice(0, 10)}` },
+      () => require('../services/marketHttpSource').getText('sina', url, { timeout: 10000 }),
+    );
     const arr = JSON.parse(txt);
     if (!Array.isArray(arr)) return [];
-    return arr.map(item => ({ date: normDate(item.day), close: parseFloat(item.close), source_code: 'sina' }))
+    return arr.map(item => ({ date: normDate(item.day), close: parseFloat(item.close), source_code: 'sina', price_adjust: 'none' }))
       .filter(item => item.date && !isNaN(item.close) && item.close > 0);
   } catch (error) {
+    if (require('./AdapterError').isAdapterAbort(error)) throw error;
+    require('./degradedLog').recordDegraded({ dataset: 'index_close', source: 'sina', scope: symbol, error });
     if (error && error.code) throw error;
     return [];
   }

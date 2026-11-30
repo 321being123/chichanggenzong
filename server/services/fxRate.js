@@ -44,10 +44,30 @@ async function upsertFxRate(value, options = {}) {
   return rate;
 }
 
+const DEFAULT_ACCOUNT_HK_RATE = 0.868;
+
+function resolveDisplayHkRate({ marketRate, accountRate } = {}) {
+  const m = validRate(marketRate);
+  if (m) return { rate: m, source: 'market', degraded: false };
+  const a = validRate(accountRate);
+  if (a) return { rate: a, source: 'account', degraded: true };
+  return { rate: DEFAULT_ACCOUNT_HK_RATE, source: 'default', degraded: true };
+}
+
 async function syncLegacyAccountRates(rate) {
   const normalized = validRate(rate);
   if (!normalized) return 0;
   return fxRateRepository.syncLegacyAccountRates(normalized);
 }
 
-module.exports = { cnDate, validRate, getFxRate, getCurrentFxRate, getCurrentFxRateSnapshot, upsertFxRate, syncLegacyAccountRates };
+module.exports = {
+  DEFAULT_ACCOUNT_HK_RATE,
+  cnDate,
+  validRate,
+  resolveDisplayHkRate,
+  getFxRate,
+  getCurrentFxRate,
+  getCurrentFxRateSnapshot,
+  upsertFxRate,
+  syncLegacyAccountRates,
+};

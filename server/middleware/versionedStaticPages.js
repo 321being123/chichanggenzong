@@ -13,11 +13,38 @@ const PAGE_FILES = Object.freeze({
   '/classroom.html': 'classroom.html',
 });
 
-function renderAppVersion(html, appVersion) {
-  return html.replaceAll('__APP_VERSION__', encodeURIComponent(String(appVersion)));
+function loadAssetManifest(publicDir) {
+  const manifestPath = path.join(publicDir, 'dist', 'manifest.json');
+  try {
+    if (!fs.existsSync(manifestPath)) return null;
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.assets ? parsed.assets : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function rewriteHashedAssets(html, assets) {
+  if (!assets) return html;
+  return html.replace(/((?:src|href)=["'])([^"']+)(["'])/gi, (full, prefix, url, suffix) => {
+    const qIdx = url.indexOf('?');
+    const rawPath = qIdx >= 0 ? url.slice(0, qIdx) : url;
+    const query = qIdx >= 0 ? url.slice(qIdx) : '';
+    const normalized = rawPath.startsWith('/') ? rawPath : '/' + rawPath.replace(/^\.\//, '');
+    const mapped = assets[normalized];
+    if (!mapped) return full;
+    const finalPath = rawPath.startsWith('/') ? mapped : mapped.slice(1);
+    return `${prefix}${finalPath}${query}${suffix}`;
+  });
+}
+
+function renderAppVersion(html, appVersion, assets = null) {
+  return rewriteHashedAssets(html, assets).replaceAll('__APP_VERSION__', encodeURIComponent(String(appVersion)));
 }
 
 function versionedStaticPages(publicDir, appVersion) {
+  const assets = loadAssetManifest(publicDir);
   return function serveVersionedPage(req, res, next) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const file = PAGE_FILES[req.path];
@@ -25,7 +52,7 @@ function versionedStaticPages(publicDir, appVersion) {
 
     fs.readFile(path.join(publicDir, file), 'utf8', function (error, html) {
       if (error) return next(error.code === 'ENOENT' ? undefined : error);
-      res.type('html').send(renderAppVersion(html, appVersion));
+      res.type('html').send(renderAppVersion(html, appVersion, assets));
     });
   };
 }

@@ -460,21 +460,16 @@ def base_evaluation_from_percentile(p):
 # ----------------------------------------------------------------------------
 # 安全性与信用评级（复用现有结果，不改写公允价）
 # ----------------------------------------------------------------------------
-def load_safety_map():
-    with db_connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT data FROM bond_safety_snapshots ORDER BY id DESC LIMIT 1")
-            row = cur.fetchone()
-    if not row or not row[0]:
+def build_safety_map_from_records(data):
+    if not data:
         return {}
-    data = row[0] if isinstance(row[0], list) else json.loads(row[0])
+    if isinstance(data, str):
+        data = json.loads(data)
     out = {}
     for rec in data:
         code = (rec.get("bond_code") or "").strip()
         if code:
             safety = rec.get("safety") or ""
-            # 快照存完整代码（如 110092.SH），compute_daily 以不带市场的 base_code 查询；
-            # 两种键都建索引，保证映射一定能命中（2026-10-21 审查 R-13）。
             out[code] = safety
             base = code.split(".")[0]
             if base and base not in out:
@@ -482,23 +477,38 @@ def load_safety_map():
     return out
 
 
-def load_bond_profiles():
+def load_safety_map():
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT data FROM bond_safety_snapshots ORDER BY id DESC LIMIT 1")
+            row = cur.fetchone()
+    if not row or not row[0]:
+        return {}
+    return build_safety_map_from_records(row[0])
+
+
+def load_bond_profiles(as_of=None):
     """返回可交易范围判定所需的转债、转股期和正股状态。
 
-    用于可交易范围判定：排除已到期 / 停止转股 / 非可转债 / 正股退市。
+    FIX-17：历史回填（as_of 给定）不得读取内嵌 CURRENT_DATE 的在线强赎视图
+    analytics.convertible_bond_call_latest，只使用静态合同字段 p.conv_stop_date。
     """
     out = {}
+    stop_expr = "p.conv_stop_date" if as_of is not None else \
+        "COALESCE(c.last_conversion_date, p.conv_stop_date)"
+    join_latest = "" if as_of is not None else \
+        "LEFT JOIN analytics.convertible_bond_call_latest c ON c.instrument_id = p.instrument_id"
     with db_connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT i.canonical_code, p.maturity_date, p.conv_end_date, "
-                "COALESCE(c.last_conversion_date, p.conv_stop_date) AS conv_stop_date, "
+                + stop_expr + " AS conv_stop_date, "
                 "p.cb_type, s.status AS stock_status, s.delist_date AS stock_delist_date, "
                 "i.list_date AS bond_list_date, i.delist_date AS bond_delist_date, i.status AS bond_status "
                 "FROM fundamental.convertible_bond_profiles p "
                 "JOIN core.instruments i ON i.instrument_id = p.instrument_id "
                 "LEFT JOIN core.instruments s ON s.instrument_id = p.stock_instrument_id "
-                "LEFT JOIN analytics.convertible_bond_call_latest c ON c.instrument_id = p.instrument_id"
+                + join_latest
             )
             for row in cur.fetchall():
                 out[row[0]] = {
@@ -533,6 +543,20 @@ def load_historical_safety_map(as_of):
             base = code.split(".")[0]
             if base and base not in out:
                 out[base] = safety
+    return out
+
+
+def build_ratings_map_from_rows(rows):
+    if not rows:
+        return {}
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return {}
+    df["rating_date"] = pd.to_datetime(df["rating_date"], errors="coerce")
+    df["announced_at"] = pd.to_datetime(df["announced_at"], errors="coerce")
+    out = {}
+    for code, g in df.groupby("ts_code"):
+        out[code] = g.sort_values("rating_date")
     return out
 
 
@@ -940,8 +964,8 @@ def _ratings_as_of(ratings_map, code, as_of_ts):
     return sub if not sub.empty else None
 
 
-def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
-                  generate_alerts=False, is_historical=False, index=None, profile_map=None):
+def compute_daily_rows(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+                       is_historical=False, index=None, profile_map=None):
     target = pd.Timestamp(trade_date_iso)
     if index is None:
         built = _build_index(prepared)
@@ -963,16 +987,7 @@ def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ra
             rr = by_code_rows.get(code)
             r0 = rr[bisect.bisect_right(by_code_dates[code], target) - 1] if rr else None
             results.append(_insufficient_row(target, code, r0, reason, is_historical, safety_map, base_code, None, no_model=(booster is None), mv=model["model_version"]))
-        with db_connect() as conn:
-            _validate_snapshot(results, conn, is_historical=is_historical)
-            _persist_daily(results, conn)
-            conn.commit()
-            if generate_alerts:
-                _generate_alerts(results, conn)
-        return (
-            len([r for r in results if r.get("data_status") in ("完整", "行情非当日")]),
-            len([r for r in results if r.get("instrument_id") is not None]),
-        )
+        return results
 
     neutral = float(year_meta["neutral_market_extra"])
     valid, insufficient = _collect_valid(prepared, model, target, index, profile_map)
@@ -1088,6 +1103,15 @@ def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ra
             row["market_heat_pct"] = round(heat * 100, 2)
             row["relative_market_deviation_pct"] = round((row["absolute_deviation_pct"] / 100.0 - heat) * 100, 2)
 
+    return results
+
+
+def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+                  generate_alerts=False, is_historical=False, index=None, profile_map=None):
+    results = compute_daily_rows(
+        trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+        is_historical=is_historical, index=index, profile_map=profile_map,
+    )
     with db_connect() as conn:
         _validate_snapshot(results, conn, is_historical=is_historical)
         _persist_daily(results, conn)
@@ -1705,7 +1729,7 @@ def cmd_backfill(start="2021-01-01", end=None, window_start=None):
         raise RuntimeError("尚未启用估值模型，请先运行 train 并 enable")
     safety_map = load_historical_safety_map(prepared["trade_date"].max().date().isoformat()) or {}
     ratings_map = load_ratings()
-    profile_map = load_bond_profiles()
+    profile_map = load_bond_profiles(as_of=start)
     full = _full_universe(prepared)
     dates = sorted(set(d.isoformat() for d in prepared["trade_date"].dt.date))
     dates = [d for d in dates if d >= start and (end is None or d <= end)]

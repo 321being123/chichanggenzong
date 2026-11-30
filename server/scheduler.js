@@ -24,15 +24,23 @@ const { startDurableExecutor } = require('./services/jobOrchestrator');
 let orchestrationStarted = false;
 let orchestrationObserverTimer = null;
 let startupTasksPromise = Promise.resolve();
+let heartbeatPending = Promise.resolve();
+let schedulerStopping = false;
 
 function productionSchedulerEnabled() {
   return process.env.NODE_ENV === 'production';
 }
 
 function startJobOrchestrationObserver() {
-  if (orchestrationStarted || process.env.DURABLE_SCHEDULER === '0' || process.env.JOB_ORCHESTRATION_ENABLED === '0') return;
+  // FIX-12：下线 DURABLE_SCHEDULER='0' 老双轨，停机后禁止再启动观察器
+  if (schedulerStopping || orchestrationStarted || process.env.JOB_ORCHESTRATION_ENABLED === '0') return;
   orchestrationStarted = true;
-  const beat = () => heartbeat(process.env.JOB_PROCESS_ROLE || 'web').catch(error => console.warn('[job-orchestration] Worker 心跳写入失败:', error.message));
+  const beat = () => {
+    heartbeatPending = heartbeatPending.then(() => {
+      if (schedulerStopping) return;
+      return heartbeat(process.env.JOB_PROCESS_ROLE || 'web');
+    }).catch(error => console.warn('[job-orchestration] Worker 心跳写入失败:', error.message));
+  };
   beat();
   // 计划状态只由 durable executor 的 runDueSlots() 同步，观察器只保留心跳，
   // 避免观察器与执行器同时 reconcile 同一计划实例。
@@ -83,28 +91,22 @@ const SCHEDULER_REGISTRY = {
 };
 
 async function runStartupTasks() {
-  const tasks = process.env.DURABLE_SCHEDULER !== '0'
-    ? STARTUP_TASKS.filter(t => ['holidaySync', 'indexBaseline', 'redemptionStartupCatchup', 'revisionStartupCatchup'].includes(t.name))
-    : STARTUP_TASKS;
+  const tasks = STARTUP_TASKS.filter(t => ['holidaySync', 'indexBaseline', 'redemptionStartupCatchup', 'revisionStartupCatchup'].includes(t.name));
   for (const t of tasks) {
+    if (schedulerStopping) break;
     try { await t.run(); }
     catch (e) { console.error(`[scheduler] 启动任务 ${t.name} 失败:`, e && e.message); }
   }
 }
 
 function registerScheduledTasks() {
-  if (process.env.DURABLE_SCHEDULER !== '0') {
-    startDurableExecutor();
-    return;
-  }
-  for (const t of SCHEDULED_TASKS) {
-    try { t.register(); }
-    catch (e) { console.error(`[scheduler] 周期任务 ${t.name} 注册失败:`, e && e.message); }
-  }
+  // FIX-12：持久化调度为唯一周期调度入口，不再回退本地定时器双轨
+  if (!schedulerStopping) startDurableExecutor();
 }
 
 // Web 兼容模式与独立 Worker 共用：启动补漏 + 周期调度一起拉起
 async function startScheduler() {
+  if (schedulerStopping) return;
   if (!productionSchedulerEnabled()) {
     console.log('[scheduler] 非生产环境不启动后台任务调度');
     return;
@@ -125,8 +127,11 @@ async function waitForStartupTasks(timeoutMs) {
 }
 
 function stopJobOrchestrationObserver() {
+  schedulerStopping = true;
   if (orchestrationObserverTimer) clearInterval(orchestrationObserverTimer);
   orchestrationObserverTimer = null;
+  orchestrationStarted = false;
+  return heartbeatPending;
 }
 
 module.exports = { startScheduler, waitForStartupTasks, stopJobOrchestrationObserver, runStartupTasks, registerScheduledTasks, startJobOrchestrationObserver, SCHEDULER_REGISTRY };

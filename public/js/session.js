@@ -165,7 +165,15 @@ function renderTopUser(p) {
     menu.appendChild(node);
   });
   button.addEventListener('click', function (e) { e.stopPropagation(); menu.classList.toggle('open'); });
-  document.addEventListener('click', function (e) { if (!wrap.contains(e.target)) closeMenu(); });
+  // FIX-23：收敛为 document 单实例事件委托，防止多次 renderTopUser 累加匿名监听
+  window.__activeUserMenu = { wrap: wrap, close: closeMenu };
+  if (!window.__userMenuDocClickBound) {
+    window.__userMenuDocClickBound = true;
+    document.addEventListener('click', function (e) {
+      var active = window.__activeUserMenu;
+      if (active && active.wrap && !active.wrap.contains(e.target)) active.close();
+    });
+  }
   // 铃铛常驻在头像左侧（仅登录态），保留原头像菜单
   wrap.appendChild(buildBell());
   wrap.appendChild(button);

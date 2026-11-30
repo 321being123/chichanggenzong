@@ -100,6 +100,13 @@ function num(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+// FIX-19：区分「上市满一财年仍没有年报（采集缺失）」与「上市不满一财年（客观没有年报）」。
+function annualReportGap(annual) {
+  const asOfYear = Number((annual || {}).asOfYear) || null;
+  const listingYear = Number((annual || {}).listingYear) || null;
+  return asOfYear !== null && listingYear !== null && listingYear <= asOfYear - 1;
+}
+
 function rule(code, status, fields) {
   return Object.assign({ code, status }, fields || {});
 }
@@ -115,9 +122,13 @@ function evaluateCurrentPb(facts, params) {
     // 不入选、不进补数队列、不阻断整批发布。有财报但 PB 字段缺失仍判待补，避免把漏采当成客观缺失。
     const years = (facts.annual && facts.annual.years) || [];
     if (!years.length) {
+      const gap = annualReportGap(facts.annual);
       return {
         rule: rule('R01', STATUS.NOT_APPLICABLE, {
-          value: null, threshold: params.maxPb, reason: 'pb_not_evaluable_no_report',
+          value: null,
+          threshold: params.maxPb,
+          reason: gap ? 'pb_missing_report_after_listing' : 'pb_not_evaluable_no_report',
+          ...(gap ? { dataGap: true } : {}),
         }),
         pb,
       };
@@ -251,8 +262,13 @@ function evaluateEquity(facts, params) {
     // 这是"客观上不可能判断"，不是"该补没补"——不入选，也不阻断整批发布（2026-11-04）。
     const years = (facts.annual && facts.annual.years) || [];
     if (!years.length) {
+      const gap = annualReportGap(facts.annual);
       return {
-        rule: rule('R05', STATUS.NOT_APPLICABLE, Object.assign({ value: null, reason: 'equity_not_evaluable_no_report' }, base)),
+        rule: rule('R05', STATUS.NOT_APPLICABLE, Object.assign({
+          value: null,
+          reason: gap ? 'equity_missing_report_after_listing' : 'equity_not_evaluable_no_report',
+          ...(gap ? { dataGap: true } : {}),
+        }, base)),
         equityCny: null, fxRate: null, fxDate: null,
       };
     }
@@ -439,7 +455,13 @@ function evaluateAnnualAnomaly(annual, params = DEFAULT_PARAMS) {
     // 连一条年报事实都没有（新股上市不满一个财年）：客观无法判断年度异常，
     // 不入选、不进缺口、不阻断整批发布（2026-11-04）。
     if (!years.length) {
-      return { status: STATUS.NOT_APPLICABLE, reason: 'fiscal_history_not_evaluable_no_report', profitY: null, profitSum: null, dividendY: null, dividendSum: null, comparedYears: [] };
+      const gap = annualReportGap(annual);
+      return {
+        status: STATUS.NOT_APPLICABLE,
+        reason: gap ? 'fiscal_history_missing_report_after_listing' : 'fiscal_history_not_evaluable_no_report',
+        ...(gap ? { dataGap: true } : {}),
+        profitY: null, profitSum: null, dividendY: null, dividendSum: null, comparedYears: [],
+      };
     }
     return { status: STATUS.PENDING, reason: 'latest_fiscal_year_unknown', profitY: null, profitSum: null, dividendY: null, dividendSum: null, comparedYears: [] };
   }

@@ -108,7 +108,7 @@ async function listDailyPricesAt(params, tx) {
 async function listAllDailyPrices(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT date, code, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2',
+    'SELECT date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2',
     [params.username, params.accountName],
   );
   return rows;
@@ -184,7 +184,7 @@ async function listHkdCnyRateRows(params, tx) {
 async function listDailyPricesByCode(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT date, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3',
+    'SELECT date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3',
     [params.username, params.accountName, params.code],
   );
   return rows;

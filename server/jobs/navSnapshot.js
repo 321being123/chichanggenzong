@@ -59,6 +59,15 @@ function dateText(value) {
   return value instanceof Date ? cnDate(value) : String(value || '').slice(0, 10);
 }
 
+// 持仓身份键（FIX-02）：桶键必须是「市场 + 代码」，避免同形 A/H 代码覆盖。
+function holdingMarket(subtype, quoteCurrency) {
+  return subtype === '港股' || String(quoteCurrency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN';
+}
+
+function holdingBucketKey(market, code) {
+  return String(market) + '|' + String(code || '');
+}
+
 // 退市债没有后续行情，价格固定为持仓/快照/成交里保留的最后退市价（与净值归因同一口径）。
 // 只认明确标记为退市债的证券；普通证券缺行情仍按缺口处理。不抓行情、不猜价格。
 function fixedDelistedPrice(data, code, fallbackRow) {
@@ -106,10 +115,7 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     // 按「市场 + 代码」建索引：港股 00001 与 A 股 000001 同形，只按代码会互相顶替。
     // market 为 UNKNOWN（身份不明）时不能再按代码形状兜底：六位代码也可能是补零后的港股，
     // 猜成 A 股会把另一只证券的价格算进资产；身份键保留 UNKNOWN 即永不等于持仓市场，价格成为缺口。
-    const marketText = String(r.market || '').toUpperCase();
-    const market = marketText === 'HK' || marketText === 'CN'
-      ? marketText
-      : (marketText ? 'UNKNOWN' : (String(r.code || '').length === 5 ? 'HK' : 'CN'));
+    const market = require('../services/effectivePrice').priceRowMarket(r);
     const key = market + '|' + code;
     const candidate = { date: d, price: Number(r.price), qualified,
       quality: String(r.quality || 'legacy_unverified'), isFinal: r.is_final === true,
@@ -138,6 +144,14 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     return classifyCode.normalizeCode(code, name) || String(code || '');
   }
   function tradeDay(t) { return String(t.trade_date || (t.date || '')).slice(0, 10); }
+
+  function snapshotHolding(s) {
+    const code = holdingCode(s.code || s.instrumentCode, s.name);
+    const info = classifyCode(code, s.name) || {};
+    const subtype = String(s.quoteCurrency || '').toUpperCase() === 'HKD' ? '港股' : info.subtype || '';
+    const market = holdingMarket(subtype, s.quoteCurrency);
+    return { code, market, subtype, key: holdingBucketKey(market, code) };
+  }
 
   // 券商导入/人工校准快照是指定时点的持仓事实，优先于旧交易历史；
   // 人工快照可能只校准部分证券：以最近券商导入快照作全量底座，再按证券覆盖人工校准行，
@@ -168,59 +182,61 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
       ? snapshots.filter(s => String(s.source || '') === 'manual_reconciliation' &&
         dateText(s.snapshotDate || s.date) === manualDate)
       : [];
-    const codeCutoffs = new Map();
+    const holdingCutoffs = new Map();
     for (const s of rows) {
-      const code = holdingCode(s.code || s.instrumentCode, s.name);
-      if (code) codeCutoffs.set(code, imported ? dateText(imported.date) : dateText(s.snapshotDate || s.date));
+      const { code, key } = snapshotHolding(s);
+      if (code) holdingCutoffs.set(key, imported ? dateText(imported.date) : dateText(s.snapshotDate || s.date));
     }
-    const manualCodes = new Set();
     for (const s of manualRows) {
-      const code = holdingCode(s.code || s.instrumentCode, s.name);
+      const { code, key } = snapshotHolding(s);
       if (!code) continue;
-      rows = rows.filter(existing => holdingCode(existing.code || existing.instrumentCode, existing.name) !== code);
+      rows = rows.filter(existing => snapshotHolding(existing).key !== key);
       rows.push(s);
-      manualCodes.add(code);
-      codeCutoffs.set(code, manualDate);
+      holdingCutoffs.set(key, manualDate);
     }
     if (!rows.length) return null;
     return {
       anchorDate: [imported ? dateText(imported.date) : '', manualDate].filter(Boolean).sort().pop() || '',
       rows,
-      codeCutoffs,
-      manualCodes
+      holdingCutoffs
     };
   }
 
   // 持仓-as-of 某日（与券商/人工快照锚定规则一致；adjust = 目标数量绝对设置）
   function heldQty(date, anchorOverride = undefined) {
     const m = new Map();
+    const marketByCode = new Map();
     const anchor = anchorOverride === undefined ? latestPositionAnchor(date) : anchorOverride;
     if (anchor) {
       for (const s of anchor.rows) {
-        const code = holdingCode(s.code || s.instrumentCode, s.name);
+        const { code, market, subtype, key } = snapshotHolding(s);
         if (!code) continue;
-        const info = classifyCode(code, s.name) || {};
-        const subtype = String(s.quoteCurrency || '').toUpperCase() === 'HKD' ? '港股' : info.subtype || '';
-        const cur = m.get(code) || { qty: 0, subtype, name: positionNames.get(code) || s.name || '' };
+        if (!marketByCode.has(code)) marketByCode.set(code, market);
+        else if (marketByCode.get(code) !== market) marketByCode.set(code, null);
+        const cur = m.get(key) || { code, market, qty: 0, subtype, name: positionNames.get(code) || s.name || '' };
         cur.qty += Number(s.quantity) || 0;
         cur.subtype = subtype || cur.subtype;
         cur.name = positionNames.get(code) || s.name || cur.name;
-        m.set(code, cur);
+        m.set(key, cur);
       }
     }
     trades.forEach(function (t) {
       const code = holdingCode(t.code, t.name);
-      const cutoff = anchor && (anchor.codeCutoffs.get(code) || anchor.anchorDate);
-      if (tradeDay(t) > date || (cutoff && tradeDay(t) <= cutoff)) return;
       const info = classifyCode(code, t.name) || {};
-      const cur = m.get(code) || { qty: 0, subtype: t.subtype || info.subtype, name: positionNames.get(code) || t.name || '' };
+      const currency = t.quote_currency || t.quoteCurrency;
+      const market = (!t.subtype && !currency && marketByCode.get(code)) ||
+        holdingMarket(t.subtype || info.subtype, currency);
+      const key = holdingBucketKey(market, code);
+      const cutoff = anchor && (anchor.holdingCutoffs.get(key) || anchor.anchorDate);
+      if (tradeDay(t) > date || (cutoff && tradeDay(t) <= cutoff)) return;
+      const cur = m.get(key) || { code, market, qty: 0, subtype: t.subtype || info.subtype, name: positionNames.get(code) || t.name || '' };
       const q = Number(t.quantity) || 0;
       if (t.direction === 'sell') cur.qty -= q;
       else if (t.direction === 'adjust') cur.qty = Math.max(0, q); // 目标数量绝对设置（0=清仓）
       else cur.qty += q; // buy / open 均累加
       cur.subtype = t.subtype || info.subtype || cur.subtype;
       cur.name = positionNames.get(code) || t.name || cur.name;
-      m.set(code, cur);
+      m.set(key, cur);
     });
     return m;
   }
@@ -349,9 +365,10 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     const missingCodes = [];
     const mvs = [];
     const usedDateByCode = {};
-    for (const [code, info] of held) {
+    for (const [, info] of held) {
       if (info.qty === 0) continue;
-      const market = info.subtype === '港股' ? 'HK' : 'CN';
+      const code = info.code;
+      const market = info.market || (info.subtype === '港股' ? 'HK' : 'CN');
       const state = marketStates[market] || await stateFor(market, d);
       let price = await effectivePrice(code, market, d, state.status, info.qty);
       if (!price) {

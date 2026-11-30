@@ -19,6 +19,7 @@
       "ipo-report/data/",
       "runtime/",
       "public/vendor/",
+      "public/dist/",
       "_deprecated/",
       "_probe/",
       "outputs/",
@@ -242,6 +243,18 @@
       "status": "registered"
     },
     {
+      "path": "server/errors",
+      "role": "domain",
+      "batch": 1,
+      "status": "registered"
+    },
+    {
+      "path": "shared/pure",
+      "role": "shared_pure",
+      "batch": 1,
+      "status": "registered"
+    },
+    {
       "path": "server/application",
       "role": "application",
       "batch": 2,
@@ -333,6 +346,24 @@
     }
   ],
   "fileRoles": [
+    {
+      "path": "server/services/convertibleBondValuationSync.js",
+      "role": "application",
+      "batch": 4,
+      "status": "registered"
+    },
+    {
+      "path": "server/scripts/cb_valuation_infer.py",
+      "role": "algorithm",
+      "batch": 4,
+      "status": "registered"
+    },
+    {
+      "path": "server/services/pythonRunner.js",
+      "role": "infrastructure",
+      "batch": 1,
+      "status": "registered"
+    },
     {
       "path": "server.js",
       "role": "config",

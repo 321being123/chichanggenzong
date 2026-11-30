@@ -488,7 +488,7 @@ function computeTtmFromReports(reports) {
  * 2026-11-08 生产事故——两处各自构造 annual，`sourceGapYears` 只进了名次那一路，
  * 已核实「源端不可恢复」的 601528.SH 仍被判待补，整批继续不可发布。
  */
-function annualFactsOf(profits, annualDividends, code, sourceGaps, listDate) {
+function annualFactsOf(profits, annualDividends, code, sourceGaps, listDate, asOfDate) {
   const rows = Array.isArray(profits) ? profits : [];
   const years = buildAnnualYears(rows, annualDividends);
   return {
@@ -504,6 +504,8 @@ function annualFactsOf(profits, annualDividends, code, sourceGaps, listDate) {
     listingYear: listingYearOf(listDate),
     // 已核实「源端不可恢复」的财年（方案 27.5 第 6 条）：只有登记过的年份才允许判 NOT_APPLICABLE。
     sourceGapYears: sourceGaps ? sourceGapYearsOf(sourceGaps, code) : [],
+    // FIX-19：评估年份，结合 listingYear 区分上市满一财年缺采集与上市不满一财年客观无年报。
+    asOfYear: asOfDate ? (Number(String(asOfDate).slice(0, 4)) || null) : null,
   };
 }
 
@@ -529,7 +531,7 @@ function buildRuleFacts(row, ctx) {
   // 自算 TTM（方案 27.4）：供应商 PE(TTM) 只作对照，利润口径由三段报表自行闭合。
   const ttm = companyKey && ctx.ttm ? ctx.ttm.get(companyKey) || null : null;
 
-  const annual = annualFactsOf(profits, annualDividends, row.code, ctx.sourceGaps, row.list_date);
+  const annual = annualFactsOf(profits, annualDividends, row.code, ctx.sourceGaps, row.list_date, ctx.asOfDate);
   const years = annual.years;
   const latestYear = annual.latestYear;
 
@@ -1080,7 +1082,7 @@ async function computeSelection(input, tx) {
     const profitRows = companyKey ? profits.get(companyKey) || [] : [];
     const dividendRows = companyKey ? annualDividends.get(companyKey) || [] : [];
     // 与三项名次用同一个构造函数、同一份原始行字段（2026-11-08 两处各造一份导致登记只生效一路）。
-    const annual = annualFactsOf(profitRows, dividendRows, row.code, ctx.sourceGaps, row.list_date);
+    const annual = annualFactsOf(profitRows, dividendRows, row.code, ctx.sourceGaps, row.list_date, asOfDate);
     anomalyById[Number(row.instrument_id)] = RULES.evaluateAnnualAnomaly(Object.assign({ market }, annual), params);
   });
 
@@ -3105,7 +3107,18 @@ async function getPortfolio(runId, options = {}) {
     kept: members.filter(member => previousIds.has(Number(member.instrument_id))).length,
   };
   const positionRatio = run.position_ratio === null || run.position_ratio === undefined ? null : Number(run.position_ratio);
-  const slots = RULES.DEFAULT_PARAMS.slotsPerMarket;
+  // FIX-18：组合解释按该次运行保存的 run.parameters 还原席位数与行业上限，缺省回退默认值
+  const parsedRunParams = (() => {
+    if (!run || !run.parameters) return {};
+    if (typeof run.parameters === 'object') return run.parameters;
+    try { return JSON.parse(run.parameters) || {}; } catch (_) { return {}; }
+  })();
+  const slots = Number.isFinite(Number(parsedRunParams.slotsPerMarket)) && Number(parsedRunParams.slotsPerMarket) > 0
+    ? Number(parsedRunParams.slotsPerMarket)
+    : RULES.DEFAULT_PARAMS.slotsPerMarket;
+  const industryLimitRatio = Number.isFinite(Number(parsedRunParams.industryLimitRatio)) && Number(parsedRunParams.industryLimitRatio) > 0
+    ? Number(parsedRunParams.industryLimitRatio)
+    : RULES.DEFAULT_PARAMS.industryLimitRatio;
   const investedDenominator = members.length;
   const industryBreakdown = [];
   const industryCount = new Map();
@@ -3126,7 +3139,7 @@ async function getPortfolio(runId, options = {}) {
       weightInMarketBudget: entry.weightInMarketBudget,
       // 实际股票子组合口径：不足 30 席时它和 1/30 不同；行业占预算 13.33% 不等于占股票 13.33%。
       weightInInvestedEquity: investedDenominator > 0 ? entry.count / investedDenominator : null,
-      limitRatio: RULES.DEFAULT_PARAMS.industryLimitRatio,
+      limitRatio: industryLimitRatio,
     }));
   });
   const weightsComplete = members.every(member => member.weight_in_market_budget !== null && member.weight_in_market_budget !== undefined);

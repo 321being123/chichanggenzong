@@ -191,11 +191,14 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
         limit: context.limit,
       });
     case 'classroom_window_backfill':
-      return require('../services/classroomPrecheckService').ensureRealClassroomDataAndPrecheck({
+      return require('../services/classroomPrecheckService').runClassroomWindowBackfill({
         industries: Array.isArray(context.industries) ? context.industries : [],
+        targetCodes: Array.isArray(context.targetCodes) ? context.targetCodes : [],
+        targetIndustryCodes: Array.isArray(context.targetIndustryCodes) ? context.targetIndustryCodes : [],
+        perIndustryTarget: Number(context.perIndustryTarget || 6),
+        limitCodes: context.limitCodes != null ? Number(context.limitCodes) : null,
         startYear: Number(context.startYear || 2011),
         totalRounds: Number(context.totalRounds || 15),
-        autoBackfill: true,
       });
     case 'convertible_bond_valuation_refresh':
       return require('../jobs/convertibleBondRefresh').runRefreshChain(reason, businessDate);

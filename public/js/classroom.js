@@ -1594,16 +1594,6 @@
     if ($('teacher-preview-result')) $('teacher-preview-result').textContent = '';
   }
 
-  function invalidateTeacherPreview() {
-    teacherOptionsState.optionsReqSeq++;
-    teacherOptionsState.sampleReqSeq++;
-    teacherOptionsState.previewReqSeq++;
-    teacherOptionsState.activePreview = null;
-    teacherOptionsState.confirmRequestId = null;
-    if ($('btn-teacher-confirm')) $('btn-teacher-confirm').hidden = true;
-    if ($('teacher-preview-result')) $('teacher-preview-result').textContent = '';
-  }
-
   function initTeacherIndustryRows() {
     const wrap = $('teacher-industry-rows');
     if (!wrap || wrap.children.length > 0) return;
@@ -1728,9 +1718,16 @@
         const opt = document.createElement('option');
         opt.value = ind.industryNodeId;
         opt.dataset.name = ind.industryName;
-        const suffix = ind.status === 'verifying'
-          ? '（校验中 ' + ind.verifiedCount + '/' + ind.coarseCount + '）'
-          : ('（合格 ' + ind.qualifiedCount + ' 只）');
+        let suffix = '（合格 ' + ind.qualifiedCount + ' 只）';
+        if (ind.status === 'verifying') {
+          suffix = '（校验中 ' + ind.verifiedCount + '/' + ind.coarseCount + '）';
+        } else if (ind.status === 'pending_backfill') {
+          suffix = '（待补齐：可用 ' + ind.qualifiedCount + ' / 候选 ' + ind.coarseCount + ' 只）';
+        } else if (ind.status === 'insufficient') {
+          suffix = '（候选不足 ' + ind.coarseCount + ' 只）';
+        } else if (ind.longSuspensionCount > 0 && ind.cleanCount < 3) {
+          suffix = '（合格 ' + ind.qualifiedCount + ' 只，含长停牌衔接）';
+        }
         opt.textContent = ind.industryName + suffix;
         opt.disabled = !ind.enabled;
         sel.appendChild(opt);
@@ -1887,8 +1884,18 @@
     const extra = res.mode === 'demo'
       ? (' ｜ 演示剧本：' + (res.demoVariant === 'random' ? ('随机种子 ' + res.demoSeed) : '固定教学剧本'))
       : (' ｜ 分类基准：' + (res.taxonomy || 'SW2021') + ' ｜ ' + (res.survivorBiasNotice || ''));
+    const resumptionHints = [];
+    if (res.mode === 'real' && res.precheck && Array.isArray(res.precheck.stockReports)) {
+      res.precheck.stockReports.forEach(function (sr) {
+        const r1 = (sr.years || [])[0];
+        if (r1 && r1.returnBasis === 'from_resumption_date') {
+          resumptionHints.push((sr.stockName || sr.canonicalCode) + '首轮从复牌日起算（取价日 ' + r1.startAdopted + '，估值日 ' + r1.valAdopted + '）');
+        }
+      });
+    }
+    const resumptionText = resumptionHints.length ? (' ｜ ' + resumptionHints.join('；')) : '';
     banner.textContent = '预览就绪（有效期至 ' + new Date(res.expiresAt).toLocaleTimeString() + '）：' +
-      res.startYear + '–' + res.endYear + extra;
+      res.startYear + '–' + res.endYear + extra + resumptionText;
     box.appendChild(banner);
   }
 
@@ -1982,7 +1989,7 @@
   async function runTeacherPrecheck() {
     const resBox = $('teacher-precheck-result');
     $('teacher-create-error').textContent = '';
-    resBox.textContent = '正在执行 15 年数据预检（若缺数将自动按需补全）...';
+    resBox.textContent = '正在执行 15 年数据只读预检...';
     try {
       const inputs = readTeacherCreateInputs();
       const res = await api.adminPrecheck({ startYear: inputs.startYear, industries: inputs.industries });
@@ -1990,11 +1997,7 @@
 
       const summary = document.createElement('div');
       summary.className = 'notice-banner';
-      const backfillInfo = res.autoBackfill && res.autoBackfill.attemptedCodes && res.autoBackfill.attemptedCodes.length
-        ? (' ｜ 已自动补全 ' + res.autoBackfill.attemptedCodes.length + ' 只标的（日线 ' + res.autoBackfill.filledBars + ' / 估值 ' + res.autoBackfill.filledValuations + ' / 停牌 ' + (res.autoBackfill.filledSuspensions || 0) + '）')
-        : '';
       summary.textContent = (res.pass ? '预检通过：可用于创建真实场次。' : ('预检未通过：' + (res.blockers || []).join('；'))) +
-        backfillInfo +
         ' ｜ 国债财富净值：' + (res.bondCheck && res.bondCheck.wealthCovered ? '已覆盖' : '未覆盖') +
         ' ｜ 转债校准样本：' + (res.cbCalibration ? res.cbCalibration.sampleCount : 0) + ' 条';
       resBox.appendChild(summary);
@@ -2012,13 +2015,28 @@
         const td3 = document.createElement('td'); td3.textContent = sr.stockName || '—';
         const td4 = document.createElement('td');
         const badge = document.createElement('span');
-        badge.className = 'precheck-badge ' + sr.status;
-        badge.textContent = sr.status === 'green' ? '正常' : (sr.status === 'yellow' ? '停牌顺延' : '不可用');
+        const badgeCls = sr.status === 'yellow_long_suspension' ? 'yellow' : sr.status;
+        badge.className = 'precheck-badge ' + badgeCls;
+        badge.textContent = sr.status === 'green'
+          ? '正常'
+          : (sr.status === 'yellow_long_suspension' ? '长停牌衔接' : (sr.status === 'yellow' ? '停牌顺延' : '不可用'));
         td4.appendChild(badge);
         const td5 = document.createElement('td');
         const firstBad = (sr.years || []).find(function (y) { return y.status === 'red'; });
-        const yellowCount = (sr.years || []).filter(function (y) { return y.status === 'yellow'; }).length;
-        td5.textContent = sr.reason || (firstBad ? firstBad.reason : (yellowCount ? ('含 ' + yellowCount + ' 年停牌顺延取价') : '15 年完整覆盖'));
+        const longSuspYears = (sr.years || []).filter(function (y) { return y.status === 'yellow_long_suspension'; });
+        const shortSuspYears = (sr.years || []).filter(function (y) { return y.status === 'yellow'; });
+        const fromResumption = (sr.years || []).find(function (y) { return y.returnBasis === 'from_resumption_date'; });
+        const detailParts = [];
+        if (fromResumption) {
+          detailParts.push(fromResumption.year + ' 年从复牌日起算（取价日 ' + fromResumption.startAdopted + '，估值日 ' + fromResumption.valAdopted + '）');
+        }
+        if (longSuspYears.length) {
+          detailParts.push('含 ' + longSuspYears.length + ' 年跨年长停牌锁仓衔接');
+        }
+        if (shortSuspYears.length) {
+          detailParts.push('含 ' + shortSuspYears.length + ' 年短停牌顺延');
+        }
+        td5.textContent = sr.reason || (firstBad ? firstBad.reason : (detailParts.length ? detailParts.join('；') : '15 年完整覆盖'));
         tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4); tr.appendChild(td5);
         tb.appendChild(tr);
       });

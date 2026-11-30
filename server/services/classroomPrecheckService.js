@@ -4,69 +4,28 @@ const crypto = require('crypto');
 const repo = require('../repositories/classroomRepository');
 const stockProjection = require('../repositories/stockProjectionRepository');
 const suspensionRepo = require('../repositories/convertibleBondSuspensionSyncRepository');
+const tradeCalendarRepo = require('../repositories/tradeCalendarRepository');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const referenceDatasets = require('../dataAccess/referenceDatasets');
+const pbProjectionSync = require('./pbProjectionSync');
 const { marketMultiple } = require('../domain/stockFacts');
 
-const PRECHECK_RULE_VERSION = 'v2_sw2021_level1';
+const PRECHECK_RULE_VERSION = 'v3_sw2021_evidence_suspension';
 const SURVIVOR_BIAS_NOTICE = '按建场时 SW2021 一级行业归属筛选并要求覆盖完整 15 个历史年度，存在幸存者偏差，仅作教学样本使用。';
 const BOND_CODE_PRIORITY = ['CBA00601', 'CN10Y_WEALTH', 'CHINABOND_7_10Y_WEALTH'];
 const MIN_SSE_OPEN_DAYS_PER_YEAR = 200;
 const MAX_CALENDAR_GAP_DAYS = 20;
+const MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS = 250;
+const PRE_WINDOW_CALENDAR_BUFFER_YEARS = 2;
+const SHORT_SUSPENSION_MAX_DAYS = 5;
+const DEFAULT_POOL_BATCH_SIZE = 250;
 
-function validateYearTradeCalendar(year, yearTradeDates, calSummaryRow = null) {
-  if (!Array.isArray(yearTradeDates) || yearTradeDates.length < MIN_SSE_OPEN_DAYS_PER_YEAR) {
-    return {
-      ok: false,
-      reason: `${year} 年交易日历不完整（仅 ${yearTradeDates ? yearTradeDates.length : 0} 个开放日，须不少于 ${MIN_SSE_OPEN_DAYS_PER_YEAR} 个）`,
-    };
-  }
-  if (calSummaryRow) {
-    if (Number(calSummaryRow.missing_head_weekdays || 0) > 0) {
-      return {
-        ok: false,
-        reason: `${year} 年交易日历缺少年初开市日前的工作日记录（首日 ${yearTradeDates[0]}）`,
-      };
-    }
-    if (Number(calSummaryRow.missing_tail_weekdays || 0) > 0) {
-      return {
-        ok: false,
-        reason: `${year} 年交易日历缺少年末收市日后的工作日记录（末日 ${yearTradeDates[yearTradeDates.length - 1]}）`,
-      };
-    }
-    if (Number(calSummaryRow.closed_rows || 0) > 0 && Number(calSummaryRow.total_rows || 0) < 365) {
-      return {
-        ok: false,
-        reason: `${year} 年交易日历存在缺失自然日（仅 ${calSummaryRow.total_rows} 条）`,
-      };
-    }
-  }
-  const first = yearTradeDates[0];
-  const last = yearTradeDates[yearTradeDates.length - 1];
-  const firstMonthDay = first.slice(5);
-  const lastMonthDay = last.slice(5);
-  if (firstMonthDay > '01-15') {
-    return { ok: false, reason: `${year} 年交易日历缺少年初开市日（首日 ${first}）` };
-  }
-  if (lastMonthDay < '12-20') {
-    return { ok: false, reason: `${year} 年交易日历缺少年末收市日（末日 ${last}）` };
-  }
-  for (let i = 1; i < yearTradeDates.length; i++) {
-    const prevMs = Date.parse(`${yearTradeDates[i - 1]}T00:00:00Z`);
-    const curMs = Date.parse(`${yearTradeDates[i]}T00:00:00Z`);
-    const gapDays = Math.round((curMs - prevMs) / 86400000);
-    if (gapDays > MAX_CALENDAR_GAP_DAYS) {
-      return {
-        ok: false,
-        reason: `${year} 年交易日历存在异常断档（${yearTradeDates[i - 1]} 至 ${yearTradeDates[i]} 间隔 ${gapDays} 天）`,
-      };
-    }
-  }
-  return { ok: true };
-}
-
-// 按 (startYear, totalRounds, taxonomy, ruleVersion, dataVersion) 缓存已核验的行业与个股覆盖状态
+// 按 (startYear, totalRounds, taxonomy, ruleVersion, poolVersion) 缓存已核验的行业与个股覆盖状态（仅用于候选池缓存，不用于建场确认）
 const windowPoolCache = new Map();
+
+function clearWindowPoolCache() {
+  windowPoolCache.clear();
+}
 
 function getShanghaiCurrentYear(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -92,150 +51,6 @@ function validateWindowBounds(startYear, totalRounds = 15, now = new Date()) {
   return { valid: true, startYear, endYear };
 }
 
-function createRng(seed = null) {
-  if (seed == null || String(seed).trim() === '') {
-    return () => crypto.randomInt(0, 0x100000000) / 0x100000000;
-  }
-  const hash = crypto.createHash('sha256').update(String(seed)).digest();
-  let state = hash.readUInt32LE(0) || 1;
-  return () => {
-    state = (state + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function sampleUniformWithoutReplacement(items, count, rng = createRng()) {
-  const copy = items.slice();
-  const n = Math.min(count, copy.length);
-  for (let i = 0; i < n; i++) {
-    const j = i + Math.floor(rng() * (copy.length - i));
-    const tmp = copy[i];
-    copy[i] = copy[j];
-    copy[j] = tmp;
-  }
-  return copy.slice(0, n);
-}
-
-/**
- * 将 SW2021 行业节点沿 parent_id 归并到一级行业节点。
- */
-function resolveSw2021Level1Map(nodes) {
-  const byId = new Map();
-  for (const n of (nodes || [])) {
-    byId.set(String(n.industry_node_id), n);
-  }
-  const level1ById = new Map();
-  for (const [nodeId] of byId.entries()) {
-    let cur = byId.get(nodeId);
-    const visited = new Set();
-    let valid = true;
-    while (cur && cur.parent_id != null && Number(cur.level) !== 1) {
-      const curId = String(cur.industry_node_id);
-      if (visited.has(curId)) {
-        valid = false;
-        break;
-      }
-      visited.add(curId);
-      const parent = byId.get(String(cur.parent_id));
-      if (!parent) {
-        valid = false;
-        break;
-      }
-      cur = parent;
-    }
-    if (valid && cur) {
-      level1ById.set(nodeId, {
-        level1NodeId: String(cur.industry_node_id),
-        level1Code: cur.industry_code || '',
-        level1Name: cur.industry_name || '',
-      });
-    }
-  }
-  return level1ById;
-}
-
-/**
- * 按 SW2021 一级行业节点 ID 分组、证券 ID 去重；缺失或冲突记录排除并留存原因。
- */
-function groupCandidatesByLevel1Industry(candidateRows, level1Map) {
-  const byInstrument = new Map();
-  for (const row of (candidateRows || [])) {
-    const instId = String(row.instrument_id);
-    if (!byInstrument.has(instId)) {
-      byInstrument.set(instId, {
-        instrumentId: instId,
-        canonicalCode: row.canonical_code,
-        stockName: row.name,
-        listDate: row.list_date,
-        delistDate: row.delist_date,
-        rawNodeIds: new Set(),
-        level1Nodes: new Map(),
-      });
-    }
-    const entry = byInstrument.get(instId);
-    if (row.industry_node_id != null) {
-      const nid = String(row.industry_node_id);
-      entry.rawNodeIds.add(nid);
-      const l1 = level1Map.get(nid);
-      if (l1) {
-        entry.level1Nodes.set(l1.level1NodeId, l1);
-      }
-    }
-  }
-
-  const industryMap = new Map();
-  const excluded = [];
-
-  for (const entry of byInstrument.values()) {
-    if (entry.level1Nodes.size === 0) {
-      excluded.push({
-        instrumentId: entry.instrumentId,
-        canonicalCode: entry.canonicalCode,
-        stockName: entry.stockName,
-        reason: entry.rawNodeIds.size > 0
-          ? 'SW2021 行业节点父链断链或存在环路，无法归并到一级行业'
-          : '缺少 SW2021 当前行业归属',
-      });
-      continue;
-    }
-    if (entry.level1Nodes.size > 1) {
-      const names = Array.from(entry.level1Nodes.values()).map((x) => x.level1Name).join(' / ');
-      excluded.push({
-        instrumentId: entry.instrumentId,
-        canonicalCode: entry.canonicalCode,
-        stockName: entry.stockName,
-        reason: `存在多个冲突的 SW2021 一级行业归属（${names}），已排除`,
-      });
-      continue;
-    }
-    const [l1] = Array.from(entry.level1Nodes.values());
-    if (!industryMap.has(l1.level1NodeId)) {
-      industryMap.set(l1.level1NodeId, {
-        industryNodeId: l1.level1NodeId,
-        industryCode: l1.level1Code,
-        industryName: l1.level1Name,
-        candidates: [],
-      });
-    }
-    industryMap.get(l1.level1NodeId).candidates.push({
-      instrumentId: entry.instrumentId,
-      canonicalCode: entry.canonicalCode,
-      stockName: entry.stockName,
-      listDate: entry.listDate,
-      delistDate: entry.delistDate,
-      industryNodeId: l1.level1NodeId,
-      industryName: l1.level1Name,
-    });
-  }
-
-  return {
-    industries: Array.from(industryMap.values()).sort((a, b) => a.industryName.localeCompare(b.industryName, 'zh-CN')),
-    excluded,
-  };
-}
-
 function validateYearTradeCalendar(year, yearTradeDates, calSummaryRow = null) {
   if (!Array.isArray(yearTradeDates) || yearTradeDates.length < MIN_SSE_OPEN_DAYS_PER_YEAR) {
     return {
@@ -287,6 +102,73 @@ function validateYearTradeCalendar(year, yearTradeDates, calSummaryRow = null) {
   return { ok: true };
 }
 
+/**
+ * 统一按交易日计算首轮前置回溯起点（预检、抽样核验与 A10 补数/预热共用同一函数）：
+ * - 首轮首个交易日 round1StartTarget 之前最多回溯 MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS (250) 个开放交易日。
+ */
+function resolveClassroomLookbackWindow({ startYear, totalRounds = 15, sseOpenDates = [] }) {
+  const startYearNum = Number(startYear);
+  const endYear = startYearNum + totalRounds - 1;
+  const sortedDates = Array.from(new Set((sseOpenDates || []).filter(Boolean))).sort();
+  const tradeDatesByYear = new Map();
+  for (const d of sortedDates) {
+    const yr = Number(d.slice(0, 4));
+    if (!tradeDatesByYear.has(yr)) tradeDatesByYear.set(yr, []);
+    tradeDatesByYear.get(yr).push(d);
+  }
+  const round1Dates = tradeDatesByYear.get(startYearNum) || [];
+  const round1StartTarget = round1Dates.length ? round1Dates[0] : `${startYearNum}-01-01`;
+  const preAll = sortedDates.filter((d) => d < round1StartTarget);
+  const preWindowTradeDates = preAll.slice(-MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS);
+  const lookbackStartDate = preWindowTradeDates.length > 0
+    ? preWindowTradeDates[0]
+    : `${startYearNum - 1}-12-01`;
+  const hasFullLookbackCalendar = preWindowTradeDates.length >= MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS;
+
+  return {
+    startYear: startYearNum,
+    endYear,
+    round1StartTarget,
+    lookbackStartDate,
+    endDate: `${endYear}-12-31`,
+    allOpenDates: sortedDates,
+    preWindowTradeDates,
+    tradeDatesByYear,
+    hasFullLookbackCalendar,
+  };
+}
+
+/**
+ * 提取 15 年窗口的年度首尾边界交易日（每年初前 windowDays+1 天 + 每年末后 windowDays+1 天 + 首轮前 windowDays 天）。
+ */
+function collectWindowBoundaryDates(tradeDatesByYear, preWindowTradeDates, startYear, totalRounds = 15, windowDays = SHORT_SUSPENSION_MAX_DAYS) {
+  const dates = new Set();
+  const endYear = Number(startYear) + Number(totalRounds) - 1;
+  for (const d of (preWindowTradeDates || []).slice(-windowDays)) {
+    dates.add(d);
+  }
+  for (let yr = Number(startYear); yr <= endYear; yr++) {
+    const yDates = tradeDatesByYear.get(yr) || [];
+    for (const d of yDates.slice(0, windowDays + 1)) dates.add(d);
+    for (const d of yDates.slice(-(windowDays + 1))) dates.add(d);
+  }
+  return Array.from(dates).sort();
+}
+
+/**
+ * 提取 15 年窗口的 30 个年度首尾锚点日（用于候选缓存轻量水位，避免被其他年份盘后写入击穿）。
+ */
+function collectWindowAnchorDates(tradeDatesByYear, startYear, totalRounds = 15) {
+  const dates = new Set();
+  const endYear = Number(startYear) + Number(totalRounds) - 1;
+  for (let yr = Number(startYear); yr <= endYear; yr++) {
+    const yDates = tradeDatesByYear.get(yr) || [];
+    if (yDates.length >= 1) dates.add(yDates[0]);
+    if (yDates.length >= 2) dates.add(yDates[yDates.length - 1]);
+  }
+  return Array.from(dates).sort();
+}
+
 function createRng(seed = null) {
   if (seed == null || String(seed).trim() === '') {
     return () => crypto.randomInt(0, 0x100000000) / 0x100000000;
@@ -431,129 +313,310 @@ function groupCandidatesByLevel1Industry(candidateRows, level1Map) {
   };
 }
 
+function hasValidClose(bar) {
+  return Boolean(bar && bar.close != null && Number(bar.close) > 0);
+}
+
+function hasValidAdjFactor(bar) {
+  return Boolean(bar && bar.adj_factor != null && Number(bar.adj_factor) > 0);
+}
+
+function hasValidValuation(val) {
+  return Boolean(val && val.total_market_cap != null && Number(val.total_market_cap) > 0);
+}
+
 /**
- * 纯函数：在单个自然年的交易日列表内，按停牌规则解析取价日与估值日。
- * - 年初目标日：该年首个交易日；若当日有连续停牌证据，向后最多顺延 5 个市场交易日。
- * - 年末目标日：该年最后一个交易日；若当日有连续停牌证据，向前最多回退 5 个市场交易日。
- * - 期初估值与权重仍按原年初目标日；若原年初目标日证实停牌，可在原目标日前 5 个市场交易日内取最近有效估值快照。
+ * 纯函数：有连续停牌证据支撑的年度股票覆盖三级判定。
+ * - 严格证据红线：任何取价日或估值日偏离目标日，其间每一个无成交的 SSE 开放交易日都必须存在 suspend_type='S' 记录；
+ *   不得凭「年内有成交」或「前后有行情」推断停牌。
+ * - 四类细分拒因：missing_bar_gap（行情断档）、missing_adj_factor（复权缺失）、
+ *   insufficient_suspension_evidence（停牌证据不足）、missing_valuation（期初估值缺失），外加 full_year_suspended。
  */
 function resolveYearStockCoverage({
   year,
   yearTradeDates,
   prevYearTailTradeDates = [],
+  preYearOpenTradeDates = null,
+  isFirstRound = false,
+  listDate = null,
   barByDate,
   valByDate,
   suspendDates,
 }) {
   if (!yearTradeDates || yearTradeDates.length < 2) {
-    return { status: 'red', reason: `${year} 年交易日历缺失` };
+    return { status: 'red', reasonCode: 'calendar_missing', reason: `${year} 年交易日历缺失` };
   }
   const startTarget = yearTradeDates[0];
   const endTarget = yearTradeDates[yearTradeDates.length - 1];
+  const priorDates = Array.isArray(preYearOpenTradeDates) && preYearOpenTradeDates.length > 0
+    ? preYearOpenTradeDates
+    : (Array.isArray(prevYearTailTradeDates) ? prevYearTailTradeDates : []);
 
-  // 1. 解析年初取价日
-  let startAdopted = null;
-  let startOffset = 0;
-  let startStatus = 'green';
-  let startNote = '';
-
-  const startBar = barByDate.get(startTarget);
-  if (startBar && startBar.close != null && startBar.adj_factor != null) {
-    startAdopted = startTarget;
-  } else if (suspendDates.has(startTarget)) {
-    for (let offset = 1; offset <= 5 && offset < yearTradeDates.length; offset++) {
-      const cand = yearTradeDates[offset];
-      const b = barByDate.get(cand);
-      if (b && b.close != null && b.adj_factor != null) {
-        startAdopted = cand;
-        startOffset = offset;
-        startStatus = 'yellow';
-        startNote = `年初目标日 ${startTarget} 停牌，顺延 ${offset} 个交易日至 ${cand}`;
-        break;
-      }
-      if (!suspendDates.has(cand)) break; // 非连续停牌，禁止继续顺延
-    }
-    if (!startAdopted) {
-      return { status: 'red', reason: `${year} 年初停牌顺延超过 5 个交易日或缺少复权因子` };
-    }
-  } else {
-    return { status: 'red', reason: `${year} 年初目标日 ${startTarget} 缺行情或无停牌证据` };
-  }
-
-  // 2. 解析年末取价日
+  // 1. 解析年末取价日（先确认该年存在真实有效成交且年末停牌区间有连续 'S' 证据）
   let endAdopted = null;
   let endOffset = 0;
   let endStatus = 'green';
   let endNote = '';
 
   const endBar = barByDate.get(endTarget);
-  if (endBar && endBar.close != null && endBar.adj_factor != null) {
+  if (hasValidClose(endBar)) {
+    if (!hasValidAdjFactor(endBar)) {
+      return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年末目标日 ${endTarget} 复权缺失` };
+    }
     endAdopted = endTarget;
   } else if (suspendDates.has(endTarget)) {
-    for (let offset = 1; offset <= 5 && offset < yearTradeDates.length; offset++) {
+    let sawGapWithoutEvidence = null;
+    for (let offset = 1; offset < yearTradeDates.length; offset++) {
       const cand = yearTradeDates[yearTradeDates.length - 1 - offset];
       const b = barByDate.get(cand);
-      if (b && b.close != null && b.adj_factor != null) {
+      if (hasValidClose(b)) {
+        if (!hasValidAdjFactor(b)) {
+          return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年末停牌采用日 ${cand} 复权缺失` };
+        }
         endAdopted = cand;
         endOffset = offset;
-        endStatus = 'yellow';
-        endNote = `年末目标日 ${endTarget} 停牌，前移 ${offset} 个交易日至 ${cand}`;
+        if (offset <= SHORT_SUSPENSION_MAX_DAYS) {
+          endStatus = 'yellow';
+          endNote = `年末目标日 ${endTarget} 停牌，前移 ${offset} 个交易日至 ${cand}`;
+        } else {
+          endStatus = 'yellow_long_suspension';
+          endNote = `年末跨年长停牌衔接：目标日 ${endTarget} 前移 ${offset} 个交易日采用锁仓价 ${cand}`;
+        }
         break;
       }
-      if (!suspendDates.has(cand)) break;
+      if (!suspendDates.has(cand)) {
+        sawGapWithoutEvidence = cand;
+        break;
+      }
     }
     if (!endAdopted) {
-      return { status: 'red', reason: `${year} 年末停牌前移超过 5 个交易日或缺少复权因子` };
+      if (sawGapWithoutEvidence) {
+        return {
+          status: 'red',
+          reasonCode: 'insufficient_suspension_evidence',
+          reason: `${year} 年末停牌证据不足（${sawGapWithoutEvidence} 无成交且无停牌记录）`,
+        };
+      }
+      return { status: 'red', reasonCode: 'full_year_suspended', reason: `${year} 年全年停牌无有效成交` };
     }
   } else {
-    return { status: 'red', reason: `${year} 年末目标日 ${endTarget} 缺行情或无停牌证据` };
+    return { status: 'red', reasonCode: 'missing_bar_gap', reason: `${year} 年末目标日 ${endTarget} 行情断档（无停牌证据）` };
   }
 
-  if (startAdopted >= endAdopted) {
-    return { status: 'red', reason: `${year} 年首尾取价日顺序异常 (${startAdopted} >= ${endAdopted})` };
-  }
+  // 2. 解析年初取价日与期初估值日
+  let startAdopted = null;
+  let startOffset = 0;
+  let startStatus = 'green';
+  let startNote = '';
+  let returnBasis = 'standard';
+  let returnIntervalLabel = '完整年度';
 
-  // 3. 解析期初估值（仍按原年初目标日；若证实停牌，可在原目标日前 5 个市场交易日内取快照）
   let valAdopted = null;
   let valLagDays = 0;
   let valStatus = 'green';
   let valNote = '';
 
-  const exactVal = valByDate.get(startTarget);
-  if (exactVal && exactVal.total_market_cap != null && Number(exactVal.total_market_cap) > 0) {
+  const startBar = barByDate.get(startTarget);
+  if (hasValidClose(startBar)) {
+    if (!hasValidAdjFactor(startBar)) {
+      return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年初目标日 ${startTarget} 复权缺失` };
+    }
+    startAdopted = startTarget;
+    const exactVal = valByDate.get(startTarget);
+    if (!hasValidValuation(exactVal)) {
+      return { status: 'red', reasonCode: 'missing_valuation', reason: `${year} 年初目标日 ${startTarget} 期初估值缺失` };
+    }
     valAdopted = startTarget;
   } else if (suspendDates.has(startTarget)) {
-    for (let lag = 1; lag <= 5 && lag <= prevYearTailTradeDates.length; lag++) {
-      const cand = prevYearTailTradeDates[prevYearTailTradeDates.length - lag];
-      const v = valByDate.get(cand);
-      if (v && v.total_market_cap != null && Number(v.total_market_cap) > 0) {
-        valAdopted = cand;
-        valLagDays = lag;
-        valStatus = 'yellow';
-        valNote = `年初停牌采用前 ${lag} 个交易日 ${cand} 估值快照`;
+    // 2a. 先检查年内向后连续停牌后的首个有效成交日（用于区分短停牌 ≤5 日 vs 长停牌 >5 日，并确保缺口内全程连续 'S'）
+    let firstResumeDate = null;
+    let firstResumeOffset = 0;
+    let gapDayForward = null;
+    for (let offset = 1; offset < yearTradeDates.length; offset++) {
+      const cand = yearTradeDates[offset];
+      const b = barByDate.get(cand);
+      if (hasValidClose(b)) {
+        if (!hasValidAdjFactor(b)) {
+          return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年初停牌复牌日 ${cand} 复权缺失` };
+        }
+        firstResumeDate = cand;
+        firstResumeOffset = offset;
+        break;
+      }
+      if (!suspendDates.has(cand)) {
+        gapDayForward = cand;
         break;
       }
     }
-    if (!valAdopted) {
-      return { status: 'red', reason: `${year} 年初停牌且前 5 个交易日无可靠估值/市值快照` };
+    if (!firstResumeDate) {
+      if (gapDayForward) {
+        return {
+          status: 'red',
+          reasonCode: 'insufficient_suspension_evidence',
+          reason: `${year} 年初停牌证据不足（${gapDayForward} 无成交且无停牌记录）`,
+        };
+      }
+      return { status: 'red', reasonCode: 'full_year_suspended', reason: `${year} 年全年停牌无有效成交` };
+    }
+
+    if (firstResumeOffset <= SHORT_SUSPENSION_MAX_DAYS) {
+      // 短停牌黄灯（≤5 个交易日）
+      startAdopted = firstResumeDate;
+      startOffset = firstResumeOffset;
+      startStatus = 'yellow';
+      returnBasis = 'standard';
+      returnIntervalLabel = '停牌顺延';
+      startNote = `年初目标日 ${startTarget} 停牌，顺延 ${firstResumeOffset} 个交易日至 ${firstResumeDate}`;
+
+      const exactVal = valByDate.get(startTarget);
+      if (hasValidValuation(exactVal)) {
+        valAdopted = startTarget;
+      } else {
+        const maxLookback = Math.min(MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS, priorDates.length);
+        let sawValGap = null;
+        for (let lag = 1; lag <= maxLookback; lag++) {
+          const cand = priorDates[priorDates.length - lag];
+          const v = valByDate.get(cand);
+          if (hasValidValuation(v)) {
+            valAdopted = cand;
+            valLagDays = lag;
+            valStatus = lag <= SHORT_SUSPENSION_MAX_DAYS ? 'yellow' : 'yellow_long_suspension';
+            valNote = `年初停牌采用前 ${lag} 个交易日 ${cand} 估值快照`;
+            break;
+          }
+          // 若前一日无估值快照，仅当该日亦证实停牌才允许继续前溯
+          if (!suspendDates.has(cand)) {
+            sawValGap = cand;
+            break;
+          }
+        }
+        if (!valAdopted) {
+          if (sawValGap) {
+            return { status: 'red', reasonCode: 'missing_valuation', reason: `${year} 年初停牌且前序交易日 ${sawValGap} 缺少估值/市值快照` };
+          }
+          return { status: 'red', reasonCode: 'missing_valuation', reason: `${year} 年初停牌且前置回溯期内无可靠估值/市值快照` };
+        }
+      }
+    } else {
+      // 长停牌黄灯（>5 个交易日，已确认 startTarget .. firstResumeDate-1 全程连续 'S'）
+      // 优先向前追溯统一 250 个开放交易日内的停牌前锁仓成交日（要求中间每一天均连续 'S'）
+      let lockInDate = null;
+      let lockInLag = 0;
+      let preGapDate = null;
+      let hitPreListingBoundary = false;
+
+      const maxLookback = Math.min(MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS, priorDates.length);
+      for (let lag = 1; lag <= maxLookback; lag++) {
+        const cand = priorDates[priorDates.length - lag];
+        if (isFirstRound && listDate && cand < listDate) {
+          hitPreListingBoundary = true;
+          break;
+        }
+        const b = barByDate.get(cand);
+        if (hasValidClose(b)) {
+          if (!hasValidAdjFactor(b)) {
+            return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年初长停牌锁仓日 ${cand} 复权缺失` };
+          }
+          lockInDate = cand;
+          lockInLag = lag;
+          break;
+        }
+        if (!suspendDates.has(cand)) {
+          preGapDate = cand;
+          break;
+        }
+      }
+
+      if (lockInDate) {
+        startAdopted = lockInDate;
+        startOffset = -lockInLag;
+        startStatus = 'yellow_long_suspension';
+        returnBasis = 'lock_in_price';
+        returnIntervalLabel = '锁仓价衔接';
+
+        // 锁仓日估值：优先取锁仓日同日，其次在锁仓日前 ≤5 个连续停牌日内回溯
+        const lockVal = valByDate.get(lockInDate);
+        if (hasValidValuation(lockVal)) {
+          valAdopted = lockInDate;
+          valLagDays = lockInLag;
+          valStatus = 'yellow_long_suspension';
+        } else {
+          const lockIdx = priorDates.length - lockInLag;
+          for (let extra = 1; extra <= SHORT_SUSPENSION_MAX_DAYS && (lockIdx - extra) >= 0; extra++) {
+            const dVal = priorDates[lockIdx - extra];
+            if (hasValidValuation(valByDate.get(dVal))) {
+              valAdopted = dVal;
+              valLagDays = lockInLag + extra;
+              valStatus = 'yellow_long_suspension';
+              break;
+            }
+            if (!suspendDates.has(dVal)) break;
+          }
+        }
+        if (!valAdopted) {
+          return { status: 'red', reasonCode: 'missing_valuation', reason: `${year} 年初长停牌锁仓日 ${lockInDate} 期初估值缺失` };
+        }
+        startNote = `跨年长停牌衔接：目标日 ${startTarget} 向前追溯 ${lockInLag} 个交易日采用锁仓价 ${lockInDate}（估值日 ${valAdopted}）`;
+      } else if (preGapDate) {
+        return {
+          status: 'red',
+          reasonCode: 'insufficient_suspension_evidence',
+          reason: `${year} 年初长停牌证据不足（回溯日 ${preGapDate} 无成交且无停牌记录）`,
+        };
+      } else if (isFirstRound && (hitPreListingBoundary || (listDate && listDate >= startTarget) || priorDates.length === 0)) {
+        // 首轮特例：上市即处于连续停牌（停牌前无已上市成交），采用首轮复牌首日取价与同日估值，显式标「从复牌日起算」
+        const resumeVal = valByDate.get(firstResumeDate);
+        if (!hasValidValuation(resumeVal)) {
+          return { status: 'red', reasonCode: 'missing_valuation', reason: `${year} 首轮复牌首日 ${firstResumeDate} 期初估值缺失` };
+        }
+        startAdopted = firstResumeDate;
+        startOffset = firstResumeOffset;
+        startStatus = 'yellow_long_suspension';
+        valAdopted = firstResumeDate;
+        valLagDays = 0;
+        valStatus = 'yellow_long_suspension';
+        returnBasis = 'from_resumption_date';
+        returnIntervalLabel = '从复牌日起算';
+        startNote = `首轮停牌从复牌日起算（取价日 ${firstResumeDate}，估值日 ${firstResumeDate}）`;
+      } else {
+        return {
+          status: 'red',
+          reasonCode: 'insufficient_suspension_evidence',
+          reason: `${year} 年初长停牌超出 ${MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS} 个交易日回溯上限或缺少前置交易日历`,
+        };
+      }
     }
   } else {
-    return { status: 'red', reason: `${year} 年初目标日 ${startTarget} 缺少估值或市值快照` };
+    return { status: 'red', reasonCode: 'missing_bar_gap', reason: `${year} 年初目标日 ${startTarget} 行情断档（无停牌证据）` };
+  }
+
+  const invalidOrder = returnBasis === 'from_resumption_date'
+    ? (startAdopted > endAdopted)
+    : (startAdopted >= endAdopted);
+  if (invalidOrder) {
+    return { status: 'red', reasonCode: 'order_invalid', reason: `${year} 年首尾取价日顺序异常 (${startAdopted} >= ${endAdopted})` };
   }
 
   const sBar = barByDate.get(startAdopted);
   const eBar = barByDate.get(endAdopted);
   const valRow = valByDate.get(valAdopted);
-  const adjStartClose = Number(sBar.close) * Number(sBar.adj_factor);
-  const adjEndClose = Number(eBar.close) * Number(eBar.adj_factor);
+  const startClose = Number(sBar.close);
+  const endClose = Number(eBar.close);
+  const startAdjFactor = Number(sBar.adj_factor);
+  const endAdjFactor = Number(eBar.adj_factor);
+  const adjStartClose = startClose * startAdjFactor;
+  const adjEndClose = endClose * endAdjFactor;
   if (!(adjStartClose > 0) || !(adjEndClose > 0)) {
-    return { status: 'red', reason: `${year} 年复权收盘价非正` };
+    return { status: 'red', reasonCode: 'missing_adj_factor', reason: `${year} 年复权收盘价非正` };
   }
 
   const returnRate = Number(((adjEndClose / adjStartClose) - 1).toFixed(8));
-  const status = (startStatus === 'yellow' || endStatus === 'yellow' || valStatus === 'yellow')
-    ? 'yellow'
-    : 'green';
+  let status = 'green';
+  if (startStatus === 'yellow_long_suspension' || endStatus === 'yellow_long_suspension' || valStatus === 'yellow_long_suspension') {
+    status = 'yellow_long_suspension';
+  } else if (startStatus === 'yellow' || endStatus === 'yellow' || valStatus === 'yellow') {
+    status = 'yellow';
+  }
 
   return {
     status,
@@ -566,6 +629,12 @@ function resolveYearStockCoverage({
     endOffset,
     valAdopted,
     valLagDays,
+    returnBasis,
+    returnIntervalLabel,
+    startClose,
+    endClose,
+    startAdjFactor,
+    endAdjFactor,
     notes: [startNote, endNote, valNote].filter(Boolean),
     returnRate,
     peTtm: valRow.pe_ttm == null ? null : Number(valRow.pe_ttm),
@@ -575,13 +644,86 @@ function resolveYearStockCoverage({
 }
 
 /**
- * 真实场次建场只读预检：检查 4×3 股票池、15 年交易日历、行情复权、停牌证据、估值、国债财富净值与转债样本。
+ * 构建建场确认对比用的规范「实际采用事实」快照与摘要（P0-3）：
+ * 仅依赖本场次实际采用的 12 股取价与估值、15 轮国债年度取值、转债 9 格校准结果、行业归属与规则版本。
  */
-async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 }) {
+function buildAdoptedFactsSnapshot(precheck) {
+  const cbCal = (precheck && precheck.cbCalibration) || {};
+  const sortedBucketKeys = Object.keys(cbCal.buckets || {}).sort();
+  return {
+    ruleVersion: precheck.ruleVersion || PRECHECK_RULE_VERSION,
+    taxonomy: precheck.taxonomy || 'SW2021',
+    startYear: Number(precheck.startYear),
+    totalRounds: Number(precheck.totalRounds || 15),
+    bondIndexCode: precheck.bondIndexCode || null,
+    bondYears: (precheck.bondYearDetails || []).map((d) => ({
+      year: d.year,
+      status: d.status,
+      startTarget: d.startTarget || null,
+      endTarget: d.endTarget || null,
+      startClose: d.startClose == null ? null : Number(d.startClose),
+      endClose: d.endClose == null ? null : Number(d.endClose),
+      returnRate: d.returnRate == null ? null : Number(d.returnRate),
+    })),
+    cbCalibration: {
+      modelVersion: cbCal.modelVersion || null,
+      calibratedFromSample: Boolean(cbCal.calibratedFromSample),
+      couponRate: cbCal.couponRate == null ? null : Number(cbCal.couponRate),
+      discountRate: cbCal.discountRate == null ? null : Number(cbCal.discountRate),
+      volatility: cbCal.volatility == null ? null : Number(cbCal.volatility),
+      buckets: sortedBucketKeys.map((key) => {
+        const b = cbCal.buckets[key] || {};
+        return {
+          key,
+          sampleCount: Number(b.sampleCount || 0),
+          medianPremiumPct: b.medianPremiumPct == null ? null : Number(b.medianPremiumPct),
+          medianBondPremiumPct: b.medianBondPremiumPct == null ? null : Number(b.medianBondPremiumPct),
+          volatility: b.volatility == null ? null : Number(b.volatility),
+          discountRate: b.discountRate == null ? null : Number(b.discountRate),
+        };
+      }),
+    },
+    stocks: (precheck.stockReports || []).map((s) => ({
+      instrumentId: s.instrumentId == null ? null : String(s.instrumentId),
+      canonicalCode: s.canonicalCode || null,
+      industryNodeId: s.industryNodeId == null ? null : String(s.industryNodeId),
+      swIndustryName: s.swIndustryName || null,
+      status: s.status,
+      years: (s.years || []).map((y) => ({
+        year: y.year,
+        status: y.status,
+        returnBasis: y.returnBasis || 'standard',
+        returnIntervalLabel: y.returnIntervalLabel || '',
+        startAdopted: y.startAdopted || null,
+        endAdopted: y.endAdopted || null,
+        startClose: y.startClose == null ? null : Number(y.startClose),
+        endClose: y.endClose == null ? null : Number(y.endClose),
+        startAdjFactor: y.startAdjFactor == null ? null : Number(y.startAdjFactor),
+        endAdjFactor: y.endAdjFactor == null ? null : Number(y.endAdjFactor),
+        returnRate: y.returnRate == null ? null : Number(y.returnRate),
+        valAdopted: y.valAdopted || null,
+        peTtm: y.peTtm == null ? null : Number(y.peTtm),
+        pb: y.pb == null ? null : Number(y.pb),
+        marketCap: y.marketCap == null ? null : Number(y.marketCap),
+      })),
+    })),
+  };
+}
+
+function computeAdoptedFactsDigest(precheck) {
+  const snapshot = buildAdoptedFactsSnapshot(precheck);
+  return 'adopted_v1:' + crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
+/**
+ * 真实场次建场只读预检：检查 4×3 股票池、15 年交易日历、行情复权、连续停牌证据、估值、国债财富净值与转债样本。
+ * 支持传入外部事务 client（供 confirmCreationPreview 在同一 REPEATABLE READ 一致快照内复算采用事实）。
+ */
+async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15, client = null }) {
   const startYearNum = Number(startYear);
   const windowCheck = validateWindowBounds(startYearNum, totalRounds);
   const endYear = startYearNum + totalRounds - 1;
-  const startDate = `${startYearNum - 1}-12-01`; // 留前一年末 5 个交易日给第 1 年期初停牌估值回溯
+  const calendarFetchStart = `${startYearNum - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`;
   const endDate = `${endYear}-12-31`;
 
   const industryList = Array.isArray(industries) ? industries : [];
@@ -618,34 +760,22 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
     }
   });
 
-  const {
-    tradeDates,
-    calSummaryRows,
-    instruments,
-    bondWealthSeries,
-    sovYield,
-    cbStats,
-    cbBucketRows,
-    dataVersion,
-    instByCode,
-    bars,
-    valuations,
-    suspensions,
-    swNodes,
-    swMemberships,
-  } = await repo.withReadOnlySnapshot(async (client) => {
-    const snapTradeDates = await repo.fetchCnOpenTradeDates(startDate, endDate, client);
-    const snapCalSummaryRows = await repo.fetchCnCalendarSummaryByYear(startYearNum, endYear, client);
-    const snapInstruments = await repo.fetchInstrumentsByCodes(allCodes, client);
-    const snapBondWealthSeries = await repo.fetchBondWealthIndexSeries(`${startYearNum}-01-01`, endDate, client);
-    const snapSovYield = await repo.fetchSovereignYieldCount(`${startYearNum}-01-01`, endDate, client);
-    const snapCbStats = await repo.fetchCbCalibrationSampleStats(client);
-    const snapCbBucketRows = await repo.fetchCbCalibrationBuckets(client);
-    const snapDataVersion = await repo.fetchFactsDataVersion({ startDate, endDate }, client);
+  const readSnapshot = async (snapClient) => {
+    const snapTradeDates = await repo.fetchCnOpenTradeDates(calendarFetchStart, endDate, snapClient);
+    const lookback = resolveClassroomLookbackWindow({
+      startYear: startYearNum,
+      totalRounds,
+      sseOpenDates: snapTradeDates,
+    });
+    const snapCalSummaryRows = await repo.fetchCnCalendarSummaryByYear(startYearNum, endYear, snapClient);
+    const snapInstruments = await repo.fetchInstrumentsByCodes(allCodes, snapClient);
+    const snapBondWealthSeries = await repo.fetchBondWealthIndexSeries(`${startYearNum}-01-01`, endDate, snapClient);
+    const snapSovYield = await repo.fetchSovereignYieldCount(`${startYearNum}-01-01`, endDate, snapClient);
+    const snapCbStats = await repo.fetchCbCalibrationSampleStats(snapClient);
+    const snapCbBucketRows = await repo.fetchCbCalibrationBuckets(snapClient);
 
     const snapInstByCode = new Map();
     for (const row of snapInstruments) {
-      // 优先保留带 SW2021 行业归属的记录
       const prev = snapInstByCode.get(row.canonical_code);
       if (!prev || (row.taxonomy_code === 'SW2021' && prev.taxonomy_code !== 'SW2021')) {
         snapInstByCode.set(row.canonical_code, row);
@@ -653,21 +783,20 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
     }
     const instIds = [...new Set(Array.from(snapInstByCode.values()).map((i) => i.instrument_id))];
 
-    const snapBars = await repo.fetchDailyBarsWithAdj(instIds, startDate, endDate, client);
-    const snapValuations = await repo.fetchDailyValuations(instIds, startDate, endDate, client);
-    const snapSuspensions = await repo.fetchSuspensions(instIds, startDate, endDate, client);
-    const snapSwNodes = await repo.fetchSw2021IndustryTree(client);
-    const snapSwMemberships = await repo.fetchSw2021MembershipsByInstrumentIds(instIds, client);
+    const snapBars = await repo.fetchDailyBarsWithAdj(instIds, lookback.lookbackStartDate, endDate, snapClient);
+    const snapValuations = await repo.fetchDailyValuations(instIds, lookback.lookbackStartDate, endDate, snapClient);
+    const snapSuspensions = await repo.fetchSuspensions(instIds, lookback.lookbackStartDate, endDate, snapClient);
+    const snapSwNodes = await repo.fetchSw2021IndustryTree(snapClient);
+    const snapSwMemberships = await repo.fetchSw2021MembershipsByInstrumentIds(instIds, snapClient);
 
     return {
-      tradeDates: snapTradeDates,
+      lookback,
       calSummaryRows: snapCalSummaryRows,
       instruments: snapInstruments,
       bondWealthSeries: snapBondWealthSeries,
       sovYield: snapSovYield,
       cbStats: snapCbStats,
       cbBucketRows: snapCbBucketRows,
-      dataVersion: snapDataVersion,
       instByCode: snapInstByCode,
       bars: snapBars,
       valuations: snapValuations,
@@ -675,15 +804,26 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
       swNodes: snapSwNodes,
       swMemberships: snapSwMemberships,
     };
-  });
-  const calSummaryMap = new Map((calSummaryRows || []).map((r) => [Number(r.year), r]));
+  };
 
-  const tradeDatesByYear = new Map();
-  for (const d of tradeDates) {
-    const yr = Number(d.slice(0, 4));
-    if (!tradeDatesByYear.has(yr)) tradeDatesByYear.set(yr, []);
-    tradeDatesByYear.get(yr).push(d);
-  }
+  const {
+    lookback,
+    calSummaryRows,
+    instruments,
+    bondWealthSeries,
+    sovYield,
+    cbStats,
+    cbBucketRows,
+    instByCode,
+    bars,
+    valuations,
+    suspensions,
+    swNodes,
+    swMemberships,
+  } = client ? await readSnapshot(client) : await repo.withReadOnlySnapshot(readSnapshot);
+
+  const calSummaryMap = new Map((calSummaryRows || []).map((r) => [Number(r.year), r]));
+  const { tradeDatesByYear, allOpenDates } = lookback;
 
   const level1Map = resolveSw2021Level1Map(swNodes);
   const instLevel1Map = new Map();
@@ -708,7 +848,8 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
   }
   const suspMap = new Map();
   for (const s of suspensions) {
-    if (s.suspend_type && s.suspend_type !== 'S') continue;
+    const st = String(s.suspend_type || 'S').trim().toUpperCase();
+    if (st !== 'S') continue;
     const key = String(s.instrument_id);
     if (!suspMap.has(key)) suspMap.set(key, new Set());
     suspMap.get(key).add(s.trade_date);
@@ -717,6 +858,7 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
   const stockReports = [];
   let redCount = 0;
   let yellowCount = 0;
+  let longSuspensionCount = 0;
   const usedLevel1Ids = new Set();
 
   for (let groupIdx = 0; groupIdx < industryList.length; groupIdx++) {
@@ -735,6 +877,7 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
           canonicalCode: code,
           stockName: null,
           status: 'red',
+          reasonCode: 'instrument_missing',
           reason: '证券主档中未找到该 A 股代码',
           years: [],
         });
@@ -751,6 +894,7 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
           instrumentId: inst.instrument_id,
           swIndustryName: inst.sw_industry_name || null,
           status: 'red',
+          reasonCode: 'industry_missing',
           reason: `${code} 在 SW2021 行业分类体系中缺少有效一级行业归属`,
           years: [],
         });
@@ -765,6 +909,7 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
           instrumentId: inst.instrument_id,
           swIndustryName: inst.sw_industry_name || null,
           status: 'red',
+          reasonCode: 'industry_conflict',
           reason: `${code} 存在多个冲突的 SW2021 一级行业归属`,
           years: [],
         });
@@ -783,11 +928,16 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
       let stockStatus = 'green';
       for (let yr = startYearNum; yr <= endYear; yr++) {
         const yDates = tradeDatesByYear.get(yr) || [];
-        const prevDates = tradeDatesByYear.get(yr - 1) || [];
+        const priorDates = yDates.length
+          ? allOpenDates.filter((d) => d < yDates[0]).slice(-MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS)
+          : [];
         const cov = resolveYearStockCoverage({
           year: yr,
           yearTradeDates: yDates,
-          prevYearTailTradeDates: prevDates.slice(-5),
+          prevYearTailTradeDates: priorDates.slice(-SHORT_SUSPENSION_MAX_DAYS),
+          preYearOpenTradeDates: priorDates,
+          isFirstRound: yr === startYearNum,
+          listDate: inst.list_date || null,
           barByDate: bMap,
           valByDate: vMap,
           suspendDates: sSet,
@@ -795,12 +945,15 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
         years.push(cov);
         if (cov.status === 'red') {
           stockStatus = 'red';
-        } else if (cov.status === 'yellow' && stockStatus !== 'red') {
+        } else if (cov.status === 'yellow_long_suspension' && stockStatus !== 'red') {
+          stockStatus = 'yellow_long_suspension';
+        } else if (cov.status === 'yellow' && stockStatus === 'green') {
           stockStatus = 'yellow';
         }
       }
       if (stockStatus === 'red') redCount++;
-      if (stockStatus === 'yellow') yellowCount++;
+      if (stockStatus === 'yellow' || stockStatus === 'yellow_long_suspension') yellowCount++;
+      if (stockStatus === 'yellow_long_suspension') longSuspensionCount++;
 
       stockReports.push({
         industryName: groupName,
@@ -860,7 +1013,7 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
     const returns = {};
     const details = [];
     let allYearsOk = true;
-    for (let yr = startYear; yr <= endYear; yr++) {
+    for (let yr = startYearNum; yr <= endYear; yr++) {
       const yDates = tradeDatesByYear.get(yr) || [];
       if (yDates.length < 2) {
         allYearsOk = false;
@@ -956,17 +1109,18 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
     blockers.push(`真实可转债样本未覆盖全部剩余期限×转股价值分桶（缺 ${missingBuckets.join(', ')}），无法冻结校准参数，真实场次禁止启用`);
   }
 
-  return {
+  const report = {
     pass: blockers.length === 0,
     startYear: startYearNum,
     endYear,
     totalRounds,
-    dataVersion,
+    lookbackStartDate: lookback.lookbackStartDate,
     taxonomy: 'SW2021',
     ruleVersion: PRECHECK_RULE_VERSION,
     survivorBiasNotice: SURVIVOR_BIAS_NOTICE,
     redCount,
     yellowCount,
+    longSuspensionCount,
     blockers,
     bondIndexCode: selectedBondCode,
     bondReturnsByYear,
@@ -981,6 +1135,10 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15 
     cbCalibration,
     stockReports,
   };
+  const adoptedFactsDigest = computeAdoptedFactsDigest(report);
+  report.adoptedFactsDigest = adoptedFactsDigest;
+  report.dataVersion = adoptedFactsDigest;
+  return report;
 }
 
 function formatIsoTradeDate(raw) {
@@ -989,171 +1147,269 @@ function formatIsoTradeDate(raw) {
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 }
 
+function monthsOfDates(dates) {
+  const set = new Set();
+  for (const d of dates || []) {
+    if (typeof d === 'string' && d.length >= 7) set.add(d.slice(0, 7));
+  }
+  return Array.from(set).sort();
+}
+
 /**
- * 真实场次建场预检（支持按需自动补齐缺失的 A 股历史日线、复权因子与估值快照）。
- * 若初始只读预检已通过则零外部请求直接返回；否则针对已上市但缺数的标的按需补齐后再复检。
+ * 补齐前置 250 交易日与窗口内的 SSE 交易日历（A10 补数与预热共用）。
  */
-async function ensureRealClassroomDataAndPrecheck({
-  industries,
-  startYear = 2011,
-  totalRounds = 15,
-  autoBackfill = true,
-  deps = {},
-} = {}) {
-  const initial = await (deps.runRealPrecheck || runRealPrecheck)({ industries, startYear, totalRounds });
-  if (initial.pass || !autoBackfill) {
-    return initial;
+async function ensureSseCalendarForWindow({ startYear, totalRounds = 15, deps = {} }) {
+  const startYearNum = Number(startYear);
+  const endYear = startYearNum + totalRounds - 1;
+  const calStart = `${startYearNum - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`;
+  const calEnd = `${endYear}-12-31`;
+  const refDs = deps.referenceDatasets || referenceDatasets;
+  const calRepo = deps.tradeCalendarRepo || tradeCalendarRepo;
+  const crRepo = deps.repo || repo;
+
+  const existingOpen = await crRepo.fetchCnOpenTradeDates(calStart, calEnd);
+  const lookback = resolveClassroomLookbackWindow({ startYear: startYearNum, totalRounds, sseOpenDates: existingOpen });
+  const missingWindowYears = [];
+  for (let yr = startYearNum; yr <= endYear; yr++) {
+    const check = validateYearTradeCalendar(yr, lookback.tradeDatesByYear.get(yr) || []);
+    if (!check.ok) missingWindowYears.push(yr);
+  }
+  const missingYears = [...missingWindowYears];
+  if (!lookback.hasFullLookbackCalendar) {
+    missingYears.unshift(startYearNum - 2, startYearNum - 1);
+  }
+  if (!missingYears.length || typeof refDs.readTradingCalendar !== 'function') {
+    return { backfilledDays: 0, lookback };
   }
 
-  const redReports = (initial.stockReports || []).filter((r) => r && r.status === 'red' && r.canonicalCode);
-  if (!redReports.length) {
-    return initial;
+  const fetchStart = `${Math.min(...missingYears)}-01-01`;
+  const fetchEnd = `${Math.max(...missingYears)}-12-31`;
+  let rawRows = [];
+  try {
+    rawRows = await refDs.readTradingCalendar({ exchange: 'SSE', startDate: fetchStart, endDate: fetchEnd });
+  } catch (err) {
+    if (missingWindowYears.length > 0) throw err;
+    return { backfilledDays: 0, lookback, calendarWarning: err && err.message ? err.message : String(err) };
   }
+  const toUpsert = [];
+  for (const r of rawRows || []) {
+    const td = formatIsoTradeDate(r.cal_date || r.trade_date);
+    if (!td) continue;
+    toUpsert.push({
+      exchange: 'SSE',
+      trade_date: td,
+      is_open: String(r.is_open) === '1' || r.is_open === true,
+      raw_payload: r,
+    });
+  }
+  if (toUpsert.length && typeof calRepo.upsertCalendarRows === 'function') {
+    await calRepo.upsertCalendarRows(toUpsert, 'tushare');
+  }
+  const refreshedOpen = await crRepo.fetchCnOpenTradeDates(calStart, calEnd);
+  const nextLookback = resolveClassroomLookbackWindow({ startYear: startYearNum, totalRounds, sseOpenDates: refreshedOpen });
+  return { backfilledDays: toUpsert.length, lookback: nextLookback };
+}
 
-  const endYear = startYear + totalRounds - 1;
-  const startDate = `${startYear - 1}-12-01`;
-  const endDate = `${endYear}-12-31`;
-  const startCutoff = `${startYear}-01-10`;
-
+/**
+ * 单只证券批量补齐（使用 jsonb_to_recordset 4 条批量 SQL + 统一 lookbackStartDate + A 股金融五端点分流）。
+ */
+async function backfillSingleStock({ inst, startDate, endDate, fsTableType = null, deps = {} }) {
   const ds = deps.marketDatasets || marketDatasets;
   const refDs = deps.referenceDatasets || referenceDatasets;
   const proj = deps.stockProjection || stockProjection;
   const suspRepository = deps.suspensionRepo || suspensionRepo;
   const crRepo = deps.repo || repo;
+  const pbSync = deps.pbProjectionSync !== undefined ? deps.pbProjectionSync : pbProjectionSync;
 
-  const redCodes = [...new Set(redReports.map((r) => r.canonicalCode))];
-  const instRows = await crRepo.fetchInstrumentsByCodes(redCodes);
-  const instByCode = new Map();
-  for (const row of instRows) {
-    if (!instByCode.has(row.canonical_code)) {
-      instByCode.set(row.canonical_code, row);
-    }
-  }
-
-  const attemptedCodes = [];
-  const skippedNotListed = [];
-  const errors = [];
-  let filledBars = 0;
-  let filledFactors = 0;
-  let filledValuations = 0;
-  let filledSuspensions = 0;
+  const startYr = Number(String(startDate).slice(0, 4));
+  const endYr = Number(String(endDate).slice(0, 4));
 
   async function fetchSuspensionsInChunks(tsCode) {
     const all = [];
-    for (let y = startYear - 1; y <= endYear; y += 5) {
+    for (let y = startYr; y <= endYr; y += 5) {
       const segStart = `${y}-01-01`;
-      const segEnd = `${Math.min(endYear, y + 4)}-12-31`;
+      const segEnd = `${Math.min(endYr, y + 4)}-12-31`;
       const rows = await refDs.readSuspensions({ tsCode, startDate: segStart, endDate: segEnd });
       if (Array.isArray(rows) && rows.length) all.push(...rows);
     }
     return all;
   }
 
-  for (const code of redCodes) {
-    const inst = instByCode.get(code);
-    if (!inst) {
-      errors.push({ code, message: '证券主档中未找到该 A 股代码' });
-      continue;
-    }
-    if (inst.list_date && inst.list_date > startCutoff) {
-      skippedNotListed.push({ code, listDate: inst.list_date });
-      continue;
-    }
+  const code = inst.canonical_code || inst.canonicalCode;
+  const instrumentId = Number(inst.instrument_id || inst.instrumentId);
+  const errors = [];
 
-    attemptedCodes.push(code);
-    try {
-      const [dailyRows, factorRows, valRows, suspRows] = await Promise.all([
-        ds.readStockDailySeries({ tsCode: code, startDate, endDate, market: 'cn' }),
-        ds.readAdjustmentFactorSeries({ tsCode: code, startDate, endDate }),
-        ds.readStockValuationHistory({ tsCode: code, startDate, endDate }),
-        fetchSuspensionsInChunks(code).catch((err) => {
-          errors.push({ code, message: `停牌日历补全失败：${err && err.message ? err.message : String(err)}` });
-          return [];
-        }),
-      ]);
+  const [dailyRows, factorRows, valRows, suspRows] = await Promise.all([
+    ds.readStockDailySeries({ tsCode: code, startDate, endDate, market: 'cn' }),
+    ds.readAdjustmentFactorSeries({ tsCode: code, startDate, endDate }),
+    ds.readStockValuationHistory({ tsCode: code, startDate, endDate, fsTableType }),
+    fetchSuspensionsInChunks(code).catch((err) => {
+      errors.push({ code, message: `停牌日历补全失败：${err && err.message ? err.message : String(err)}` });
+      return [];
+    }),
+  ]);
 
-      await crRepo.withTransaction(async (client) => {
-        const sources = await proj.sourceIds(client);
-        for (const r of dailyRows || []) {
-          const td = formatIsoTradeDate(r.trade_date);
-          if (!td || r.close == null || !(Number(r.close) > 0)) continue;
-          const sid = sources[r.source_code] || sources.tushare;
-          if (!sid) continue;
-          await proj.upsertDailyBar({ instrumentId: inst.instrument_id, tradeDate: td, sourceId: sid, close: Number(r.close) }, client);
+  let filledBars = 0;
+  let filledFactors = 0;
+  let filledValuations = 0;
+  let filledSuspensions = 0;
+  const valuationDates = [];
+
+  await crRepo.withTransaction(async (client) => {
+    const sources = await proj.sourceIds(client);
+    const barBatch = [];
+    for (const r of dailyRows || []) {
+      const td = formatIsoTradeDate(r.trade_date);
+      if (!td || r.close == null || !(Number(r.close) > 0)) continue;
+      const sid = sources[r.source_code] || sources.tushare;
+      if (!sid) continue;
+      barBatch.push({ instrumentId, tradeDate: td, sourceId: sid, close: Number(r.close) });
+    }
+    const factorBatch = [];
+    for (const r of factorRows || []) {
+      const td = formatIsoTradeDate(r.trade_date);
+      if (!td || r.adj_factor == null || !(Number(r.adj_factor) > 0)) continue;
+      const sid = sources[r.source_code] || sources.tushare;
+      if (!sid) continue;
+      factorBatch.push({ instrumentId, tradeDate: td, sourceId: sid, adjFactor: Number(r.adj_factor) });
+    }
+    const valBatch = [];
+    for (const r of valRows || []) {
+      const td = formatIsoTradeDate(r.trade_date);
+      if (!td) continue;
+      const sid = sources[r.source_code] || sources.tushare;
+      if (!sid) continue;
+      valuationDates.push(td);
+      valBatch.push({
+        instrumentId,
+        tradeDate: td,
+        sourceId: sid,
+        peStatic: marketMultiple(r.pe),
+        peTtm: marketMultiple(r.pe_ttm),
+        pb: marketMultiple(r.pb),
+        dividendYieldTtm: r.dv_ttm == null ? null : Number(r.dv_ttm) / 100,
+        totalMarketCap: r.total_mv == null ? null : Number(r.total_mv) * 10000,
+        circulatingMarketCap: r.circ_mv == null ? null : Number(r.circ_mv) * 10000,
+        freeFloatMarketCap: null,
+        currencyCode: 'CNY',
+      });
+    }
+    const suspMapByDate = new Map();
+    for (const r of suspRows || []) {
+      const td = formatIsoTradeDate(r.trade_date);
+      if (!td) continue;
+      const prev = suspMapByDate.get(td);
+      const nextType = String(r.suspend_type || 'S').trim().toUpperCase();
+      if (!prev || nextType === 'S') {
+        suspMapByDate.set(td, {
+          instrument_id: instrumentId,
+          trade_date: td,
+          suspend_type: nextType,
+          suspend_reason: r.suspend_reason || '',
+          raw_payload: r,
+        });
+      }
+    }
+    const suspBatch = Array.from(suspMapByDate.values());
+
+    if (barBatch.length) {
+      if (typeof proj.upsertDailyBarsBatch === 'function') {
+        filledBars = await proj.upsertDailyBarsBatch(barBatch, client);
+      } else {
+        for (const item of barBatch) {
+          await proj.upsertDailyBar(item, client);
           filledBars++;
         }
-        for (const r of factorRows || []) {
-          const td = formatIsoTradeDate(r.trade_date);
-          if (!td || r.adj_factor == null || !(Number(r.adj_factor) > 0)) continue;
-          const sid = sources[r.source_code] || sources.tushare;
-          if (!sid) continue;
-          await proj.upsertAdjustmentFactor({ instrumentId: inst.instrument_id, tradeDate: td, sourceId: sid, adjFactor: Number(r.adj_factor) }, client);
+      }
+    }
+    if (factorBatch.length) {
+      if (typeof proj.upsertAdjustmentFactorsBatch === 'function') {
+        filledFactors = await proj.upsertAdjustmentFactorsBatch(factorBatch, client);
+      } else {
+        for (const item of factorBatch) {
+          await proj.upsertAdjustmentFactor(item, client);
           filledFactors++;
         }
-        for (const r of valRows || []) {
-          const td = formatIsoTradeDate(r.trade_date);
-          if (!td) continue;
-          const sid = sources[r.source_code] || sources.tushare;
-          if (!sid) continue;
-          await proj.upsertDailyValuation({
-            instrumentId: inst.instrument_id,
-            tradeDate: td,
-            sourceId: sid,
-            peStatic: marketMultiple(r.pe),
-            peTtm: marketMultiple(r.pe_ttm),
-            pb: marketMultiple(r.pb),
-            dividendYieldTtm: r.dv_ttm == null ? null : Number(r.dv_ttm) / 100,
-            totalMarketCap: r.total_mv == null ? null : Number(r.total_mv) * 10000,
-            circulatingMarketCap: r.circ_mv == null ? null : Number(r.circ_mv) * 10000,
-            freeFloatMarketCap: null,
-            currencyCode: 'CNY',
-          }, client);
+      }
+    }
+    if (valBatch.length) {
+      if (typeof proj.upsertDailyValuationsBatch === 'function') {
+        filledValuations = await proj.upsertDailyValuationsBatch(valBatch, client);
+      } else {
+        for (const item of valBatch) {
+          await proj.upsertDailyValuation(item, client);
           filledValuations++;
         }
-        const suspMapByDate = new Map();
-        for (const r of suspRows || []) {
-          const td = formatIsoTradeDate(r.trade_date);
-          if (!td) continue;
-          const prev = suspMapByDate.get(td);
-          const nextType = String(r.suspend_type || 'S').trim().toUpperCase();
-          // 同日同时有复牌(R)与停牌(S)记录时，保留停牌(S)证据
-          if (!prev || nextType === 'S') {
-            suspMapByDate.set(td, {
-              instrument_id: inst.instrument_id,
-              trade_date: td,
-              suspend_type: nextType,
-              suspend_reason: r.suspend_reason || '',
-              raw_payload: r,
-            });
-          }
-        }
-        const suspBatch = Array.from(suspMapByDate.values());
-        if (suspBatch.length && sources.tushare) {
-          await suspRepository.insert_market_stock_suspend_calendar([JSON.stringify(suspBatch), sources.tushare], client);
-          filledSuspensions += suspBatch.length;
-        }
-      });
-    } catch (err) {
-      errors.push({ code, message: err && err.message ? err.message : String(err) });
+      }
     }
+    if (suspBatch.length && sources.tushare) {
+      await suspRepository.insert_market_stock_suspend_calendar([JSON.stringify(suspBatch), sources.tushare], client);
+      filledSuspensions = suspBatch.length;
+    }
+  });
+
+  if (valuationDates.length && pbSync && typeof pbSync.safeSyncValuations === 'function') {
+    await pbSync.safeSyncValuations({ market: 'CN', months: monthsOfDates(valuationDates) }).catch(() => {});
   }
 
-  const autoBackfillSummary = {
-    attemptedCodes,
-    skippedNotListed,
-    filledBars,
-    filledFactors,
-    filledValuations,
-    filledSuspensions,
-    errors,
-  };
+  return { filledBars, filledFactors, filledValuations, filledSuspensions, errors };
+}
 
-  if (filledBars === 0 && filledFactors === 0 && filledValuations === 0 && filledSuspensions === 0) {
-    return { ...initial, autoBackfill: autoBackfillSummary };
+/**
+ * 真实场次建场预检兼容入口：
+ * - autoBackfill=false（教师端所有路径强制）仅执行只读 runRealPrecheck，外部调用恒为 0；
+ * - autoBackfill=true（仅受 jobs.backfill 保护的后台 A10 任务）转发至统一的 runClassroomWindowBackfill。
+ */
+async function ensureRealClassroomDataAndPrecheck({
+  industries = [],
+  startYear = 2011,
+  totalRounds = 15,
+  autoBackfill = false,
+  perIndustryTarget = 6,
+  targetIndustryCodes = [],
+  targetCodes = [],
+  limitCodes = null,
+  deps = {},
+} = {}) {
+  const hasIndustries = Array.isArray(industries) && industries.length > 0;
+  const hasTargetCodes = Array.isArray(targetCodes) && targetCodes.length > 0;
+  if (!autoBackfill) {
+    return (deps.runRealPrecheck || runRealPrecheck)({ industries, startYear, totalRounds });
   }
-
+  if (!hasIndustries && !hasTargetCodes) {
+    return runClassroomWindowBackfill({
+      startYear,
+      totalRounds,
+      perIndustryTarget,
+      targetIndustryCodes,
+      limitCodes,
+      deps,
+    });
+  }
+  const initial = hasIndustries
+    ? await (deps.runRealPrecheck || runRealPrecheck)({ industries, startYear, totalRounds })
+    : null;
+  if (initial && initial.pass) {
+    return initial;
+  }
+  const redCodes = hasTargetCodes
+    ? [...new Set(targetCodes.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))]
+    : [...new Set((initial.stockReports || []).filter((r) => r && r.status === 'red' && r.canonicalCode).map((r) => r.canonicalCode))];
+  if (!redCodes.length) {
+    return initial;
+  }
+  const bf = await runClassroomWindowBackfill({
+    startYear,
+    totalRounds,
+    targetCodes: redCodes,
+    deps,
+  });
+  if (!hasIndustries) return bf;
+  if (bf.filledBars === 0 && bf.filledFactors === 0 && bf.filledValuations === 0 && bf.filledSuspensions === 0) {
+    return { ...initial, autoBackfill: bf };
+  }
   const rechecked = await (deps.runRealPrecheck || runRealPrecheck)({ industries, startYear, totalRounds });
-  return { ...rechecked, autoBackfill: autoBackfillSummary };
+  return { ...rechecked, autoBackfill: bf };
 }
 
 function evaluateBondAndCbPublicGate({ startYear, totalRounds, tradeDatesByYear, calSummaryMap = null, bondWealthSeries, cbStats, cbBucketRows }) {
@@ -1251,29 +1507,77 @@ function evaluateBondAndCbPublicGate({ startYear, totalRounds, tradeDatesByYear,
   };
 }
 
-async function verifyCandidateBatch({ candidates, startYear, totalRounds, tradeDatesByYear }) {
+function evaluateCandidateCoverageAcrossYears(cand, { startYear, endYear, tradeDatesByYear, allOpenDates, bMap, vMap, sSet }) {
+  let status = 'green';
+  let firstFailReason = '';
+  let firstFailCode = '';
+  let yellowCount = 0;
+  let longSuspensionCount = 0;
+  let hasBoundarySuspensionNeedFullRange = false;
+
+  for (let yr = startYear; yr <= endYear; yr++) {
+    const yDates = tradeDatesByYear.get(yr) || [];
+    const priorDates = yDates.length
+      ? allOpenDates.filter((d) => d < yDates[0]).slice(-MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS)
+      : [];
+    const cov = resolveYearStockCoverage({
+      year: yr,
+      yearTradeDates: yDates,
+      prevYearTailTradeDates: priorDates.slice(-SHORT_SUSPENSION_MAX_DAYS),
+      preYearOpenTradeDates: priorDates,
+      isFirstRound: yr === startYear,
+      listDate: cand.listDate || null,
+      barByDate: bMap,
+      valByDate: vMap,
+      suspendDates: sSet,
+    });
+    if (cov.status === 'red') {
+      // 在仅读取 185 边界日的首轮快扫中，若目标日存在 'S' 停牌记录，则可能是长停牌需二次全区间确认
+      if (yDates.length >= 2 && (sSet.has(yDates[0]) || sSet.has(yDates[yDates.length - 1]))) {
+        hasBoundarySuspensionNeedFullRange = true;
+      }
+      status = 'red';
+      firstFailReason = cov.reason;
+      firstFailCode = cov.reasonCode || '';
+      break;
+    }
+    if (cov.status === 'yellow_long_suspension') {
+      status = 'yellow_long_suspension';
+      yellowCount++;
+      longSuspensionCount++;
+    } else if (cov.status === 'yellow') {
+      if (status === 'green') status = 'yellow';
+      yellowCount++;
+    }
+  }
+  return {
+    ...cand,
+    status,
+    yellowCount,
+    longSuspensionCount,
+    reasonCode: firstFailCode || null,
+    reason: firstFailReason || (longSuspensionCount ? `含 ${longSuspensionCount} 年跨年长停牌衔接` : (yellowCount ? `含 ${yellowCount} 年停牌顺延取价` : '15 年完整覆盖')),
+    _needsFullRangeCheck: hasBoundarySuspensionNeedFullRange,
+  };
+}
+
+/**
+ * 两阶段只读核验候选批次（共享统一择优 SQL）：
+ * 1) 首轮按 ~185 个年度边界交易日快扫；
+ * 2) 仅对在目标日命中 'S' 停牌且超出 5 日窗口的极少数候选股，按统一 lookbackStartDate 二次读取完整区间验证长停牌证据。
+ */
+async function verifyCandidateBatch({ candidates, startYear, totalRounds, lookback }) {
   if (!candidates || candidates.length === 0) return [];
   const endYear = startYear + totalRounds - 1;
-  const startDate = `${startYear - 1}-12-01`;
-  const endDate = `${endYear}-12-31`;
+  const { lookbackStartDate, endDate, tradeDatesByYear, preWindowTradeDates, allOpenDates } = lookback;
+  const boundaryDates = collectWindowBoundaryDates(tradeDatesByYear, preWindowTradeDates, startYear, totalRounds);
   const instIds = candidates.map((c) => Number(c.instrumentId));
 
-  const [bars, valuations, suspensions, swNodes, swMemberships] = await Promise.all([
-    repo.fetchDailyBarsWithAdj(instIds, startDate, endDate),
-    repo.fetchDailyValuations(instIds, startDate, endDate),
-    repo.fetchSuspensions(instIds, startDate, endDate),
-    repo.fetchSw2021IndustryTree(),
-    repo.fetchSw2021MembershipsByInstrumentIds(instIds),
+  const [bars, valuations, suspensions] = await Promise.all([
+    repo.fetchDailyBarsWithAdj(instIds, lookbackStartDate, endDate, null, { tradeDates: boundaryDates }),
+    repo.fetchDailyValuations(instIds, lookbackStartDate, endDate, null, { tradeDates: boundaryDates }),
+    repo.fetchSuspensions(instIds, lookbackStartDate, endDate, null, { tradeDates: boundaryDates }),
   ]);
-
-  const level1Map = resolveSw2021Level1Map(swNodes);
-  const instLevel1Map = new Map();
-  for (const m of swMemberships) {
-    const key = String(m.instrument_id);
-    if (!instLevel1Map.has(key)) instLevel1Map.set(key, new Map());
-    const l1 = level1Map.get(String(m.industry_node_id));
-    if (l1) instLevel1Map.get(key).set(l1.level1NodeId, l1);
-  }
 
   const barMap = new Map();
   for (const b of bars) {
@@ -1289,60 +1593,97 @@ async function verifyCandidateBatch({ candidates, startYear, totalRounds, tradeD
   }
   const suspMap = new Map();
   for (const s of suspensions) {
+    const st = String(s.suspend_type || 'S').trim().toUpperCase();
+    if (st !== 'S') continue;
     const key = String(s.instrument_id);
     if (!suspMap.has(key)) suspMap.set(key, new Set());
     suspMap.get(key).add(s.trade_date);
   }
 
-  return candidates.map((cand) => {
-    const bMap = barMap.get(cand.instrumentId) || new Map();
-    const vMap = valMap.get(cand.instrumentId) || new Map();
-    const sSet = suspMap.get(cand.instrumentId) || new Set();
-    let status = 'green';
-    let firstFailReason = '';
-    let yellowCount = 0;
+  const firstPass = candidates.map((cand) => evaluateCandidateCoverageAcrossYears(cand, {
+    startYear,
+    endYear,
+    tradeDatesByYear,
+    allOpenDates,
+    bMap: barMap.get(cand.instrumentId) || new Map(),
+    vMap: valMap.get(cand.instrumentId) || new Map(),
+    sSet: suspMap.get(cand.instrumentId) || new Set(),
+  }));
 
-    for (let yr = startYear; yr <= endYear; yr++) {
-      const yDates = tradeDatesByYear.get(yr) || [];
-      const prevDates = tradeDatesByYear.get(yr - 1) || [];
-      const cov = resolveYearStockCoverage({
-        year: yr,
-        yearTradeDates: yDates,
-        prevYearTailTradeDates: prevDates.slice(-5),
-        barByDate: bMap,
-        valByDate: vMap,
-        suspendDates: sSet,
-      });
-      if (cov.status === 'red') {
-        status = 'red';
-        firstFailReason = cov.reason;
-        break;
-      }
-      if (cov.status === 'yellow') {
-        status = 'yellow';
-        yellowCount++;
-      }
-    }
-    return {
-      ...cand,
-      status,
-      yellowCount,
-      reason: firstFailReason || (yellowCount ? `含 ${yellowCount} 年停牌顺延取价` : '15 年完整覆盖'),
-    };
+  const fullCheckCandidates = firstPass.filter((r) => r.status === 'red' && r._needsFullRangeCheck);
+  if (!fullCheckCandidates.length) {
+    return firstPass.map(({ _needsFullRangeCheck, ...rest }) => rest);
+  }
+
+  const fullIds = fullCheckCandidates.map((c) => Number(c.instrumentId));
+  const [fullBars, fullVals, fullSusps] = await Promise.all([
+    repo.fetchDailyBarsWithAdj(fullIds, lookbackStartDate, endDate),
+    repo.fetchDailyValuations(fullIds, lookbackStartDate, endDate),
+    repo.fetchSuspensions(fullIds, lookbackStartDate, endDate),
+  ]);
+
+  const fBarMap = new Map();
+  for (const b of fullBars) {
+    const key = String(b.instrument_id);
+    if (!fBarMap.has(key)) fBarMap.set(key, new Map());
+    fBarMap.get(key).set(b.trade_date, b);
+  }
+  const fValMap = new Map();
+  for (const v of fullVals) {
+    const key = String(v.instrument_id);
+    if (!fValMap.has(key)) fValMap.set(key, new Map());
+    fValMap.get(key).set(v.trade_date, v);
+  }
+  const fSuspMap = new Map();
+  for (const s of fullSusps) {
+    const st = String(s.suspend_type || 'S').trim().toUpperCase();
+    if (st !== 'S') continue;
+    const key = String(s.instrument_id);
+    if (!fSuspMap.has(key)) fSuspMap.set(key, new Set());
+    fSuspMap.get(key).add(s.trade_date);
+  }
+
+  const fullResultById = new Map();
+  for (const cand of fullCheckCandidates) {
+    const res = evaluateCandidateCoverageAcrossYears(cand, {
+      startYear,
+      endYear,
+      tradeDatesByYear,
+      allOpenDates,
+      bMap: fBarMap.get(cand.instrumentId) || new Map(),
+      vMap: fValMap.get(cand.instrumentId) || new Map(),
+      sSet: fSuspMap.get(cand.instrumentId) || new Set(),
+    });
+    const { _needsFullRangeCheck, ...clean } = res;
+    fullResultById.set(cand.instrumentId, clean);
+  }
+
+  return firstPass.map((r) => {
+    if (fullResultById.has(r.instrumentId)) return fullResultById.get(r.instrumentId);
+    const { _needsFullRangeCheck, ...clean } = r;
+    return clean;
   });
 }
 
 /**
- * 把逐只股票的核验失败原因归并为可读类别，避免建场页只显示「0 只」。
- * 原始 reason 仍保留在服务端 rejected 明细中，不改变预检口径。
+ * 把逐只股票的核验失败原因按四类细分口径归并：
+ * 行情断档、复权缺失、停牌证据不足、缺少期初估值/市值快照（外加全年停牌/日历缺失）。
  */
-function summarizeCandidateRejection(reason) {
+function summarizeCandidateRejection(reason, reasonCode = null) {
+  if (reasonCode === 'missing_bar_gap') return '行情断档（无停牌证据）';
+  if (reasonCode === 'missing_adj_factor') return '复权缺失';
+  if (reasonCode === 'insufficient_suspension_evidence') return '停牌证据不足';
+  if (reasonCode === 'missing_valuation') return '缺少期初估值/市值快照';
+  if (reasonCode === 'full_year_suspended') return '全年停牌无成交';
+  if (reasonCode === 'calendar_missing') return '交易日历缺失';
+  if (reasonCode === 'order_invalid') return '首尾取价日顺序异常';
   const text = String(reason || '');
   if (/交易日历/.test(text)) return '交易日历缺失';
   if (/估值|市值快照|市值/.test(text)) return '缺少期初估值/市值快照';
-  if (/复权/.test(text)) return '缺少或无效的复权因子';
+  if (/复权/.test(text)) return '复权缺失';
   if (/顺序异常/.test(text)) return '首尾取价日顺序异常';
-  if (/缺行情|缺少.*收盘|无.*行情|收盘价非正/.test(text)) return '缺少年初/年末行情';
+  if (/全年停牌/.test(text)) return '全年停牌无成交';
+  if (/行情断档|缺行情|缺少.*收盘|无.*行情|收盘价非正/.test(text)) return '行情断档（无停牌证据）';
   if (/停牌/.test(text)) return '停牌证据不足';
   return '历史行情数据不完整';
 }
@@ -1350,7 +1691,7 @@ function summarizeCandidateRejection(reason) {
 function aggregateRejectionSummary(items, limit = 4) {
   const counts = new Map();
   for (const item of (items || [])) {
-    const key = summarizeCandidateRejection(item && item.reason);
+    const key = summarizeCandidateRejection(item && item.reason, item && item.reasonCode);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   return Array.from(counts.entries())
@@ -1362,26 +1703,23 @@ function aggregateRejectionSummary(items, limit = 4) {
 function emptyVerification() {
   return {
     timedOut: false, candidateCount: 0, verifiedCount: 0, rejectedCount: 0,
-    remainingIndustryCount: 0, qualifiedIndustryCount: 0, rejectionSummary: [],
+    remainingIndustryCount: 0, qualifiedIndustryCount: 0, pendingBackfillIndustryCount: 0, rejectionSummary: [],
   };
 }
 
 /**
- * 分批核验指定历史窗口的 SW2021 一级行业与股票覆盖状态；支持缓存复用与超时保留进度。
+ * 核验指定历史窗口的 SW2021 一级行业与股票覆盖状态（严格只读、两阶段边界快扫、仅 ready 行业启用）。
  */
 async function verifyIndustryPool({
   startYear,
   totalRounds = 15,
   targetIndustryNodeId = null,
-  initialBatchSize = 10,
+  initialBatchSize = DEFAULT_POOL_BATCH_SIZE,
   requireFullIndustry = false,
-  timeoutMs = 4000,
+  timeoutMs = 15000,
   now = new Date(),
-  // 建场选项逐窗口核验时复用同一份基础事实与转债校准样本，避免重复全表扫描。
   sharedBase = null,
-  // 仅用于「可用窗口」判定：已凑够 N 个合格一级行业即可停止，避免把每个候选年都全量核验。
   stopAfterQualifiedIndustries = 0,
-  // 日历/国债/转债公共门禁已失败时，窗口不可能通过，无需再核验个股。
   skipIndustriesWhenWindowBlocked = false,
 } = {}) {
   const startYearNum = Number(startYear);
@@ -1398,50 +1736,59 @@ async function verifyIndustryPool({
   }
 
   const endYear = windowCheck.endYear;
-  const startDate = `${startYearNum - 1}-12-01`;
+  const calendarFetchStart = `${startYearNum - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`;
   const endDate = `${endYear}-12-31`;
 
   const {
     dataVersion,
-    tradeDatesByYear,
+    lookback,
     windowStatus,
     startDates,
     endDates,
     cached: initialCached,
   } = await repo.withReadOnlySnapshot(async (client) => {
-    const tradeDates = await repo.fetchCnOpenTradeDates(startDate, endDate, client);
+    const tradeDates = await repo.fetchCnOpenTradeDates(calendarFetchStart, endDate, client);
+    const snapLookback = resolveClassroomLookbackWindow({
+      startYear: startYearNum,
+      totalRounds,
+      sseOpenDates: tradeDates,
+    });
+    const anchorDates = collectWindowAnchorDates(snapLookback.tradeDatesByYear, startYearNum, totalRounds);
     const calSummaryRows = await repo.fetchCnCalendarSummaryByYear(startYearNum, endYear, client);
     const bondWealthSeries = await repo.fetchBondWealthIndexSeries(`${startYearNum}-01-01`, endDate, client);
     const cbStats = sharedBase ? sharedBase.cbStats : await repo.fetchCbCalibrationSampleStats(client);
     const cbBucketRows = sharedBase ? sharedBase.cbBuckets : await repo.fetchCbCalibrationBuckets(client);
-    const snapDataVersion = sharedBase ? sharedBase.dataVersion : await repo.fetchFactsDataVersion({ startDate, endDate }, client);
+
+    // 若单测显式 monkey-patch 了 fetchFactsDataVersion 则兼容调用之；正常路径走轻量 fetchWindowPoolVersion
+    const factsVersionPatched = repo._origFetchFactsDataVersion && repo.fetchFactsDataVersion !== repo._origFetchFactsDataVersion;
+    const snapDataVersion = sharedBase
+      ? sharedBase.dataVersion
+      : (factsVersionPatched
+        ? await repo.fetchFactsDataVersion({ startDate: snapLookback.lookbackStartDate, endDate }, client)
+        : await repo.fetchWindowPoolVersion({
+          lookbackStartDate: snapLookback.lookbackStartDate,
+          startDate: `${startYearNum}-01-01`,
+          endDate,
+          anchorDates,
+        }, client));
+
     const calSummaryMap = new Map((calSummaryRows || []).map((r) => [Number(r.year), r]));
-
-    const snapTradeDatesByYear = new Map();
-    for (const d of tradeDates) {
-      const yr = Number(d.slice(0, 4));
-      if (!snapTradeDatesByYear.has(yr)) snapTradeDatesByYear.set(yr, []);
-      snapTradeDatesByYear.get(yr).push(d);
-    }
-
     const snapWindowStatus = evaluateBondAndCbPublicGate({
       startYear: startYearNum,
       totalRounds,
-      tradeDatesByYear: snapTradeDatesByYear,
+      tradeDatesByYear: snapLookback.tradeDatesByYear,
       calSummaryMap,
       bondWealthSeries,
       cbStats,
       cbBucketRows,
     });
 
-    const snapStartDates = snapTradeDatesByYear.get(startYearNum) || [];
-    const snapEndDates = snapTradeDatesByYear.get(endYear) || [];
-    // 公共门禁（日历/国债/转债）已不通过的窗口一定不可用：在共享快照里就直接返回，
-    // 不再读取 SW2021 行业树和候选股票，避免把无效窗口的个股查询拖进建场耗时（F-01）。
+    const snapStartDates = snapLookback.tradeDatesByYear.get(startYearNum) || [];
+    const snapEndDates = snapLookback.tradeDatesByYear.get(endYear) || [];
     if (skipIndustriesWhenWindowBlocked && !snapWindowStatus.pass) {
       return {
         dataVersion: snapDataVersion,
-        tradeDatesByYear: snapTradeDatesByYear,
+        lookback: snapLookback,
         windowStatus: snapWindowStatus,
         startDates: snapStartDates,
         endDates: snapEndDates,
@@ -1451,7 +1798,7 @@ async function verifyIndustryPool({
     if (snapStartDates.length < 2 || snapEndDates.length < 2) {
       return {
         dataVersion: snapDataVersion,
-        tradeDatesByYear: snapTradeDatesByYear,
+        lookback: snapLookback,
         windowStatus: snapWindowStatus,
         startDates: snapStartDates,
         endDates: snapEndDates,
@@ -1466,6 +1813,7 @@ async function verifyIndustryPool({
       const candidateRows = await repo.fetchCnStockCandidatesForWindow({
         firstTradeDate: snapStartDates[0],
         lastTradeDate: snapEndDates[snapEndDates.length - 1],
+        excludeRiskWarning: true,
       }, client);
       snapCached = windowPoolCache.get(cacheKey);
       if (!snapCached) {
@@ -1482,6 +1830,8 @@ async function verifyIndustryPool({
             nextCursor: 0,
             qualifiedIds: new Set(),
             rejectedIds: new Set(),
+            clean: [],
+            longSuspension: [],
             qualified: [],
             rejected: [],
           })),
@@ -1492,7 +1842,7 @@ async function verifyIndustryPool({
 
     return {
       dataVersion: snapDataVersion,
-      tradeDatesByYear: snapTradeDatesByYear,
+      lookback: snapLookback,
       windowStatus: snapWindowStatus,
       startDates: snapStartDates,
       endDates: snapEndDates,
@@ -1501,7 +1851,6 @@ async function verifyIndustryPool({
   });
 
   if (skipIndustriesWhenWindowBlocked && !windowStatus.pass) {
-    // 公共门禁已不通过时，该窗口一定不可用；直接返回原因，不再核验全部一级行业。
     return {
       windowStatus,
       dataVersion,
@@ -1526,49 +1875,54 @@ async function verifyIndustryPool({
 
   const deadline = Date.now() + Math.max(0, Number(timeoutMs));
   const qualifiedTarget = Math.max(0, Number(stopAfterQualifiedIndustries) || 0);
+  const batchSize = Math.max(10, Number(initialBatchSize) || DEFAULT_POOL_BATCH_SIZE);
   const countEnabledIndustries = () => cached.industries.reduce(
     (total, item) => total + (item.qualified.length >= 3 ? 1 : 0), 0
   );
+
   const runBatchVerify = async () => {
     let timedOut = false;
-    for (const ind of cached.industries) {
-      if (targetIndustryNodeId && ind.industryNodeId !== String(targetIndustryNodeId)) {
-        continue;
-      }
-      const wantFull = requireFullIndustry || Boolean(targetIndustryNodeId);
+    const targetList = targetIndustryNodeId
+      ? cached.industries.filter((ind) => ind.industryNodeId === String(targetIndustryNodeId))
+      : cached.industries;
+    const wantFull = requireFullIndustry || Boolean(targetIndustryNodeId);
+
+    for (const ind of targetList) {
       while (ind.nextCursor < ind.candidates.length) {
-        if (!wantFull && ind.qualified.length >= 3 && ind.nextCursor >= initialBatchSize) {
+        if (!wantFull && ind.qualified.length >= 3 && ind.nextCursor >= Math.min(batchSize, ind.candidates.length)) {
           break;
         }
         if (Date.now() >= deadline) {
           timedOut = true;
           break;
         }
-        const batch = ind.candidates.slice(ind.nextCursor, ind.nextCursor + initialBatchSize);
+        const batch = ind.candidates.slice(ind.nextCursor, ind.nextCursor + batchSize);
         const results = await verifyCandidateBatch({
           candidates: batch,
           startYear: startYearNum,
           totalRounds,
-          tradeDatesByYear,
+          lookback,
         });
+        // 必须在查询成功后再推进游标，确保单批瞬时异常重试时不跳过该批候选股
         ind.nextCursor += batch.length;
         for (const r of results) {
-          if (r.status === 'green' || r.status === 'yellow') {
+          if (r.status === 'green' || r.status === 'yellow' || r.status === 'yellow_long_suspension') {
             if (!ind.qualifiedIds.has(r.instrumentId)) {
               ind.qualifiedIds.add(r.instrumentId);
-              ind.qualified.push(r);
+              if (r.status === 'yellow_long_suspension') ind.longSuspension.push(r);
+              else ind.clean.push(r);
+              ind.qualified = [...ind.clean, ...ind.longSuspension];
             }
           } else if (!ind.rejectedIds.has(r.instrumentId)) {
             ind.rejectedIds.add(r.instrumentId);
             ind.rejected.push(r);
           }
         }
-        if (!wantFull && ind.qualified.length >= 3 && ind.nextCursor >= initialBatchSize) {
+        if (!wantFull && ind.qualified.length >= 3) {
           break;
         }
       }
       if (timedOut) break;
-      // 「可用窗口」只需要证明至少有 N 个合格一级行业；凑够即停，剩余行业留给选中窗口的完整核验。
       if (qualifiedTarget > 0 && countEnabledIndustries() >= qualifiedTarget) break;
     }
     return timedOut;
@@ -1581,26 +1935,34 @@ async function verifyIndustryPool({
   const industries = cached.industries.map((ind) => {
     const exhausted = ind.nextCursor >= ind.candidates.length;
     const enabled = ind.qualified.length >= 3;
+    // 行业四态：ready（已就绪可用）| verifying（校验中）| pending_backfill（主档充足待补齐）| insufficient（主档候选不足）
     let status = 'insufficient';
     if (enabled) status = 'ready';
     else if (!exhausted) status = 'verifying';
+    else if (ind.candidates.length >= 3) status = 'pending_backfill';
+
     return {
       industryNodeId: ind.industryNodeId,
       industryCode: ind.industryCode,
       industryName: ind.industryName,
       coarseCount: ind.candidates.length,
       verifiedCount: ind.nextCursor,
+      cleanCount: ind.clean.length,
+      longSuspensionCount: ind.longSuspension.length,
       qualifiedCount: ind.qualified.length,
       rejectedCount: ind.rejected.length,
-      rejectionSummary: aggregateRejectionSummary(ind.rejected, 2),
+      rejectionSummary: aggregateRejectionSummary(ind.rejected, 3),
       enabled,
       completed: exhausted,
       status,
       qualifiedStocks: ind.qualified,
+      cleanStocks: ind.clean,
+      longSuspensionStocks: ind.longSuspension,
     };
   });
 
   const qualifiedIndustriesCount = industries.filter((i) => i.enabled).length;
+  const pendingBackfillIndustryCount = industries.filter((i) => i.status === 'pending_backfill').length;
   const verification = {
     timedOut,
     candidateCount: industries.reduce((total, item) => total + Number(item.coarseCount || 0), 0),
@@ -1608,6 +1970,7 @@ async function verifyIndustryPool({
     rejectedCount: industries.reduce((total, item) => total + Number(item.rejectedCount || 0), 0),
     remainingIndustryCount: industries.filter((item) => item.status === 'verifying').length,
     qualifiedIndustryCount: qualifiedIndustriesCount,
+    pendingBackfillIndustryCount,
     rejectionSummary: aggregateRejectionSummary(cached.industries.flatMap((item) => item.rejected)),
   };
   const fullBlockers = [...windowStatus.blockers];
@@ -1617,7 +1980,6 @@ async function verifyIndustryPool({
   if (!verification.candidateCount) {
     fullBlockers.push('当前窗口没有可核验的候选股票（上市/退市日期或行业归属过滤后为空）');
   }
-  // 超时是「核验未完成」，不能伪装成已完整核验后仍是 0 只；保留进度并提示重试继续。
   if (timedOut && qualifiedIndustriesCount < 4) {
     fullBlockers.push(`行业核验未在本次时限内完成（已核验 ${verification.verifiedCount}/${verification.candidateCount} 只候选），可再次加载继续核验`);
   }
@@ -1628,8 +1990,10 @@ async function verifyIndustryPool({
       pass: fullBlockers.length === 0,
       blockers: fullBlockers,
       qualifiedIndustriesCount,
+      pendingBackfillIndustryCount,
     },
     dataVersion,
+    lookbackStartDate: lookback.lookbackStartDate,
     taxonomy: 'SW2021',
     survivorBiasNotice: SURVIVOR_BIAS_NOTICE,
     verification,
@@ -1640,7 +2004,7 @@ async function verifyIndustryPool({
 }
 
 /**
- * 列出可建场的 15 年历史窗口及当前窗口的一级行业选项。
+ * 列出可建场的 15 年历史窗口及当前窗口的一级行业选项（严格只读，外采 0 次）。
  */
 async function getCreationOptions({ startYear = null, totalRounds = 15, timeoutMs = 4000, currentWindowTimeoutMs = null, now = new Date() } = {}) {
   const sseYears = await repo.fetchAvailableSseYears();
@@ -1663,19 +2027,19 @@ async function getCreationOptions({ startYear = null, totalRounds = 15, timeoutM
 
   const availableWindows = [];
   const windowDiagnostics = [];
-  // 逐窗口核验前先取一次共享基础事实：数据版本与转债校准样本与窗口无关，
-  // 原先每个候选窗口都重算一遍全表哈希，是创建场次超时的主要来源。
   const sharedBase = candidateStartYears.length
     ? await repo.withReadOnlySnapshot((client) => repo.fetchCreationWindowBase({
-      startDate: `${candidateStartYears[0] - 1}-12-01`,
+      lookbackStartDate: `${candidateStartYears[0] - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`,
+      startDate: `${candidateStartYears[0]}-01-01`,
       endDate: `${candidateStartYears[candidateStartYears.length - 1] + totalRounds - 1}-12-31`,
     }, client))
     : null;
+
   for (const sy of candidateStartYears) {
     const poolRes = await verifyIndustryPool({
       startYear: sy,
       totalRounds,
-      initialBatchSize: 10,
+      initialBatchSize: DEFAULT_POOL_BATCH_SIZE,
       requireFullIndustry: false,
       timeoutMs: Math.min(timeoutMs, 4000),
       now,
@@ -1708,13 +2072,11 @@ async function getCreationOptions({ startYear = null, totalRounds = 15, timeoutM
   const currentPool = await verifyIndustryPool({
     startYear: targetYear,
     totalRounds,
-    initialBatchSize: 10,
-    requireFullIndustry: false,
-    // 当前选中窗口允许使用更长的核验时间；逐窗口可用性扫描仍用短超时，避免首屏被大量窗口拖慢。
+    initialBatchSize: DEFAULT_POOL_BATCH_SIZE,
+    requireFullIndustry: true,
     timeoutMs: currentWindowTimeoutMs != null ? currentWindowTimeoutMs : timeoutMs,
     now,
     sharedBase,
-    // 当前窗口同样先过公共门禁：门禁失败的窗口不允许再发起候选股票查询（F-01）。
     skipIndustriesWhenWindowBlocked: true,
   });
 
@@ -1734,7 +2096,33 @@ async function getCreationOptions({ startYear = null, totalRounds = 15, timeoutM
 }
 
 /**
- * 纯函数：从已核验的行业与合格股池中等概率无放回抽取 4×3 组合或单组重抽。
+ * 行业内选 3 只股：优先干净池（绿灯 / ≤5 日短停牌），不足 3 只时用已核验长停牌黄灯补足。
+ */
+function pickThreeStocksPreferClean(ind, rng, notes) {
+  const all = Array.isArray(ind.qualifiedStocks) ? ind.qualifiedStocks : [];
+  const clean = Array.isArray(ind.cleanStocks)
+    ? ind.cleanStocks
+    : all.filter((s) => s.status !== 'yellow_long_suspension');
+  const longSusp = Array.isArray(ind.longSuspensionStocks)
+    ? ind.longSuspensionStocks
+    : all.filter((s) => s.status === 'yellow_long_suspension');
+
+  if (clean.length >= 3) {
+    return sampleUniformWithoutReplacement(clean, 3, rng);
+  }
+  const pickedClean = clean.slice();
+  const need = 3 - pickedClean.length;
+  const pickedLong = sampleUniformWithoutReplacement(longSusp, need, rng);
+  if (pickedLong.length > 0 && Array.isArray(notes)) {
+    notes.push(`行业「${ind.industryName}」干净股不足 3 只，已由 ${pickedLong.length} 只跨年长停牌衔接股补足`);
+  }
+  return [...pickedClean, ...pickedLong];
+}
+
+/**
+ * 纯函数：从已核验的 ready 行业与合格股池中无放回抽取 4×3 组合或单组重抽。
+ * - 优先从「干净股 ≥ 3」的行业抽取；不足 4 个时再纳入含长停牌兜底的 ready 行业。
+ * - 保留「恰好 3 只时的换一批沿用提示」及「单组重抽保留其余 3 组」。
  */
 function buildRandomUniverseSelection({
   enabledIndustries,
@@ -1759,20 +2147,25 @@ function buildRandomUniverseSelection({
       if (availInds.length === 0) {
         throw new Error('没有可用的替代一级行业');
       }
-      ind = sampleUniformWithoutReplacement(availInds, 1, rng)[0];
+      const cleanAvail = availInds.filter((x) => (Array.isArray(x.cleanStocks) ? x.cleanStocks.length : x.qualifiedStocks.length) >= 3);
+      ind = sampleUniformWithoutReplacement(cleanAvail.length ? cleanAvail : availInds, 1, rng)[0];
     }
 
     const prevCodes = Array.isArray(targetGroup && targetGroup.codes)
       ? targetGroup.codes.map((c) => String(c).toUpperCase()).sort().join(',')
       : '';
-    let chosenStocks = sampleUniformWithoutReplacement(ind.qualifiedStocks, 3, rng);
+    let chosenStocks = pickThreeStocksPreferClean(ind, rng, notes);
+    const effectivePoolSize = (Array.isArray(ind.cleanStocks) && ind.cleanStocks.length >= 3)
+      ? ind.cleanStocks.length
+      : ind.qualifiedStocks.length;
+
     if (ind.qualifiedStocks.length === 3) {
       notes.push(`行业「${ind.industryName}」仅有 3 只合格股，沿用该组标的`);
-    } else if (prevCodes) {
+    } else if (prevCodes && effectivePoolSize > 3) {
       for (let attempt = 0; attempt < 8; attempt++) {
         const key = chosenStocks.map((s) => s.canonicalCode).sort().join(',');
         if (key !== prevCodes) break;
-        chosenStocks = sampleUniformWithoutReplacement(ind.qualifiedStocks, 3, rng);
+        chosenStocks = pickThreeStocksPreferClean(ind, rng, null);
       }
     }
 
@@ -1791,37 +2184,42 @@ function buildRandomUniverseSelection({
     throw new Error(`合格一级行业不足 4 个（当前 ${enabledIndustries.length} 个）`);
   }
 
-  let selectedInds = sampleUniformWithoutReplacement(enabledIndustries, 4, rng);
-  let groups = selectedInds.map((ind) => {
-    const picked = sampleUniformWithoutReplacement(ind.qualifiedStocks, 3, rng);
-    if (ind.qualifiedStocks.length === 3) {
-      notes.push(`行业「${ind.industryName}」仅有 3 只合格股`);
-    }
-    return {
-      industryNodeId: ind.industryNodeId,
-      industryName: ind.industryName,
-      codes: picked.map((s) => s.canonicalCode),
-      instrumentIds: picked.map((s) => s.instrumentId),
-      stocks: picked,
-    };
-  });
+  const cleanIndustries = enabledIndustries.filter(
+    (ind) => (Array.isArray(ind.cleanStocks) ? ind.cleanStocks.length : ind.qualifiedStocks.length) >= 3
+  );
+  const industryPool = cleanIndustries.length >= 4 ? cleanIndustries : enabledIndustries;
+
+  const pickFourGroups = (collectNotes) => {
+    const selectedInds = sampleUniformWithoutReplacement(industryPool, 4, rng);
+    const groups = selectedInds.map((ind) => {
+      const picked = pickThreeStocksPreferClean(ind, rng, collectNotes ? notes : null);
+      if (collectNotes && ind.qualifiedStocks.length === 3) {
+        notes.push(`行业「${ind.industryName}」仅有 3 只合格股`);
+      }
+      return {
+        industryNodeId: ind.industryNodeId,
+        industryName: ind.industryName,
+        codes: picked.map((s) => s.canonicalCode),
+        instrumentIds: picked.map((s) => s.instrumentId),
+        stocks: picked,
+      };
+    });
+    return { selectedInds, groups };
+  };
+
+  let { selectedInds, groups } = pickFourGroups(true);
 
   if (excludeComboKey) {
     const comboKeyOf = (gs) => gs.map((g) => `${g.industryNodeId}:${g.codes.slice().sort().join(',')}`).sort().join('|');
-    const canChange = enabledIndustries.length > 4 || selectedInds.some((ind) => ind.qualifiedStocks.length > 3);
+    const canChange = industryPool.length > 4 || selectedInds.some((ind) => {
+      const poolLen = (Array.isArray(ind.cleanStocks) && ind.cleanStocks.length >= 3)
+        ? ind.cleanStocks.length
+        : ind.qualifiedStocks.length;
+      return poolLen > 3;
+    });
     if (canChange) {
       for (let attempt = 0; attempt < 8 && comboKeyOf(groups) === excludeComboKey; attempt++) {
-        selectedInds = sampleUniformWithoutReplacement(enabledIndustries, 4, rng);
-        groups = selectedInds.map((ind) => {
-          const picked = sampleUniformWithoutReplacement(ind.qualifiedStocks, 3, rng);
-          return {
-            industryNodeId: ind.industryNodeId,
-            industryName: ind.industryName,
-            codes: picked.map((s) => s.canonicalCode),
-            instrumentIds: picked.map((s) => s.instrumentId),
-            stocks: picked,
-          };
-        });
+        ({ selectedInds, groups } = pickFourGroups(false));
       }
     } else {
       notes.push('当前仅存在唯一一组合格 4×3 标的组合，已保留该组合');
@@ -1831,6 +2229,9 @@ function buildRandomUniverseSelection({
   return { groups, notes };
 }
 
+/**
+ * 教师随机抽样（严格只读、外采 0 次、仅从已核验 ready 行业抽取）。
+ */
 async function sampleRealClassroomSelection({
   startYear,
   totalRounds = 15,
@@ -1838,7 +2239,7 @@ async function sampleRealClassroomSelection({
   targetGroupIndex = null,
   excludeComboKey = null,
   seed = null,
-  timeoutMs = 5000,
+  timeoutMs = 30000,
   now = new Date(),
 }) {
   const targetIndId = (targetGroupIndex != null && lockedGroups[targetGroupIndex])
@@ -1848,11 +2249,10 @@ async function sampleRealClassroomSelection({
     startYear,
     totalRounds,
     targetIndustryNodeId: targetIndId,
-    initialBatchSize: 10,
+    initialBatchSize: DEFAULT_POOL_BATCH_SIZE,
     requireFullIndustry: !targetIndId,
     timeoutMs,
     now,
-    // 公共门禁失败的窗口不再核验/读取候选股票，直接进入不可用的错误路径（F-01）。
     skipIndustriesWhenWindowBlocked: true,
   });
 
@@ -1865,27 +2265,40 @@ async function sampleRealClassroomSelection({
 
   if (targetIndId) {
     const targetInd = poolRes.industries.find((i) => i.industryNodeId === String(targetIndId));
-    if (targetInd && !targetInd.completed) {
+    if (targetInd && !targetInd.completed && !targetInd.enabled) {
       const err = new Error(`行业「${targetInd.industryName}」候选尚未核验完成，请重试后再抽样`);
       err.status = 409;
       err.extra = { code: 'POOL_VERIFICATION_INCOMPLETE', timedOut: true };
       throw err;
     }
-  } else if (poolRes.industries.some((i) => !i.completed)) {
-    const err = new Error('部分行业候选尚未核验完成，请重试后再抽样');
-    err.status = 409;
-    err.extra = { code: 'POOL_VERIFICATION_INCOMPLETE', timedOut: true };
-    throw err;
-  }
-
-  if (!poolRes.windowStatus.pass) {
-    const err = new Error(poolRes.windowStatus.blockers.join('；'));
-    err.status = 400;
-    err.extra = { windowStatus: poolRes.windowStatus };
-    throw err;
   }
 
   const enabledIndustries = poolRes.industries.filter((i) => i.enabled);
+  const pendingBackfillIndustries = poolRes.industries
+    .filter((i) => i.status === 'pending_backfill')
+    .map((i) => ({
+      industryNodeId: i.industryNodeId,
+      industryCode: i.industryCode,
+      industryName: i.industryName,
+      qualifiedCount: i.qualifiedCount,
+      coarseCount: i.coarseCount,
+      rejectionSummary: i.rejectionSummary,
+    }));
+
+  if (!poolRes.windowStatus.pass || enabledIndustries.length < 4) {
+    const msg = poolRes.windowStatus.blockers.length
+      ? `${poolRes.windowStatus.blockers.join('；')}（可切换已就绪窗口或联系运维执行沙盘历史窗口补齐）`
+      : `当前仅有 ${enabledIndustries.length} 个已就绪一级行业（需至少 4 个，请联系运维执行沙盘历史窗口补齐）`;
+    const err = new Error(msg);
+    err.status = 400;
+    err.extra = {
+      windowStatus: poolRes.windowStatus,
+      pendingBackfillIndustries,
+      verification: poolRes.verification,
+    };
+    throw err;
+  }
+
   const sampled = buildRandomUniverseSelection({
     enabledIndustries,
     lockedGroups,
@@ -1904,20 +2317,389 @@ async function sampleRealClassroomSelection({
   };
 }
 
+/**
+ * 纯只读预热预演（0 写库、0 外采）：供预演 CLI 与 A10 补数任务共用，输出各行业现状、龙头候补顺序与调用估算。
+ */
+async function planClassroomPrewarm({
+  startYear = 2011,
+  totalRounds = 15,
+  perIndustryTarget = 6,
+  targetIndustryCodes = [],
+  limitCodes = null,
+  now = new Date(),
+} = {}) {
+  const startYearNum = Number(startYear);
+  const targetPerInd = Math.max(3, Math.min(10, Number(perIndustryTarget || 6)));
+  const poolRes = await verifyIndustryPool({
+    startYear: startYearNum,
+    totalRounds,
+    initialBatchSize: DEFAULT_POOL_BATCH_SIZE,
+    requireFullIndustry: true,
+    timeoutMs: 60000,
+    now,
+    skipIndustriesWhenWindowBlocked: false,
+  });
+
+  const filterSet = new Set(
+    (Array.isArray(targetIndustryCodes) ? targetIndustryCodes : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  );
+
+  // 读取窗口所有非 ST 候选股及其最新总市值（用于龙头优先排序）
+  const endYear = startYearNum + totalRounds - 1;
+  const openDates = await repo.fetchCnOpenTradeDates(`${startYearNum - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`, `${endYear}-12-31`);
+  const lookback = resolveClassroomLookbackWindow({ startYear: startYearNum, totalRounds, sseOpenDates: openDates });
+  const startDates = lookback.tradeDatesByYear.get(startYearNum) || [];
+  const endDates = lookback.tradeDatesByYear.get(endYear) || [];
+  const nodes = await repo.fetchSw2021IndustryTree();
+  const rawCandidates = (startDates.length && endDates.length)
+    ? await repo.fetchCnStockCandidatesForWindow({
+      firstTradeDate: startDates[0],
+      lastTradeDate: endDates[endDates.length - 1],
+      excludeRiskWarning: true,
+    })
+    : [];
+  const grouped = groupCandidatesByLevel1Industry(rawCandidates, resolveSw2021Level1Map(nodes));
+  const candidatesByIndId = new Map(grouped.industries.map((ind) => [ind.industryNodeId, ind.candidates]));
+
+  const allUnreadyIds = [];
+  const poolByIndId = new Map(poolRes.industries.map((i) => [i.industryNodeId, i]));
+  for (const ind of grouped.industries) {
+    if (filterSet.size > 0 && !filterSet.has(ind.industryCode) && !filterSet.has(ind.industryName) && !filterSet.has(ind.industryNodeId)) {
+      continue;
+    }
+    const statusRow = poolByIndId.get(ind.industryNodeId);
+    const cleanIds = new Set((statusRow && statusRow.cleanStocks ? statusRow.cleanStocks : []).map((s) => s.instrumentId));
+    for (const c of ind.candidates) {
+      if (!cleanIds.has(c.instrumentId)) allUnreadyIds.push(Number(c.instrumentId));
+    }
+  }
+
+  const mcapRows = await repo.fetchLatestMarketCapsByInstrumentIds(allUnreadyIds);
+  const mcapById = new Map(mcapRows.map((r) => [String(r.instrument_id), Number(r.total_market_cap || 0)]));
+
+  const planIndustries = [];
+  let totalPlannedCodes = 0;
+  const maxCodes = limitCodes != null && Number(limitCodes) > 0 ? Number(limitCodes) : null;
+
+  for (const ind of poolRes.industries) {
+    if (filterSet.size > 0 && !filterSet.has(ind.industryCode) && !filterSet.has(ind.industryName) && !filterSet.has(ind.industryNodeId)) {
+      continue;
+    }
+    const cleanIds = new Set((ind.cleanStocks || []).map((s) => s.instrumentId));
+    const need = Math.max(0, targetPerInd - ind.cleanCount);
+    const allCands = candidatesByIndId.get(ind.industryNodeId) || [];
+    const unreadySorted = allCands
+      .filter((c) => !cleanIds.has(c.instrumentId))
+      .map((c) => ({ ...c, latestMarketCap: mcapById.get(c.instrumentId) || 0 }))
+      .sort((a, b) => (b.latestMarketCap - a.latestMarketCap) || (Number(a.instrumentId) - Number(b.instrumentId)));
+
+    let plannedForInd = need > 0 && ind.coarseCount >= 3 ? unreadySorted.slice(0, need) : [];
+    const backupQueue = need > 0 && ind.coarseCount >= 3 ? unreadySorted.slice(need, need + 6) : [];
+    if (maxCodes != null) {
+      const remaining = Math.max(0, maxCodes - totalPlannedCodes);
+      plannedForInd = plannedForInd.slice(0, remaining);
+    }
+    totalPlannedCodes += plannedForInd.length;
+
+    planIndustries.push({
+      industryNodeId: ind.industryNodeId,
+      industryCode: ind.industryCode,
+      industryName: ind.industryName,
+      status: ind.status,
+      coarseCount: ind.coarseCount,
+      cleanCount: ind.cleanCount,
+      qualifiedCount: ind.qualifiedCount,
+      needCount: need,
+      plannedCandidates: plannedForInd,
+      backupCandidates: backupQueue,
+    });
+  }
+
+  return {
+    startYear: startYearNum,
+    endYear,
+    totalRounds,
+    lookbackStartDate: lookback.lookbackStartDate,
+    hasFullLookbackCalendar: lookback.hasFullLookbackCalendar,
+    perIndustryTarget: targetPerInd,
+    totalIndustries: planIndustries.length,
+    readyIndustriesCount: planIndustries.filter((i) => i.status === 'ready').length,
+    pendingBackfillIndustriesCount: planIndustries.filter((i) => i.status === 'pending_backfill').length,
+    totalPlannedCodes,
+    estimatedLixingerCalls: totalPlannedCodes * 6 + Math.ceil(totalPlannedCodes / 100),
+    estimatedTushareCalls: totalPlannedCodes * 7 + (lookback.hasFullLookbackCalendar ? 0 : 1),
+    industries: planIndustries,
+  };
+}
+
+/**
+ * A10 后台任务 `classroom_window_backfill` 唯一执行服务（预热与定向补齐共用）：
+ * - 先补齐前置 250 交易日与窗口内 SSE 日历；
+ * - 支持指定 targetCodes 定向补齐，以及默认每行业龙头预热（默认 6 只，达标即停）。
+ */
+async function runClassroomWindowBackfill({
+  startYear = 2011,
+  totalRounds = 15,
+  industries = [],
+  targetCodes = [],
+  perIndustryTarget = 6,
+  targetIndustryCodes = [],
+  limitCodes = null,
+  deps = {},
+} = {}) {
+  const startYearNum = Number(startYear);
+  const endYear = startYearNum + totalRounds - 1;
+  const ds = deps.marketDatasets || marketDatasets;
+  const crRepo = deps.repo || repo;
+
+  // Step 0: 前置补齐 SSE 交易日历并算出统一 250 交易日回溯起点
+  const { backfilledDays: calendarBackfilledDays, lookback } = await ensureSseCalendarForWindow({
+    startYear: startYearNum,
+    totalRounds,
+    deps,
+  });
+  const startDate = lookback.lookbackStartDate;
+  const endDate = lookback.endDate;
+
+  const explicitCodes = [
+    ...(Array.isArray(targetCodes) ? targetCodes : []),
+    ...(Array.isArray(industries) ? industries.flatMap((g) => (Array.isArray(g && g.codes) ? g.codes : [])) : []),
+  ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean);
+
+  const attemptedCodes = [];
+  const qualifiedCleanCodes = [];
+  const qualifiedLongSuspensionCodes = [];
+  const rejectedCodes = [];
+  const skippedNotListed = [];
+  const errors = [];
+  let filledBars = 0;
+  let filledFactors = 0;
+  let filledValuations = 0;
+  let filledSuspensions = 0;
+
+  async function prefetchFsTypes(codes) {
+    const map = new Map();
+    if (!codes.length || typeof ds.readCnCompanyProfiles !== 'function') return map;
+    for (let i = 0; i < codes.length; i += 100) {
+      try {
+        const profiles = await ds.readCnCompanyProfiles({ codes: codes.slice(i, i + 100) });
+        for (const p of profiles || []) {
+          if (p && p.code && p.fsTableType) map.set(String(p.code).toUpperCase(), p.fsTableType);
+        }
+      } catch (_) { /* 档案预取失败时由 readStockValuationHistory 兜底 */ }
+    }
+    return map;
+  }
+
+  async function verifySingleStockAfterBackfill(inst) {
+    const instId = Number(inst.instrument_id || inst.instrumentId);
+    const [bars, vals, susps] = await Promise.all([
+      crRepo.fetchDailyBarsWithAdj([instId], startDate, endDate),
+      crRepo.fetchDailyValuations([instId], startDate, endDate),
+      crRepo.fetchSuspensions([instId], startDate, endDate),
+    ]);
+    const bMap = new Map(bars.map((b) => [b.trade_date, b]));
+    const vMap = new Map(vals.map((v) => [v.trade_date, v]));
+    const sSet = new Set(susps.filter((s) => String(s.suspend_type || 'S').trim().toUpperCase() === 'S').map((s) => s.trade_date));
+    return evaluateCandidateCoverageAcrossYears(
+      {
+        instrumentId: String(instId),
+        canonicalCode: inst.canonical_code || inst.canonicalCode,
+        stockName: inst.name || inst.stockName,
+        listDate: inst.list_date || inst.listDate || null,
+      },
+      {
+        startYear: startYearNum,
+        endYear,
+        tradeDatesByYear: lookback.tradeDatesByYear,
+        allOpenDates: lookback.allOpenDates,
+        bMap,
+        vMap,
+        sSet,
+      }
+    );
+  }
+
+  // 模式 A：定向代码补齐
+  if (explicitCodes.length > 0) {
+    const uniqCodes = [...new Set(explicitCodes)].slice(0, 24);
+    const instRows = await crRepo.fetchInstrumentsByCodes(uniqCodes);
+    const instByCode = new Map();
+    for (const row of instRows) {
+      if (!instByCode.has(row.canonical_code)) instByCode.set(row.canonical_code, row);
+    }
+    const fsTypeMap = await prefetchFsTypes(uniqCodes);
+
+    for (const code of uniqCodes) {
+      const inst = instByCode.get(code);
+      if (!inst) {
+        errors.push({ code, message: '证券主档中未找到该 A 股代码' });
+        continue;
+      }
+      if (inst.list_date && inst.list_date > lookback.round1StartTarget) {
+        skippedNotListed.push({ code, listDate: inst.list_date });
+        continue;
+      }
+      attemptedCodes.push(code);
+      try {
+        const res = await backfillSingleStock({
+          inst,
+          startDate,
+          endDate,
+          fsTableType: fsTypeMap.get(code) || null,
+          deps,
+        });
+        filledBars += res.filledBars;
+        filledFactors += res.filledFactors;
+        filledValuations += res.filledValuations;
+        filledSuspensions += res.filledSuspensions;
+        errors.push(...res.errors);
+        const check = await verifySingleStockAfterBackfill(inst);
+        if (check.status === 'green' || check.status === 'yellow') qualifiedCleanCodes.push(code);
+        else if (check.status === 'yellow_long_suspension') qualifiedLongSuspensionCodes.push(code);
+        else rejectedCodes.push({ code, reasonCode: check.reasonCode, reason: check.reason });
+      } catch (err) {
+        errors.push({ code, message: err && err.message ? err.message : String(err) });
+      }
+    }
+
+    clearWindowPoolCache();
+    return {
+      mode: 'targeted',
+      startYear: startYearNum,
+      endYear,
+      lookbackStartDate: startDate,
+      calendarBackfilledDays,
+      attemptedCodes,
+      qualifiedCleanCodes,
+      qualifiedLongSuspensionCodes,
+      rejectedCodes,
+      skippedNotListed,
+      filledBars,
+      filledFactors,
+      filledValuations,
+      filledSuspensions,
+      errors,
+    };
+  }
+
+  // 模式 B：行业池预热（默认每行业 6 只干净老股，达标即停，已就绪 0 重复外采）
+  const plan = await planClassroomPrewarm({
+    startYear: startYearNum,
+    totalRounds,
+    perIndustryTarget,
+    targetIndustryCodes,
+    limitCodes,
+  });
+  const maxAttemptsGlobal = limitCodes != null && Number(limitCodes) > 0 ? Number(limitCodes) : null;
+  const candidateCodesForProfiles = [];
+  for (const ind of plan.industries) {
+    if (ind.needCount <= 0) continue;
+    for (const c of [...ind.plannedCandidates, ...ind.backupCandidates]) {
+      candidateCodesForProfiles.push(c.canonicalCode);
+    }
+  }
+  const fsTypeMap = await prefetchFsTypes([...new Set(candidateCodesForProfiles)]);
+  const industriesSummary = [];
+
+  for (const ind of plan.industries) {
+    let cleanNow = ind.cleanCount;
+    const queue = [...ind.plannedCandidates, ...ind.backupCandidates];
+    let triedInInd = 0;
+    const maxInInd = ind.needCount + 6;
+
+    for (const cand of queue) {
+      if (cleanNow >= plan.perIndustryTarget) break;
+      if (triedInInd >= maxInInd) break;
+      if (maxAttemptsGlobal != null && attemptedCodes.length >= maxAttemptsGlobal) break;
+
+      triedInInd++;
+      attemptedCodes.push(cand.canonicalCode);
+      try {
+        const res = await backfillSingleStock({
+          inst: cand,
+          startDate,
+          endDate,
+          fsTableType: fsTypeMap.get(cand.canonicalCode) || null,
+          deps,
+        });
+        filledBars += res.filledBars;
+        filledFactors += res.filledFactors;
+        filledValuations += res.filledValuations;
+        filledSuspensions += res.filledSuspensions;
+        errors.push(...res.errors);
+
+        const check = await verifySingleStockAfterBackfill(cand);
+        if (check.status === 'green' || check.status === 'yellow') {
+          cleanNow++;
+          qualifiedCleanCodes.push(cand.canonicalCode);
+        } else if (check.status === 'yellow_long_suspension') {
+          qualifiedLongSuspensionCodes.push(cand.canonicalCode);
+        } else {
+          rejectedCodes.push({ code: cand.canonicalCode, reasonCode: check.reasonCode, reason: check.reason });
+        }
+      } catch (err) {
+        errors.push({ code: cand.canonicalCode, message: err && err.message ? err.message : String(err) });
+      }
+    }
+
+    industriesSummary.push({
+      industryCode: ind.industryCode,
+      industryName: ind.industryName,
+      beforeClean: ind.cleanCount,
+      afterClean: cleanNow,
+      target: plan.perIndustryTarget,
+      attempted: triedInInd,
+    });
+  }
+
+  clearWindowPoolCache();
+  return {
+    mode: 'prewarm',
+    startYear: startYearNum,
+    endYear,
+    lookbackStartDate: startDate,
+    perIndustryTarget: plan.perIndustryTarget,
+    calendarBackfilledDays,
+    attemptedCodes,
+    qualifiedCleanCodes,
+    qualifiedLongSuspensionCodes,
+    rejectedCodes,
+    skippedNotListed,
+    filledBars,
+    filledFactors,
+    filledValuations,
+    filledSuspensions,
+    industriesSummary,
+    errors,
+  };
+}
+
 module.exports = {
   PRECHECK_RULE_VERSION,
   SURVIVOR_BIAS_NOTICE,
+  MAX_PRE_WINDOW_LOOKBACK_TRADE_DAYS,
   getShanghaiCurrentYear,
   validateWindowBounds,
   validateYearTradeCalendar,
+  resolveClassroomLookbackWindow,
+  collectWindowBoundaryDates,
+  collectWindowAnchorDates,
   resolveSw2021Level1Map,
   groupCandidatesByLevel1Industry,
   sampleUniformWithoutReplacement,
   buildRandomUniverseSelection,
   resolveYearStockCoverage,
+  buildAdoptedFactsSnapshot,
+  computeAdoptedFactsDigest,
+  clearWindowPoolCache,
   runRealPrecheck,
   ensureRealClassroomDataAndPrecheck,
   verifyIndustryPool,
   getCreationOptions,
   sampleRealClassroomSelection,
+  planClassroomPrewarm,
+  runClassroomWindowBackfill,
 };

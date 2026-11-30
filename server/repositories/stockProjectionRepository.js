@@ -1038,6 +1038,102 @@ async function upsertDailyValuation(params, tx) {
   );
 }
 
+async function upsertDailyBarsBatch(rows, tx) {
+  if (!Array.isArray(rows) || !rows.length) return 0;
+  const deduped = new Map();
+  for (const r of rows) {
+    if (!r || !r.instrumentId || !r.tradeDate || !r.sourceId || !(Number(r.close) > 0)) continue;
+    deduped.set(`${r.instrumentId}|${r.tradeDate}|${r.sourceId}`, {
+      instrument_id: Number(r.instrumentId),
+      trade_date: r.tradeDate,
+      source_id: Number(r.sourceId),
+      close: Number(r.close),
+      price_adjust: r.priceAdjust || 'none',
+    });
+  }
+  const batch = Array.from(deduped.values());
+  if (!batch.length) return 0;
+  await tx.query(
+    `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close,price_adjust)
+     SELECT x.instrument_id,x.trade_date,x.source_id,x.close,x.price_adjust
+     FROM jsonb_to_recordset($1::jsonb) AS x(instrument_id bigint,trade_date date,source_id integer,close numeric,price_adjust text)
+     ON CONFLICT(instrument_id,trade_date,source_id)
+     DO UPDATE SET close=EXCLUDED.close,price_adjust=EXCLUDED.price_adjust,ingested_at=now()`,
+    [JSON.stringify(batch)],
+  );
+  return batch.length;
+}
+
+async function upsertAdjustmentFactorsBatch(rows, tx) {
+  if (!Array.isArray(rows) || !rows.length) return 0;
+  const deduped = new Map();
+  for (const r of rows) {
+    if (!r || !r.instrumentId || !r.tradeDate || !r.sourceId || !(Number(r.adjFactor) > 0)) continue;
+    deduped.set(`${r.instrumentId}|${r.tradeDate}|${r.sourceId}`, {
+      instrument_id: Number(r.instrumentId),
+      trade_date: r.tradeDate,
+      source_id: Number(r.sourceId),
+      adj_factor: Number(r.adjFactor),
+    });
+  }
+  const batch = Array.from(deduped.values());
+  if (!batch.length) return 0;
+  await tx.query(
+    `INSERT INTO market.adjustment_factors(instrument_id,trade_date,source_id,adj_factor)
+     SELECT x.instrument_id,x.trade_date,x.source_id,x.adj_factor
+     FROM jsonb_to_recordset($1::jsonb) AS x(instrument_id bigint,trade_date date,source_id integer,adj_factor numeric)
+     ON CONFLICT(instrument_id,trade_date,source_id)
+     DO UPDATE SET adj_factor=EXCLUDED.adj_factor,ingested_at=now()`,
+    [JSON.stringify(batch)],
+  );
+  return batch.length;
+}
+
+async function upsertDailyValuationsBatch(rows, tx) {
+  if (!Array.isArray(rows) || !rows.length) return 0;
+  const deduped = new Map();
+  for (const r of rows) {
+    if (!r || !r.instrumentId || !r.tradeDate || !r.sourceId) continue;
+    deduped.set(`${r.instrumentId}|${r.tradeDate}|${r.sourceId}`, {
+      instrument_id: Number(r.instrumentId),
+      trade_date: r.tradeDate,
+      source_id: Number(r.sourceId),
+      pe_static: r.peStatic == null ? null : Number(r.peStatic),
+      pe_ttm: r.peTtm == null ? null : Number(r.peTtm),
+      pb: r.pb == null ? null : Number(r.pb),
+      dividend_yield_ttm: (r.dividendYieldTtm != null ? Number(r.dividendYieldTtm) : (r.dividendYield != null ? Number(r.dividendYield) : null)),
+      total_market_cap: r.totalMarketCap == null ? null : Number(r.totalMarketCap),
+      circulating_market_cap: r.circulatingMarketCap == null ? null : Number(r.circulatingMarketCap),
+      free_float_market_cap: r.freeFloatMarketCap == null ? null : Number(r.freeFloatMarketCap),
+      currency_code: r.currencyCode || 'CNY',
+    });
+  }
+  const batch = Array.from(deduped.values());
+  if (!batch.length) return 0;
+  await tx.query(
+    `INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_static,pe_ttm,pb,dividend_yield_ttm,total_market_cap,circulating_market_cap,free_float_market_cap,currency_code)
+     SELECT x.instrument_id,x.trade_date,x.source_id,x.pe_static,x.pe_ttm,x.pb,x.dividend_yield_ttm,x.total_market_cap,x.circulating_market_cap,x.free_float_market_cap,x.currency_code
+     FROM jsonb_to_recordset($1::jsonb) AS x(
+       instrument_id bigint,trade_date date,source_id integer,
+       pe_static numeric,pe_ttm numeric,pb numeric,dividend_yield_ttm numeric,
+       total_market_cap numeric,circulating_market_cap numeric,free_float_market_cap numeric,
+       currency_code text
+     )
+     ON CONFLICT(instrument_id,trade_date,source_id)
+     DO UPDATE SET
+       pe_static=COALESCE(EXCLUDED.pe_static,market.daily_valuations.pe_static),
+       pe_ttm=COALESCE(EXCLUDED.pe_ttm,market.daily_valuations.pe_ttm),
+       pb=COALESCE(EXCLUDED.pb,market.daily_valuations.pb),
+       dividend_yield_ttm=COALESCE(EXCLUDED.dividend_yield_ttm,market.daily_valuations.dividend_yield_ttm),
+       total_market_cap=COALESCE(EXCLUDED.total_market_cap,market.daily_valuations.total_market_cap),
+       circulating_market_cap=COALESCE(EXCLUDED.circulating_market_cap,market.daily_valuations.circulating_market_cap),
+       free_float_market_cap=COALESCE(EXCLUDED.free_float_market_cap,market.daily_valuations.free_float_market_cap),
+       ingested_at=now()`,
+    [JSON.stringify(batch)],
+  );
+  return batch.length;
+}
+
 async function upsertShareCapital(params, tx) {
   await tx.query(
     `INSERT INTO market.share_capital_history(instrument_id,effective_date,source_id,total_shares,a_shares,circulating_shares,free_float_shares)
@@ -1172,10 +1268,13 @@ module.exports = {
   dividendBatchPeersOf,
   syncSourcedDividendFacts,
   upsertAdjustmentFactor,
+  upsertAdjustmentFactorsBatch,
   upsertCompanyEvent,
   upsertCorporateAction,
   upsertDailyBar,
+  upsertDailyBarsBatch,
   upsertDailyValuation,
+  upsertDailyValuationsBatch,
   upsertDocument,
   upsertEarningsGuidance,
   upsertFinancialCursor,

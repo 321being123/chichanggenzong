@@ -7684,6 +7684,30 @@
       ],
       "owner": "意见反馈",
       "status": "local_verified"
+    },
+    {
+      "id": "CLASSROOM-REAL-SELECTION-PREWARM-001",
+      "title": "模拟股市真实选股全路径只读零外采、A10 classroom_window_backfill 统一预热/补数（含金融五端点分流与≤8年切片）、连续S停牌证据与250日统一回溯、防NULL确定性SQL择优及一致快照采用事实预览确认",
+      "implementation": {
+        "file": "server/services/classroomPrecheckService.js",
+        "symbol": "runClassroomWindowBackfill"
+      },
+      "tests": [
+        {
+          "file": "server/test/stock-classroom-selection-prewarm.test.js",
+          "pattern": "AC-01: 冷库教师只读提示缺口 -> A10 队列补齐 -> 教师零外采重抽"
+        },
+        {
+          "file": "server/test/stock-classroom-selection-prewarm.test.js",
+          "pattern": "AC-03: 停牌证据、四类拒因、250日锁仓回溯与首轮复牌起算"
+        },
+        {
+          "file": "server/test/stock-classroom-selection-prewarm.test.js",
+          "pattern": "AC-05: NULL 市值排序反例 + 一致快照采用事实确认对比与耗时实测"
+        }
+      ],
+      "owner": "股市模拟沙盘",
+      "status": "local_verified"
     }
   ]
 }

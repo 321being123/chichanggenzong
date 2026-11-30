@@ -438,9 +438,9 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
       attempted += 1;
       try {
         const hk = isHkCode(item.tsCode);
-        // B2-3：港股历史在显式提供 fsTableType 时按其路由；未提供时沿用既有 non_financial
-        // 兼容行为（单股分析等历史入口），显式类型不在目录内则留缺口，不硬发。
-        const fsType = hk ? resolveFsTableTypeOf(item, options) : null;
+        // B2-3 & 沙盘金融股分流：港股与 A 股区间估值均支持按 fsTableType 路由至各自已准入的官方基本面端点。
+        // 港股显式传未知类型留缺口；A 股未传或未识别时回退 non_financial（兼容历史单股调用）。
+        const fsType = resolveFsTableTypeOf(item, options);
         const hkEndpoint = hk ? (fsType ? hkFundamentalEndpointOf(fsType) : 'hk/company/fundamental/non_financial') : null;
         if (hk && fsType && !hkEndpoint) {
           failures.push({
@@ -450,7 +450,10 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
           });
           continue;
         }
-        const result = await callEndpoint(hk ? hkEndpoint : 'cn/company/fundamental/non_financial', {
+        const cnEndpoint = !hk
+          ? (cnFundamentalEndpointOf(fsType) || 'cn/company/fundamental/non_financial')
+          : null;
+        const result = await callEndpoint(hk ? hkEndpoint : cnEndpoint, {
           stockCodes: [item.code], startDate: from, endDate: to,
           metricsList: hk ? HK_VALUATION_METRICS : VALUATION_METRICS,
         }, { dataset: 'stock_valuation', targetDate: end, ...options });
@@ -558,9 +561,23 @@ const HK_FUNDAMENTAL_ENDPOINTS = Object.freeze({
   reit: 'hk/company/fundamental/reit',
 });
 
+// A 股基本面估值按 fsTableType 路由至对应已准入端点（银行/保险/券商/其他金融不再误发 non_financial）。
+const CN_FUNDAMENTAL_ENDPOINTS = Object.freeze({
+  non_financial: 'cn/company/fundamental/non_financial',
+  bank: 'cn/company/fundamental/bank',
+  insurance: 'cn/company/fundamental/insurance',
+  security: 'cn/company/fundamental/security',
+  other_financial: 'cn/company/fundamental/other_financial',
+});
+
 function hkFundamentalEndpointOf(type) {
   const key = String(type || '').trim().toLowerCase();
   return HK_FUNDAMENTAL_ENDPOINTS[key] || null;
+}
+
+function cnFundamentalEndpointOf(type) {
+  const key = String(type || '').trim().toLowerCase();
+  return CN_FUNDAMENTAL_ENDPOINTS[key] || null;
 }
 
 // fsTableType 许可来自三类入口：按代码的 Map/对象、或按代码解析的函数；也兼容单值字符串。
@@ -1342,6 +1359,8 @@ module.exports = {
   resolveValuationSeries,
   resolveValuationSeriesDetailed,
   isHkCode,
+  CN_FUNDAMENTAL_ENDPOINTS,
+  cnFundamentalEndpointOf,
   industryEndpointOf,
   periodTypeOfReportType,
   HK_REPORT_METRICS,

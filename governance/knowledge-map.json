@@ -1775,6 +1775,80 @@
           "## 模板"
         ]
       }
+    },
+    {
+      "id": "stock-classroom",
+      "risk": "high",
+      "paths": [
+        "docs/股市模拟沙盘开发方案_*.md",
+        "docs/模拟股市真实选股与候选预热研发方案_*.md",
+        "server/domain/classroom*.js",
+        "server/services/classroom*.js",
+        "server/repositories/classroom*.js",
+        "server/routes/classroom.js",
+        "server/scripts/prewarmClassroomCandidates.js",
+        "public/classroom.html",
+        "public/js/*classroom*.js",
+        "public/js/presenters/classroom*.js",
+        "public/js/api/classroom*.js",
+        "public/css/classroom.css",
+        "server/test/*classroom*.test.js"
+      ],
+      "keywords": [
+        "模拟股市",
+        "股市模拟沙盘",
+        "沙盘建场",
+        "课堂控场",
+        "课堂投屏",
+        "15轮模拟",
+        "沙盘预检",
+        "沙盘选股",
+        "候选预热",
+        "沙盘历史窗口补齐"
+      ],
+      "read": [
+        "docs/股市模拟沙盘开发方案_20261122.md",
+        "docs/模拟股市真实选股与候选预热研发方案_20261130.md",
+        "docs/后台功能权限研发方案_20261129.md",
+        "docs/技术架构.md",
+        "docs/生产部署流程.md",
+        "docs/知识索引.md"
+      ],
+      "update": [],
+      "checks": [
+        "npm.cmd run check:knowledge"
+      ],
+      "expandOn": [
+        "15年历史行情与估值覆盖",
+        "跨年停牌证据校验与锁仓取价",
+        "SW2021一级行业归并",
+        "十年期国债财富净值与转债分桶校准",
+        "盲玩字段白名单与防剧透",
+        "A10沙盘历史窗口补齐与教师只读隔离"
+      ],
+      "readSections": {
+        "docs/股市模拟沙盘开发方案_20261122.md": [
+          "## 3. 教师电脑端",
+          "### 4.1 股票池和年度行情",
+          "### 5.2 接口和状态合同"
+        ],
+        "docs/模拟股市真实选股与候选预热研发方案_20261130.md": [
+          "## 2. 架构对齐与复用边界",
+          "## 3. 核心技术方案设计",
+          "## 5. 分步实施计划、性能指标与验收标准"
+        ],
+        "docs/后台功能权限研发方案_20261129.md": [
+          "#### 9.3.1 前台权限设计"
+        ],
+        "docs/技术架构.md": [
+          "### 8.4 统一数据层读写矩阵",
+          "### 9.9 股市模拟沙盘",
+          "## 10. 外部数据源与缓存"
+        ],
+        "docs/生产部署流程.md": [
+          "### 测试分级与全量结果复用"
+        ]
+      }
     }
   ]
 }

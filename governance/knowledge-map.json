@@ -1316,6 +1316,9 @@
         "server/services/feedbackRelease.js",
         "server/services/accessControl*.js",
         "server/routes/adminAccess.js",
+        "server/routes/classroom.js",
+        "public/js/classroom.js",
+        "public/js/presenters/security-hub-presenter.js",
         "server/routes/positionComparison.js",
         "server/services/positionComparison.js",
         "server/repositories/positionComparisonRepository.js",
@@ -1340,6 +1343,7 @@
         "RBAC",
         "写文章权限",
         "研究讨论写作",
+        "模拟沙盘教师",
         "反馈留言待办",
         "反馈收件"
       ],

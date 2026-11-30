@@ -654,6 +654,7 @@
       "readSections": {
         "docs/技术架构.md": [
           "## 3. 总体结构",
+          "#### 新功能的权限设计",
           "### 8.2 标准数据流"
         ]
       }
@@ -1292,7 +1293,8 @@
       "readSections": {
         "docs/技术架构.md": [
           "### 4.3 中间件顺序",
-          "## 7. API 模块"
+          "## 7. API 模块",
+          "#### 新功能的权限设计"
         ],
         "docs/生产部署流程.md": [
           "### 测试分级与全量结果复用"
@@ -1304,6 +1306,7 @@
       "risk": "high",
       "paths": [
         "docs/后台功能权限研发方案_*.md",
+        "docs/仓位对比功能_开发文档.md",
         "server/middleware/auth.js",
         "server/routes/admin.js",
         "server/routes/adminFeedback.js",
@@ -1313,6 +1316,13 @@
         "server/services/feedbackRelease.js",
         "server/services/accessControl*.js",
         "server/routes/adminAccess.js",
+        "server/routes/positionComparison.js",
+        "server/services/positionComparison.js",
+        "server/repositories/positionComparisonRepository.js",
+        "server/repositories/accessControlRepository.js",
+        "public/js/position-comparison.js",
+        "public/js/access-policy.js",
+        "public/admin.html",
         "server/services/feedbackTodo.js",
         "public/js/admin-access.js",
         "server/db/migrations/era19*.js",
@@ -1321,6 +1331,12 @@
       "keywords": [
         "后台功能权限",
         "角色权限",
+        "自定义角色",
+        "用户与权限",
+        "功能权限",
+        "仓位对比",
+        "持仓对比",
+        "标杆发布",
         "RBAC",
         "写文章权限",
         "研究讨论写作",
@@ -1329,6 +1345,7 @@
       ],
       "read": [
         "docs/后台功能权限研发方案_20261129.md",
+        "docs/仓位对比功能_开发文档.md",
         "docs/技术架构.md",
         "docs/意见反馈与版本发布闭环研发方案_20261023.md",
         "docs/证券分析全景联动与标的分析文章研发方案_20261126.md"
@@ -1346,7 +1363,13 @@
       ],
       "readSections": {
         "docs/技术架构.md": [
-          "### 7.1 页面级访问矩阵（ACCESS-01）"
+          "### 7.1 页面级访问矩阵（ACCESS-01）",
+          "#### 新功能的权限设计",
+          "### 9.2 仓位对比"
+        ],
+        "docs/仓位对比功能_开发文档.md": [
+          "## 4. 公开状态与权限",
+          "## 10. 安全与隐私"
         ],
         "docs/意见反馈与版本发布闭环研发方案_20261023.md": [
           "### 14.4.1 反馈留言待办与收件人（2026-11-29，首期已本地实现）"
@@ -1464,7 +1487,8 @@
           "### 5.0 反馈入口、筛选栏与日期控件",
           "### 5.1 全局业务表格规范",
           "#### 5.3.1 共用移动端规则",
-          "### 7.1 页面级访问矩阵（ACCESS-01）"
+          "### 7.1 页面级访问矩阵（ACCESS-01）",
+          "#### 新功能的权限设计"
         ],
         "docs/生产部署流程.md": [
           "### 测试分级与全量结果复用"

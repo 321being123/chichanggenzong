@@ -390,30 +390,57 @@ router.post('/jobs/convertible-bond-reparse', requirePermission('jobs.backfill')
   });
   return res.status(202).json({ ok: true, queued: true, slotId: slot.slot_id, limit });
 }));
-// A10 沙盘历史窗口补齐：受独立 jobs.backfill 权限保护，复用现有人工任务队列和预检补数服务
+// A10 沙盘历史窗口补齐：受独立 jobs.backfill 权限保护，统一承载每行业预热（默认 6 只）与定向补齐
 router.post('/jobs/classroom-window-backfill', requirePermission('jobs.backfill'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const startYear = Number.parseInt(body.startYear, 10);
   const totalRounds = Number.parseInt(body.totalRounds || 15, 10);
   const industries = Array.isArray(body.industries) ? body.industries : [];
+  const targetCodes = Array.isArray(body.targetCodes)
+    ? body.targetCodes.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean).slice(0, 24)
+    : [];
+  const targetIndustryCodes = Array.isArray(body.targetIndustryCodes)
+    ? body.targetIndustryCodes.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+  const rawPerIndustry = body.perIndustryTarget != null ? Number.parseInt(body.perIndustryTarget, 10) : 6;
+  const perIndustryTarget = Number.isInteger(rawPerIndustry) ? rawPerIndustry : 6;
+  const rawLimitCodes = body.limitCodes != null ? Number.parseInt(body.limitCodes, 10) : null;
+  const limitCodes = Number.isInteger(rawLimitCodes) && rawLimitCodes > 0 ? rawLimitCodes : null;
+
   if (!Number.isInteger(startYear) || startYear < 1990 || startYear > 2030) {
     return res.status(400).json({ error: '起始年份不合法（需为 1990-2030 整数）' });
   }
   if (!Number.isInteger(totalRounds) || totalRounds !== 15) {
     return res.status(400).json({ error: '沙盘补数轮次须为 15' });
   }
+  if (perIndustryTarget < 3 || perIndustryTarget > 10) {
+    return res.status(400).json({ error: '每行业预热目标须在 3-10 之间' });
+  }
   const slot = await enqueueManualJob('classroom_window_backfill', {
     startYear,
     totalRounds,
     industries,
+    targetCodes,
+    targetIndustryCodes,
+    perIndustryTarget,
+    limitCodes,
     requestedBy: req.authUser ? req.authUser.username : req.session.user,
   });
   if (!slot) return res.status(400).json({ error: '沙盘历史窗口补齐任务不可用' });
   await audit(req, 'classroom_window_backfill_queue', String(startYear), {
     detail: `手动排队沙盘历史窗口补齐（${startYear}-${startYear + totalRounds - 1}）`,
-    metadata: { slotId: slot.slot_id, startYear, totalRounds, industryCount: industries.length },
+    metadata: {
+      slotId: slot.slot_id,
+      startYear,
+      totalRounds,
+      perIndustryTarget,
+      industryCount: industries.length,
+      targetCodeCount: targetCodes.length,
+      targetIndustryCodeCount: targetIndustryCodes.length,
+      limitCodes,
+    },
   });
-  return res.status(202).json({ ok: true, queued: true, slotId: slot.slot_id, startYear, totalRounds });
+  return res.status(202).json({ ok: true, queued: true, slotId: slot.slot_id, startYear, totalRounds, perIndustryTarget });
 }));
 router.post('/jobs/slots/:slotId/validate', asyncHandler(async (req, res) => {
   const slotId = parseInt(req.params.slotId, 10);

@@ -93,6 +93,44 @@ function chunk(list, size) {
   return out;
 }
 
+// Tushare 区间接口（daily / adj_factor / daily_basic）单次返回约 4000～6000 行上限；
+// 超过 8 年的区间按 ≤8 年切片拉取并按 trade_date 去重合并，防止长窗口静默截断。
+const TUSHARE_MAX_RANGE_YEARS = 8;
+
+function tushareRangeChunks(startDate, endDate, maxYears = TUSHARE_MAX_RANGE_YEARS) {
+  const from = String(startDate || '').replace(/-/g, '').trim();
+  const to = String(endDate || '').replace(/-/g, '').trim();
+  if (!/^\d{8}$/.test(from) || !/^\d{8}$/.test(to) || from > to) {
+    return from && to ? [[from, to]] : [];
+  }
+  const startYear = Number(from.slice(0, 4));
+  const endYear = Number(to.slice(0, 4));
+  if (endYear - startYear + 1 <= maxYears) return [[from, to]];
+  const segments = [];
+  let cursorYear = startYear;
+  let cursorFrom = from;
+  while (cursorYear <= endYear) {
+    const segEndYear = Math.min(endYear, cursorYear + maxYears - 1);
+    const segTo = segEndYear === endYear ? to : `${segEndYear}1231`;
+    segments.push([cursorFrom, segTo]);
+    cursorYear = segEndYear + 1;
+    cursorFrom = `${cursorYear}0101`;
+  }
+  return segments;
+}
+
+function dedupeByTradeDate(rows) {
+  const byDate = new Map();
+  for (const row of rows || []) {
+    const key = String((row && row.trade_date) || '').replace(/-/g, '').trim();
+    if (!key) continue;
+    byDate.set(key, row);
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([, row]) => row);
+}
+
 // 供应商代码 → 业务代码的换算失败不应把整个数据集打断。
 async function safeOfficial(fn, dataset) {
   try {
@@ -526,11 +564,15 @@ async function readStockDailySeries({ tsCode, startDate, endDate, market = 'cn' 
       price_adjust: 'none',
     })).filter(row => row.trade_date && row.close > 0);
   }
-  const data = await tushareQuery('daily', {
-    ts_code: tsCode, start_date: String(startDate).replace(/-/g, ''), end_date: String(endDate).replace(/-/g, ''),
-  }, 'ts_code,trade_date,open,high,low,close,vol,amount', { allowEmpty: true });
+  const rawRows = [];
+  for (const [segStart, segEnd] of tushareRangeChunks(startDate, endDate)) {
+    const data = await tushareQuery('daily', {
+      ts_code: tsCode, start_date: segStart, end_date: segEnd,
+    }, 'ts_code,trade_date,open,high,low,close,vol,amount', { allowEmpty: true });
+    rawRows.push(...tsRows(data));
+  }
   // Tushare `daily` 本身是不复权口径。
-  return tsRows(data).map(row => ({ ...row, source_code: 'tushare', price_adjust: 'none' }));
+  return dedupeByTradeDate(rawRows).map(row => ({ ...row, source_code: 'tushare', price_adjust: 'none' }));
 }
 
 // 单只前复权日线：官方 candlestick type=forward，仅用于港股复权因子派生。
@@ -660,14 +702,18 @@ async function readStockValuationSeriesDetailed({ codes = [], startDate, endDate
   return { ...detail, rows: detail.rows.map(row => ({ ...row, source_code: official.SOURCE })) };
 }
 
-// 复权因子（按代码区间）：官方无因子接口，复权仍以本来源计算。
+// 复权因子（按代码区间）：官方无因子接口，复权仍以本来源计算（长区间按 ≤8 年分段防截断）。
 async function readAdjustmentFactorSeries({ tsCode, startDate, endDate, fields = 'ts_code,trade_date,adj_factor' } = {}) {
-  const data = await tushareQuery('adj_factor', {
-    ts_code: tsCode,
-    start_date: String(startDate).replace(/-/g, ''),
-    end_date: String(endDate).replace(/-/g, ''),
-  }, fields, { allowEmpty: true });
-  return tsRows(data).map(row => ({ ...row, source_code: 'tushare' }));
+  const rawRows = [];
+  for (const [segStart, segEnd] of tushareRangeChunks(startDate, endDate)) {
+    const data = await tushareQuery('adj_factor', {
+      ts_code: tsCode,
+      start_date: segStart,
+      end_date: segEnd,
+    }, fields, { allowEmpty: true });
+    rawRows.push(...tsRows(data));
+  }
+  return dedupeByTradeDate(rawRows).map(row => ({ ...row, source_code: 'tushare' }));
 }
 
 // 估值历史（按代码区间）：单只证券的每日估值，用于分析页与异常修复。// 官方按 (证券, 日期区间) 整段取数；官方覆盖到的日期，六项估值一律取官方数值（不是只换标签），
@@ -676,13 +722,26 @@ async function readAdjustmentFactorSeries({ tsCode, startDate, endDate, fields =
 // 这份区间骨架同时兜住官方没覆盖的日期；股本单独标 share_source_code，不与估值来源混为一谈。
 const VALUATION_VALUE_FIELDS = ['pe', 'pe_ttm', 'pb', 'dv_ttm', 'total_mv', 'circ_mv'];
 
-async function readStockValuationHistory({ tsCode, startDate, endDate, fields = 'ts_code,trade_date,pe,pe_ttm,pb,dv_ttm,total_mv,circ_mv' } = {}) {
+async function readStockValuationHistory({ tsCode, startDate, endDate, fields = 'ts_code,trade_date,pe,pe_ttm,pb,dv_ttm,total_mv,circ_mv', fsTableType = null, fsTableTypes = null } = {}) {
   const from = String(startDate).replace(/-/g, '');
   const to = String(endDate).replace(/-/g, '');
+  let resolvedFsType = fsTableType || null;
+  if (!resolvedFsType && !fsTableTypes && /^\d{6}\.(SH|SZ|BJ)$/i.test(String(tsCode || ''))) {
+    const profiles = await safeOfficial(() => official.resolveCnCompanyProfiles({ codes: [tsCode] }), 'cn_company_profile');
+    const matched = (profiles.value || []).filter(row => String(row.code || '').toUpperCase() === String(tsCode).toUpperCase());
+    if (matched.length === 1 && matched[0].fsTableType) {
+      resolvedFsType = matched[0].fsTableType;
+    }
+  }
   const primary = await safeOfficial(async () => {
     // R2-001：用详细结果，部分日期段失败时保留已取到的官方行（不整段丢掉），
     // 并把失败区间记进日志；缺的日期仍由下面的备源骨架兜住，不会被当成"官方没有数据"。
-    const detail = await official.resolveValuationSeriesDetailed({ codes: [tsCode], startDate: from, endDate: to });
+    const detail = await official.resolveValuationSeriesDetailed({
+      codes: [tsCode],
+      startDate: from,
+      endDate: to,
+      options: { fsTableType: resolvedFsType, fsTableTypes },
+    });
     if (!detail) return [];
     if (!detail.complete) {
       console.warn(`[数据层] stock_valuation 官方历史未取全 ${tsCode}：计划 ${detail.planned} 段，成功 ${detail.succeeded} 段，失败 ${detail.failed} 段；已取到的官方日期照常使用，其余日期沿用备源`);
@@ -706,8 +765,12 @@ async function readStockValuationHistory({ tsCode, startDate, endDate, fields = 
   let skeleton = [];
   let backupUnavailable = false;
   try {
-    const data = await tushareQuery('daily_basic', { ts_code: tsCode, start_date: from, end_date: to }, fields, { allowEmpty: true });
-    skeleton = tsRows(data);
+    const rawSkeleton = [];
+    for (const [segStart, segEnd] of tushareRangeChunks(from, to)) {
+      const data = await tushareQuery('daily_basic', { ts_code: tsCode, start_date: segStart, end_date: segEnd }, fields, { allowEmpty: true });
+      rawSkeleton.push(...tsRows(data));
+    }
+    skeleton = dedupeByTradeDate(rawSkeleton);
   } catch (error) {
     if (isAbort(error)) throw error;
     backupUnavailable = true;
@@ -1050,4 +1113,5 @@ module.exports = {
   readStockValuationSeriesBatch,
   readStockValuationSeriesDetailed,
   readTotalAShareMarketCap,
+  tushareRangeChunks,
 };

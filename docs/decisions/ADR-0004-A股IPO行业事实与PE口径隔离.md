@@ -281,3 +281,5 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 > 2026-11-30 0.9.6.0 发版前全量核对：同步 ipo-history-sync Linux Python 路径断言至 pythonRunner.js，原业务口径不变。
 
 > 2026-11-30 权限二期核对：`jobDefinitions.js` 仅新增模拟沙盘人工任务 `classroom_window_backfill`，A 股 IPO 行业采集、行业 PE 与定向补全口径均未改变，详见 [后台功能权限研发方案](../后台功能权限研发方案_20261129.md)。
+
+> 2026-11-30 模拟股市候选预热核对：`jobDefinitions.js` 仅补齐模拟沙盘人工任务 `classroom_window_backfill` 的外部来源与接口声明，未触碰 A 股 IPO 行业事实、行业 PE 或定向补全口径。

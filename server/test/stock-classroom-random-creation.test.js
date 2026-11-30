@@ -701,9 +701,9 @@ async function run() {
     classroomRepo.fetchBondWealthIndexSeries = async (sDate, eDate, client) => {
       const rows = await origFetchBond(sDate, eDate, client);
       bondFetchCount++;
-      // createCreationPreview 会先调用一次 runRealPrecheck，再在 prepareScenarioAndSummary 中调用第二次；
-      // 在第二次（实际落盘预览的那次）读取国债净值后、fetchFactsDataVersion 前并发提交年末净值更新
-      if (bondFetchCount === 2 && !injectedBondUpdate) {
+      // createCreationPreview 在单次一致快照内执行 runRealPrecheck；
+      // 在读取国债净值后并发提交年末净值更新，验证预览绑定的是旧快照采用事实、确认时必须返回 409
+      if (bondFetchCount === 1 && !injectedBondUpdate) {
         injectedBondUpdate = true;
         await pool.query(
           `UPDATE market.index_valuation_history

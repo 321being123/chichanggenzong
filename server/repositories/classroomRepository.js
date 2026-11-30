@@ -2,10 +2,14 @@
 
 const { pool } = require('../db/connection');
 
-async function withTransaction(fn) {
+async function withTransaction(fn, options = {}) {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    if (options && options.isolationLevel === 'REPEATABLE READ') {
+      await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    } else {
+      await client.query('BEGIN');
+    }
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
@@ -39,14 +43,17 @@ function q(client) {
   return client || pool;
 }
 
-// 建场选项的共享基础事实：一次快照内取数据版本与转债校准样本，
+// 建场选项的共享基础事实：一次快照内取轻量候选池版本与转债校准样本，
 // 供「可用窗口」逐窗口复用，避免每个候选窗口重复全表扫描。
-async function fetchCreationWindowBase({ startDate, endDate }, client) {
-  const dataVersion = await fetchFactsDataVersion({ startDate, endDate }, client);
-  const [cbStats, cbBuckets] = await Promise.all([
-    fetchCbCalibrationSampleStats(client),
-    fetchCbCalibrationBuckets(client),
-  ]);
+async function fetchCreationWindowBase({ startDate, endDate, lookbackStartDate = null, anchorDates = null }, client) {
+  const dataVersion = await fetchWindowPoolVersion({
+    lookbackStartDate: lookbackStartDate || startDate,
+    startDate,
+    endDate,
+    anchorDates,
+  }, client);
+  const cbStats = await fetchCbCalibrationSampleStats(client);
+  const cbBuckets = await fetchCbCalibrationBuckets(client);
   return { dataVersion, cbStats, cbBuckets };
 }
 
@@ -99,10 +106,15 @@ async function fetchInstrumentsByCodes(codes, client) {
   return rows;
 }
 
-async function fetchDailyBarsWithAdj(instrumentIds, startDate, endDate, client) {
-  if (!instrumentIds || instrumentIds.length === 0) return [];
+// 统一定价与估值择优规则（供抽样、预检、预览、确认共用）：
+// 1) 日线与复权因子：只取有效正值与不复权价，按 ops.data_sources.priority ASC NULLS LAST → ingested_at DESC NULLS LAST → source_id ASC 决胜。
+// 2) 估值快照：显式 COALESCE(total_market_cap > 0, FALSE) DESC 避免 NULL 在 DESC 下反排至有效值前，再按 priority / ingested_at / source_id 决胜。
+// 3) 停牌证据：统一只返回归一化后 suspend_type = 'S' 的记录。
+async function fetchDailyBarsWithAdjByDates(instrumentIds, tradeDates, client) {
+  if (!instrumentIds || instrumentIds.length === 0 || !tradeDates || tradeDates.length === 0) return [];
   const { rows } = await q(client).query(
-    `SELECT b.instrument_id,
+    `SELECT DISTINCT ON (b.instrument_id, b.trade_date)
+            b.instrument_id,
             to_char(b.trade_date, 'YYYY-MM-DD') AS trade_date,
             b.close::text AS close,
             b.price_adjust,
@@ -110,46 +122,159 @@ async function fetchDailyBarsWithAdj(instrumentIds, startDate, endDate, client) 
             b.quality_status,
             af.adj_factor::text AS adj_factor
      FROM market.daily_bars b
-     LEFT JOIN market.adjustment_factors af
-       ON af.instrument_id = b.instrument_id AND af.trade_date = b.trade_date
+     LEFT JOIN ops.data_sources ds ON ds.source_id = b.source_id
+     LEFT JOIN LATERAL (
+       SELECT a.adj_factor
+       FROM market.adjustment_factors a
+       LEFT JOIN ops.data_sources ads ON ads.source_id = a.source_id
+       WHERE a.instrument_id = b.instrument_id
+         AND a.trade_date = b.trade_date
+         AND a.adj_factor IS NOT NULL
+         AND a.adj_factor > 0
+       ORDER BY ads.priority ASC NULLS LAST, a.ingested_at DESC NULLS LAST, a.source_id ASC
+       LIMIT 1
+     ) af ON TRUE
+     WHERE b.instrument_id = ANY($1::bigint[])
+       AND b.trade_date = ANY($2::date[])
+       AND b.close IS NOT NULL
+       AND b.close > 0
+       AND (b.price_adjust IS NULL OR b.price_adjust IN ('none', 'unknown'))
+     ORDER BY b.instrument_id, b.trade_date ASC,
+              ds.priority ASC NULLS LAST,
+              CASE WHEN b.price_adjust = 'none' THEN 0 ELSE 1 END ASC,
+              b.ingested_at DESC NULLS LAST, b.source_id ASC`,
+    [instrumentIds, tradeDates]
+  );
+  return rows;
+}
+
+async function fetchDailyBarsWithAdj(instrumentIds, startDate, endDate, client, options = null) {
+  if (!instrumentIds || instrumentIds.length === 0) return [];
+  if (options && Array.isArray(options.tradeDates) && options.tradeDates.length > 0) {
+    return fetchDailyBarsWithAdjByDates(instrumentIds, options.tradeDates, client);
+  }
+  const { rows } = await q(client).query(
+    `SELECT DISTINCT ON (b.instrument_id, b.trade_date)
+            b.instrument_id,
+            to_char(b.trade_date, 'YYYY-MM-DD') AS trade_date,
+            b.close::text AS close,
+            b.price_adjust,
+            b.bar_status,
+            b.quality_status,
+            af.adj_factor::text AS adj_factor
+     FROM market.daily_bars b
+     LEFT JOIN ops.data_sources ds ON ds.source_id = b.source_id
+     LEFT JOIN LATERAL (
+       SELECT a.adj_factor
+       FROM market.adjustment_factors a
+       LEFT JOIN ops.data_sources ads ON ads.source_id = a.source_id
+       WHERE a.instrument_id = b.instrument_id
+         AND a.trade_date = b.trade_date
+         AND a.adj_factor IS NOT NULL
+         AND a.adj_factor > 0
+       ORDER BY ads.priority ASC NULLS LAST, a.ingested_at DESC NULLS LAST, a.source_id ASC
+       LIMIT 1
+     ) af ON TRUE
      WHERE b.instrument_id = ANY($1::bigint[])
        AND b.trade_date >= $2::date
        AND b.trade_date <= $3::date
-     ORDER BY b.instrument_id, b.trade_date ASC`,
+       AND b.close IS NOT NULL
+       AND b.close > 0
+       AND (b.price_adjust IS NULL OR b.price_adjust IN ('none', 'unknown'))
+     ORDER BY b.instrument_id, b.trade_date ASC,
+              ds.priority ASC NULLS LAST,
+              CASE WHEN b.price_adjust = 'none' THEN 0 ELSE 1 END ASC,
+              b.ingested_at DESC NULLS LAST, b.source_id ASC`,
     [instrumentIds, startDate, endDate]
   );
   return rows;
 }
 
-async function fetchSuspensions(instrumentIds, startDate, endDate, client) {
-  if (!instrumentIds || instrumentIds.length === 0) return [];
+async function fetchSuspensionsByDates(instrumentIds, tradeDates, client) {
+  if (!instrumentIds || instrumentIds.length === 0 || !tradeDates || tradeDates.length === 0) return [];
   const { rows } = await q(client).query(
-    `SELECT instrument_id,
+    `SELECT DISTINCT ON (instrument_id, trade_date)
+            instrument_id,
             to_char(trade_date, 'YYYY-MM-DD') AS trade_date,
-            suspend_type,
+            UPPER(TRIM(COALESCE(suspend_type, 'S'))) AS suspend_type,
+            suspend_reason
+     FROM market.stock_suspend_calendar
+     WHERE instrument_id = ANY($1::bigint[])
+       AND trade_date = ANY($2::date[])
+       AND UPPER(TRIM(COALESCE(suspend_type, 'S'))) = 'S'
+     ORDER BY instrument_id, trade_date ASC, ingested_at DESC NULLS LAST, source_id ASC`,
+    [instrumentIds, tradeDates]
+  );
+  return rows;
+}
+
+async function fetchSuspensions(instrumentIds, startDate, endDate, client, options = null) {
+  if (!instrumentIds || instrumentIds.length === 0) return [];
+  if (options && Array.isArray(options.tradeDates) && options.tradeDates.length > 0) {
+    return fetchSuspensionsByDates(instrumentIds, options.tradeDates, client);
+  }
+  const { rows } = await q(client).query(
+    `SELECT DISTINCT ON (instrument_id, trade_date)
+            instrument_id,
+            to_char(trade_date, 'YYYY-MM-DD') AS trade_date,
+            UPPER(TRIM(COALESCE(suspend_type, 'S'))) AS suspend_type,
             suspend_reason
      FROM market.stock_suspend_calendar
      WHERE instrument_id = ANY($1::bigint[])
        AND trade_date >= $2::date
-       AND trade_date <= $3::date`,
+       AND trade_date <= $3::date
+       AND UPPER(TRIM(COALESCE(suspend_type, 'S'))) = 'S'
+     ORDER BY instrument_id, trade_date ASC, ingested_at DESC NULLS LAST, source_id ASC`,
     [instrumentIds, startDate, endDate]
   );
   return rows;
 }
 
-async function fetchDailyValuations(instrumentIds, startDate, endDate, client) {
-  if (!instrumentIds || instrumentIds.length === 0) return [];
+async function fetchDailyValuationsByDates(instrumentIds, tradeDates, client) {
+  if (!instrumentIds || instrumentIds.length === 0 || !tradeDates || tradeDates.length === 0) return [];
   const { rows } = await q(client).query(
-    `SELECT instrument_id,
-            to_char(trade_date, 'YYYY-MM-DD') AS trade_date,
-            pe_ttm::text AS pe_ttm,
-            pb::text AS pb,
-            total_market_cap::text AS total_market_cap
-     FROM market.daily_valuations
-     WHERE instrument_id = ANY($1::bigint[])
-       AND trade_date >= $2::date
-       AND trade_date <= $3::date
-     ORDER BY instrument_id, trade_date ASC`,
+    `SELECT DISTINCT ON (v.instrument_id, v.trade_date)
+            v.instrument_id,
+            to_char(v.trade_date, 'YYYY-MM-DD') AS trade_date,
+            v.pe_ttm::text AS pe_ttm,
+            v.pb::text AS pb,
+            v.total_market_cap::text AS total_market_cap
+     FROM market.daily_valuations v
+     LEFT JOIN ops.data_sources ds ON ds.source_id = v.source_id
+     WHERE v.instrument_id = ANY($1::bigint[])
+       AND v.trade_date = ANY($2::date[])
+     ORDER BY v.instrument_id, v.trade_date ASC,
+              COALESCE(v.total_market_cap > 0, FALSE) DESC,
+              ds.priority ASC NULLS LAST,
+              v.ingested_at DESC NULLS LAST,
+              v.source_id ASC`,
+    [instrumentIds, tradeDates]
+  );
+  return rows;
+}
+
+async function fetchDailyValuations(instrumentIds, startDate, endDate, client, options = null) {
+  if (!instrumentIds || instrumentIds.length === 0) return [];
+  if (options && Array.isArray(options.tradeDates) && options.tradeDates.length > 0) {
+    return fetchDailyValuationsByDates(instrumentIds, options.tradeDates, client);
+  }
+  const { rows } = await q(client).query(
+    `SELECT DISTINCT ON (v.instrument_id, v.trade_date)
+            v.instrument_id,
+            to_char(v.trade_date, 'YYYY-MM-DD') AS trade_date,
+            v.pe_ttm::text AS pe_ttm,
+            v.pb::text AS pb,
+            v.total_market_cap::text AS total_market_cap
+     FROM market.daily_valuations v
+     LEFT JOIN ops.data_sources ds ON ds.source_id = v.source_id
+     WHERE v.instrument_id = ANY($1::bigint[])
+       AND v.trade_date >= $2::date
+       AND v.trade_date <= $3::date
+     ORDER BY v.instrument_id, v.trade_date ASC,
+              COALESCE(v.total_market_cap > 0, FALSE) DESC,
+              ds.priority ASC NULLS LAST,
+              v.ingested_at DESC NULLS LAST,
+              v.source_id ASC`,
     [instrumentIds, startDate, endDate]
   );
   return rows;
@@ -789,7 +914,37 @@ async function fetchSw2021IndustryTree(client) {
   return rows;
 }
 
-async function fetchCnStockCandidatesForWindow({ firstTradeDate, lastTradeDate }, client) {
+async function fetchCnStockCandidatesForWindow({ firstTradeDate, lastTradeDate, excludeRiskWarning = true }, client) {
+  if (excludeRiskWarning) {
+    const { rows } = await q(client).query(
+      `SELECT i.instrument_id,
+              i.canonical_code,
+              i.name,
+              to_char(i.list_date, 'YYYY-MM-DD') AS list_date,
+              to_char(i.delist_date, 'YYYY-MM-DD') AS delist_date,
+              i.status,
+              sw.industry_node_id
+       FROM core.instruments i
+       LEFT JOIN core.company_instruments ci
+         ON ci.instrument_id = i.instrument_id AND ci.relation_type = 'issued_by'
+       LEFT JOIN LATERAL (
+         SELECT cim.industry_node_id
+         FROM core.company_industry_memberships cim
+         JOIN core.industry_nodes n ON n.industry_node_id = cim.industry_node_id
+         JOIN core.industry_taxonomies t ON t.taxonomy_id = n.taxonomy_id AND t.taxonomy_code = 'SW2021'
+         WHERE cim.company_id = ci.company_id AND cim.is_current = TRUE
+       ) sw ON TRUE
+       WHERE i.market = 'CN'
+         AND i.asset_class = 'stock'
+         AND i.list_date IS NOT NULL
+         AND i.list_date <= $1::date
+         AND (i.delist_date IS NULL OR i.delist_date > $2::date)
+         AND NOT (UPPER(COALESCE(i.name, '')) ~ '(^|[[:space:]\\*])ST' OR COALESCE(i.name, '') LIKE '%退市%' OR COALESCE(i.name, '') LIKE '%退')
+       ORDER BY i.instrument_id ASC`,
+      [firstTradeDate, lastTradeDate]
+    );
+    return rows;
+  }
   const { rows } = await q(client).query(
     `SELECT i.instrument_id,
             i.canonical_code,
@@ -815,6 +970,25 @@ async function fetchCnStockCandidatesForWindow({ firstTradeDate, lastTradeDate }
        AND (i.delist_date IS NULL OR i.delist_date > $2::date)
      ORDER BY i.instrument_id ASC`,
     [firstTradeDate, lastTradeDate]
+  );
+  return rows;
+}
+
+async function fetchLatestMarketCapsByInstrumentIds(instrumentIds, client) {
+  if (!instrumentIds || instrumentIds.length === 0) return [];
+  const { rows } = await q(client).query(
+    `SELECT DISTINCT ON (v.instrument_id)
+            v.instrument_id,
+            to_char(v.trade_date, 'YYYY-MM-DD') AS trade_date,
+            v.total_market_cap::text AS total_market_cap
+     FROM market.daily_valuations v
+     LEFT JOIN ops.data_sources ds ON ds.source_id = v.source_id
+     WHERE v.instrument_id = ANY($1::bigint[])
+       AND v.total_market_cap IS NOT NULL
+       AND v.total_market_cap > 0
+     ORDER BY v.instrument_id, v.trade_date DESC,
+              ds.priority ASC NULLS LAST, v.ingested_at DESC NULLS LAST, v.source_id ASC`,
+    [instrumentIds]
   );
   return rows;
 }
@@ -867,6 +1041,68 @@ async function fetchCnCalendarSummaryByYear(startYear, endYear, client) {
     [startYear, endYear]
   );
   return rows;
+}
+
+// 仅用于进程内候选池缓存（windowPoolCache）的轻量水位版本（不用于建场预览确认）。
+// 通过历史窗口锚点日水位 + 停牌水位 + A10 补数任务完成水位，支持跨进程感知运维补齐，
+// 同时避免盘后日常任务写入新一年行情击穿历史窗口缓存。
+async function fetchWindowPoolVersion({ lookbackStartDate = null, startDate, endDate, anchorDates = null }, client) {
+  const lbStart = lookbackStartDate || startDate;
+  const hasAnchors = Array.isArray(anchorDates) && anchorDates.length > 0;
+  if (hasAnchors) {
+    const { rows } = await q(client).query(
+      `SELECT
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.trade_calendar WHERE exchange = 'SSE' AND trade_date >= $1::date AND trade_date <= $3::date) AS cal_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.index_valuation_history WHERE index_code IN ('CBA00601', 'CN10Y_WEALTH', 'CHINABOND_7_10Y_WEALTH') AND trade_date >= $2::date AND trade_date <= $3::date) AS bond_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(trade_date)::text, '')
+          FROM market.convertible_bond_daily_metrics) AS cb_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '')
+          FROM core.instruments WHERE market = 'CN' AND asset_class = 'stock') AS inst_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text, '')
+          FROM core.company_industry_memberships WHERE is_current = TRUE) AS ind_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.daily_bars WHERE trade_date = ANY($4::date[])) AS bars_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.adjustment_factors WHERE trade_date = ANY($4::date[])) AS adj_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.daily_valuations WHERE trade_date = ANY($4::date[])) AS val_v,
+         (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+          FROM market.stock_suspend_calendar WHERE trade_date >= $1::date AND trade_date <= $3::date) AS susp_v,
+         (SELECT COALESCE(MAX(slot_id), 0)::text || ':' || COALESCE(MAX(updated_at)::text, '')
+          FROM ops.job_schedule_slots WHERE job_code = 'classroom_window_backfill' AND status = 'succeeded') AS job_v`,
+      [lbStart, startDate, endDate, anchorDates]
+    );
+    const r = rows[0] || {};
+    return ['pool_v2', r.cal_v, r.bond_v, r.cb_v, r.inst_v, r.ind_v, r.bars_v, r.adj_v, r.val_v, r.susp_v, r.job_v].join('|');
+  }
+  const { rows } = await q(client).query(
+    `SELECT
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.trade_calendar WHERE exchange = 'SSE' AND trade_date >= $1::date AND trade_date <= $3::date) AS cal_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.index_valuation_history WHERE index_code IN ('CBA00601', 'CN10Y_WEALTH', 'CHINABOND_7_10Y_WEALTH') AND trade_date >= $2::date AND trade_date <= $3::date) AS bond_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(trade_date)::text, '')
+        FROM market.convertible_bond_daily_metrics) AS cb_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '')
+        FROM core.instruments WHERE market = 'CN' AND asset_class = 'stock') AS inst_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text, '')
+        FROM core.company_industry_memberships WHERE is_current = TRUE) AS ind_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.daily_bars WHERE trade_date >= $1::date AND trade_date <= $3::date) AS bars_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.adjustment_factors WHERE trade_date >= $1::date AND trade_date <= $3::date) AS adj_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.daily_valuations WHERE trade_date >= $1::date AND trade_date <= $3::date) AS val_v,
+       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(ingested_at)::text, '')
+        FROM market.stock_suspend_calendar WHERE trade_date >= $1::date AND trade_date <= $3::date) AS susp_v,
+       (SELECT COALESCE(MAX(slot_id), 0)::text || ':' || COALESCE(MAX(updated_at)::text, '')
+        FROM ops.job_schedule_slots WHERE job_code = 'classroom_window_backfill' AND status = 'succeeded') AS job_v`,
+    [lbStart, startDate, endDate]
+  );
+  const r = rows[0] || {};
+  return ['pool_v2', r.cal_v, r.bond_v, r.cb_v, r.inst_v, r.ind_v, r.bars_v, r.adj_v, r.val_v, r.susp_v, r.job_v].join('|');
 }
 
 async function fetchFactsDataVersion({ startDate, endDate }, client) {
@@ -970,8 +1206,12 @@ module.exports = {
   fetchCnOpenTradeDates,
   fetchInstrumentsByCodes,
   fetchDailyBarsWithAdj,
+  fetchDailyBarsWithAdjByDates,
   fetchSuspensions,
+  fetchSuspensionsByDates,
   fetchDailyValuations,
+  fetchDailyValuationsByDates,
+  fetchLatestMarketCapsByInstrumentIds,
   fetchBondWealthIndexCoverage,
   fetchBondWealthIndexSeries,
   fetchSovereignYieldCount,
@@ -982,7 +1222,9 @@ module.exports = {
   fetchSw2021IndustryTree,
   fetchSw2021MembershipsByInstrumentIds,
   fetchCnStockCandidatesForWindow,
+  fetchWindowPoolVersion,
   fetchFactsDataVersion,
+  _origFetchFactsDataVersion: fetchFactsDataVersion,
   fetchCreationWindowBase,
   insertCreationPreview,
   findCreationPreviewById,

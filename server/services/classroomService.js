@@ -87,6 +87,11 @@ function buildScenarioFromRealPrecheck({ precheck, startYear, totalRounds }) {
         peTtm: y.peTtm,
         pb: y.pb,
         returnRate: y.returnRate,
+        returnBasis: y.returnBasis || 'standard',
+        returnIntervalLabel: y.returnIntervalLabel || '完整年度',
+        startAdopted: y.startAdopted || null,
+        endAdopted: y.endAdopted || null,
+        valAdopted: y.valAdopted || null,
       };
     });
     // 真实场次第 11 轮起默认每行业第 1 只正股对应 1 只模拟可转债（使用校准参数）
@@ -297,6 +302,7 @@ async function createCreationPreview({
   const cleanTitle = String(title || '').trim()
     || (isBlind ? '股市模拟沙盘课堂' : `股市模拟沙盘 ${startYearNum}-${startYearNum + 14}`);
 
+  let prepared;
   if (cleanMode === 'real') {
     const precheckFn = typeof precheckService.ensureRealClassroomDataAndPrecheck === 'function'
       ? precheckService.ensureRealClassroomDataAndPrecheck
@@ -319,15 +325,45 @@ async function createCreationPreview({
         precheck,
       };
     }
+    const endYear = startYearNum + 14;
+    const scenarioSnapshot = buildScenarioFromRealPrecheck({
+      precheck,
+      startYear: startYearNum,
+      totalRounds: 15,
+    });
+    scenarioSnapshot.taxonomy = precheck.taxonomy || 'SW2021';
+    scenarioSnapshot.survivorBiasNotice = precheck.survivorBiasNotice || precheckService.SURVIVOR_BIAS_NOTICE;
+    const adoptedDigest = precheck.adoptedFactsDigest || precheck.dataVersion || '';
+    prepared = {
+      cleanMode: 'real',
+      startYearNum,
+      endYear,
+      totalRounds: 15,
+      dataVersion: adoptedDigest,
+      scenarioSnapshot,
+      precheckSummary: {
+        pass: true,
+        mode: 'real',
+        taxonomy: scenarioSnapshot.taxonomy,
+        survivorBiasNotice: scenarioSnapshot.survivorBiasNotice,
+        dataVersion: adoptedDigest,
+        adoptedFactsDigest: adoptedDigest,
+        ruleVersion: precheck.ruleVersion || precheckService.PRECHECK_RULE_VERSION,
+        yellowCount: precheck.yellowCount,
+        longSuspensionCount: precheck.longSuspensionCount || 0,
+        redCount: precheck.redCount,
+      },
+      precheck,
+    };
+  } else {
+    prepared = await prepareScenarioAndSummary({
+      mode: cleanMode,
+      startYear: startYearNum,
+      industries,
+      demoVariant,
+      demoSeed,
+    });
   }
-
-  const prepared = await prepareScenarioAndSummary({
-    mode: cleanMode,
-    startYear: startYearNum,
-    industries,
-    demoVariant,
-    demoSeed,
-  });
 
   const previewId = `prv_${crypto.randomBytes(12).toString('hex')}`;
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -342,6 +378,7 @@ async function createCreationPreview({
     demoVariant: prepared.scenarioSnapshot.demoVariant || null,
     demoSeed: prepared.scenarioSnapshot.demoSeed || null,
     demoGeneratorVersion: prepared.scenarioSnapshot.demoGeneratorVersion || null,
+    adoptedFactsDigest: prepared.dataVersion || null,
     scenarioSnapshot: prepared.scenarioSnapshot,
     precheckSummary: prepared.precheckSummary,
   };
@@ -365,6 +402,7 @@ async function createCreationPreview({
     startYear: prepared.startYearNum,
     endYear: prepared.endYear,
     dataVersion: prepared.dataVersion,
+    adoptedFactsDigest: prepared.dataVersion,
     expiresAt,
     taxonomy: prepared.scenarioSnapshot.taxonomy || 'SW2021',
     survivorBiasNotice: prepared.scenarioSnapshot.survivorBiasNotice || precheckService.SURVIVOR_BIAS_NOTICE,
@@ -382,8 +420,8 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
   }
 
   const cleanConfirmId = confirmRequestId ? String(confirmRequestId).trim() : null;
-  const result = await repo.withTransaction(async (client) => {
-    // 确认建场与幂等回放均在事务内复核当前教师授权，防止预览期间失权仍能建场或重放
+  const runConfirmTx = () => repo.withTransaction(async (client) => {
+    // 确认建场与幂等回放均在 REPEATABLE READ 一致快照事务内复核当前教师授权，防止预览期间失权仍能建场或重放
     await assertTeacherPermissionInTx(client, adminUser);
 
     if (cleanConfirmId) {
@@ -414,10 +452,17 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
     let dataChanged = false;
     const p = preview.payload || {};
     if (preview.mode === 'real') {
-      const startDate = `${Number(preview.start_year) - 1}-12-01`;
-      const endDate = `${Number(preview.start_year) + 14}-12-31`;
-      const currentVersion = await repo.fetchFactsDataVersion({ startDate, endDate }, client);
-      if (currentVersion !== preview.data_version) {
+      // P0-3：从同一 REPEATABLE READ 一致快照复算并对比本场次实际采用的五类事实
+      // （所选 12 股取价与估值、15 轮国债年度取值、转债 9 格校准结果、行业归属与规则版本）。
+      // 无关股票变化不改变 adoptedFactsDigest，允许确认；任一采用事实变化则刷新预览。
+      const rechecked = await precheckService.runRealPrecheck({
+        industries: p.industries || [],
+        startYear: Number(preview.start_year),
+        totalRounds: Number(p.totalRounds || 15),
+        client,
+      });
+      const currentDigest = rechecked.adoptedFactsDigest || rechecked.dataVersion || '';
+      if (!rechecked.pass || currentDigest !== preview.data_version) {
         dataChanged = true;
       }
     }
@@ -425,7 +470,7 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
     if (expired || dataChanged) {
       return {
         needsRefresh: true,
-        reason: dataChanged ? '底层行情或行业数据已更新' : '建场预览已过期',
+        reason: dataChanged ? '所选股票、国债净值、转债校准或行业归属事实已更新' : '建场预览已过期',
         payload: p,
       };
     }
@@ -443,7 +488,19 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
     });
     await repo.markCreationPreviewConfirmed(client, previewId, classroom.classroom_id, cleanConfirmId);
     return { classroom, idempotentReplay: false, needsRefresh: false };
-  });
+  }, { isolationLevel: 'REPEATABLE READ' });
+
+  let result;
+  try {
+    result = await runConfirmTx();
+  } catch (err) {
+    // 并发双击在 REPEATABLE READ 下命中同一 preview 行锁冲突（40001）时重试一次走幂等回放
+    if (err && err.code === '40001') {
+      result = await runConfirmTx();
+    } else {
+      throw err;
+    }
+  }
 
   if (result.needsRefresh) {
     const p = result.payload || {};

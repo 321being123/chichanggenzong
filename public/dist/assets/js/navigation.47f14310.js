@@ -1,0 +1,168 @@
+// ============== 一级页面切换与导航状态（FRONT-01 拆分，第一期） ==============
+// 从 index.html 内联脚本抽取：switchMain / 主导航绑定 / 下拉 / URL 同步(pushState + popstate)。
+// 依赖全局：username（session.js）、ACCESS_POLICY（access-policy.js）、各页面 load* 入口。
+// 加载入口（loadHomeDashboard / loadProfile / loadIpo ...）仍由各页面/内联脚本定义，
+// 此处只做分发，保持 DOM ID / API / 业务结果兼容。
+
+// 一级页面切换（首页 / 持仓管理 / 个人中心 / 版本记录）
+// U-5：栏目脚本按栏目懒加载——分发页面入口前先确保该栏目脚本就绪；返回 Promise 供启动段深链后置动作使用。
+function switchMain(main, noPushState, bondSub) {
+  // 旧键兼容：原「版本记录」一级页已并入「反馈 → 版本更新」
+  if (main === 'changelog') { main = 'feedback'; bondSub = 'versions'; }
+  if (!username && ACCESS_POLICY.requiresLogin(main)) {
+    window.location.href = api('/login.html?redirect=' + encodeURIComponent('/?main=' + main));
+    return Promise.resolve();
+  }
+  var holdingsPage = document.getElementById('main-holdings');
+  var tradesPage = document.getElementById('page-trades');
+  if (main !== 'holdings' && holdingsPage && holdingsPage.classList.contains('active') && tradesPage && tradesPage.classList.contains('active') && typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
+  // 同步地址栏：首页清掉参数，其他页面带上 ?main=，可转债保留 sub，反馈保留 sub 与详情编号
+  if (!noPushState) {
+    var params = new URLSearchParams(window.location.search);
+    if (main === 'home') { while (params.toString()) { params.delete(params.keys().next().value); } }
+    else {
+      params.set('main', main);
+      if (main !== 'bond-safety' && main !== 'feedback') params.delete('sub');
+      else if (bondSub) params.set('sub', bondSub);
+      if (main !== 'feedback') params.delete('feedback');
+      if (main !== 'notifications') params.delete('notification');
+      if (main !== 'notifications') params.delete('unread');
+      if (main !== 'stock-analysis' && main !== 'bond-safety') params.delete('code');
+    }
+    if (main !== 'arbitrage') { params.delete('case'); params.delete('arb_type'); }
+    var newUrl = params.toString() ? '/?' + params.toString() : '/';
+    if (window.location.pathname + window.location.search !== newUrl) {
+      history.pushState(null, '', newUrl);
+    }
+  }
+  document.querySelectorAll('.main-tab').forEach(function (t) { t.classList.toggle('active', t.dataset.main === main); });
+  document.querySelectorAll('.main-page').forEach(function (p) { p.classList.remove('active'); });
+  const mp = document.getElementById('main-' + main);
+  if (mp) mp.classList.add('active');
+  if (window.MobileUI) { window.MobileUI.closeMenus(); window.MobileUI.syncNavigation(); }
+  if (window.SiteTelemetry && main !== 'bond-safety') {
+    var telemetryPageMap = {
+      home: 'home', profile: 'profile', feedback: 'feedback.list', ipo: 'ipo.calendar',
+      'stock-analysis': 'stock.analysis', 'stock-selection': 'stock.selection', 'market-volatility': 'market.volatility',
+      arbitrage: new URLSearchParams(window.location.search).get('case') ? 'arbitrage.detail' : 'arbitrage.list', knowledge: 'knowledge.list'
+    };
+    var telemetryPage = main === 'holdings'
+      ? ({ positions: 'holdings.positions', earnings: 'holdings.nav', trades: 'holdings.trades' }[new URLSearchParams(window.location.search).get('sub')] || 'holdings.dashboard')
+      : telemetryPageMap[main];
+    if (telemetryPage) window.SiteTelemetry.trackPage(telemetryPage, main, 'nav');
+  }
+  var lazySection = { 'bond-safety': 'bond-safety', 'stock-analysis': 'stock-analysis',
+    'stock-selection': 'stock-selection',
+    'market-volatility': 'market-volatility', knowledge: 'knowledge', ipo: 'ipo',
+    feedback: 'feedback', 'position-compare': 'position-compare', holdings: 'holdings' }[main];
+  var ready = (lazySection && window.LazySections) ? LazySections.ensureSection(lazySection) : Promise.resolve();
+  return ready.then(function () {
+    if (main === 'profile') loadProfile();
+    if (main === 'notifications' && window.AppNotifications && typeof window.AppNotifications.load === 'function') {
+      window.AppNotifications.load();
+    }
+    if (main === 'feedback' && typeof loadFeedbackPage === 'function') loadFeedbackPage();
+    if (main === 'ipo') loadIpo();
+    if (main === 'bond-safety') {
+      // initBondCycleSub 会按 URL 子页只加载当前内容，避免进入上市列表时额外加载整张安全性表。
+      if (typeof initBondCycleSub === 'function') initBondCycleSub();
+      else loadBondSafety();
+    }
+    if (main === 'stock-analysis') loadStockAnalysis();
+    if (main === 'stock-selection') loadStockSelection();
+    if (main === 'market-volatility') {
+      var mvMetric = new URLSearchParams(window.location.search).get('metric') || 'indices';
+      if (typeof switchMarketCycleMetric === 'function') switchMarketCycleMetric(mvMetric);
+      else loadMarketVolatility();
+    }
+    if (main === 'arbitrage') loadArbitrage();
+    if (main === 'knowledge') {
+      if (typeof initKnowledgeEvents === 'function' && !window.__knowledgeEventsReady) {
+        window.__knowledgeEventsReady = true;
+        initKnowledgeEvents();
+      }
+      loadKnowledge();
+    }
+    if (main === 'home') loadHomeDashboard();
+    if (main === 'holdings' && username && typeof doAutoRefresh === 'function') {
+      var ready2 = window.accountDataReady || Promise.resolve();
+      ready2.then(function () {
+        if (typeof renderAll === 'function') renderAll();
+        return doAutoRefresh();
+      }).catch(function (e) { showToast('行情刷新失败: ' + (e.message || e)); });
+    }
+    // 仓位对比页：进入时若已有对比数据则重渲染，否则停留在空态（由标杆选择进入）
+    if (main === 'position-compare' && window.PositionComparison && typeof window.PositionComparison.onPageEnter === 'function') {
+      window.PositionComparison.onPageEnter();
+    }
+  }).catch(function (e) {
+    showToast('页面模块加载失败，请刷新重试: ' + (e.message || e));
+  });
+}
+
+function setupMainNav() {
+  document.querySelectorAll('.main-tab').forEach(function (tab) {
+    tab.addEventListener('click', function () { switchMain(tab.dataset.main); });
+  });
+  window.addEventListener('popstate', function () {
+    var params = new URLSearchParams(window.location.search);
+    var main = params.get('main') || 'home';
+    // 前进/后退回到评论通知深链或证券分析深链时，按地址栏重新恢复目标
+    switchMain(main, true).then(function () {
+      if (main === 'stock-analysis') {
+        var code = params.get('code');
+        if (code && typeof securityAnalysisSelect === 'function') {
+          securityAnalysisSelect(code);
+        }
+        return;
+      }
+      if (main !== 'knowledge') return;
+      var article = parseInt(params.get('article'), 10);
+      if (article > 0 && typeof ksOpenArticle === 'function') {
+        ksOpenArticle(article, params.get('comment'));
+      }
+    });
+  });
+}
+
+// 统一跨模块证券分析跳转：先确保懒加载栏目就绪再执行查询，彻底消除 setTimeout(..., 150) 竞态，并同步地址栏
+function openSecurityAnalysis(code, options) {
+  var targetCode = String(code || '').trim().toUpperCase();
+  if (!targetCode) return Promise.resolve();
+  var opts = options || {};
+  return Promise.resolve(switchMain('stock-analysis', true)).then(function () {
+    if (opts.pushUrl !== false) {
+      var params = new URLSearchParams(window.location.search);
+      params.set('main', 'stock-analysis');
+      params.set('code', targetCode);
+      params.delete('sub');
+      params.delete('case');
+      params.delete('arb_type');
+      params.delete('feedback');
+      params.delete('notification');
+      params.delete('unread');
+      var newUrl = '/?' + params.toString();
+      if (window.location.pathname + window.location.search !== newUrl) {
+        history.pushState(null, '', newUrl);
+      }
+    }
+    if (typeof securityAnalysisSelect === 'function') {
+      securityAnalysisSelect(targetCode);
+    } else if (typeof securityAnalysisSubmit === 'function') {
+      securityAnalysisSubmit(targetCode);
+    }
+    if (opts.view && typeof stockAnalysisSwitchView === 'function') {
+      stockAnalysisSwitchView(opts.view);
+    }
+  });
+}
+
+// 从首页功能卡跳转到持仓管理指定二级页
+function goHoldings(page) {
+  switchMain('holdings');
+  const tab = document.querySelector('.sub-nav .nav-tab[data-page="' + page + '"]');
+  if (tab) tab.click();
+}
+
+window.openSecurityAnalysis = openSecurityAnalysis;
+window.AppNav = { switchMain: switchMain, goHoldings: goHoldings, openSecurityAnalysis: openSecurityAnalysis };

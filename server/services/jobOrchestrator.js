@@ -923,6 +923,9 @@ async function runSlot(slot, reason = reasonForSlot(slot)) {
     ...(claimed.job_code==='convertible_bond_announcement_history_sync'&&['analysis_inputs','analysis_inputs_targeted'].includes(claimed.request_payload?.mode)&&Array.isArray(claimed.request_payload.targetCodes)
       ? {targetCodes:claimed.request_payload.targetCodes}:{}),
   };
+  // FIX-07 ~ FIX-10：按声明式 Zod 合同透传定向参数，消除硬编码白名单截断
+  const { applyContextPassthrough } = require('../domain/jobContextPassthrough');
+  Object.assign(runContext, applyContextPassthrough(runContext, claimed).context);
   const freshnessGateEnabled = claimed.request_payload
     && Object.prototype.hasOwnProperty.call(claimed.request_payload, 'freshnessGate')
     ? Boolean(claimed.request_payload.freshnessGate) : definition.freshnessGate;

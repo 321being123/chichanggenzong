@@ -24,7 +24,9 @@
     "audit:instrument-merges": "node server/scripts/auditInstrumentMerges.js --json",
     "probe:tushare-permissions": "node server/scripts/probeTusharePermissions.js",
     "check:data-architecture": "node server/scripts/acceptanceDataArchitecture.js",
-    "acceptance:repo-sql": "node server/scripts/acceptanceRepositorySql.js"
+    "acceptance:repo-sql": "node server/scripts/acceptanceRepositorySql.js",
+    "check:types": "tsc --noEmit",
+    "build:frontend": "node scripts/build-frontend.js"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
@@ -46,7 +48,8 @@
     "sharp": "0.35.5",
     "turndown": "7.2.4",
     "undici": "8.12.3",
-    "vditor": "3.11.2"
+    "vditor": "3.11.2",
+    "zod": "4.1.12"
   },
   "engines": {
     "node": ">=22"
@@ -73,6 +76,7 @@
   },
   "devDependencies": {
     "acorn": "^8.19.0",
-    "acorn-walk": "^8.3.5"
+    "acorn-walk": "^8.3.5",
+    "typescript": "5.9.3"
   }
 }

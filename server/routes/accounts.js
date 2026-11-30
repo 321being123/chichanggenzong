@@ -1,6 +1,7 @@
 // ========== 账户与数据 API 路由 ==========
 const express = require('express');
 const router = express.Router();
+const { respondRouteError } = require('./lib/routeError');
 const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const asyncHandler = require('../middleware/async');
@@ -166,7 +167,7 @@ router.post('/accounts/:name/ledger/trades', requireLogin, asyncHandler(assertOw
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, id: r.id, cash: r.cash, tradeDate: r.tradeDate, quoteRefresh, closePrice, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -182,7 +183,7 @@ router.delete('/accounts/:name/ledger/trades/:tradeId', requireLogin, asyncHandl
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, cash: r.cash, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -194,7 +195,7 @@ router.delete('/accounts/:name/ledger/trades', requireLogin, asyncHandler(assert
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, cash: r.cash, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -210,7 +211,7 @@ router.delete('/accounts/:name/ledger/cash-flows/:flowId', requireLogin, asyncHa
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, cash: r.cash, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -230,7 +231,7 @@ router.post('/accounts/:name/ledger/position-events', requireLogin, asyncHandler
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, id: r.id, quoteRefresh, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -252,7 +253,7 @@ router.post('/accounts/:name/ledger/position-events/batch', requireLogin, asyncH
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, ids: r.ids, added: r.added, quoteRefresh, data: fresh });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -610,7 +611,7 @@ router.post('/accounts/:name/backup-nav-history', requireLogin, asyncHandler(ass
     const r = await backupNavHistory(req.session.user, name);
     res.json(r);
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -622,7 +623,7 @@ router.post('/accounts/:name/clear-nav-history', requireLogin, asyncHandler(asse
     const r = await clearNavHistory(req.session.user, name, mode, beforeDate);
     res.json(r);
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -633,7 +634,7 @@ router.post('/accounts/:name/restore-nav-history', requireLogin, asyncHandler(as
     const r = await restoreNavHistory(req.session.user, name);
     res.json(r);
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -677,7 +678,7 @@ router.patch('/positions/prices', requireLogin, asyncHandler(assertOwnership), r
     // compatCacheOnly：明确告知调用方这里写的是兼容缓存，不是收盘事实。
     res.json({ ok: true, version, compatCacheOnly: true });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -704,7 +705,7 @@ router.patch('/positions/:id/meta', requireLogin, asyncHandler(assertOwnership),
     });
     res.json({ ok: true, version });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -728,18 +729,24 @@ router.patch('/accounts/:name/settings', requireLogin, asyncHandler(assertOwners
     const version = await withTransaction(async tx => {
       await tradeLedger.checkVersionInTxn(tx, username, name, req.query.version);
       await navImportRepository.updateAccountSettings({ username, accountName: name, patch }, tx);
-      if (req.body.hkRate !== undefined) {
-        const globalRate = round(req.body.hkRate, 6);
-        await navImportRepository.upsertHkdCnyRate({ rate: globalRate }, tx);
-        await navImportRepository.syncLegacyAccountHkRate({ rate: globalRate }, tx);
-      }
       // 同步提升 account_data 总版本（并发乐观锁基准），RETURNING 返回新版本号供前端同步
       const upV = await navImportRepository.bumpAccountDataVersion({ username, accountName: name }, tx);
       return upV.rows[0] ? Number(upV.rows[0].version) : null;
     });
+    if (req.body.hkRate !== undefined) {
+      const globalRate = round(req.body.hkRate, 6);
+      try {
+        await withTransaction(async fxTx => {
+          await navImportRepository.upsertHkdCnyRate({ rate: globalRate }, fxTx);
+          await navImportRepository.syncLegacyAccountHkRate({ rate: globalRate }, fxTx);
+        });
+      } catch (fxErr) {
+        console.warn('[accounts] 全局港币汇率同步失败（单账户设置已提交）:', fxErr.message);
+      }
+    }
     res.json({ ok: true, version });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -753,7 +760,7 @@ router.post('/accounts/:name/ledger/cash-flows', requireLogin, asyncHandler(asse
     const r = await tradeLedger.addCashFlow(req.session.user, name, cf, req.query.version);
     res.json({ ok: true, id: r.id, cash: r.cash, data: r.data });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -785,7 +792,7 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
     const result = await loadAccountData(username, accountName);
     res.json({ ok: true, data: result });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -812,7 +819,7 @@ router.delete('/nav/:date', requireLogin, asyncHandler(assertOwnership), require
     const result = await loadAccountData(username, accountName);
     res.json({ ok: true, data: result });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 
@@ -1066,7 +1073,7 @@ router.post('/nav/import/:batchId/rollback', requireLogin, asyncHandler(assertOw
       }
       if (batches[0].status === 'rolled_back') return { idempotent: true, rows: 0 };
     const backup = Array.isArray(batches[0].backup_payload) ? batches[0].backup_payload : [];
-    const accountIdRow = await accountsRepository.readAccountId({ username, accountName });
+    const accountIdRow = await accountsRepository.readAccountId({ username, accountName }, client);
     const accountId = accountIdRow ? accountIdRow.id : null;
     await navImportRepository.deleteAllNav({ username, accountName }, client);
     await navImportRepository.deletePositionSnapshotsByAccountBatch({ username, accountName, batchId }, client);
@@ -1089,7 +1096,7 @@ router.post('/nav/import/:batchId/rollback', requireLogin, asyncHandler(assertOw
     }
     res.json({ ok: true, batchId, rows: outcome.rows, data: await loadAccountData(username, accountName) });
   } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
+    respondRouteError(res, e);
   }
 }));
 

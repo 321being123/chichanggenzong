@@ -1,0 +1,1181 @@
+// shared/core-tables.js – 统计卡片/饼图/持仓表/交易表（原 core.js 拆分，全局作用域不变）
+// 表头排序键盘可达：回车/空格触发与点击一致（2026-10-21 审查 U-10，覆盖全部 th.sortable）
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', function (e) {
+    var th = e.target;
+    if (!th || !th.classList || !th.classList.contains('sortable')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      th.click();
+    }
+  });
+}
+// ===================== 统计卡片渲染 =====================
+
+// 2026-11-22（#42）：估值不完整必须给出可核实原因，而不是只报“不完整”。
+// 已确认收盘价（或所属市场交易时段内的实时价）才构成完整估值；历史账户价、导入派生价
+// 虽可显示，但资格不可信，按类别和证券代码说明。逐只证券使用自己的预期收盘日，
+// 不拿其它市场的日期代替。长列表截断为少量对象并标注剩余数量。
+var VALUATION_GROUP_LIMIT = 3;
+
+function valuationEsc(value) {
+  var text = String(value == null ? '' : value);
+  if (typeof escapeHtml === 'function') return escapeHtml(text);
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function valuationCodeOf(value) {
+  var text = String(value == null ? '' : value);
+  var index = text.indexOf('|');
+  return index >= 0 ? text.slice(index + 1) : text;
+}
+function valuationSafeDate(value) {
+  var text = String(value == null ? '' : value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : '';
+}
+function valuationGroupText(label, items, totalCount) {
+  var count = totalCount == null ? items.length : Number(totalCount);
+  if (!(count > 0)) return '';
+  var shown = items.slice(0, VALUATION_GROUP_LIMIT);
+  var remaining = Math.max(0, count - shown.length);
+  return label + ' ' + count + ' 只' + (shown.length ? '：' + shown.join('、') : '') +
+    (remaining > 0 ? ' 等 ' + remaining + ' 只' : '');
+}
+function valuationIncompleteText(valuation) {
+  var v = valuation || {};
+  if (v.complete !== false) return '';
+  var prices = v.prices && typeof v.prices === 'object' ? v.prices : {};
+  var reasonCodes = Array.isArray(v.reasonCodes) ? v.reasonCodes : [];
+  var groups = [];
+  var seen = new Set();
+  var priceMissing = [];
+  var fxMissing = [];
+  (Array.isArray(v.missing) ? v.missing : []).forEach(function (row) {
+    var code = valuationCodeOf(row && row.code);
+    if (!code) return;
+    var key = (row.market || '') + '|' + code;
+    var isFx = row.reason === 'position_fx_missing' || row.reason === 'fx_rate_fallback';
+    var missingGroup = isFx ? fxMissing : priceMissing;
+    if (seen.has(key) || (!row.market && missingGroup.includes(code))) return;
+    seen.add(key);
+    missingGroup.push(code);
+  });
+  groups.push(valuationGroupText('缺价', priceMissing));
+  // 只给出 fx_rate_fallback 而没有逐只清单时，仍标明汇率来源未确认，不把它说成股票缺价。
+  groups.push(fxMissing.length ? valuationGroupText('港币汇率未确认', fxMissing)
+    : (reasonCodes.indexOf('fx_rate_fallback') >= 0 ? '港币汇率未确认' : ''));
+
+  var conflicts = [];
+  (Array.isArray(v.conflicts) ? v.conflicts : []).forEach(function (row) {
+    var code = valuationCodeOf(row && row.code);
+    if (!code) return;
+    var key = (row.market || '') + '|' + code;
+    if (seen.has(key)) return;
+    seen.add(key);
+    var date = valuationSafeDate(row.date);
+    conflicts.push(code + (date ? ' ' + date : ''));
+  });
+  groups.push(conflicts.length ? valuationGroupText('跨账户价格冲突', conflicts)
+    : (reasonCodes.indexOf('cross_account_price_conflict') >= 0 ? '跨账户价格冲突' : ''));
+
+  var stale = [];
+  var unconfirmed = [];
+  (Array.isArray(v.untrustedCodes) ? v.untrustedCodes : []).forEach(function (key) {
+    var code = valuationCodeOf(key);
+    if (!code) return;
+    var row = prices[key] || {};
+    if (seen.has(key)) return;
+    var date = valuationSafeDate(row.tradeDate);
+    var expected = valuationSafeDate(row.expectedCloseDate);
+    var isStale = row.quality === 'stale_reference' || row.priceKind === 'stale_close';
+    var item = code + (date ? ' ' + date : '') + (expected ? '（应为 ' + expected + '）' : '');
+    (isStale ? stale : unconfirmed).push(item);
+  });
+  var unconfirmedCount = Array.isArray(v.untrustedCodes) ? unconfirmed.length : Number(v.untrustedCount) || 0;
+  // 服务端只统计资格不可信的价格数；历史价之外的派生/未核实参考价必须单列，不能都叫“历史价”。
+  groups.push(valuationGroupText('未确认历史价', stale, stale.length));
+  groups.push(valuationGroupText('未确认参考价', unconfirmed, unconfirmedCount));
+
+  var present = groups.filter(Boolean);
+  if (!present.length) {
+    var missingCount = Number(v.missingCount) > 0 ? Number(v.missingCount) : 0;
+    if (missingCount > 0) {
+      present.push(missingCount + ' 只证券缺价或价格未确认');
+    } else {
+      present.push(reasonCodes.indexOf('cross_account_price_conflict') >= 0 ? '跨账户价格不一致' : '存在未核实的价格来源');
+    }
+  }
+  return '估值不完整（' + present.join('；') + '）';
+}
+
+// ===== #125 总资产显隐偏好 =====
+var STATS_PRIVACY_KEY = 'portfolio.statsHidden';
+function statsHidden() {
+  try { return localStorage.getItem(STATS_PRIVACY_KEY) === '1'; } catch (e) { return false; }
+}
+function toggleStatsPrivacy() {
+  try { localStorage.setItem(STATS_PRIVACY_KEY, statsHidden() ? '0' : '1'); } catch (e) {}
+  renderStats();
+}
+function applyStatsPrivacy() {
+  var hidden = statsHidden();
+  var btn = document.getElementById('stats-privacy-toggle');
+  if (btn) {
+    btn.textContent = hidden ? '🙈' : '👁';
+    if (typeof btn.setAttribute === 'function') {
+      btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+      btn.setAttribute('aria-label', hidden ? '显示金额' : '隐藏金额');
+      btn.setAttribute('title', hidden ? '显示金额' : '隐藏金额');
+    }
+  }
+  if (!hidden) return;
+  ['stat-total', 'stat-equity', 'stat-debt', 'stat-cash', 'stat-total-sub',
+    'pnl-today', 'pnl-month', 'pnl-year', 'pnl-custom'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = '****';
+  });
+  var change = document.getElementById('stat-change');
+  if (change) change.innerHTML = '<span>****</span>';
+}
+
+// ===== #124 今日/本月/本年/可选区间盈亏 =====
+var pnlCustomRange = { start: '', end: '' };
+
+function pnlRows() {
+  var rows = (typeof getPerformanceNavHistory === 'function')
+    ? getPerformanceNavHistory()
+    : (data.performanceHistory || data.navHistory || []);
+  return (rows || []).filter(function (r) {
+    return r && r.date && r.totalAsset != null && Number.isFinite(Number(r.totalAsset));
+  }).map(function (r) {
+    return {
+      date: String(r.date).slice(0, 10),
+      totalAsset: Number(r.totalAsset),
+      // 区间收益率按净值比例计算（时间加权、剔除现金流影响），净值缺失时回退金额口径
+      nav: (r.nav == null || !Number.isFinite(Number(r.nav))) ? null : Number(r.nav)
+    };
+  }).sort(function (a, b) { return a.date.localeCompare(b.date); });
+}
+
+function pnlExternalFlow(startDate, endDate) {
+  return (data.cashFlows || []).filter(function (cf) {
+    if (typeof NavMath === 'undefined' || !NavMath.isExternalTransfer(cf)) return false;
+    var d = String(cf.date || '').slice(0, 10);
+    return d > startDate && d <= endDate;
+  }).reduce(function (sum, cf) { return sum + (Number(cf.amount) || 0); }, 0);
+}
+
+// 区间收益统一口径（线上反馈 #130）：收益页「累计收益」与盈亏概览「本月/本年/可选期间」共用.
+//   基准 = 区间起点之前的最后一条净值快照（没有则退回区间第一条，并标 partial），
+//          这样区间第一天当天的涨跌也计入，和"本月/本年至今"的直觉一致；
+//   金额 = 期末总资产 − 基准总资产 − 区间净入金；
+//   收益率 = 期末净值 ÷ 基准净值 − 1（时间加权，剔除出入金影响），净值缺失时回退金额口径。
+function computePeriodReturn(startDate, endDate) {
+  var rows = pnlRows();
+  if (!rows.length) return { amount: null, reason: '暂无净值记录' };
+  var baseRow = null, endRow = null, firstAfter = null;
+  rows.forEach(function (r) {
+    if (r.date <= endDate) endRow = r;
+    // 区间起点用“起点之前的最后一个快照”作基准，使起始日当天的变化也计入区间。
+    if (r.date < startDate) baseRow = r;
+    else if (!firstAfter) firstAfter = r;
+  });
+  if (!endRow) return { amount: null, reason: '区间内无净值记录' };
+  // 请求到今天但当天完整估值/净值尚未生成时，不能拿上一日记录冒充“本月/本年至今”。
+  var today = todayCN();
+  if (endDate >= today && endRow.date < today) return { amount: null, reason: '今日净值未就绪' };
+  var partial = false;
+  if (!baseRow) { baseRow = firstAfter; partial = true; }
+  if (!baseRow) return { amount: null, reason: '区间内无净值记录' };
+  if (baseRow.date === endRow.date) {
+    return { amount: null, baseDate: baseRow.date, endDate: endRow.date, partial: partial, reason: '区间内仅一条净值记录' };
+  }
+  if (baseRow.date > endRow.date) return { amount: null, reason: '区间起点晚于终点' };
+  var flow = pnlExternalFlow(baseRow.date, endRow.date);
+  var amount = endRow.totalAsset - baseRow.totalAsset - flow;
+  var pct = null;
+  if (baseRow.nav != null && endRow.nav != null && baseRow.nav > 0) {
+    pct = endRow.nav / baseRow.nav - 1;
+  } else {
+    var denom = baseRow.totalAsset + flow;
+    pct = denom > 0 ? amount / denom : null;
+  }
+  return {
+    amount: amount,
+    pct: pct,
+    baseDate: baseRow.date,
+    endDate: endRow.date,
+    netFlow: flow,
+    partial: partial
+  };
+}
+
+// 兼容入口：盈亏概览与收益页都走 computePeriodReturn，避免两套口径再次漂移
+function computePnlBetween(startDate, endDate) {
+  return computePeriodReturn(startDate, endDate);
+}
+
+function computeTodayPnl() {
+  var live = data.navAttribution;
+  var today = todayCN();
+  if (live && live.complete === true && live.currentDate === today &&
+      live.totalChange != null && Number.isFinite(Number(live.totalChange))) {
+    var base = Number(live.previousTotalAsset);
+    return {
+      amount: Number(live.totalChange),
+      pct: base > 0 ? Number(live.totalChange) / base : null,
+      baseDate: live.previousDate || '',
+      endDate: today
+    };
+  }
+  return { amount: null, reason: '今日归因未就绪' };
+}
+
+function pnlCardHtml(id, label) {
+  return '<div class="pnl-card"><div class="label">' + label + '</div>' +
+    '<div class="value" id="' + id + '">—</div><div class="sub" id="' + id + '-sub"></div></div>';
+}
+
+function pnlValueText(result) {
+  if (result.amount == null || !Number.isFinite(Number(result.amount))) return '—';
+  var amount = Number(result.amount);
+  // 不足一分的浮点残值按 0 显示，避免出现“-¥0.00”（线上反馈 #130）
+  if (Math.abs(amount) < 0.005) amount = 0;
+  return (amount > 0 ? '+' : '') + fmt(amount);
+}
+
+function pnlPctText(result) {
+  if (result.pct == null || !Number.isFinite(Number(result.pct))) return '';
+  var pct = Number(result.pct) * 100;
+  return (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
+}
+
+function pnlColor(result) {
+  if (result.amount == null || !Number.isFinite(Number(result.amount))) return 'var(--text-muted)';
+  if (Number(result.amount) > 0) return 'var(--up)';
+  if (Number(result.amount) < 0) return 'var(--down)';
+  return 'var(--text-primary)';
+}
+
+function pnlSubText(result) {
+  if (result.amount == null) return result.reason || '数据不足';
+  var text = '自 ' + result.baseDate + ' 至 ' + result.endDate;
+  if (result.partial) text += '（记录起点）';
+  var pct = pnlPctText(result);
+  if (pct) text += ' · ' + pct;
+  return text;
+}
+
+function pnlTodaySubText(result) {
+  if (result.amount == null) return result.reason || '数据不足';
+  var text = result.baseDate ? '对比 ' + result.baseDate : '';
+  var pct = pnlPctText(result);
+  if (pct) text += (text ? ' · ' : '') + pct;
+  return text;
+}
+
+function renderPnlOverview() {
+  var container = document.getElementById('pnl-overview');
+  if (!container || typeof container.querySelector !== 'function') return;
+  var today = todayCN();
+  // 线上反馈 #131：手动区间查询统一放到「收益 → 收益走势对比 → 自定义区间」，
+  // 盈亏概览不再自带日期控件，只跟着那边的选择显示「可选期间盈亏」。
+  var manualRange = (typeof returnsCustomRange !== 'undefined' && returnsCustomRange.start && returnsCustomRange.end)
+    ? returnsCustomRange : null;
+  if (manualRange) pnlCustomRange = { start: manualRange.start, end: manualRange.end };
+  if (!container.querySelector('.pnl-card')) {
+    container.innerHTML =
+      '<div class="pnl-overview">' +
+        '<div class="pnl-head"><h3>盈亏概览</h3><span class="pnl-note">按净值记录与外部资金流水估算，缺记录时显示 —</span></div>' +
+        '<div class="pnl-cards">' +
+          pnlCardHtml('pnl-today', '今日盈亏') +
+          pnlCardHtml('pnl-month', '本月盈亏') +
+          pnlCardHtml('pnl-year', '本年盈亏') +
+          pnlCardHtml('pnl-custom', '可选期间盈亏') +
+        '</div>' +
+      '</div>';
+  }
+
+  var todayResult = computeTodayPnl();
+  var monthResult = computePnlBetween(today.slice(0, 7) + '-01', today);
+  var yearResult = computePnlBetween(today.slice(0, 4) + '-01-01', today);
+  var customResult = manualRange
+    ? computePnlBetween(manualRange.start, manualRange.end)
+    : { amount: null, pct: null };
+  [
+    ['pnl-today', todayResult, pnlTodaySubText(todayResult)],
+    ['pnl-month', monthResult, pnlSubText(monthResult)],
+    ['pnl-year', yearResult, pnlSubText(yearResult)],
+    ['pnl-custom', customResult, manualRange ? pnlSubText(customResult) : '在「收益 → 收益走势对比」里选自定义区间后显示']
+  ].forEach(function (item) {
+    var valueEl = document.getElementById(item[0]);
+    var subEl = document.getElementById(item[0] + '-sub');
+    if (valueEl) {
+      valueEl.textContent = pnlValueText(item[1]);
+      valueEl.style.color = pnlColor(item[1]);
+    }
+    if (subEl) subEl.textContent = item[2];
+  });
+}
+
+function queryPnlRange() {
+  var startInput = document.getElementById('pnl-start');
+  var endInput = document.getElementById('pnl-end');
+  var start = startInput ? String(startInput.value || '') : '';
+  var end = endInput ? String(endInput.value || '') : '';
+  if (!start || !end) { showToast('请选择盈亏区间起止日期'); return; }
+  if (start > end) { showToast('开始日期不能晚于结束日期'); return; }
+  pnlCustomRange = { start: start, end: end };
+  renderPnlOverview();
+  applyStatsPrivacy();
+}
+
+function renderStats() {
+  var s = calcSummary();
+  var container = document.getElementById('stats-container');
+  if (!container) return;
+  
+  // 按服务端核验完整的当日归因显示真实涨跌，休市也保留汇率和现金影响。
+  var liveAttribution = data.navAttribution;
+  var changeAmt = 0, changePct = 0, hasChange = false;
+  if (liveAttribution && liveAttribution.complete === true && liveAttribution.currentDate === todayCN() && liveAttribution.totalChange != null && Number.isFinite(Number(liveAttribution.totalChange))) {
+    changeAmt = Number(liveAttribution.totalChange);
+    var attributionBase = Number(liveAttribution.previousTotalAsset);
+    changePct = attributionBase > 0 ? (changeAmt / attributionBase * 100) : 0;
+    hasChange = true;
+  }
+  
+  // 首次渲染生成卡片结构
+  if (!container.querySelector('.stat-card')) {
+    container.innerHTML = 
+      '<div class="stat-card">' +
+        '<div class="stat-top">' +
+          '<div><div class="label">总资产 <button type="button" id="stats-privacy-toggle" class="stat-privacy-toggle" data-act="toggleStatsPrivacy" aria-pressed="false" aria-label="隐藏金额" title="隐藏金额">👁</button></div><div class="value" id="stat-total"></div><div class="sub" id="stat-total-sub"></div><div class="sub u-fs-13" id="stat-change" ></div></div>' +
+          '<div class="stat-icon icon-bg-blue">💰</div>' +
+        '</div>' +
+        '<div class="bar-wrap"><div class="bar-fill" id="bar-total" data-style="width:100%;background:#1a73e8;"></div></div>' +
+      '</div>' +
+      '<div class="stat-card">' +
+        '<div class="stat-top">' +
+          '<div><div class="label">股权资产</div><div class="value" id="stat-equity"></div><div class="sub" id="stat-equity-pct"></div></div>' +
+          '<div class="stat-icon icon-bg-red">📈</div>' +
+        '</div>' +
+        '<div class="bar-wrap"><div class="bar-fill" id="bar-equity" data-style="width:0%;background:#d93025;"></div></div>' +
+      '</div>' +
+      '<div class="stat-card">' +
+        '<div class="stat-top">' +
+          '<div><div class="label">债权资产</div><div class="value" id="stat-debt"></div><div class="sub" id="stat-debt-pct"></div></div>' +
+          '<div class="stat-icon icon-bg-orange">📊</div>' +
+        '</div>' +
+        '<div class="bar-wrap"><div class="bar-fill" id="bar-debt" data-style="width:0%;background:#e37400;"></div></div>' +
+      '</div>' +
+      '<div class="stat-card">' +
+        '<div class="stat-top">' +
+          '<div><div class="label">现金余额</div><div class="value" id="stat-cash"></div><div class="sub" id="stat-cash-pct"></div></div>' +
+          '<div class="stat-icon icon-bg-green">💵</div>' +
+        '</div>' +
+        '<div class="bar-wrap"><div class="bar-fill" id="bar-cash" data-style="width:0%;background:#137333;"></div></div>' +
+      '</div>';
+  }
+  
+  // 更新数值
+  var el = function(id) { return document.getElementById(id); };
+  // 总资产对外只显示服务端同一批估值的金额；估值不完整时在金额正下方直接标注，
+  // 不依赖“今日涨跌”浮框（归因不完整时那个浮框根本不会绑定）。
+  // 服务端只在估值完整时给出 totalAsset；不完整时该字段为空，另有 totalAssetPartial。
+  // 页面因此必须显式区分“完整金额”与“部分金额”，不能把部分金额当完整值展示。
+  var valuationIncomplete = Boolean(data && data.valuation && data.valuation.complete === false);
+  var completeTotal = (data && typeof data.totalAsset === 'number' && Number.isFinite(data.totalAsset)) ? Number(data.totalAsset) : null;
+  var partialTotal = (data && typeof data.totalAssetPartial === 'number' && Number.isFinite(data.totalAssetPartial)) ? Number(data.totalAssetPartial) : null;
+  var displayTotal = completeTotal != null ? completeTotal : (partialTotal != null ? partialTotal : s.total);
+  if (el('stat-total')) {
+    el('stat-total').textContent = (valuationIncomplete && completeTotal == null ? '≈ ' : '') + fmt(displayTotal);
+    // 涨跌颜色
+    if (hasChange) {
+      var isUp = changeAmt >= 0;
+      el('stat-total').style.color = isUp ? '#d93025' : '#137333';
+    }
+  }
+  if (el('stat-total-sub')) {
+    el('stat-total-sub').textContent = '持仓市值 ' + fmt(displayTotal - s.cash) + ' + 现金 ' + fmt(s.cash) +
+      (valuationIncomplete ? ' · ⚠ ' + valuationIncompleteText(data.valuation) : '');
+  }
+  if (el('stat-change')) {
+    var scEl = el('stat-change');
+    if (hasChange) {
+      var arrow = changeAmt >= 0 ? '▲' : '▼';
+      var color = changeAmt >= 0 ? '#d93025' : '#137333';
+      scEl.innerHTML = '<span data-style="color:' + color + ';">' + (changeAmt === 0 ? '0' : arrow + ' ' + fmt(Math.abs(changeAmt)) + ' (' + (changeAmt >= 0 ? '+' : '') + changePct.toFixed(2) + '%)') + '</span>';
+      // 悬浮浮框：分解今日涨跌（股价影响 + 汇率影响 + 计算过程）；隐私模式下不绑定。
+      if (!statsHidden()) bindChangeTip(scEl, changeAmt, changePct);
+      else scEl.innerHTML = '<span>****</span>';
+    } else {
+      scEl.textContent = '-';
+      scEl.style.color = '';
+      scEl.style.cursor = '';
+      scEl.removeAttribute('tabindex');
+      scEl.onmouseenter = null;
+      scEl.onmouseleave = null;
+      scEl.onclick = null;
+      scEl.onfocus = null;
+      scEl.onblur = null;
+    }
+  }
+  if (el('stat-equity')) el('stat-equity').textContent = fmt(s.equityVal);
+  if (el('stat-equity-pct')) el('stat-equity-pct').textContent = '占比 ' + fmtPct(s.equityPct);
+  if (el('stat-debt')) el('stat-debt').textContent = fmt(s.debtVal);
+  if (el('stat-debt-pct')) el('stat-debt-pct').textContent = '占比 ' + fmtPct(s.debtPct);
+  if (el('stat-cash')) el('stat-cash').textContent = fmt(s.cash);
+  if (el('stat-cash-pct')) el('stat-cash-pct').textContent = '占比 ' + fmtPct(s.cashPct) +
+    (statsHidden() ? '' :
+      (data.cashIncludesEstimates ? ' · 含现金收益估算 ' + fmt(data.cashEstimatedDelta) + ' 元' : '') +
+      (data.cashIncomeState && data.cashIncomeState.pending && data.cashIncomeState.pending.length ? ' · ' + data.cashIncomeState.pending.length + '项待核验' : ''));
+  if (el('bar-equity')) el('bar-equity').style.width = (s.equityPct * 100) + '%';
+  if (el('bar-debt')) el('bar-debt').style.width = (s.debtPct * 100) + '%';
+  if (el('bar-cash')) el('bar-cash').style.width = (s.cashPct * 100) + '%';
+  renderPnlOverview();
+  applyStatsPrivacy();
+}
+
+// 只统计两个日期之间（不含首尾）的有效交易日，避免把周末/休市日误当成漏算日。
+function countTradingDaysBetween(start, end) {
+  var a = String(start || '').slice(0, 10).split('-').map(Number);
+  var b = String(end || '').slice(0, 10).split('-').map(Number);
+  if (a.length !== 3 || b.length !== 3 || a.some(isNaN) || b.some(isNaN)) return null;
+  var cursor = new Date(Date.UTC(a[0], a[1] - 1, a[2]));
+  var target = new Date(Date.UTC(b[0], b[1] - 1, b[2]));
+  if (!Number.isFinite(cursor.getTime()) || !Number.isFinite(target.getTime()) || cursor >= target) return 0;
+  var count = 0;
+  cursor.setUTCDate(cursor.getUTCDate() + 1);
+  while (cursor < target) {
+    var day = cursor.getUTCDay();
+    var date = cursor.toISOString().slice(0, 10);
+    if (day !== 0 && day !== 6 && !(typeof isCnHoliday === 'function' && isCnHoliday(date))) count++;
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return count;
+}
+
+// 总资产今日涨跌浮框：分解「股价影响 + 汇率影响」并写出计算过程
+function bindChangeTip(el, changeAmt, changePct) {
+  if (!el) return;
+  // 归因只使用后端统一计算结果，避免前端现金端公式制造未归因项。
+  var attribution = data.navAttribution || { complete: false };
+  var priceImpact = Number.isFinite(Number(attribution.priceImpact)) ? Number(attribution.priceImpact) : null;
+  var fxImpact = Number.isFinite(Number(attribution.fxImpact)) ? Number(attribution.fxImpact) : null;
+  var otherChange = Number.isFinite(Number(attribution.tradeImpact)) ? Number(attribution.tradeImpact) :
+    (Number.isFinite(Number(attribution.ledgerChange)) ? Number(attribution.ledgerChange) : null);
+  if(otherChange != null) otherChange += Number(attribution.cashIncomeImpact) || 0;
+  var importBasisAdjustment = attribution.importBasisAdjustment == null ? null : Number(attribution.importBasisAdjustment);
+  var snapshotDrift = attribution.complete && Number.isFinite(Number(attribution.snapshotDrift)) ? Number(attribution.snapshotDrift) : null;
+  var authorityMode = attribution.authorityMode ? (data.totalAssetSource || 'system_calculated') : null;
+
+  var tip = document.getElementById('stat-change-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'stat-change-tip';
+    tip.style.cssText = 'position:fixed;z-index:9999;display:none;max-width:380px;background:#1f2329;color:#e8eaed;padding:12px 14px;border-radius:8px;font-size:12px;line-height:1.7;box-shadow:0 6px 20px rgba(0,0,0,.35);white-space:normal;pointer-events:none;';
+    document.body.appendChild(tip);
+  }
+  el.style.cursor = 'help';
+  el.onmouseenter = function () {
+    tip.innerHTML = buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, !attribution.complete, attribution.missingCodes, attribution.reason, data.valuation);
+    tip.style.display = 'block';
+    var r = el.getBoundingClientRect();
+    var left = r.left;
+    if (left + 388 > window.innerWidth) left = Math.max(8, window.innerWidth - 388);
+    tip.style.left = left + 'px';
+    tip.style.top = (r.bottom + 8) + 'px';
+  };
+  el.onmouseleave = function () { tip.style.display = 'none'; };
+  el.tabIndex = 0;
+  el.onclick = function (event) { el.onmouseenter(); if (window.ChartInteraction) ChartInteraction.place(tip, event); };
+  el.onfocus = el.onmouseenter;
+  el.onblur = el.onmouseleave;
+
+}
+
+function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, attributionIncomplete, missingCodes, incompleteReason, valuationStatus) {
+  var sign = function (v) { return (v >= 0 ? '+' : '-') + fmt(Math.abs(v)); };
+  var arrow = function (v) { return v >= 0 ? '▲' : '▼'; };
+  var col = function (v) { return v >= 0 ? '#f28b82' : '#81c995'; }; // 红涨绿跌
+  var impact = function (v) { return v == null ? '<span class="u-c-silver">—</span>' : '<span data-style="color:' + col(v) + ';">' + arrow(v) + ' ' + sign(v) + '</span>'; };
+  var total = (changeAmt >= 0 ? '+' : '-') + fmt(Math.abs(changeAmt)) + ' (' + (changeAmt >= 0 ? '+' : '') + changePct.toFixed(2) + '%)';
+  // 低于分币级别的残差属于浮点/四舍五入误差，不在浮框中制造噪音。
+  var visibleDrift = snapshotDrift != null && Math.abs(snapshotDrift) >= 0.005 ? snapshotDrift : null;
+  // 统一估值后不再存在双价格校准项：当前资产与涨跌必须指向同一批价格。
+  // 价格证据不足时显式说明缺什么，而不是用一个无来源的校准金额把等式凑平。
+  var valuationIncomplete = valuationStatus && valuationStatus.complete === false;
+  var html = '' +
+    '<div data-style="font-weight:600;margin-bottom:6px;">总资产今日涨跌：<span data-style="color:' + col(changeAmt) + ';">' + arrow(changeAmt) + ' ' + total + '</span></div>' +
+    '<div class="u-divider-dark">' +
+      '<div>股价/债价涨跌影响：' + impact(priceImpact) + '</div>' +
+      '<div class="u-badge-hint">各持仓（今价−昨价）×数量×昨日快照汇率，仅反映价格变动</div>' +
+      '<div>汇率影响：' + impact(fxImpact) + '</div>' +
+      '<div class="u-badge-hint">港股今价 ×（今日汇率−昨日快照汇率），反映港币兑人民币波动</div>';
+  if (otherChange != null) {
+    html += '<div>其他变动：<span data-style="color:' + col(otherChange) + ';">' + arrow(otherChange) + ' ' + sign(otherChange) + '</span></div>' +
+      '<div class="u-badge-hint">当日买卖、数量变化、外部入出金及分红/逆回购收益（可能含估算）</div>';
+  }
+  if (importBasisAdjustment != null && Number.isFinite(importBasisAdjustment)) {
+    html += '<div>导入口径切换差异：<span data-style="color:#fbbc04;">' + sign(importBasisAdjustment) + '</span></div>' +
+      '<div class="u-badge-hint">导入当天使用券商持仓总值；从本日开始改用系统价格、数量和汇率计算。该差异通常来自汇率或收盘价更新时间不同，仅在首次切换时说明，后续不再保留。</div>';
+  }
+  if (valuationIncomplete) {
+    html += '<div class="u-badge-warn">当前' + valuationEsc(valuationIncompleteText(valuationStatus)) +
+      '；总资产为可用部分金额，不是完整精确值。</div>' +
+      '<div class="u-badge-hint">只有已确认收盘价，或所属市场交易时段内的实时价，才计入完整估值。</div>';
+  }
+  if (authorityMode) {
+    html += '<div class="u-badge-warn">' + (authorityMode === 'broker_exact'
+      ? '当前为导入日，账户总资产和现金采用券商导入值。'
+      : '现金从最近券商导入余额续算；持仓市值已完全按系统价格、数量和汇率计算，不保留导入差额。') + '</div>';
+  }
+  if (attributionIncomplete) {
+    var reasonText = incompleteReason === 'missing_trade_currency_settlement' ? '存在港股交易缺少人民币结算金额' : '缺少上一基准日的完整收盘价或汇率';
+    html += '<div class="u-badge-warn">' + reasonText + '；以下仅显示已有完整数据的标的，合计暂不闭合。</div>';
+    if (Array.isArray(missingCodes) && missingCodes.length) {
+      html += '<div class="u-badge-warn">缺失标的：' + missingCodes.slice(0, 12).join('、') + (missingCodes.length > 12 ? ' 等' : '') + '</div>';
+    }
+  }
+  if (attributionIncomplete) {
+    html += '<div class="u-divider-dark">合计：<span data-style="color:' + col(changeAmt) + ';">' + sign(changeAmt) + '</span>（归因不完整，未进行明细加总）</div>';
+  } else {
+    html += '<div class="u-divider-dark">合计 = 股价影响 + 汇率影响' + (otherChange != null ? ' + 其他变动' : '') + (importBasisAdjustment != null ? ' + 导入口径切换差异' : '') + (visibleDrift != null ? ' + 未归因差额' : '') + ' = <span data-style="color:' + col(changeAmt) + ';">' + sign(changeAmt) + '</span></div>';
+  }
+  if (visibleDrift != null) {
+    html += '<div class="u-badge-warn">未归因差额：' + sign(visibleDrift) + '（请检查行情、汇率或账本数据）</div>';
+  }
+  html += '</div>' +
+    '<div data-style="color:#9aa0a6;font-size:11px;margin-top:6px;">' + (attributionIncomplete
+      ? '注：当前缺少上一基准日的完整行情或汇率，暂不拆分价格/汇率影响。'
+      : '注：股价影响按昨日快照汇率算、汇率影响按今价×汇率差算，两者相加正好等于港股市值变动，不再有交叉项残差。「昨日快照汇率」指上一条净值记录里存的港币汇率（即上次记账时的实时汇率，通常为昨天打开网页那一刻）。') + '</div>';
+  return html;
+}
+
+// ===================== 饼图渲染 =====================
+
+let chartCategory = null;
+let chartSubtype = null;
+
+function renderCharts() {
+  try {
+    const s = calcSummary();
+    const chartEl = document.getElementById('chart-category');
+    if (!chartEl) return;
+    if (typeof Chart === 'undefined') return;
+    const ctx1 = chartEl.getContext('2d');
+    if (chartCategory) chartCategory.destroy();
+  // 类别饼图：动态聚合持仓类型 + 现金归入其类型
+  var typeMap = {};
+  data.positions.forEach(p => {
+    var mv = getMarketValue(p);
+    var key = p.type || '其他';
+    typeMap[key] = (typeMap[key] || 0) + mv;
+  });
+  // 现金归入其类型
+  var cashAmt = Number(data.cash) || 0;
+  if (cashAmt > 0) {
+    var ct = data.cashType || '现金';
+    typeMap[ct] = (typeMap[ct] || 0) + cashAmt;
+  }
+  var typeLabels = Object.keys(typeMap);
+  var typeValues = typeLabels.map(k => typeMap[k]);
+  var typeColors = ['#d93025', '#1a73e8', '#137333', '#e37400', '#7b1fa2', '#00838f'];
+
+  chartCategory = new Chart(ctx1, {
+    type: 'doughnut',
+    data: {
+      labels: typeLabels,
+      datasets: [{
+        data: typeValues,
+        backgroundColor: typeColors.slice(0, typeLabels.length),
+        borderWidth: 3,
+        borderColor: '#fff',
+        hoverOffset: 8
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '60%',
+      plugins: {
+        legend: {
+          position: 'bottom',
+          labels: {
+            padding: 14,
+            font: { size: 12, weight: '500' },
+            usePointStyle: true,
+            pointStyle: 'circle'
+          }
+        },
+        tooltip: appChartTooltip({
+          callbacks: {
+            label: function (ctx) {
+              var v = ctx.raw;
+              var p = s.total > 0 ? (v / s.total * 100).toFixed(1) : 0;
+              return ' ' + ctx.label + ': ' + fmt(v) + ' (' + p + '%)';
+            }
+          }
+        })
+      }
+    }
+  });
+
+  // 细类饼图
+  const subtypeMap = {};
+  data.positions.forEach(p => {
+    const mv = getMarketValue(p);
+    const key = p.subtype || (p.type === '股权' ? '股权' : '债权');
+    subtypeMap[key] = (subtypeMap[key] || 0) + mv;
+  });
+  // 现金归入其细类
+  if (cashAmt > 0) {
+    var cs = data.cashSubtype || '现金';
+    subtypeMap[cs] = (subtypeMap[cs] || 0) + cashAmt;
+  }
+  const subtypeLabels = Object.keys(subtypeMap);
+  const subtypeValues = subtypeLabels.map(k => subtypeMap[k]);
+  const subtypeColors = ['#d93025', '#1a73e8', '#137333', '#e37400', '#7b1fa2', '#00838f', '#c62828', '#283593'];
+
+  const ctx2 = document.getElementById('chart-subtype').getContext('2d');
+  if (chartSubtype) chartSubtype.destroy();
+  chartSubtype = new Chart(ctx2, {
+    type: 'doughnut',
+    data: {
+      labels: subtypeLabels,
+      datasets: [{
+        data: subtypeValues,
+        backgroundColor: subtypeColors.slice(0, subtypeLabels.length),
+        borderWidth: 3,
+        borderColor: '#fff',
+        hoverOffset: 8
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '60%',
+      plugins: {
+        legend: {
+          position: 'bottom',
+          labels: {
+            padding: 14,
+            font: { size: 12, weight: '500' },
+            usePointStyle: true,
+            pointStyle: 'circle'
+          }
+        },
+        tooltip: appChartTooltip({
+          callbacks: {
+            label: function (ctx) {
+              const p = s.total > 0 ? (ctx.raw / s.total * 100).toFixed(1) : 0;
+              return ' ' + ctx.label + ': ' + fmt(ctx.raw) + ' (' + p + '%)';
+            }
+          }
+        })
+      }
+    }
+  });
+  } catch(e) {}
+}
+
+// ===================== 持仓表格渲染 =====================
+
+// 排序状态（全局）
+let sortState = { col: null, dir: 'asc' };
+// 筛选状态（全局）
+let filterState = { type: '', subtype: '' };
+
+function getPositionTodayChange(position) {
+  // 休市显示零价格变动；不覆盖原报价，也不把盘前/午休/收盘当成休市日。
+  var today = todayCN();
+  var snapshot = typeof marketStateSnapshot !== 'undefined' ? marketStateSnapshot : null;
+  var market = typeof marketForPosition === 'function' ? marketForPosition(position) : null;
+  var state = snapshot && snapshot.businessDate === today && snapshot.markets && snapshot.markets[market];
+  if (position.subtype !== '美股' && state && state.businessDate === today && state.status === 'closed') return 0;
+  return priceChangeMap[position.code];
+}
+
+function getTodayProfit(position, overrideRate) {
+  // 持仓表的“今日盈亏”必须对应行情的今日涨跌；previousPriceMap 是净值归因基准价，
+  // 可能是上一条净值快照日，不能拿来代替今日昨收价。
+  var change = getPositionTodayChange(position);
+  var price = Number(position.price);
+  if (change == null || !(price > 0) || change <= -100) return null;
+  var previousClose = price / (1 + change / 100);
+  // 默认用今日汇率；浮框拆分「股价影响」时传入昨日快照汇率(overrideRate)，
+  // 使「股价影响 + 汇率影响」精确等于港股市值变动，消除价格×汇率交叉项残差
+  var exchangeRate = position.subtype === '港股'
+    ? (overrideRate != null ? overrideRate : (Number(data.hkRate) || 0.868))
+    : 1;
+  return (price - previousClose) * (Number(position.quantity) || 0) * exchangeRate;
+}
+
+// 估值列颜色（与可转债估值页一致，bond-valuation.css 已加载）
+var POS_EVAL_CLASS = { '低估': 'val-low', '偏低估': 'val-low2', '合理': 'val-mid', '偏高估': 'val-high1', '高估': 'val-high', '风险折价': 'val-risk', '数据不足': 'val-none' };
+var POS_SUBTYPE_CLASS = { '沪市': 'pos-subtype-sh', '深市': 'pos-subtype-sz', '京市': 'pos-subtype-bj', '港股': 'pos-subtype-hk', '美股': 'pos-subtype-us', '可转债': 'pos-subtype-cb', '信用债': 'pos-subtype-credit', '基金/ETF': 'pos-subtype-fund', '债券基金': 'pos-subtype-credit' };
+var POSITION_PRICE_QUALITY_TEXT = { stale_reference: '历史价未确认', derived_reference: '导入派生价', unverified_reference: '未核实价', legacy_unverified: '遗留价未确认', manual_delisted: '退市固定价' };
+function getPositionTrendClass(value, hasData, zeroIsPositive) {
+  if (!hasData) return 'muted-cell';
+  if (zeroIsPositive && Number(value) === 0) return 'positive';
+  return Number(value) > 0 ? 'positive' : (Number(value) < 0 ? 'negative' : '');
+}
+
+// 点击持仓代码/名称 → 进入对应股票或可转债的证券分析
+// U-15c：原内联多语句事件抽为具名函数
+function resetPositionFilters() { filterState = { type: "", subtype: "" }; renderPositionsTable("positions-table"); renderPositionsTable("topn-table"); }
+
+function openPositionAnalysis(code) {
+  if (!code) return;
+  switchMain('stock-analysis');
+  setTimeout(function () {
+    if (typeof securityAnalysisSelect === 'function') securityAnalysisSelect(code);
+  }, 100);
+}
+
+// 点击估值标签 → 进入该可转债的估值详情页
+function openPositionValuation(code) {
+  if (!code) return;
+  switchMain('bond-safety');
+  if (typeof switchBondSub === 'function') switchBondSub('valuation');
+  setTimeout(function () {
+    if (typeof openBondValDetail === 'function') openBondValDetail(code);
+  }, 120);
+}
+
+// 持仓代码转估值库格式（6位 → 带后缀，如 113050 → 113050.SH）；取不到市场就用原代码兜底
+function positionCodeFull(code) {
+  try {
+    var info = classifyCode(code);
+    if (info && info.market) return code + '.' + info.market.toUpperCase();
+  } catch (e) {}
+  return code;
+}
+
+// 可转债持仓显示估值标签 + 分位（可点击进详情）；其他持仓或查不到显示 —
+function getValuationCell(position) {
+  if (position.subtype !== '可转债') return '<td class="text-center muted-cell">—</td>';
+  var vm = (data && data.valuation_map) || {};
+  var v = vm[position.code];
+  if (!v || !v.eval_class) return '<td class="text-center muted-cell">—</td>';
+  var cls = POS_EVAL_CLASS[v.eval_class] || '';
+  var pct = (v.percentile != null && Number.isFinite(Number(v.percentile))) ? ' ' + Number(v.percentile).toFixed(0) + '%' : '';
+  return '<td class="text-center"><a href="javascript:void(0)" class="pos-link" title="查看估值详情" data-act="openPositionValuation" data-arg1="' + escapeHtml(positionCodeFull(position.code)) + '"><span class="' + cls + '">' + escapeHtml(v.eval_class) + pct + '</span></a></td>';
+}
+
+function setSort(col) {
+  if (sortState.col === col) {
+    sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    sortState.col = col;
+    sortState.dir = 'asc';
+  }
+  renderPositionsTable('positions-table');
+  renderPositionsTable('topn-table');
+}
+
+function setFilter(type, val) {
+  filterState[type] = val;
+  renderPositionsTable('positions-table');
+  renderPositionsTable('topn-table');
+}
+
+// 兼容旧页面调用名：持仓表的吸顶表头已统一交给 BusinessTable。
+function positionListBuildFloatingHead() { if (window.BusinessTable) window.BusinessTable.sync(); }
+
+function renderPositionsTable(targetId, limit) {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  const activePositions = (data.positions || []).filter(function(p) { return Number(p.quantity) > 0; });
+  let list = [...activePositions];
+
+  // 筛选（仅全量表格，topN 不筛选）
+  if (!limit) {
+    if (filterState.type) list = list.filter(p => p.type === filterState.type);
+    if (filterState.subtype) list = list.filter(p => p.subtype === filterState.subtype);
+  }
+
+  // 排序
+  if (sortState.col) {
+    const col = sortState.col;
+    list.sort((a, b) => {
+      let va, vb;
+      if (col === 'xh') { va = list.indexOf(a); vb = list.indexOf(b); }
+      else if (col === 'code') { va = a.code || ''; vb = b.code || ''; }
+      else if (col === 'name') { va = a.name || ''; vb = b.name || ''; }
+      else if (col === 'price') { va = a.price || 0; vb = b.price || 0; }
+      else if (col === 'qty') { va = a.quantity || 0; vb = b.quantity || 0; }
+      else if (col === 'mv') {
+        va = getMarketValue(a);
+        vb = getMarketValue(b);
+      }
+      else if (col === 'pct') {
+        const t = calcSummary().total;
+        va = t > 0 ? getMarketValue(a) / t : 0;
+        vb = t > 0 ? getMarketValue(b) / t : 0;
+      }
+      else if (col === 'type') { va = a.type || ''; vb = b.type || ''; }
+      else if (col === 'subtype') { va = a.subtype || ''; vb = b.subtype || ''; }
+      else if (col === 'chg') {
+        va = getPositionTodayChange(a) != null ? getPositionTodayChange(a) : -999;
+        vb = getPositionTodayChange(b) != null ? getPositionTodayChange(b) : -999;
+      }
+      else if (col === 'todayProfit') {
+        va = getTodayProfit(a);
+        vb = getTodayProfit(b);
+        if (va == null || vb == null) {
+          if (va == null && vb == null) return 0;
+          return va == null ? 1 : -1;
+        }
+      }
+      const cmp = typeof va === 'number' ? va - vb : String(va).localeCompare(String(vb));
+      return sortState.dir === 'asc' ? cmp : -cmp;
+    });
+  }
+
+  // limit 截取（用于总览页 topN，只读展示）
+  if (limit) list = list.slice(0, limit);
+
+  var cashAmt = Number(data.cash) || 0;
+  if (list.length === 0 && cashAmt <= 0) {
+    el.innerHTML = '<div class="empty-state"><div class="icon">📭</div><p>暂无持仓数据' +
+      (filterState.type || filterState.subtype ? '（筛选条件下无结果）' : '') +
+      '</p></div>';
+    return;
+  }
+
+  // 筛选栏（仅全量表格）
+  let filterBar = '';
+  if (!limit) {
+    const types = [...new Set(activePositions.map(p => p.type).filter(Boolean))];
+    const subtypes = [...new Set(activePositions.map(p => p.subtype).filter(Boolean))];
+    filterBar = '<div class="filter-bar">' +
+      '<span class="filter-label">筛选:</span>' +
+      '<select data-act="setFilter" data-arg1="type">' +
+      '<option value="">全部类型</option>' +
+      types.map(t => '<option value="' + escapeHtml(t) + '"' + (filterState.type === t ? ' selected' : '') + '>' + escapeHtml(t) + '</option>').join('') +
+      '</select>' +
+      '<select data-act="setFilter" data-arg1="subtype">' +
+      '<option value="">全部细类</option>' +
+      subtypes.map(s => '<option value="' + escapeHtml(s) + '"' + (filterState.subtype === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>').join('') +
+      '</select>' +
+      ((filterState.type || filterState.subtype)
+        ? '<button class="btn btn-outline btn-sm" data-act="resetPositionFilters">清除筛选</button>'
+        : '') +
+      '<span class="u-c-muted">' + list.length + ' / ' + activePositions.length + ' 只</span>' +
+      '<button class="btn btn-outline btn-sm filter-bar-btn u-ml-auto" data-act="PositionComparison.openBenchmarkPicker" title="与公开标杆账户对比持仓并测算复制仓位">持仓对比</button>' +
+      '<button class="btn btn-outline btn-sm filter-bar-btn" data-act="exportToExcel">导出 Excel</button>' +
+      '</div>';
+  }
+
+  var html = filterBar + '<div class="biz-table-scroll position-list-scroll"><table class="biz-table positions-data-table position-list-table"><thead><tr>' +
+    '<th class="sortable pos-index-col" data-act="setSort" data-arg1="xh">序号' + sortArrow('xh') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="code">代码' + sortArrow('code') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="name">名称' + sortArrow('name') + '</th>' +
+    '<th class="text-right sortable" data-act="setSort" data-arg1="price">现价' + sortArrow('price') + '</th>' +
+    '<th class="text-right sortable pos-chg-col" data-act="setSort" data-arg1="chg">涨跌' + sortArrow('chg') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="todayProfit">今日盈亏（元）' + sortArrow('todayProfit') + '</th>' +
+    '<th class="text-right sortable" data-act="setSort" data-arg1="qty">数量' + sortArrow('qty') + '</th>' +
+    '<th class="text-right sortable" data-act="setSort" data-arg1="mv">市值' + sortArrow('mv') + '</th>' +
+    '<th class="text-right sortable" data-act="setSort" data-arg1="pct">比例' + sortArrow('pct') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="type">类型' + sortArrow('type') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="subtype">细类' + sortArrow('subtype') + '</th>' +
+    '<th class="text-center pos-valuation-col">估值</th>' +
+    (limit ? '' : '<th class="text-center">操作</th>') +
+    '</tr></thead><tbody>';
+
+  const total = calcSummary().total;
+  list.forEach((p, idx) => {
+    const mv = getMarketValue(p);
+    const pct = total > 0 ? (mv / total * 100).toFixed(2) : 0;
+    const typeTag = getTypeTag(p.type);
+    const subtypeTag = getSubtypeTag(p.subtype);
+
+    // 判断行情数据状态
+    //   priceChangeMap[p.code] === undefined → 完全没有获取过（显示 ⟳）
+    //   priceChangeMap[p.code] === null     → 有缓存价格但无实时涨跌（灰色显示）
+    //   priceChangeMap[p.code] !== null     → 有实时行情数据（红/绿着色）
+    var todayChange = getPositionTodayChange(p);
+    var hasRealTime = todayChange !== undefined && todayChange !== null;
+    var hasCachedPrice = p.price != null && p.price > 0;
+
+    var priceClass = getPositionTrendClass(priceChangeMap[p.code], hasCachedPrice && hasRealTime);
+    var chgClass = 'muted-cell';
+    var chgText = '-';
+    if (hasRealTime) {
+      var chgVal = Number(todayChange.toFixed(2));
+      chgClass = getPositionTrendClass(chgVal, true, true);
+      chgText = chgVal != null
+        ? (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%'
+        : '--';
+    }
+
+    // 价格显示：有缓存价就显示，无任何数据才显示 ⟳（审查 U-6：状态不依赖悬停，补可见短文案）
+    var priceCurrency = p.subtype === '港股' ? 'HK$' : '¥';
+    var priceDisplay = hasCachedPrice
+      ? priceCurrency + Number(p.price).toFixed(3)
+      : '<span class="muted-cell" title="无价格数据" aria-label="无价格数据">⟳ 无价</span>';
+    // 2026-11-22（#42）：价格能显示但资格不可信时标出日期和类型，解释估值为何不完整；
+    // 撮合中的实时候选价（candidate）属于当日有效价，不在此列。
+    var priceNoteDate = hasCachedPrice ? valuationSafeDate(p.priceTradeDate) : '';
+    var priceNote = hasCachedPrice && p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate'
+      ? '<small class="pos-price-note">' + priceNoteDate +
+        (priceNoteDate ? ' ' : '') +
+        valuationEsc(POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价') + '</small>'
+      : '';
+    var chgDisplay = hasRealTime
+      ? chgText
+      : (hasCachedPrice ? '<span class="muted-cell">--</span>' : '<span class="muted-cell data-pending" title="无涨跌数据" aria-label="无涨跌数据">⟳ 无跌</span>');
+    var todayProfit = getTodayProfit(p);
+    var displayedProfit = todayProfit == null ? null : Number(todayProfit.toFixed(2));
+    var todayProfitDisplay = todayProfit == null
+      ? '<span class="muted-cell">--</span>'
+      : (displayedProfit > 0 ? '+' : '') + fmt(displayedProfit);
+    var todayProfitClass = getPositionTrendClass(displayedProfit, todayProfit != null, true);
+
+    html += '<tr>' +
+      '<td class="pos-index-cell muted-cell">' + (idx + 1) + '</td>' +
+      '<td class="pos-code-cell ' + (POS_SUBTYPE_CLASS[p.subtype] || '') + '"><a href="javascript:void(0)" class="pos-link" title="查看证券分析" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.code || '-') + '</a></td>' +
+      '<td class="pos-name-cell"><strong><a href="javascript:void(0)" class="pos-link" title="查看证券分析" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.name || '未知') + '</a></strong></td>' +
+      '<td class="text-right ' + priceClass + '">' + priceDisplay + priceNote + '</td>' +
+      '<td class="text-right ' + chgClass + '">' + chgDisplay + '</td>' +
+      '<td class="' + todayProfitClass + '">' + todayProfitDisplay + '</td>' +
+      '<td class="text-right">' + (p.quantity != null ? fmtQty(p.quantity) : 0) + '</td>' +
+      '<td class="text-right num">' + fmt(mv) + '</td>' +
+      '<td class="text-right">' + pct + '%</td>' +
+      '<td>' + typeTag + '</td>' +
+      '<td>' + subtypeTag + '</td>' +
+      getValuationCell(p) +
+      (limit ? '' : '<td class="text-center">' +
+        '<button class="btn btn-outline btn-sm" data-act="editPosition" data-id="' + escapeHtml(p.id) + '">编辑</button> ' +
+        '<button class="btn btn-danger btn-sm" data-act="deletePosition" data-id="' + escapeHtml(p.id) + '">删除</button>' +
+        '</td>') +
+      '</tr>';
+  });
+  // 现金行
+  if (cashAmt > 0) {
+    var cashPct = total > 0 ? (cashAmt / total * 100).toFixed(2) : 0;
+    var cashTypeTag = getTypeTagClass(data.cashType || '现金');
+    html += '<tr class="cash-row">' +
+      '<td class="muted-cell">-</td>' +
+      '<td class="muted-cell">-</td>' +
+      '<td><strong>现金</strong></td>' +
+      '<td class="text-right muted-cell">-</td>' +
+      '<td class="text-right muted-cell">-</td>' +
+      '<td class="muted-cell">-</td>' +
+      '<td class="text-right muted-cell">-</td>' +
+      '<td class="text-right num">' + fmt(cashAmt) + '</td>' +
+      '<td class="text-right">' + cashPct + '%</td>' +
+      '<td><span class="tag ' + cashTypeTag + '">' + escapeHtml(data.cashType || '现金') + '</span></td>' +
+      '<td><span class="tag tag-cash">' + escapeHtml(data.cashSubtype || '现金') + '</span></td>' +
+      '<td class="text-center muted-cell">—</td>' +
+      (limit ? '' : '<td class="text-center">' +
+        '<button class="btn btn-outline btn-sm" data-act="editCash">编辑</button>' +
+        '</td>') +
+      '</tr>';
+  }
+  html += '</tbody></table></div>';
+  el.innerHTML = html;
+  el.querySelectorAll('th.sortable').forEach(function(th) {
+    th.setAttribute('tabindex', '0');
+    var indicator = th.querySelector('.biz-sort-indicator');
+    if (indicator) {
+      th.classList.add('is-sorted');
+      th.classList.add(indicator.textContent === '▲' ? 'sort-asc' : 'sort-desc');
+      th.setAttribute('aria-sort', indicator.textContent === '▲' ? 'ascending' : 'descending');
+    } else {
+      th.setAttribute('aria-sort', 'none');
+    }
+  });
+  if (window.BusinessTable) {
+    window.BusinessTable.attach(el, {
+      page: targetId === 'positions-table' ? '#page-positions' : '#page-dashboard',
+      top: targetId === 'positions-table' ? '#main-holdings > .holdings-header' : '.nav'
+    });
+  }
+  if (targetId === 'topn-table') {
+    const sumEl = document.getElementById('topn-summary');
+    if (sumEl) sumEl.textContent = '共 ' + data.positions.length + ' 只持仓';
+  }
+}
+
+// ===================== 交易表格渲染 =====================
+
+function getTradeRowCurrency(trade) {
+  const code = String(trade && (trade.quote_currency || trade.quoteCurrency) || '').toUpperCase();
+  if (code === 'HKD' || (trade && trade.subtype === '港股')) return { symbol: 'HK$' };
+  if (code === 'USD' || (trade && trade.subtype === '美股')) return { symbol: 'US$' };
+  return { symbol: '¥' };
+}
+
+function formatTradeMoney(value, currency) {
+  return fmt(value).replace('¥', currency.symbol);
+}
+
+// 兼容已入库的旧说明，仅修正系统回购展示，不改流水金额或原始证据。
+function getCashFlowDisplayNote(flow) {
+  const note = flow.note || '';
+  if (flow.origin !== 'system' || !['repo_interest', 'repo_fee'].includes(flow.flow_type)) return note;
+  const legacyNotes = {
+    '一天期逆回购市场日加权利率计算（含费用）': '一天期逆回购市场日加权利率计算',
+    '一天期逆回购估算（年化1.3%，含费用）': '一天期逆回购估算（年化1.3%）'
+  };
+  if (!Object.prototype.hasOwnProperty.call(legacyNotes, note)) return note;
+  return flow.flow_type === 'repo_interest'
+    ? legacyNotes[note] + '；利息未扣费用，费用单列'
+    : '一天期逆回购手续费；单独扣除';
+}
+
+const TRADES_PAGE_SIZE = 20;
+
+function renderTrades() {
+  const el = document.getElementById('trades-table');
+  // 合并股票交易与现金流转出，按日期倒序展示
+  const items = [];
+  (data.trades || []).forEach(t => items.push({ kind: 'trade', created_at: t.created_at || t.date || '', raw: t }));
+  (data.cashFlows || []).forEach(c => items.push({ kind: 'flow', created_at: (c.origin === 'system' ? c.date : c.created_at || c.date) || '', raw: c }));
+  items.sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  if (items.length === 0) {
+    el.innerHTML = '<div class="empty-state"><div class="icon">📄</div><p>暂无交易记录</p></div>';
+    return;
+  }
+  // 统一分页控件：每页 20 条，与收益明细一致
+  const pg = window.UnifiedPager
+    ? UnifiedPager.pageOf('trades', items.length, TRADES_PAGE_SIZE)
+    : { page: 1, totalPages: 1 };
+  const pageItems = items.slice((pg.page - 1) * TRADES_PAGE_SIZE, pg.page * TRADES_PAGE_SIZE);
+  var html = '<div class="biz-table-scroll"><table class="biz-table"><thead><tr>' +
+    '<th>时间</th><th>代码</th><th>名称</th><th>方向</th>' +
+    '<th class="text-right">价格</th><th class="text-right">数量</th><th class="text-right">成交额</th><th class="text-right">费用</th>' +
+    '<th>类型</th><th>备注</th><th class="text-center">操作</th>' +
+    '</tr></thead><tbody>';
+  pageItems.forEach(item => {
+    if (item.kind === 'trade') {
+      const t = item.raw;
+      const currency = getTradeRowCurrency(t);
+      const dirLabel = t.direction === 'buy'
+        ? '<span class="tag tag-equity">买入</span>'
+        : '<span class="tag tag-cash">卖出</span>';
+      var displayName = t.name;
+      if (!displayName || displayName === t.code) {
+        var pos = data.positions.find(function(p) { return p.code === t.code; });
+        if (pos && pos.name && pos.name !== t.code) displayName = pos.name;
+      }
+      html += '<tr>' +
+        '<td>' + escapeHtml(t.created_at || t.date || '-') + '</td>' +
+        '<td>' + escapeHtml(t.code || '-') + '</td>' +
+        '<td>' + escapeHtml(displayName || '-') + '</td>' +
+        '<td>' + dirLabel + '</td>' +
+        '<td class="text-right">' + (t.price != null ? currency.symbol + Number(t.price).toFixed(3) : '-') + '</td>' +
+        '<td class="text-right ' + (t.direction === 'buy' ? 'positive' : 'negative') + '">' +
+          (t.direction === 'buy' ? '+' : '-') + fmtQty(t.quantity) + '</td>' +
+        '<td class="text-right">' + (t.amount != null ? formatTradeMoney(t.amount, currency) : '-') + '</td>' +
+        '<td class="text-right">' + (tradeFeeTotal(t) ? formatTradeMoney(tradeFeeTotal(t), currency) : '-') + '</td>' +
+        '<td>' + escapeHtml(t.type || '-') + '</td>' +
+        '<td>' + escapeHtml(t.note || '') + '</td>' +
+        '<td class="text-center"><button class="btn btn-danger btn-sm" data-act="deleteTrade" data-id="' + escapeHtml(t.id) + '">删除</button></td>' +
+        '</tr>';
+    } else {
+      const c = item.raw;
+      const isIn = c.amount >= 0;
+      const labels = {dividend:'股票分红',dividend_tax:'分红扣税',repo_interest:'逆回购利息',repo_fee:'逆回购费用'};
+      const incomeLabel = c.flow_type==='dividend'&&c.evidence?.incomeKind==='bond_interest'?'可转债利息':labels[c.flow_type];
+      const displayNote = getCashFlowDisplayNote(c);
+      const dirLabel = incomeLabel ? escapeHtml(incomeLabel) : isIn
+        ? '<span class="tag tag-cash">入金</span>'
+        : '<span class="tag tag-equity">出金</span>';
+      html += '<tr>' +
+        '<td>' + escapeHtml(c.date || '-') + '</td>' +
+        '<td>' + escapeHtml(incomeLabel ? c.code || '-' : '现金') + '</td>' +
+        '<td>' + escapeHtml(incomeLabel ? c.name || '-' : '现金' + (c.note ? '·' + c.note : '')) + '</td>' +
+        '<td>' + dirLabel + '</td>' +
+        '<td class="text-right">-</td>' +
+        '<td class="text-right">-</td>' +
+        '<td class="text-right ' + (isIn ? 'positive' : 'negative') + '">' +
+          (isIn ? '+' : '-') + fmt(Math.abs(c.amount)) + '</td>' +
+        '<td class="text-right">-</td>' +
+        '<td>现金</td>' +
+        '<td>' + escapeHtml((c.status === 'estimated' ? '估算 · ' : c.status === 'revoked' ? '已撤销 · ' : '') +
+          displayNote + (c.evidence && c.evidence.principal ? '；本金 ' + fmt(c.evidence.principal) + '，年化 ' +
+            (Number(c.evidence.annualRate)*100).toFixed(2) + '%，计息 ' + c.evidence.interestDays + ' 天' : '')) + '</td>' +
+        '<td class="text-center">' + (c.origin && c.origin !== 'manual' ? (c.origin === 'system' ? '系统计算' : '导入记录') + ' · 不可直接删除' : '<button class="btn btn-danger btn-sm" data-act="deleteCashFlow" data-id="' + escapeHtml(c.id) + '">删除</button>') + '</td>' +
+        '</tr>';
+    }
+  });
+  html += '</tbody></table></div>';
+  if (window.UnifiedPager) {
+    html += UnifiedPager.buildHtml('trades', { total: items.length, pageSize: TRADES_PAGE_SIZE });
+    UnifiedPager.register('trades', renderTrades);
+  }
+  el.innerHTML = html;
+  if (window.BusinessTable) window.BusinessTable.attach(el, { page: '#page-trades', top: '#main-holdings > .holdings-header' });
+}
+
+async function recalculateCashIncomeForAccount(button) {
+  if(button) button.disabled=true;
+  try {
+    const raw = await window.siteApi.requestRaw('/api/accounts/'+encodeURIComponent(currentAccount)+'/cash-income/recalculate?version='+dataVersion,
+      {method:'POST',headers:{'Content-Type': 'application/json'},body:JSON.stringify({enabled:true}),timeoutMs:0});
+    if (!raw.response) throw new Error(raw.error || '网络异常');
+    const response = raw.response;
+    const result=await response.json();
+    if(!response.ok) throw new Error(result.error || '现金收益计算失败');
+    if(result.status==='missing_cash_anchor') {showToast('请先导入有效持仓现金基准');return;}
+    data=await loadData(currentAccount);
+    renderAll();
+    showToast('现金收益已计入；'+(result.pending?.length || 0)+'项仍待补充事实或核对');
+  } catch(e) {showToast(e.message || '现金收益计算失败');}
+  finally {if(button) button.disabled=false;}
+}
+
+async function deleteCashFlow(id) {
+  if (!id) return;
+  // 服务端统一账本：删除后重算现金并返回最新结果（方案阶段一第 5 条）
+  try {
+    const raw = await window.siteApi.requestRaw('/api/accounts/' + encodeURIComponent(currentAccount) + '/ledger/cash-flows/' + encodeURIComponent(id) + '?version=' + (dataVersion != null ? dataVersion : ''), {
+      method: 'DELETE', timeoutMs: 0
+    });
+    if (!raw.response) { showToast(raw.error || '网络异常'); return; }
+    const r = raw.response;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { showToast(j.error || '删除现金流失败'); return; }
+    if (j.data) {
+      data = j.data;
+      dataVersion = j.data.version || dataVersion;
+      if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
+      if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
+      if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
+      if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
+      restorePriceChangeMap();
+    }
+    renderAll();
+    showToast('现金流记录已删除');
+  } catch (e) {
+    showToast('删除失败：' + (e.message || e));
+  }
+}
+
+// ===================== 事件委托：替代“把用户数据拼进内联 onclick” =====================
+// 把账户名 / 记录 ID / 日期等用户可控数据通过 data-* 属性传递，点击时由委托统一分发，
+// 避免将数据嵌入 JS 源码字符串导致持久型 XSS。
+(function initActionDelegation() {
+  if (window.__actionDelegated) return;
+  window.__actionDelegated = true;
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    var id = btn.getAttribute('data-id');
+    var name = btn.getAttribute('data-account');
+    var date = btn.getAttribute('data-date');
+    if (act === 'editPosition') editPosition(id);
+    else if (act === 'deletePosition') deletePosition(id);
+    else if (act === 'deleteTrade') deleteTrade(id);
+    else if (act === 'deleteCashFlow') deleteCashFlow(id);
+    else if (act === 'editAccount') editAccount(name);
+    else if (act === 'promptDeleteAccount') promptDeleteAccount(name);
+    else if (act === 'openNavEdit') openNavEdit(date);
+    else if (act === 'deleteNav') deleteNav(date);
+  });
+})();

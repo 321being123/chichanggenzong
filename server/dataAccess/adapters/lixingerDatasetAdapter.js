@@ -1082,8 +1082,23 @@ async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', ad
 // 串行取数：统一 Guard 对「来源+数据集+业务日」持有咨询锁，同一数据集并发请求会被判为
 // DATASET_LOCKED 直接拒绝，这是既有设计（额度记账按数据集分区）。因此这里逐只串行，
 // 节奏由 Guard 的最小间隔（官方 28ms/次）控制，不在这里另外并发。
+const { ABORT_CODES, isAdapterAbort } = require('../AdapterError');
 const DAILY_BATCH_CONCURRENCY = 1;
-const ABORT_CODES = new Set(['JOB_BUDGET_EXCEEDED', 'POLICY_NOT_CONFIGURED', 'DATASET_LOCKED']);
+
+// 统一理杏仁→内部标准/Tushare 日线单位换算（FIX-16 单一实现）：volume 股->手(/100)，amount 元->千元(/1000)
+function toTushareDailyUnits({ volume, amount } = {}) {
+  const num = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const v = num(volume);
+  const a = num(amount);
+  return {
+    vol: v == null ? null : v / 100,
+    amount: a == null ? null : a / 1000,
+  };
+}
 
 async function resolveStockDailyBatch({ tsCodes = [], tradeDate, market = 'cn', options = {} } = {}) {
   const list = Array.from(new Set((tsCodes || []).filter(Boolean)));
@@ -1096,7 +1111,7 @@ async function resolveStockDailyBatch({ tsCodes = [], tradeDate, market = 'cn', 
         const got = await resolveStockDaily({ tsCode, startDate: tradeDate, endDate: tradeDate, market, options });
         return { tsCode, rows: got || [] };
       } catch (error) {
-        if (ABORT_CODES.has(error.code)) throw error;
+        if (isAdapterAbort(error)) throw error;
         return { tsCode, rows: [], error };
       }
     }));
@@ -1331,4 +1346,5 @@ module.exports = {
   periodTypeOfReportType,
   HK_REPORT_METRICS,
   HK_VALUATION_METRICS,
+  toTushareDailyUnits,
 };

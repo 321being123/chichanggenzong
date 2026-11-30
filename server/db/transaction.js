@@ -10,22 +10,36 @@
 // 3) 会话级基础设施不适用本封装：externalCallGuard 的 advisory lock 跨网络请求持锁，
 //    连接归属和释放者按 governance/architecture-boundaries.json 的 exceptions 登记。
 const { pool } = require('./connection');
+const ISOLATION_LEVELS = new Set(['READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE']);
 
 /**
  * @template T
  * @param {(client: import('pg').PoolClient) => Promise<T>} fn
- * @param {{ tx?: import('pg').PoolClient }} [options]
+ * @param {{ tx?: import('pg').PoolClient, isolation?: string, readOnly?: boolean }} [options]
  * @returns {Promise<T>}
  */
 async function withTransaction(fn, options = {}) {
   if (typeof fn !== 'function') throw new TypeError('withTransaction 需要事务函数');
-  const outer = options && options.tx;
-  if (outer) return fn(outer);
+  const { tx, isolation, readOnly } = options || {};
+  if (isolation !== undefined && !ISOLATION_LEVELS.has(isolation)) {
+    throw new TypeError('withTransaction 不支持该隔离级别');
+  }
+  if (readOnly !== undefined && typeof readOnly !== 'boolean') {
+    throw new TypeError('withTransaction 的 readOnly 必须是布尔值');
+  }
+  if (tx) {
+    if (isolation !== undefined || readOnly !== undefined) {
+      throw new TypeError('不能在复用外层事务时改变事务属性');
+    }
+    return fn(tx);
+  }
+  const begin = ['BEGIN', isolation && 'ISOLATION LEVEL ' + isolation,
+    readOnly === undefined ? '' : (readOnly ? 'READ ONLY' : 'READ WRITE')].filter(Boolean).join(' ');
 
   const client = await pool.connect();
   let committed = false;
   try {
-    await client.query('BEGIN');
+    await client.query(begin);
     const value = await fn(client);
     await client.query('COMMIT');
     committed = true;

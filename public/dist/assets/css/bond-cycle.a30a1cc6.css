@@ -1,0 +1,211 @@
+/* 可转债周期页面样式（二级导航 .bond-header / .bond-sub-nav / .bond-sub-tab 已统一收口至 shared/style.css） */
+[hidden] { display: none !important; }
+
+.bond-sub-page { animation: bcFade var(--t-normal) var(--ease); }
+@keyframes bcFade { from { opacity: 0; } to { opacity: 1; } }
+
+/* 页面标题区 */
+.bond-cycle-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 18px;
+  margin-bottom: 16px;
+  padding: 20px 22px;
+  border-radius: var(--r-xl);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-primary);
+}
+.bond-cycle-hero h2 { margin: 0 0 6px; font-size: 20px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.015em; }
+.bond-cycle-hero p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.65; }
+.bond-cycle-updated { color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.bond-cycle-stale {
+  background: var(--warn-bg);
+  border: 1px solid rgba(217,119,6,.25);
+  color: var(--warn);
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+
+.bond-cycle-status { color: var(--text-muted); font-size: 14px; padding: 20px 0; }
+
+/* 概览卡片 */
+.bond-cycle-overview { margin-bottom: 18px; }
+.bond-cycle-cards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.bond-cycle-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bond-cycle-card span { color: var(--text-muted); font-size: 12px; }
+.bond-cycle-card strong { font-size: 22px; color: var(--text-primary); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.bond-cycle-note {
+  background: var(--primary-50);
+  border: 1px solid var(--primary-100);
+  color: var(--primary);
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.bond-cycle-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}
+.bond-cycle-metric {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bond-cycle-metric span { color: var(--text-muted); font-size: 12px; }
+.bond-cycle-metric strong { font-size: 18px; color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* 图表 */
+.bond-cycle-chart-wrap {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-xs);
+  margin-bottom: 18px;
+}
+.bond-cycle-chart-controls {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.bond-cycle-export-btn {
+  min-height: 34px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.bond-cycle-export-btn:hover { background: var(--primary-hover); }
+.bond-cycle-range-tabs button,
+.bond-cycle-metric-tabs button {
+  min-height: 34px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  padding: 6px 12px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  font-size: 13px;
+}
+.bond-cycle-range-tabs button.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+.bond-cycle-metric-tabs button.active {
+  background: var(--primary-50);
+  border-color: var(--primary-100);
+  font-weight: 600;
+}
+.bond-cycle-chart { width: 100%; overflow-x: auto; }
+.bond-cycle-chart svg { width: 100%; height: auto; min-width: 720px; }
+.bond-cycle-chart-empty { color: var(--text-muted); padding: 40px 0; text-align: center; }
+
+.bc-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.bc-axis { fill: var(--chart-axis); font-size: 11px; }
+.bc-band { opacity: .5; }
+.bc-band-低位 { fill: #e7f0ff; }
+.bc-band-偏低 { fill: #e9f7f4; }
+.bc-band-中位 { fill: #f4f4f8; }
+.bc-band-偏高 { fill: #fff3e9; }
+.bc-band-高位 { fill: #ffeaea; }
+.bc-band-label { fill: var(--text-faint); font-size: 11px; }
+.bc-line { fill: none; stroke: var(--chart-1); stroke-width: 1.8; }
+.bc-hit { fill: transparent; }
+
+.bond-cycle-tip {
+  display: none;
+  position: fixed;
+  pointer-events: none;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  font-size: 12px;
+  line-height: 1.7;
+  z-index: 20;
+  max-width: 240px;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+.bond-cycle-tip strong { display: block; margin-bottom: 4px; font-size: 13px; color: var(--text-primary); }
+.bond-cycle-tip span { display: block; color: var(--text-secondary); }
+
+/* 标题悬停说明浮框（替代原“指标说明”静态模块） */
+.bond-cycle-title-wrap { position: relative; display: inline-block; }
+.bond-cycle-title-wrap h2 { cursor: help; }
+.bond-cycle-help-tip {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 8px;
+  width: 380px;
+  max-width: 86vw;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-md);
+  padding: 14px 16px;
+  z-index: 50;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+/* 透明桥接区：避免鼠标从标题移到浮框时中间空隙导致闪烁 */
+.bond-cycle-help-tip::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+.bond-cycle-title-wrap:hover .bond-cycle-help-tip { display: block; }
+.bond-cycle-help-tip p { margin: 0 0 8px; }
+.bond-cycle-help-tip p:last-child { margin-bottom: 0; }
+.bond-cycle-help-tip .bond-cycle-disclaimer { color: var(--text-muted); font-style: italic; }
+
+@media (max-width:760px) {
+  .bond-header { top:var(--site-nav-height); }
+  .bond-cycle-hero { display: block; padding: 16px; }
+  .bond-cycle-updated { margin-top: 10px; white-space: normal; }
+  .bond-cycle-cards, .bond-cycle-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .bond-cycle-chart { max-width:100%; min-width:0; }
+  .bond-cycle-title-wrap:focus-within .bond-cycle-help-tip { display:block; }
+}

@@ -92,15 +92,36 @@ async function select_ops_job_schedule_slots(params, client = pool) {
   return client.query(`
       SELECT * FROM ops.job_schedule_slots
        WHERE job_code=$1
-         AND request_payload @> $3::jsonb
+         AND request_payload = $3::jsonb
          -- 选股槽位的规范业务键必须两边完全相等：普通请求不得命中多带 shadow 的旧槽，
-         -- 同日不同周期也不得互相吃槽；其他任务两边都为空，行为与原来一致（方案 27.8）。
+         -- 同日不同周期也不得互相吃槽；其他任务两边都为空，行为与原来一致（方案 27.8 / FIX-11A）。
          AND COALESCE(request_payload->>'selectionBusinessKey','') = COALESCE($3::jsonb->>'selectionBusinessKey','')
           AND (status='running' OR (status='pending' AND scheduled_for <= now()
             AND COALESCE(next_attempt_at,scheduled_for) <= now() AND ${retryCountSql()} < $2
             AND result_summary->>'readinessExpiredAt' IS NULL))
        ORDER BY slot_id DESC LIMIT 1
     `, params);
+}
+
+// FIX-11C：提交前微秒级复核 Worker 槽位执行权（必须在事务末尾即将 COMMIT 前调用，避免长事务阻塞心跳）
+async function assertSlotLeaseActive(tx, slotId, executionToken) {
+  if (!tx || typeof tx.query !== 'function') throw new TypeError('assertSlotLeaseActive 需要事务连接');
+  if (!slotId || !executionToken) return true;
+  const { rowCount } = await tx.query(
+    `SELECT 1 FROM ops.job_schedule_slots
+      WHERE slot_id = $1
+        AND execution_token = $2
+        AND status = 'running'
+        AND lease_until > clock_timestamp()
+      FOR SHARE`,
+    [slotId, executionToken],
+  );
+  if (rowCount !== 1) {
+    const err = new Error(`槽位 ${slotId} 执行租约已失效或已被其他 Worker 接管`);
+    err.code = 'SLOT_EXECUTION_LOST';
+    throw err;
+  }
+  return true;
 }
 
 async function select_job_slot_by_request_id(params, client = pool) {
@@ -703,4 +724,5 @@ module.exports = {
   update_ops_job_schedule_slots_24,
   update_ops_job_schedule_slots_25,
   listDueReadinessSlots,
+  assertSlotLeaseActive,
 };

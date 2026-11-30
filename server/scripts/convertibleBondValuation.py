@@ -482,23 +482,28 @@ def load_safety_map():
     return out
 
 
-def load_bond_profiles():
+def load_bond_profiles(as_of=None):
     """返回可交易范围判定所需的转债、转股期和正股状态。
 
-    用于可交易范围判定：排除已到期 / 停止转股 / 非可转债 / 正股退市。
+    FIX-17：历史回填（as_of 给定）不得读取内嵌 CURRENT_DATE 的在线强赎视图
+    analytics.convertible_bond_call_latest，只使用静态合同字段 p.conv_stop_date。
     """
     out = {}
+    stop_expr = "p.conv_stop_date" if as_of is not None else \
+        "COALESCE(c.last_conversion_date, p.conv_stop_date)"
+    join_latest = "" if as_of is not None else \
+        "LEFT JOIN analytics.convertible_bond_call_latest c ON c.instrument_id = p.instrument_id"
     with db_connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT i.canonical_code, p.maturity_date, p.conv_end_date, "
-                "COALESCE(c.last_conversion_date, p.conv_stop_date) AS conv_stop_date, "
+                + stop_expr + " AS conv_stop_date, "
                 "p.cb_type, s.status AS stock_status, s.delist_date AS stock_delist_date, "
                 "i.list_date AS bond_list_date, i.delist_date AS bond_delist_date, i.status AS bond_status "
                 "FROM fundamental.convertible_bond_profiles p "
                 "JOIN core.instruments i ON i.instrument_id = p.instrument_id "
                 "LEFT JOIN core.instruments s ON s.instrument_id = p.stock_instrument_id "
-                "LEFT JOIN analytics.convertible_bond_call_latest c ON c.instrument_id = p.instrument_id"
+                + join_latest
             )
             for row in cur.fetchall():
                 out[row[0]] = {
@@ -1705,7 +1710,7 @@ def cmd_backfill(start="2021-01-01", end=None, window_start=None):
         raise RuntimeError("尚未启用估值模型，请先运行 train 并 enable")
     safety_map = load_historical_safety_map(prepared["trade_date"].max().date().isoformat()) or {}
     ratings_map = load_ratings()
-    profile_map = load_bond_profiles()
+    profile_map = load_bond_profiles(as_of=start)
     full = _full_universe(prepared)
     dates = sorted(set(d.isoformat() for d in prepared["trade_date"].dt.date))
     dates = [d for d in dates if d >= start and (end is None or d <= end)]

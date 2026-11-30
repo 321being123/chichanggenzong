@@ -96,6 +96,18 @@ function dailyRowMarketOf(row) {
   return 'UNKNOWN';
 }
 
+// 日价行的市场判定（价格索引唯一口径）：market 列明确就用它；
+// 列里有其它值（脏值/UNKNOWN）保持 UNKNOWN 不猜；列空才按代码长度兜底。
+function priceRowMarket(row) {
+  const marketText = String((row && row.market) || '').toUpperCase();
+  if (marketText === 'HK' || marketText === 'CN') return marketText;
+  if (marketText) return 'UNKNOWN';
+  const code = String((row && row.code) || '');
+  if (code.length === 5) return 'HK';
+  if (code.length === 6) return 'CN';
+  return 'UNKNOWN';
+}
+
 // 持仓行没有 subtype 时（历史数据/兼容调用）按代码长度推断，避免把港股持仓当成 A 股。
 function positionMarketOf(row) {
   return normalizeMarket(row && row.subtype) || (String(row && row.code || '').length === 5 ? 'HK' : 'CN');
@@ -680,6 +692,7 @@ module.exports = {
   priceKey,
   marketFromSource,
   dailyRowMarketOf,
+  priceRowMarket,
   normalizeMarket,
   selectHistoricalClosePrice,
   resolveSuspendedReference,

@@ -149,7 +149,11 @@ async function loadLedgerResult(username, accountName) {
 // expectedVersion 为空/非法 → 跳过（兼容纯数据层调用/测试）；不一致 → 409 拒绝，防多窗口后写覆盖先写。
 // FOR UPDATE 行锁：两个请求真正同时到达时，第一个锁行，第二个阻塞到第一个提交后
 // 再读到新版本 → 409，杜绝"都读到旧版本同时通过"的竞态（2026-08-04 第二轮修复）。
+const { lockAccountScope } = require('../repositories/lockAccountScope');
+
 async function checkVersionInTxn(client, username, accountName, expectedVersion) {
+  // FIX-06A：统一全仓加锁序 accounts FOR UPDATE -> account_data FOR UPDATE，消除交叉锁序死锁
+  await lockAccountScope(client, { username, accountName });
   if (expectedVersion == null || expectedVersion === '') return;
   const ev = Number(expectedVersion);
   if (!Number.isFinite(ev)) return;

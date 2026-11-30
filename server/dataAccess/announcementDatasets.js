@@ -9,10 +9,11 @@ const { tushareQuery } = require('../services/tushare');
 const { tsRows } = require('../services/tushareFormat');
 const defaultAdapter = require('./adapters/announcementSourceAdapter');
 
-const ABORT_CODES = new Set(['JOB_BUDGET_EXCEEDED', 'POLICY_NOT_CONFIGURED', 'DATASET_LOCKED']);
+const { ABORT_CODES, isAdapterAbort } = require('./AdapterError');
+const { recordDegraded } = require('./degradedLog');
 
 function isAbort(error) {
-  return Boolean(error && ABORT_CODES.has(error.code));
+  return isAdapterAbort(error);
 }
 
 // 采集口可注入：默认用真实适配器；测试注入桩即可验证「交易所原文优先→巨潮兜底」的选源语义，

@@ -70,7 +70,7 @@ async function fetchIndustry(tsCode) {
     const { readIndustryClassification } = require('../dataAccess/marketDatasets');
     return await readIndustryClassification({ tsCode, cacheMs: INDUSTRY_CACHE_MS });
   } catch (error) {
-    if (error.code === 'JOB_BUDGET_EXCEEDED') throw error;
+    if (require('../dataAccess/AdapterError').isAdapterAbort(error)) throw error;
     console.warn(`行业分类取数不可用：${String(error.message).slice(0, 160)}`);
     return null;
   }

@@ -276,10 +276,12 @@ const OWNER_ROLE = 'role.site_owner';
 const BUILTIN_ROLE_CODES = BUILTIN_ROLES.map(function (r) { return r.code; });
 
 // 旧能力键 → 新权限（过渡期对照与兼容映射）
+// feedback.release 与 feedback.verify 属于独立细粒度权限，不映射到旧 content_manage，
+// 防止仅持有 system_admin（含发布回写/验收权限）的账号被误判为具备内容审核能力。
 const LEGACY_CAPABILITY_MAP = {
   knowledge_write: ['notes.write_own', 'notes.publish_own', 'research.write_own', 'research.publish_own'],
   content_manage: ['articles.moderate', 'feedback.read', 'feedback.handle', 'feedback.assign',
-    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing', 'feedback.verify'],
+    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing'],
   ops_manage: ['ops.manage'],
   user_manage: ['users.manage', 'users.read', 'users.status', 'users.reset_password', 'users.delete'],
   benchmark_publish: ['benchmark.publish'],

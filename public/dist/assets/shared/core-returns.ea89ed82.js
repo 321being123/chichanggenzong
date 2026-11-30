@@ -404,17 +404,28 @@ function getIndexSeries(name, navData) {
 }
 
 // 共享：净值 vs 宽基指数 走势对比图（总览页与收益页共用，改一处两处同步）
-// 周期模式 → 起点日期(YYYY-MM-DD)：本月=本月初，今年=今年初，近三个月/近一年/近两年=近N天
+// 周期模式 → 起点日期(YYYY-MM-DD)：优先按上海业务日 todayCN() 计算，避免跨月/跨时区错配
 function periodStart(mode) {
-  const t = new Date();
-  const y = t.getFullYear(), m = t.getMonth();
+  var todayStr = (typeof todayCN === 'function') ? String(todayCN() || '') : '';
+  var parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayStr);
+  var y, m, d;
+  if (parts) {
+    y = parseInt(parts[1], 10);
+    m = parseInt(parts[2], 10) - 1;
+    d = parseInt(parts[3], 10);
+  } else {
+    var t = new Date();
+    y = t.getFullYear();
+    m = t.getMonth();
+    d = t.getDate();
+  }
   if (mode === 'mtd') return y + '-' + String(m + 1).padStart(2, '0') + '-01';
   if (mode === 'ytd') return y + '-01-01';
-  const back = { q3: 90, '1y': 365, '2y': 730 }[mode];
+  var back = { q3: 90, '1y': 365, '2y': 730 }[mode];
   if (back) {
-    const s = new Date(t);
-    s.setDate(s.getDate() - back);
-    return s.getFullYear() + '-' + String(s.getMonth() + 1).padStart(2, '0') + '-' + String(s.getDate()).padStart(2, '0');
+    var s = new Date(Date.UTC(y, m, d));
+    s.setUTCDate(s.getUTCDate() - back);
+    return s.getUTCFullYear() + '-' + String(s.getUTCMonth() + 1).padStart(2, '0') + '-' + String(s.getUTCDate()).padStart(2, '0');
   }
   return '';
 }
@@ -468,9 +479,13 @@ async function renderNavVsIndexChart(canvasId, opts) {
     const start = periodStart(mode);
     if (start) navData = navData.filter(function (d) { return d.date >= start; });
   } else if (period > 0) {
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - period);
-    navData = navData.filter(function (d) { return new Date(d.date) >= cutoff; });
+    var baseStr = (typeof todayCN === 'function') ? String(todayCN() || '') : '';
+    var bp = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseStr);
+    var cutoffDate = bp
+      ? new Date(Date.UTC(parseInt(bp[1], 10), parseInt(bp[2], 10) - 1, parseInt(bp[3], 10) - period))
+      : new Date(Date.now() - period * 86400000);
+    var cutoffStr = cutoffDate.getUTCFullYear() + '-' + String(cutoffDate.getUTCMonth() + 1).padStart(2, '0') + '-' + String(cutoffDate.getUTCDate()).padStart(2, '0');
+    navData = navData.filter(function (d) { return d.date >= cutoffStr; });
   }
   if (navData.length < 2) return;
 

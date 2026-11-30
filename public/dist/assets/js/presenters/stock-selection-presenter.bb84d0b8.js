@@ -401,8 +401,21 @@ async function ssLoadRealtimeSelection() {
   if (typeof ssSetStatus === 'function') ssSetStatus('正在按目标日实时筛选...');
   try {
     var requestedStrategy = ssState.scheme === 'graham_net_net' ? 'graham_net_net_v1' : undefined;
-    var marketResult = await api.getMarkets({ strategy: requestedStrategy });
+    // 去瀑布：getMarkets / getSettings / listIndustries 彼此无依赖，合并为首轮并行请求，
+    // 消除首屏串行往返；仍保留 401 鉴权与 guard.current() 时序守卫。
+    var initResults = await Promise.all([
+      api.getMarkets({ strategy: requestedStrategy }),
+      api.getSettings().catch(function (error) {
+        if (guard.current() && error && error.status === 401) ssHandleAuthFailure(requestOwner, error);
+        return { error: error };
+      }),
+      api.listIndustries(ssState.market).catch(function (error) {
+        if (guard.current() && error && error.status === 401) ssHandleAuthFailure(requestOwner, error);
+        return { error: error };
+      }),
+    ]);
     if (!guard.current()) return;
+    var marketResult = initResults[0];
     // 首次进入且用户未手动选日期：跟随当前市场最近可用估值日，避免把当天盘中/周末误判成 PB 缺口。
     if (!ssState.asOfDateUserSelected) {
       var latestAsOfDate = ssLatestAvailableAsOfDate(marketResult, ssState.market);
@@ -417,21 +430,10 @@ async function ssLoadRealtimeSelection() {
     if (typeof ssRenderMarketTabs === 'function') ssRenderMarketTabs(ssState);
     if (typeof ssRenderMarkets === 'function') ssRenderMarkets(ssState);
     if (typeof ssRenderPeriodTabs === 'function') ssRenderPeriodTabs(ssState);
-    var results = await Promise.all([
-      api.getSettings().catch(function (error) {
-        if (guard.current() && error && error.status === 401) ssHandleAuthFailure(requestOwner, error);
-        return { error: error };
-      }),
-      api.listIndustries(ssState.market).catch(function (error) {
-        if (guard.current() && error && error.status === 401) ssHandleAuthFailure(requestOwner, error);
-        return { error: error };
-      }),
-    ]);
+    ssSettingsResult(initResults[1]);
     if (!guard.current()) return;
-    ssSettingsResult(results[0]);
-    if (!guard.current()) return;
-    if (results[1] && results[1].error && results[1].error.status === 401 && ssHandleAuthFailure(requestOwner, results[1].error)) return;
-    ssState.industries = results[1].industries || [];
+    if (initResults[2] && initResults[2].error && initResults[2].error.status === 401 && ssHandleAuthFailure(requestOwner, initResults[2].error)) return;
+    ssState.industries = (initResults[2] && initResults[2].industries) || [];
     if (typeof ssRenderExclusions === 'function') ssRenderExclusions(ssState);
     var screen = await api.screen({
       market: ssState.market, asOfDate: asOfDate, strategyCode: ssRealtimeStrategyCode(),

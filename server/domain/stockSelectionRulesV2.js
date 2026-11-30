@@ -306,6 +306,26 @@ function evaluateValuationV2(facts, params) {
     });
   }
   // 第二条通道：PB>1.5 必须正 PE 且乘积严格小于 22.5。
+  const peCmpZero = compareDecimal(peRaw, '0');
+  if (peCmpZero !== null && peCmpZero > 0) {
+    const product = multiplyDecimal(pbRaw, peRaw);
+    const productCmp = compareDecimal(product, params.maxPbPeProduct);
+    // PB>1.5 且 PB×PE≥22.5 时，无论实际盈利（VALUATION_FAILED）还是亏损（PE_NON_POSITIVE），
+    // 第二条通道都不可能通过；无需等待 TTM 符号冲突核验即可直接判不通过（方案 §27.4）。
+    if (productCmp !== null && productCmp >= 0) {
+      return Object.assign(base, {
+        pbPeProduct: decimalToNumber(product),
+        rule: rule('R01', STATUS.FAIL, {
+          value: pb, threshold: params.maxPb, reason: 'VALUATION_FAILED',
+          path: null,
+          peTtm: pe, product, productThreshold: params.maxPbPeProduct,
+        }),
+        valuationStatus: STATUS.FAIL,
+        valuationPass: false,
+        valuationPassReason: 'VALUATION_FAILED',
+      });
+    }
+  }
   const ttmConflict = ttm.basis === 'provider_vs_computed_conflict';
   if (ttmConflict) {
     return Object.assign(base, {
@@ -314,7 +334,6 @@ function evaluateValuationV2(facts, params) {
       valuationPassReason: 'PE_PENDING',
     });
   }
-  const peCmpZero = compareDecimal(peRaw, '0');
   if (peCmpZero === null) {
     // PE 缺失但同一 T、同一权益范围的滚动十二个月利润已核实为亏损/零：
     // 这是「明确不符合」，不是「待补」。源端对长期亏损公司本来就不给 PE（生产 2026-11-10 实证：

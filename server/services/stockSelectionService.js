@@ -76,6 +76,20 @@ function screenLocalWorkMem() {
   return normalizeReadOnlyWorkMem(process.env.SCREEN_LOCAL_WORK_MEM);
 }
 
+/** 实时筛选多阶段精确漏斗开关（默认开启，置 0 可回退全市场一次取数做对照/紧急回退）。 */
+function screenFunnelEnabled() {
+  const raw = process.env.SCREEN_FUNNEL_ENABLED;
+  return String(raw === undefined || raw === null || raw === '' ? '1' : raw).trim() !== '0';
+}
+
+/** 触发多阶段漏斗的最小候选池规模（默认 50，避免极小样本反复分段取数；测试可显式传 0/1）。 */
+function screenFunnelMinUniverse() {
+  const raw = process.env.SCREEN_FUNNEL_MIN_UNIVERSE;
+  if (raw === undefined || raw === null || raw === '') return 50;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 50;
+}
+
 function screenCacheTtlMs() {
   const value = Number(process.env.SCREEN_CACHE_TTL_MS || 5 * 60 * 1000);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 5 * 60 * 1000;
@@ -628,7 +642,7 @@ function buildRuleFacts(row, ctx) {
  *   绝不用今天的主档替换已经固化的历史名单，也不把重建说成"当时真实可见"；
  * - 固化成员在新主档里完全找不到（或取不到任何行）时返回 universe_not_recoverable，回测据此判不可还原。
  */
-async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true, restrictCodes = null }, tx) {
+async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true, restrictCodes = null, queryConcurrency = undefined }, tx) {
   // 续批定点复核（B1-1）：只重读本批对象，不读/不写当日 artifact。
   // artifact 是"全市场冻结名单"的证据，用 20 只子集读写它会把名单偷换成子集。
   if (Array.isArray(restrictCodes) && restrictCodes.length) {
@@ -647,11 +661,15 @@ async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, wri
   }
   // C0：先定"名单"（生命周期 + 市场/交易所准入，不含行情），再单独判断"能不能交易"。
   // 不能因为今天没行情就把证券从历史名单里抹掉，也不能用今天有行情的子集冒充目标池。
-  const roster = await repo.loadUniverseRoster({ market, asOfDate }, tx);
+  // 三条只读查询彼此独立：在受控并行只读执行器下并发执行，单连接事务内由 runBatched 自动退化串行。
+  const [roster, live, saved] = await runBatched([
+    () => repo.loadUniverseRoster({ market, asOfDate }, tx),
+    () => repo.loadUniverse({ market, asOfDate, availableBefore: knowledgeCutoff }, tx),
+    () => repo.findUniverseArtifact({ market, targetDate: asOfDate }, tx),
+  ], tx, { concurrency: queryConcurrency });
   const rosterIds = roster.map(row => Number(row.instrument_id)).sort((a, b) => a - b);
   const rosterHash = hashOf(rosterIds);
   const roleOfRoster = new Map(roster.map(row => [Number(row.instrument_id), row]));
-  const live = await repo.loadUniverse({ market, asOfDate, availableBefore: knowledgeCutoff }, tx);
   const excluded = roster
     .filter(row => row.has_recent_bars !== true)
     .map(row => ({
@@ -661,7 +679,6 @@ async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, wri
     }));
   const today = CoreDate.todayInZone('Asia/Shanghai');
   const replayType = asOfDate === today ? 'real_time_observation' : 'pit_research_replay';
-  const saved = await repo.findUniverseArtifact({ market, targetDate: asOfDate }, tx);
 
   if (!saved) {
     if (rosterIds.length && writeArtifact) {
@@ -767,12 +784,18 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
   const gate = RULES_V2.evaluateMarketGateV2(valuation);
   const universe = universeLoad.rows;
   const companyIds = Array.from(new Set(universe.map(row => row.company_id).filter(id => id !== null && id !== undefined)));
+  // PB 空值回退只作用于源站 PB 为空的标的；已有源站 PB 的发行人无需在格雷厄姆路径额外扫净资产表。
+  const missingPbCompanyIds = Array.from(new Set(universe
+    .filter(row => (row.pb === null || row.pb === undefined) && row.company_id !== null && row.company_id !== undefined)
+    .map(row => row.company_id)));
   const [balances, industries, equityFacts] = await runBatched([
     () => repo.loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
     () => repo.loadIndustries({ companyIds, market, asOfDate }, tx),
     // B4-1B：格雷厄姆也走 loadUniverse，PB 空值回退同样复用批量净资产事实，
     // 保证 currentPb 等展示口径与投资要义路径一致、不因移除 LATERAL 而回归为 NULL。
-    () => repo.loadEquityFacts({ companyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx),
+    () => (missingPbCompanyIds.length
+      ? repo.loadEquityFacts({ companyIds: missingPbCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx)
+      : Promise.resolve(new Map())),
   ], tx, { concurrency: input.queryConcurrency });
   applyEquityPbFallback(universe, equityFacts);
 
@@ -964,6 +987,385 @@ function resolveSelectionParams(input) {
   return { strategyCode, isV2, params };
 }
 
+function buildShortCircuitedEvaluatedItem(row, { isV2, industry, r01 = null, r04 = null, r05 = null, equityFact = null, stage }) {
+  const rules = {};
+  if (r01 && r01.rule) rules.R01 = r01.rule;
+  if (r04 && r04.rule) rules.R04 = r04.rule;
+  if (r05 && r05.rule) rules.R05 = r05.rule;
+  const exclusionReasons = [];
+  ['R01', 'R04', 'R05'].forEach(code => {
+    const ruleResult = rules[code];
+    if (ruleResult && ruleResult.status === RULES.STATUS.FAIL) {
+      exclusionReasons.push({ code: `${code}:${ruleResult.reason || ruleResult.status}`, rule: code, status: ruleResult.status });
+    }
+  });
+  const currentPb = r01 && r01.pb !== undefined ? r01.pb : (row.pb === null || row.pb === undefined ? null : Number(row.pb));
+  const currentPe = row.pe_ttm === null || row.pe_ttm === undefined ? null : Number(row.pe_ttm);
+  const item = {
+    instrumentId: Number(row.instrument_id),
+    companyId: row.company_id === null || row.company_id === undefined ? null : Number(row.company_id),
+    code: row.code,
+    name: row.name || null,
+    market: row.market,
+    industry: industry || null,
+    currentPb,
+    historicalPbMax: null,
+    historicalPbMin: null,
+    currentPe,
+    profitStatus: 'unknown',
+    peNegative: currentPe !== null && currentPe < 0,
+    dividendYield: r04 && r04.yield !== undefined ? r04.yield : null,
+    equityAmount: equityFact && equityFact.amount !== null && equityFact.amount !== undefined ? Number(equityFact.amount) : null,
+    equityCurrency: equityFact && equityFact.currency ? equityFact.currency : null,
+    equityCny: r05 && r05.equityCny !== undefined ? r05.equityCny : null,
+    fxRate: r05 && r05.fxRate !== undefined ? r05.fxRate : null,
+    fxDate: r05 && r05.fxDate !== undefined ? r05.fxDate : null,
+    rules,
+    deterministicElimination: { eliminated: true, stage, status: RULES.STATUS.FAIL },
+    filterStatus: RULES.STATUS.FAIL,
+    riskHeld: !!(row.suspend_type || row.risk_warning),
+    riskStatus: (row.suspend_type || row.risk_warning) ? RULES.STATUS.RISK : null,
+    riskReasons: [],
+    rankReady: false,
+    rankBlockReasons: [],
+    dataQualityStatus: 'partial',
+    exclusionReasons,
+    detail: {
+      price: row.price === null || row.price === undefined ? null : Number(row.price),
+      priceDate: row.price_date || null,
+      peTtm: currentPe,
+    },
+  };
+  if (isV2) {
+    item.strategyCode = RULES_V2.STRATEGY_CODE_V2;
+    item.pbPeProduct = r01 && r01.pbPeProduct !== undefined ? r01.pbPeProduct : null;
+    item.pbPositiveExtremaRatio = null;
+    item.ttmProfitStatus = 'unknown';
+    item.ttmStatusBasis = 'funnel_short_circuited';
+    item.ttmEvidenceRef = null;
+    item.valuationStatus = r01 && r01.valuationStatus !== undefined ? r01.valuationStatus : null;
+    item.valuationPass = r01 && r01.valuationPass !== undefined ? r01.valuationPass : false;
+    item.valuationPassReason = r01 && r01.valuationPassReason !== undefined ? r01.valuationPassReason : null;
+  }
+  return item;
+}
+
+/**
+ * 实时选股多阶段精确漏斗（A 股与港股共用，V1/V2 通用）：
+ * - 只对规则已明确判 STATUS.FAIL 的标的提前剪枝（FAIL 在 aggregateRuleStatus 与 RISK 合成中严格支配
+ *   PENDING / NOT_APPLICABLE / RISK / PASS），因此全市场每只标的的 filterStatus、全部 quality 计数、
+ *   排名与 30 席组合与全市场一次取数 100% 等价；
+ * - 行业映射保持全市场加载以维持 industryIdentityCounts 一致；
+ * - loadPbWindow / loadAnnualProfits / loadTtmInputs 仅查穿过 R01+R05+R04 的小规模幸存池，
+ *   loadAnnualDividends 仅查进入 PASS 的极小池；
+ * - 非 PASS 行登记进 deferredHydrationIds，在分页/单股详情命中时由 hydrateProjectionRows 按需水合。
+ */
+async function computeSelectionFunnel(input, {
+  market, asOfDate, gate, valuation, params, positionRatio, strategyCode, isV2, knowledgeCutoff, universeLoad,
+}, tx) {
+  const universe = universeLoad.rows;
+  const companyIds = Array.from(new Set(universe.map(row => row.company_id).filter(id => id !== null && id !== undefined)));
+  const missingPbCompanyIds = Array.from(new Set(universe
+    .filter(row => (row.pb === null || row.pb === undefined) && row.company_id !== null && row.company_id !== undefined)
+    .map(row => row.company_id)));
+  const windowStart = shiftYears(asOfDate, params.pbLookbackYears);
+  const dividendWindowStart = shiftMonths(asOfDate, params.dividendWindowMonths);
+
+  // Stage 0：全市场行业（~70ms，保持 industryIdentityCounts 与全市场一致）+ 仅缺失 PB 标的的净资产回退。
+  const [industries, missingPbEquity] = await runBatched([
+    () => repo.loadIndustries({ companyIds, market, asOfDate }, tx),
+    () => (missingPbCompanyIds.length
+      ? repo.loadEquityFacts({ companyIds: missingPbCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx)
+      : Promise.resolve(new Map())),
+  ], tx, { concurrency: input.queryConcurrency });
+
+  const equity = new Map(missingPbEquity);
+  applyEquityPbFallback(universe, equity);
+
+  const evaluated = new Array(universe.length);
+  const deferredHydrationIds = new Set();
+
+  // Stage 1：基于宇宙现成估值字段精确淘汰 R01 === FAIL（0 次额外 SQL）。
+  const stage1Survivors = [];
+  for (let idx = 0; idx < universe.length; idx += 1) {
+    const row = universe[idx];
+    const companyKey = row.company_id === null || row.company_id === undefined ? null : String(row.company_id);
+    const industry = companyKey ? industries.get(companyKey) || null : null;
+    const pbPresent = row.pb !== null && row.pb !== undefined;
+    let r01 = null;
+    if (pbPresent) {
+      if (isV2) {
+        r01 = RULES_V2.evaluateValuationV2({
+          pb: row.pb,
+          pbRaw: String(row.pb),
+          peTtm: row.pe_ttm,
+          peTtmRaw: row.pe_ttm === null || row.pe_ttm === undefined ? null : String(row.pe_ttm),
+          ttmStatus: { status: 'unknown', basis: 'funnel_stage1_deferred' },
+        }, params);
+      } else {
+        r01 = RULES.evaluateCurrentPb({ pb: row.pb }, params);
+      }
+    }
+    if (r01 && r01.rule && r01.rule.status === RULES.STATUS.FAIL) {
+      evaluated[idx] = buildShortCircuitedEvaluatedItem(row, {
+        isV2, industry, r01, stage: 'stage1_r01',
+      });
+      deferredHydrationIds.add(Number(row.instrument_id));
+      continue;
+    }
+    stage1Survivors.push({ index: idx, row, industry, r01 });
+  }
+
+  // Stage 2：仅对 Stage 1 幸存池补查净资产与汇率，精确淘汰 R05 === FAIL。
+  const stage2NeedEquityCompanyIds = Array.from(new Set(stage1Survivors
+    .map(entry => entry.row.company_id)
+    .filter(id => id !== null && id !== undefined && !equity.has(String(id)))));
+  if (stage2NeedEquityCompanyIds.length) {
+    const moreEquity = await repo.loadEquityFacts({
+      companyIds: stage2NeedEquityCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market,
+    }, tx);
+    moreEquity.forEach((value, key) => equity.set(key, value));
+  }
+  const fxPairs = [];
+  const fxPairSeen = new Set();
+  for (const entry of stage1Survivors) {
+    const companyKey = entry.row.company_id === null || entry.row.company_id === undefined ? null : String(entry.row.company_id);
+    const eqItem = companyKey ? equity.get(companyKey) || null : null;
+    if (eqItem && eqItem.currency && eqItem.currency !== 'CNY' && eqItem.periodEnd) {
+      const ccy = String(eqItem.currency).toUpperCase();
+      const pairKey = `${ccy}|${eqItem.periodEnd}`;
+      if (!fxPairSeen.has(pairKey)) {
+        fxPairSeen.add(pairKey);
+        fxPairs.push({ currency: ccy, date: eqItem.periodEnd });
+      }
+    }
+  }
+  const fx = await repo.loadFxRatesForPairs({ pairs: fxPairs }, tx);
+
+  const stage2Survivors = [];
+  for (const entry of stage1Survivors) {
+    const { index, row, industry, r01 } = entry;
+    const companyKey = row.company_id === null || row.company_id === undefined ? null : String(row.company_id);
+    const eqItem = companyKey ? equity.get(companyKey) || null : null;
+    const needsTtmForStalePrice = !row.price_date && isV2 && r01 && r01.rule
+      && r01.rule.status === RULES.STATUS.PASS && r01.valuationPassReason === 'PB_PE_PRODUCT';
+    let r05 = null;
+    if (!needsTtmForStalePrice && eqItem && eqItem.amount !== null && eqItem.amount !== undefined) {
+      const fxFact = (eqItem.currency && eqItem.currency !== 'CNY' && eqItem.periodEnd)
+        ? fx.get(`${String(eqItem.currency).toUpperCase()}|${eqItem.periodEnd}`) || {}
+        : {};
+      r05 = RULES.evaluateEquity({
+        equity: {
+          amount: eqItem.amount, currency: eqItem.currency, periodEnd: eqItem.periodEnd,
+          announcedAt: eqItem.announcedAt, reportId: eqItem.reportId,
+          currencyUnverified: eqItem.currencyUnverified === true,
+          availabilityBasis: eqItem.availabilityBasis || 'announced_at',
+        },
+        fx: fxFact,
+      }, params);
+    }
+    if (r05 && r05.rule && r05.rule.status === RULES.STATUS.FAIL) {
+      evaluated[index] = buildShortCircuitedEvaluatedItem(row, {
+        isV2, industry, r01, r05, equityFact: eqItem, stage: 'stage2_r05',
+      });
+      deferredHydrationIds.add(Number(row.instrument_id));
+      continue;
+    }
+    stage2Survivors.push({ index, row, industry, r01, r05, equityFact: eqItem, needsTtmForStalePrice });
+  }
+
+  // Stage 3：仅对 Stage 2 幸存池查近 12 个月分红窗口，精确淘汰 R04 === FAIL。
+  const stage2InstrumentIds = stage2Survivors.map(entry => entry.row.instrument_id);
+  const dividends = stage2InstrumentIds.length
+    ? await repo.loadDividendWindow({ instrumentIds: stage2InstrumentIds, windowStart: dividendWindowStart, asOfDate, market }, tx)
+    : new Map();
+
+  const stage3Survivors = [];
+  for (const entry of stage2Survivors) {
+    const { index, row, industry, r01, r05, equityFact, needsTtmForStalePrice } = entry;
+    const div = dividends.get(String(row.instrument_id)) || null;
+    const dividendPayload = div ? Object.assign({}, div, {
+      windowStart: dividendWindowStart,
+      windowEnd: asOfDate,
+      verifiedZero: div.count === 0 && div.hasDividendHistory === true,
+    }) : { verifiedZero: false };
+    let r04 = null;
+    if (!needsTtmForStalePrice && (dividendPayload.verifiedZero === true
+      || (dividendPayload.ttmPerShare !== null && dividendPayload.ttmPerShare !== undefined))) {
+      r04 = RULES.evaluateDividendYield({
+        price: row.price,
+        priceCurrency: row.currency_code ? String(row.currency_code).toUpperCase() : null,
+        dividend: dividendPayload,
+      }, params);
+    }
+    if (r04 && r04.rule && r04.rule.status === RULES.STATUS.FAIL) {
+      evaluated[index] = buildShortCircuitedEvaluatedItem(row, {
+        isV2, industry, r01, r04, r05, equityFact, stage: 'stage3_r04',
+      });
+      deferredHydrationIds.add(Number(row.instrument_id));
+      continue;
+    }
+    stage3Survivors.push({ index, row });
+  }
+
+  // Stage 4：仅对最终幸存小池并发读取十年 PB 窗口、年度利润与 TTM 三段报表。
+  const survivorInstrumentIds = stage3Survivors.map(entry => entry.row.instrument_id);
+  const survivorCompanyIds = Array.from(new Set(stage3Survivors
+    .map(entry => entry.row.company_id)
+    .filter(id => id !== null && id !== undefined)));
+  const pbGapRegistry = loadPbGapDays();
+  const pbGapCodes = stage3Survivors
+    .map(entry => String(entry.row.code || '').toUpperCase())
+    .filter(code => pbGapRegistry.has(code));
+
+  const [pbWindow, profits, ttmReports, pbMissing] = await runBatched([
+    () => (survivorInstrumentIds.length
+      ? repo.loadPbWindow({ market, windowStart, asOfDate, instrumentIds: survivorInstrumentIds }, tx)
+      : Promise.resolve({ byInstrument: new Map(), marketDays: 0, calendarDays: 0 })),
+    () => (survivorCompanyIds.length
+      ? repo.loadAnnualProfits({ companyIds: survivorCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx)
+      : Promise.resolve(new Map())),
+    () => (survivorCompanyIds.length
+      ? repo.loadTtmInputs({ companyIds: survivorCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market }, tx)
+      : Promise.resolve(new Map())),
+    () => (pbGapCodes.length
+      ? repo.loadPbMissingDaysForCodes({ market, codes: pbGapCodes, windowStart, asOfDate }, tx)
+      : Promise.resolve(new Map())),
+  ], tx, { concurrency: input.queryConcurrency });
+
+  const ttm = new Map();
+  survivorCompanyIds.forEach(companyId => {
+    const key = String(companyId);
+    ttm.set(key, computeTtmFromReports(ttmReports.get(key) || []));
+  });
+  const pbGapCovered = new Map();
+  pbGapCodes.forEach(code => {
+    pbGapCovered.set(code, pbGapFullyRegistered(pbGapRegistry, code, pbMissing.get(code) || []));
+  });
+
+  const ctx = {
+    equity, profits, annualDividends: new Map(), dividends, industries, pbWindow, fx, ttm, asOfDate,
+    dividendWindowStart, sourceGaps: loadFinancialSourceGaps(), pbGapCovered,
+  };
+  const passEntries = [];
+  for (const entry of stage3Survivors) {
+    const facts = buildRuleFacts(entry.row, ctx);
+    const item = isV2 ? RULES_V2.evaluateInstrumentV2(facts, params) : RULES.evaluateInstrument(facts, params);
+    evaluated[entry.index] = item;
+    if (item.filterStatus === RULES.STATUS.PASS) {
+      passEntries.push(entry);
+    } else {
+      deferredHydrationIds.add(Number(entry.row.instrument_id));
+    }
+  }
+
+  // Stage 5：仅对通过全部硬过滤的 PASS 候选读取年度分红并判定年度异常（复用同一 buildRuleFacts 构造的 annual）。
+  const anomalyById = {};
+  const passCompanyIds = Array.from(new Set(passEntries
+    .map(entry => entry.row.company_id)
+    .filter(id => id !== null && id !== undefined)));
+  if (passCompanyIds.length) {
+    ctx.annualDividends = await repo.loadAnnualDividends({
+      companyIds: passCompanyIds, asOfDate, availableBefore: knowledgeCutoff, market,
+    }, tx);
+    for (const entry of passEntries) {
+      const facts = buildRuleFacts(entry.row, ctx);
+      const item = isV2 ? RULES_V2.evaluateInstrumentV2(facts, params) : RULES.evaluateInstrument(facts, params);
+      evaluated[entry.index] = item;
+      anomalyById[Number(entry.row.instrument_id)] = RULES.evaluateAnnualAnomaly(
+        Object.assign({ market }, (item.detail && item.detail.annual) || {}),
+        params,
+      );
+    }
+  }
+
+  const funnelRanking = isV2 ? RULES_V2.rankCandidatesV2(evaluated) : RULES.rankCandidates(evaluated);
+  const { ranked, profitCount, poolSize, peRankFallback } = funnelRanking;
+  const portfolio = PORTFOLIO.buildPortfolio({
+    ranked,
+    anomalyById,
+    positionRatio,
+    slots: params.slotsPerMarket,
+    industryLimitRatio: params.industryLimitRatio,
+    params,
+    excludedInstrumentIds: input.excludedInstrumentIds || null,
+    excludedIndustryCodes: input.excludedIndustryCodes || null,
+    excludedIndustryKeys: input.excludedIndustryKeys || null,
+  });
+
+  const pending = evaluated.filter(item => item.filterStatus === RULES.STATUS.PENDING);
+  const rankBlocked = evaluated.filter(item => item.filterStatus === RULES.STATUS.PASS && item.rankReady === false);
+  const anomalyPending = ranked.filter(item => (anomalyById[item.instrumentId] || {}).status === RULES.STATUS.PENDING);
+  const pendingCount = pending.length + rankBlocked.length + anomalyPending.length;
+  const riskHeld = evaluated.filter(item => item.filterStatus === RULES.STATUS.RISK);
+  const notEvaluable = evaluated.filter(item => item.filterStatus === RULES.STATUS.NOT_APPLICABLE);
+  const anomalyNotEvaluable = ranked.filter(item => (anomalyById[item.instrumentId] || {}).status === RULES.STATUS.NOT_APPLICABLE);
+  const anomalyDividendSkipped = ranked.filter(item => {
+    const anomaly = anomalyById[item.instrumentId];
+    return anomaly && anomaly.dividendComparable === false;
+  }).length;
+  const industryMissing = ranked.filter(item => !item.industry).length;
+  const stalePrice = evaluated.filter(item => item.rules.R01 && item.rules.R01.status === RULES.STATUS.PASS && !item.detail.priceDate).length;
+
+  const reasons = [];
+  if (!gate.eligible) reasons.push(gate.reason || 'market_not_eligible');
+  if (!universe.length) reasons.push('universe_empty');
+  if (shouldBlockUniverseDrift(universeLoad.evidence.drift, input.allowUniverseDrift)) reasons.push('universe_drift');
+  if (pendingCount > 0) reasons.push('pending_objects_in_ranking_pool');
+  const inputBlocked = !gate.eligible || pendingCount > 0;
+  if (portfolio.members.length === 0 && inputBlocked) reasons.push('no_eligible_member');
+
+  const quality = {
+    publishable: reasons.length === 0,
+    reason: reasons[0] || null,
+    reasons,
+    universeCount: universe.length,
+    poolSize,
+    pendingCount,
+    anomalyPendingCount: anomalyPending.length,
+    rankBlockedCount: rankBlocked.length,
+    riskHeldCount: riskHeld.length,
+    notEvaluableCount: notEvaluable.length,
+    anomalyNotEvaluableCount: anomalyNotEvaluable.length,
+    anomalyDividendSkipped,
+    industryMissing,
+    stalePrice,
+    profitCount,
+    peRankFallback,
+    failures: evaluated.filter(item => item.filterStatus === RULES.STATUS.FAIL).length,
+    passed: evaluated.filter(item => item.filterStatus === RULES.STATUS.PASS).length,
+  };
+
+  const industryRequired = evaluated.filter(item => industryRequiredOf(item));
+  const coverage = {
+    universeCount: universe.length,
+    withValuation: universe.filter(row => row.pb !== null && row.pb !== undefined).length,
+    withPrice: universe.filter(row => row.price !== null && row.price !== undefined).length,
+    withEquity: evaluated.filter(item => item.equityCny !== null).length,
+    withIndustry: evaluated.filter(item => !!item.industry).length,
+    industryRequiredCount: industryRequired.length,
+    withIndustryRequired: industryRequired.filter(item => !!item.industry).length,
+    withAnnualHistory: Array.from(profits.values()).filter(list => list.length >= params.requiredFiscalYears).length,
+    companies: companyIds.length,
+    pbWindow: { marketDays: pbWindow.marketDays, calendarDays: pbWindow.calendarDays, windowStart },
+    funnel: {
+      enabled: true,
+      stage0Universe: universe.length,
+      stage1Survivors: stage1Survivors.length,
+      stage2Survivors: stage2Survivors.length,
+      stage3Survivors: stage3Survivors.length,
+      stage5Pass: passEntries.length,
+    },
+  };
+
+  return {
+    market, asOfDate, gate, valuation, params, positionRatio, strategyCode, isV2,
+    universe, evaluated, ranked, anomalyById, portfolio, quality, coverage,
+    universeEvidence: universeLoad.evidence,
+    deferredHydrationIds,
+  };
+}
+
 async function computeSelection(input, tx) {
   const market = normalizeMarket(input.market);
   const asOfDate = String(input.asOfDate || '');
@@ -994,6 +1396,7 @@ async function computeSelection(input, tx) {
     restrictCodes: Array.isArray(input.restrictCodes) && input.restrictCodes.length ? input.restrictCodes : null,
     // 只读审计（G0）传 false：不固化 artifact，也不写业务表。
     writeArtifact: input.writeUniverseArtifact !== false,
+    queryConcurrency: input.queryConcurrency,
   }, tx);
   const universe = universeLoad.rows;
   if (!universe.length) {
@@ -1018,6 +1421,14 @@ async function computeSelection(input, tx) {
   if (strategyCode === GRAHAM_RULES.STRATEGY_CODE_GRAHAM) {
     return computeGrahamSelection(input, {
       market, asOfDate, strategyCode, positionRatio, valuation, knowledgeCutoff, universeLoad,
+    }, tx);
+  }
+  const funnelMinUniverse = input.funnelMinUniverse !== undefined ? Number(input.funnelMinUniverse) : screenFunnelMinUniverse();
+  if (input.funnelMode === 'realtime'
+    && !(Array.isArray(input.restrictCodes) && input.restrictCodes.length)
+    && universe.length > funnelMinUniverse) {
+    return computeSelectionFunnel(input, {
+      market, asOfDate, gate, valuation, params, positionRatio, strategyCode, isV2, knowledgeCutoff, universeLoad,
     }, tx);
   }
 
@@ -2271,24 +2682,23 @@ async function getMarkets({ strategyCode, periodType } = {}) {
   const requestedPeriodType = ['day', 'week', 'quarter'].includes(String(periodType || '').toLowerCase())
     ? String(periodType).toLowerCase() : null;
   const activePeriodType = requestedPeriodType || (isV2 ? 'week' : 'quarter');
-  const markets = [];
-  for (const market of ['CN', 'HK']) {
+  const markets = await Promise.all(['CN', 'HK'].map(async market => {
     const config = repo.MARKET_CONFIG[market];
-    // 页面只读库：取该指数最近一条可用估值日期，不触发任何外部采集。
-    const latest = await repo.loadLatestMarketValuation({ market });
+    // 页面只读库：取该指数最近一条可用估值日期，不触发任何外部采集；CN/HK 及内部独立只读并发执行。
+    const [latest, strategyId] = await Promise.all([
+      repo.loadLatestMarketValuation({ market }),
+      repo.findStrategyId({ market, strategyCode: code }),
+    ]);
     const gate = isV2 ? RULES_V2.evaluateMarketGateV2(latest) : RULES.evaluateMarketGate(latest, params);
-    const strategyId = await repo.findStrategyId({ market, strategyCode: code });
-    const published = await repo.latestPublishedRun({ market, strategyId, periodType: activePeriodType });
+    const [published, weekly, daily] = await Promise.all([
+      repo.latestPublishedRun({ market, strategyId, periodType: activePeriodType }),
+      isV2 ? periodStatus({ market, periodType: 'week', strategyCode: code }).catch(() => null) : Promise.resolve(null),
+      isV2 ? periodStatus({ market, periodType: 'day', strategyCode: code }).catch(() => null) : Promise.resolve(null),
+    ]);
     // 就绪 = 已激活策略在本周期有正式结果；指数 PB 是否合格不再是条件。
     const ready = isV2 ? !!published : (gate.eligible && !!published);
-    let weekly = null;
-    let daily = null;
-    if (isV2) {
-      weekly = await periodStatus({ market, periodType: 'week', strategyCode: code }).catch(() => null);
-      daily = await periodStatus({ market, periodType: 'day', strategyCode: code }).catch(() => null);
-    }
     const selectedPeriodStatus = activePeriodType === 'day' ? daily : activePeriodType === 'week' ? weekly : null;
-    markets.push({
+    return {
       market,
       label: MARKET_LABEL[market],
       benchmarkCode: config.benchmarkCode,
@@ -2315,8 +2725,8 @@ async function getMarkets({ strategyCode, periodType } = {}) {
       selectedPeriodStatus,
       weekly,
       daily,
-    });
-  }
+    };
+  }));
   return { markets, params, strategyCode: code, activePeriodType };
 }
 
@@ -2444,9 +2854,82 @@ function industryIdentityCountsOfProjectionRows(rows) {
  * 避免分页/序列化把内部引用带出去；行被浅拷贝时由 cloneRowWithDetailSource 显式继承。
  */
 const rowDetailSources = new WeakMap();
+// 实时漏斗提前剪枝/延迟年度分红的非 PASS 行水合元数据与单飞锁（均用 WeakMap，不污染行 JSON）。
+const deferredRowHydrationMeta = new WeakMap();
+const entryHydrationInflight = new WeakMap();
 
 function screenLazyDetailEnabled() {
   return String(process.env.SCREEN_LAZY_DETAIL || '') === '1';
+}
+
+/**
+ * 按需水合（仅针对漏斗剪枝/未读年度分红的非 PASS 行）：
+ * - 当当前页或单股详情命中延迟水合行时，通过 computeSelection({ restrictCodes }) 只补算这批 ≤50 只标的，
+ *   原地回填完整字段与 detail，并带按 entry + code 的并发单飞去重；
+ * - 已水合或 PASS 行直接跳过（0 SQL）。
+ */
+async function hydrateProjectionRows(entry, targetRows) {
+  if (!entry || !Array.isArray(targetRows) || !targetRows.length) return;
+  let inflightMap = entryHydrationInflight.get(entry);
+  if (!inflightMap) {
+    inflightMap = new Map();
+    entryHydrationInflight.set(entry, inflightMap);
+  }
+  const waitPromises = [];
+  const toFetch = [];
+  const seen = new Set();
+  for (const row of targetRows) {
+    if (!row || !deferredRowHydrationMeta.has(row)) continue;
+    const code = String(row.code || '').toUpperCase();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const existing = inflightMap.get(code);
+    if (existing) {
+      waitPromises.push(existing);
+    } else {
+      toFetch.push({ row, code });
+    }
+  }
+  if (toFetch.length) {
+    const codes = toFetch.map(item => item.row.code);
+    const batchPromise = (async () => {
+      const readExecutor = createReadOnlyTimeoutExecutor(screenStatementTimeoutMs(), { workMem: screenLocalWorkMem() });
+      const hydrated = await computeSelection({
+        market: entry.market,
+        asOfDate: entry.asOfDate,
+        strategyCode: entry.strategyCode,
+        positionRatio: 1,
+        restrictCodes: codes,
+        writeUniverseArtifact: false,
+        allowUniverseDrift: true,
+        queryConcurrency: screenQueryConcurrency(),
+      }, readExecutor);
+      const hydratedRows = projectionRowsOfComputed(hydrated, { lazyDetail: false });
+      const byInstrumentId = new Map(hydratedRows.map(item => [Number(item.instrument_id), item]));
+      for (const { row } of toFetch) {
+        const fresh = byInstrumentId.get(Number(row.instrument_id));
+        if (fresh) {
+          const keepRank = {
+            pb_rank: row.pb_rank,
+            pe_rank: row.pe_rank,
+            dividend_rank: row.dividend_rank,
+            total_score: row.total_score,
+            selection_order: row.selection_order,
+          };
+          Object.assign(row, fresh, keepRank);
+          rowDetailSources.delete(row);
+        }
+        deferredRowHydrationMeta.delete(row);
+      }
+    })().finally(() => {
+      toFetch.forEach(({ code }) => {
+        if (inflightMap.get(code) === batchPromise) inflightMap.delete(code);
+      });
+    });
+    toFetch.forEach(({ code }) => inflightMap.set(code, batchPromise));
+    waitPromises.push(batchPromise);
+  }
+  if (waitPromises.length) await Promise.all(waitPromises);
 }
 
 function detailSourceOf(item, anomaly) {
@@ -2489,6 +2972,7 @@ function projectionRowsOfComputed(computed, options = {}) {
   const rankedById = new Map((computed.ranked || []).map(item => [Number(item.instrumentId), item]));
   const anomalyById = computed.anomalyById || {};
   const lazyDetail = options.lazyDetail === undefined ? screenLazyDetailEnabled() : options.lazyDetail === true;
+  const deferredIds = computed && computed.deferredHydrationIds instanceof Set ? computed.deferredHydrationIds : null;
   const rows = (computed.evaluated || []).map(item => {
     const instrumentId = Number(item.instrumentId);
     const rankedRow = rankedById.get(instrumentId) || {};
@@ -2543,6 +3027,9 @@ function projectionRowsOfComputed(computed, options = {}) {
       // 会被裁掉 annual.years 的淘汰/风险股必须立即复用现行裁剪与指纹，
       // 否则 lazy 会把完整年史留在缓存里（20 键反例 heap +50%）。
       row.detail = repo.compactCandidateDetail(source);
+    }
+    if (deferredIds && deferredIds.has(instrumentId)) {
+      deferredRowHydrationMeta.set(row, { code: row.code, instrumentId });
     }
     return row;
   });
@@ -2747,6 +3234,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         writeUniverseArtifact: false,
         allowUniverseDrift: true,
         queryConcurrency: screenQueryConcurrency(),
+        funnelMode: screenFunnelEnabled() ? 'realtime' : 'off',
       }, readExecutor);
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
       // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
@@ -2881,6 +3369,7 @@ async function screenStocksRealtime(input = {}, options = {}) {
     orderBy: input.orderBy || 'rank',
   });
   let rows = page.rows;
+  await hydrateProjectionRows(entry, rows);
   // 按需明细：分页响应仍包含 detail，只对当前页（≤50 行）生成，不把全市场投影留在响应链路里。
   rows.forEach(ensureRowDetail);
   if (input.personalFlags === true) {
@@ -2989,6 +3478,7 @@ async function screenStockRealtime({ market, asOfDate, strategyCode, code, run =
   const targetCode = String(code || '').trim();
   let row = entry.rows.find(item => String(item.code || '').toUpperCase() === targetCode.toUpperCase());
   if (!row) return null;
+  await hydrateProjectionRows(entry, [row]);
   // 先在缓存原行生成 detail，再克隆做个人标记；否则只回填副本，下次请求仍要重算。
   ensureRowDetail(row);
   if (run && run.run_kind === 'personal') {
@@ -3018,6 +3508,7 @@ async function getCandidates(query) {
     });
     const page = paginateScreenEntry(load.entry, query);
     let rows = page.rows;
+    await hydrateProjectionRows(load.entry, rows);
     // 轻量归档候选回读保持与旧表同形（含 detail），只生成当前页 ≤50 行。
     rows.forEach(ensureRowDetail);
     if (run.run_kind === 'personal') {
@@ -4213,5 +4704,8 @@ module.exports = {
   screenMaxConcurrent,
   screenQueryConcurrency,
   screenLocalWorkMem,
+  screenFunnelEnabled,
+  screenFunnelMinUniverse,
+  hydrateProjectionRows,
   resetScreenStateForTests,
 };

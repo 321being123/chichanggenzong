@@ -7644,6 +7644,46 @@
       ],
       "owner": "后台功能权限",
       "status": "local_verified"
+    },
+    {
+      "id": "JOB-CONVERGENCE-IPO-WEEKEND-001",
+      "title": "交易所公告统一收敛任务在交易日 17:30/19:30 保留打新傍晚前置与首日补全模式（发布 T 日分区供 ipo_calendar_refresh），周一/节后首日 01:45 补扫周末套利公告，且 stock_analytics_refresh 跨日重试不因旧 runDate 误报 historical_target_unsupported",
+      "implementation": {
+        "file": "server/services/jobConvergence.js",
+        "symbol": "runExchangeAnnouncementsSync"
+      },
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "线上反馈 #143：exchange_announcements_sync 傍晚打新前置与周末套利模式真实发布目标分区"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "线上反馈 #143：stock_analytics_refresh 跨日重试刷新当日 CN 快照，选股仍严格锚定原上一交易日"
+        }
+      ],
+      "owner": "后台任务治理",
+      "status": "local_verified"
+    },
+    {
+      "id": "FEEDBACK-TODO-NOTIFY-SWITCH-001",
+      "title": "反馈待处理站内提醒受 FEEDBACK_TODO_NOTIFY_ENABLED 控制（默认 0 关闭，保留工作台待办账本与 #133 留言通知），开启时排除操作者本人防止自扰",
+      "implementation": {
+        "file": "server/services/feedbackTodo.js",
+        "symbol": "todoNotifyEnabled"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-todo-access.test.js",
+          "pattern": "线上反馈 #144：默认关闭「反馈待处理」站内提醒，仅记工作台待办不发铃铛通知"
+        },
+        {
+          "file": "server/test/feedback-todo-access.test.js",
+          "pattern": "线上反馈 #144：显式开启待处理提醒时，提交人本人作为收件人不会收到自扰提醒"
+        }
+      ],
+      "owner": "意见反馈",
+      "status": "local_verified"
     }
   ]
 }

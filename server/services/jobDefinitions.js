@@ -141,9 +141,17 @@ const JOB_DEFINITION_SOURCE = [
     mayConsumeQuota: true, externalSources: ['tencent', 'tushare'],
     manualTargetScope: '手工补跑按上一交易日检查可转债主档/日线分区，缺失时才调用共享采集，再补持有人与质押输入' },
   { jobCode: 'exchange_announcements_sync', label: '交易所公告统一采集与分发', hour: 1, minute: 45, ...CONVERGED_NIGHTLY, targetTradeDate: 'previous_trading_day', market: 'CN', deadlineMinutes: 120, timeoutMinutes: 120,
-    sourceDescription: '复用可转债公告、IPO 历史与套利公告的既有采集入口，按显式顺序分发且逐子阶段失败隔离；套利换股结算只依赖套利案件成功，现金分红失败不得阻断换股结算',
+    additionalSchedules: [
+      // 线上反馈 #143（P1）：周一及节后首个交易日 01:45 补扫周末/假日交易所套利公告与换股结算，避免周末公告延误到周二凌晨
+      { hour: 1, minute: 45, mode: 'weekend_arbitrage', afterTradingDay: false, weekdays: true, onlyAfterNonTradingDay: true, dataDatePolicy: 'same_day', targetTradeDate: null, market: null },
+      // 线上反馈 #143（P0）：T 日傍晚 17:30 为波次一 ipo_calendar_refresh（18:05/19:45）发布当日 ipo_history 与可转债发行/上市流通分区
+      { hour: 17, minute: 30, mode: 'ipo_evening', afterTradingDay: false, weekdays: true, dataDatePolicy: 'same_day', targetTradeDate: null, market: null },
+      // 线上反馈 #143（P0）：T 日傍晚 19:30 在 19:45 日报刷新前补全当日上市新股首日表现与招股资料
+      { hour: 19, minute: 30, mode: 'ipo_evening_enrichment', afterTradingDay: false, weekdays: true, dataDatePolicy: 'same_day', targetTradeDate: null, market: null },
+    ],
+    sourceDescription: '复用可转债公告、IPO 历史与套利公告的既有采集入口，按显式顺序分发且逐子阶段失败隔离；交易日次日 01:45 跑全量增量，周一/节后首日 01:45 补扫周末套利公告，交易日 17:30/19:30 供打新日报前置分区',
     mayConsumeQuota: true, externalSources: ['上交所', '深交所', '北交所', '港交所', '巨潮资讯', 'tushare', 'tencent'],
-    manualTargetScope: '手工补跑按上一交易日串行执行可转债公告、IPO 历史、套利公告/现金分红/换股结算；任一子阶段失败只记录 failedDatasets' },
+    manualTargetScope: '手工补跑按 mode 分别支持：core（次日凌晨全量公告/IPO/套利/分红/换股）、weekend_arbitrage（周末套利公告与换股结算）、ipo_evening（T 日傍晚打新与可转债发行前置）、ipo_evening_enrichment（T 日傍晚新股首日表现与资料补全）' },
   { jobCode: 'bond_analytics_refresh', label: '可转债估值与安全评分刷新', hour: 2, minute: 30, ...CONVERGED_NIGHTLY, market: 'CN', deadlineMinutes: 360, timeoutMinutes: 360,
     sourceDescription: '只读已发布的标准事实（转债主档/日线、股票日线/停牌/财报），先刷新估值快照再计算安全评分；安全评分失败不回滚已发布估值分区',
     mayConsumeQuota: false, externalSources: [],
@@ -318,9 +326,17 @@ const JOB_CONTRACTS = {
     datasetDependencies: [{ datasetCode: 'bond_master', scopeKey: 'CN', partitionDatePolicy: 'previous_trading_day' }],
     datasetPublicationByMode: {
       core: { publish: [], optionalPublish: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity', 'bond_analysis_inputs', 'ipo_history', 'arbitrage_cases', 'stock_cash_dividend_facts', 'stock_swap_settlements'], requireStageComplete: true },
+      weekend_arbitrage: { publish: [], optionalPublish: ['arbitrage_cases', 'stock_swap_settlements'], requireStageComplete: true },
+      ipo_evening: { publish: [], optionalPublish: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity', 'ipo_history'], requireStageComplete: true },
+      ipo_evening_enrichment: { publish: [], optionalPublish: ['ipo_history'], requireStageComplete: true },
     },
-    modeDependencyCodes: { core: [] },
-    modeDatasetDependencies: { core: [{ datasetCode: 'bond_master', scopeKey: 'CN', partitionDatePolicy: 'previous_trading_day' }] },
+    modeDependencyCodes: { core: [], weekend_arbitrage: [], ipo_evening: [], ipo_evening_enrichment: [] },
+    modeDatasetDependencies: {
+      core: [{ datasetCode: 'bond_master', scopeKey: 'CN', partitionDatePolicy: 'previous_trading_day' }],
+      weekend_arbitrage: [],
+      ipo_evening: [],
+      ipo_evening_enrichment: [],
+    },
   },
   'bond_analytics_refresh': {
     externalApis: [], producesDatasets: ['bond_valuation', 'bond_analysis_snapshot', 'bond_safety_snapshot'],

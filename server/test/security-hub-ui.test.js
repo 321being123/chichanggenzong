@@ -185,8 +185,11 @@ async function run() {
   assert.ok(!bar.textContent.includes('投资要义 V2 · 周正式 第5席'));
   assert.ok(!bar.textContent.includes('未入选最新组合'));
   assert.ok(!bar.textContent.includes('查看选股规则体检'));
-  assert.ok(bar.textContent.includes('闻泰科技（当前）'));
-  assert.ok(bar.textContent.includes('闻泰转债'));
+  // 线上反馈 #142：本人持仓模块已关闭（顶部快速下拉已包含持仓与自选），仅保留同公司谱系与 A/H 溢价
+  assert.ok(!bar.textContent.includes('本人持仓'), '本人持仓行已关闭');
+  assert.ok(!bar.querySelector('.hub-position-strip'), '不得再渲染 .hub-position-strip');
+  assert.ok(bar.textContent.includes('闻泰科技'), '同公司谱系仍保留');
+  assert.ok(bar.textContent.includes('闻泰转债'), '同公司转债谱系仍保留');
   assert.ok(!bar.textContent.includes('共 210'), '不同证券数量不得合并');
 
   const bondsTable = w.document.getElementById('stock-hub-bonds');

@@ -67,6 +67,10 @@ function previousDate(dateTextValue) {
 //   weekdays：交易日当天执行。适用于收盘价、净值等当天即可取到的数据。
 // 两者都复用 isWeekday，已内置节假日判断。
 function isSlotDayAllowed(dateTextValue, definition) {
+  // 周一或节后首个交易日（前一天非交易日、当天为交易日），用于周末/假日公告开盘前补扫
+  if (definition.onlyAfterNonTradingDay) {
+    return isWeekday(dateTextValue) && !isWeekday(previousDate(dateTextValue));
+  }
   if (definition.afterTradingDay) {
     const previous = previousDate(dateTextValue);
     // 港股波次任务按港交所日历判断“前一天是否港股开市日”：CN 休市而港股开市时必须照常生成槽位。

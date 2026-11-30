@@ -954,45 +954,45 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .bond-feature-toolbar input:hover:not(:disabled),
 .bond-feature-toolbar select:hover:not(:disabled) { border-color: var(--border-hover); }
 
-.ui-input:focus,
-.ui-select:focus,
-.ui-textarea:focus,
-.ui-secret-input:focus,
-.form-group input:focus,
-.form-group select:focus,
-.form-group textarea:focus,
-.filter-bar input:not([type=checkbox]):not([type=radio]):focus,
-.filter-bar select:focus,
-.bond-feature-toolbar input:not([type=checkbox]):focus,
-.bond-feature-toolbar select:focus,
-.bond-list-toolbar input:focus,
-.bond-list-toolbar select:focus,
-.bond-safety-toolbar input:focus,
-.bond-safety-toolbar select:focus,
-.bond-val-toolbar input:focus,
-.bond-val-toolbar select:focus,
-.bond-redemption-toolbar input:focus,
-.bond-redemption-toolbar select:focus,
-.stock-analysis-toolbar input:focus,
-.stock-analysis-toolbar select:focus,
-.stock-analysis-toolbar textarea:focus,
-.fb-toolbar input:focus,
-.fb-toolbar select:focus,
-.fb-field input:focus,
-.fb-field textarea:focus,
-.fb-field select:focus,
-.an-field input:focus,
-.an-field textarea:focus,
-.an-field select:focus,
-.an-search input:focus,
-.an-filter-grid input:focus,
-.an-filter-grid select:focus,
-.ss-settings-grid input:focus,
-.ss-settings-grid textarea:focus,
-.ss-settings-grid select[multiple]:focus,
-.acct-add input:focus,
-.acct-broker select:focus,
-.project-dialog-input:focus {
+.ui-input:focus:not(:disabled):not([readonly]),
+.ui-select:focus:not(:disabled),
+.ui-textarea:focus:not(:disabled):not([readonly]),
+.ui-secret-input:focus:not(:disabled),
+.form-group input:focus:not(:disabled):not([readonly]),
+.form-group select:focus:not(:disabled),
+.form-group textarea:focus:not(:disabled):not([readonly]),
+.filter-bar input:not([type=checkbox]):not([type=radio]):focus:not(:disabled):not([readonly]),
+.filter-bar select:focus:not(:disabled),
+.bond-feature-toolbar input:not([type=checkbox]):focus:not(:disabled):not([readonly]),
+.bond-feature-toolbar select:focus:not(:disabled),
+.bond-list-toolbar input:focus:not(:disabled):not([readonly]),
+.bond-list-toolbar select:focus:not(:disabled),
+.bond-safety-toolbar input:focus:not(:disabled):not([readonly]),
+.bond-safety-toolbar select:focus:not(:disabled),
+.bond-val-toolbar input:focus:not(:disabled):not([readonly]),
+.bond-val-toolbar select:focus:not(:disabled),
+.bond-redemption-toolbar input:focus:not(:disabled):not([readonly]),
+.bond-redemption-toolbar select:focus:not(:disabled),
+.stock-analysis-toolbar input:focus:not(:disabled):not([readonly]),
+.stock-analysis-toolbar select:focus:not(:disabled),
+.stock-analysis-toolbar textarea:focus:not(:disabled):not([readonly]),
+.fb-toolbar input:focus:not(:disabled):not([readonly]),
+.fb-toolbar select:focus:not(:disabled),
+.fb-field input:focus:not(:disabled):not([readonly]),
+.fb-field textarea:focus:not(:disabled):not([readonly]),
+.fb-field select:focus:not(:disabled),
+.an-field input:focus:not(:disabled):not([readonly]),
+.an-field textarea:focus:not(:disabled):not([readonly]),
+.an-field select:focus:not(:disabled),
+.an-search input:focus:not(:disabled):not([readonly]),
+.an-filter-grid input:focus:not(:disabled):not([readonly]),
+.an-filter-grid select:focus:not(:disabled),
+.ss-settings-grid input:focus:not(:disabled):not([readonly]),
+.ss-settings-grid textarea:focus:not(:disabled):not([readonly]),
+.ss-settings-grid select[multiple]:focus:not(:disabled),
+.acct-add input:focus:not(:disabled):not([readonly]),
+.acct-broker select:focus:not(:disabled),
+.project-dialog-input:focus:not(:disabled):not([readonly]) {
   border-color: var(--primary);
   box-shadow: var(--focus-ring);
 }
@@ -1002,12 +1002,84 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .ui-field-error { margin-top: 4px; font-size: var(--fs-xs); color: var(--danger); }
 .ui-field-hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-muted); }
 
+/* 线上反馈 #140：全站只读与禁用表单控件统一呈现不可编辑/禁止点击状态，豁免手动复制框 .share-manual-text */
 .ui-input[readonly],
-.u-input-plain,
-.form-group input[readonly] { background: var(--bg-subtle); border-color: var(--border-default); color: var(--text-secondary); }
+.u-input-plain[readonly],
+.form-group input[readonly],
+.form-group textarea[readonly]:not(.share-manual-text),
+.ui-textarea[readonly]:not(.share-manual-text),
+.fb-field input[readonly],
+.fb-field textarea[readonly],
+.an-field input[readonly],
+.an-field textarea[readonly] {
+  background: var(--bg-muted);
+  border-color: var(--border-default);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+}
 .ui-input:disabled,
 .ui-select:disabled,
-.ui-textarea:disabled { background: var(--bg-muted); color: var(--text-placeholder); cursor: not-allowed; }
+.ui-textarea:disabled,
+.form-group input:disabled,
+.form-group select:disabled,
+.form-group textarea:disabled,
+.filter-bar input:disabled,
+.filter-bar select:disabled,
+.fb-field input:disabled,
+.fb-field select:disabled,
+.fb-field textarea:disabled,
+.an-field input:disabled,
+.an-field select:disabled,
+.an-field textarea:disabled,
+.ss-settings-grid input:disabled,
+.ss-settings-grid select:disabled,
+.ss-settings-grid textarea:disabled,
+.u-input:disabled,
+.u-input-lg:disabled,
+.u-input-sm:disabled,
+.u-input-xs:disabled {
+  background: var(--bg-muted);
+  border-color: var(--border-default);
+  color: var(--text-muted);
+  opacity: 0.78;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.share-manual-text[readonly] {
+  cursor: text;
+}
+
+/* 线上反馈 #141：收益走势对比自定义区间控件（总览页与收益页共用视觉与移动端规则） */
+.returns-custom-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.returns-custom-range[hidden] { display: none; }
+.returns-custom-range label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.returns-custom-range input[type="date"] {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.returns-custom-range input[type="date"]:focus {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+  outline: none;
+}
 
 /* 下拉框统一箭头与搜索框统一图标 */
 .ui-select,
@@ -1078,6 +1150,12 @@ input[type="search"] {
 .job-help { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg); padding: 16px 18px; margin-bottom: 16px; box-shadow: var(--shadow-xs); }
 .job-help-title { font-size: var(--fs-md); font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
 .job-help-sub { font-size: var(--fs-xs); color: var(--text-muted); margin-bottom: 12px; }
+.job-schedule-guide { margin-top: 8px; border-top: 1px dashed var(--border-subtle); padding-top: 8px; font-size: var(--fs-xs); color: var(--text-secondary); }
+.job-schedule-guide > summary { cursor: pointer; font-weight: 600; color: var(--primary-text); min-height: 28px; display: inline-flex; align-items: center; }
+.job-schedule-guide-body { margin-top: 8px; line-height: 1.7; }
+.job-schedule-guide-body p { margin: 4px 0; }
+.job-schedule-guide-body ul { margin: 6px 0 0 18px; padding: 0; }
+.job-schedule-guide-body li { margin: 3px 0; }
 .job-help-group { margin-bottom: 10px; }
 .job-help-group > b { display: block; font-size: var(--fs-sm); color: var(--primary-text); margin-bottom: 6px; }
 .job-help-item { display: flex; gap: 10px; font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.6; padding: 5px 0; border-top: 1px dashed var(--border-subtle); }
@@ -2194,6 +2272,10 @@ input[type="search"] {
   .bond-list-toolbar input[type=search] { flex:1 1 100%; width:100%; }
   .mobile-overlay-open .modal-overlay { top:var(--mobile-viewport-top,0px); bottom:auto; height:var(--mobile-viewport-height,100vh); height:var(--mobile-viewport-height,100dvh); }
   .modal-overlay .modal { max-height:calc(var(--mobile-viewport-height,100vh) - 32px); max-height:calc(var(--mobile-viewport-height,100dvh) - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)); }
+  .returns-custom-range { gap:8px; }
+  .returns-custom-range label { flex:1 1 calc(50% - 14px); min-width:140px; }
+  .returns-custom-range input[type="date"] { flex:1 1 auto; min-height:44px; height:44px; font-size:16px; }
+  .returns-custom-range .btn { min-height:44px; padding:0 16px; }
 }
 
 /* ===== U-15 内联样式工具类（2026-10-21 审查整改：index.html 与 JS 模板的 style="..." 改用类） ===== */
@@ -2232,6 +2314,7 @@ input[type="search"] {
 .u-input-sm { padding:5px 9px; border:1px solid var(--border-strong); border-radius:var(--r-md); font-size:13px; color:var(--text-primary); background:var(--bg-surface); }
 .u-input-xs { width:80px; padding:6px 8px; border:1px solid var(--border-strong); border-radius:var(--r-md); font-size:12px; color:var(--text-primary); background:var(--bg-surface); }
 .u-input-plain { background:var(--bg-subtle); }
+.u-input-plain[readonly] { background:var(--bg-muted); color:var(--text-muted); cursor:not-allowed; }
 /* 图表容器 */
 .u-chart-h320 { height:320px; }
 /* 提示文本 */

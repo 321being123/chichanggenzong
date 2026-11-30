@@ -20,6 +20,13 @@ function createError(status, message) {
   return err;
 }
 
+// 线上反馈 #144：默认关闭「反馈待处理」站内通知（Agent 处理上线验收后再发「已解决」通知）；
+// 显式配置 FEEDBACK_TODO_NOTIFY_ENABLED=1 时恢复人工值班待处理站内提醒，
+// 工作台待办账本（todo_state/todo_round/todo_watermark）与 #133 留言通知不受此开关影响。
+function todoNotifyEnabled() {
+  return String(process.env.FEEDBACK_TODO_NOTIFY_ENABLED || '0').trim() === '1';
+}
+
 // 本轮提醒的收件人：优先当前负责人；未分派时按后台收件设置选有处理能力的有效账号
 async function roundRecipients(client, fb) {
   if (fb.assigneeUsername) {
@@ -84,8 +91,12 @@ async function noteComment(client, params) {
 
   // 官方回复本身不给自己发待办提醒；只有新一轮的「用户留言」才投递
   if (!newRound || p.isStaff) return { newRound: newRound, notified: 0, notifiedUsernames: [] };
+  // 线上反馈 #144：默认关闭「反馈待处理」站内通知，保留工作台待办账本；显式开启时同步排除操作者本人防止自扰
+  if (!todoNotifyEnabled()) return { newRound: true, notified: 0, notifiedUsernames: [] };
 
-  const recipients = await roundRecipients(client, { assigneeUsername: fb.assignee_username });
+  const actorUsername = p.actorUsername ? String(p.actorUsername).trim() : '';
+  const rawRecipients = await roundRecipients(client, { assigneeUsername: fb.assignee_username });
+  const recipients = actorUsername ? rawRecipients.filter(function (u) { return u !== actorUsername; }) : rawRecipients;
   if (!recipients.length) return { newRound: true, notified: 0, notifiedUsernames: [] };
   const delivered = await deliverNoticeDetailed(client, {
     feedbackId: feedbackId,
@@ -136,11 +147,13 @@ async function syncRoundNotice(client, params) {
   const current = await repo.selectLatestFeedbackNotification(client, feedbackId);
   const oldNoticeId = current ? current.id : '0';
   await repo.invalidateFeedbackNotifications(client, feedbackId, reason);
-  if (!p.notify) return { invalidated: !!current, notified: 0 };
+  if (!p.notify || !todoNotifyEnabled()) return { invalidated: !!current, notified: 0 };
 
   const fb = await repo.selectTodoState(feedbackId, client);
   const round = Number(fb && fb.todo_round) || 0;
-  const recipients = p.newAssignee ? [p.newAssignee] : await accessControl.routingRecipients(client);
+  const actorUsername = p.actorUsername ? String(p.actorUsername).trim() : '';
+  const rawRecipients = p.newAssignee ? [p.newAssignee] : await accessControl.routingRecipients(client);
+  const recipients = actorUsername ? rawRecipients.filter(function (u) { return u !== actorUsername; }) : rawRecipients;
   if (!recipients.length) return { invalidated: !!current, notified: 0 };
 
   const notified = await deliverNotice(client, {
@@ -234,6 +247,6 @@ async function backlog(actor) {
 }
 
 module.exports = {
-  noteComment, notifyAdminComment, claim, assignTo, releaseToQueue, completeTodo, closeTodo, recountWatermark,
+  todoNotifyEnabled, noteComment, notifyAdminComment, claim, assignTo, releaseToQueue, completeTodo, closeTodo, recountWatermark,
   syncRoundNotice, todoCount, backlog, roundRecipients,
 };

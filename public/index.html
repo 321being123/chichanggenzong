@@ -200,6 +200,14 @@
           <button class="period-btn active" data-mode="1y" data-act="switchEarnPeriod" data-arg="1y">近一年</button>
           <button class="period-btn" data-mode="2y" data-act="switchEarnPeriod" data-arg="2y">近两年</button>
           <button class="period-btn" data-mode="all" data-act="switchEarnPeriod" data-arg="all">全部</button>
+          <button class="period-btn" data-mode="custom" data-act="switchEarnPeriod" data-arg="custom">自定义区间</button>
+        </div>
+        <div id="earnings-custom-range" class="returns-custom-range" hidden>
+          <label>从 <input type="date" id="earnings-range-start" aria-label="收益区间开始日期"></label>
+          <span>至</span>
+          <label><input type="date" id="earnings-range-end" aria-label="收益区间结束日期"></label>
+          <button type="button" class="btn btn-outline btn-sm" data-act="applyEarningsCustomRange">查询</button>
+          <span class="u-c-muted u-fs-12">选好后点查询，走势图和总览的「可选期间盈亏」会一起刷新</span>
         </div>
         <div class="chart-canvas-wrap u-chart-h320" ><canvas id="chart-earnings-returns"></canvas></div>
       </div>

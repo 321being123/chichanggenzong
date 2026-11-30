@@ -199,6 +199,26 @@ function crossDayChecks() {
     }
   });
 
+  check('周一/节后首日排周末套利公告，周二至周六不重复排；交易日傍晚排打新前置', () => {
+    const def = definitionOf('exchange_announcements_sync');
+    assert.ok(Array.isArray(def.additionalSchedules) && def.additionalSchedules.length === 3, '应声明 3 项附加排程');
+    const weekend = def.additionalSchedules.find(item => item.mode === 'weekend_arbitrage');
+    const evening = def.additionalSchedules.find(item => item.mode === 'ipo_evening');
+    const enrich = def.additionalSchedules.find(item => item.mode === 'ipo_evening_enrichment');
+    assert.ok(weekend && weekend.onlyAfterNonTradingDay === true && weekend.hour === 1 && weekend.minute === 45);
+    assert.ok(evening && evening.hour === 17 && evening.minute === 30 && evening.afterTradingDay === false);
+    assert.ok(enrich && enrich.hour === 19 && enrich.minute === 30 && enrich.afterTradingDay === false);
+    // 2026-11-30 为周一（前一日周日休市）：仅周一触发 weekend_arbitrage
+    assert.strictEqual(slots.isSlotDayAllowed('2026-11-30', { ...def, ...weekend }), true, '周一应触发周末套利公告');
+    assert.strictEqual(slots.isSlotDayAllowed('2026-12-01', { ...def, ...weekend }), false, '周二已有 core 凌晨公告，不得重复触发 weekend_arbitrage');
+    assert.strictEqual(slots.isSlotDayAllowed('2026-11-28', { ...def, ...weekend }), false, '周六非交易日不得触发 weekend_arbitrage');
+    assert.strictEqual(slots.isSlotDayAllowed('2026-11-29', { ...def, ...weekend }), false, '周日非交易日不得触发 weekend_arbitrage');
+    assert.strictEqual(slots.isSlotDayAllowed('2026-11-30', { ...def, ...evening }), true, '交易日傍晚应触发 ipo_evening');
+    assert.strictEqual(slots.isSlotDayAllowed('2026-11-28', { ...def, ...evening }), false, '周六不得触发 ipo_evening');
+    assert.deepStrictEqual(def.modeDatasetDependencies.ipo_evening, [], '傍晚打新前置不得被前日 bond_master 阻塞');
+    assert.deepStrictEqual(def.modeDatasetDependencies.weekend_arbitrage, [], '周一周末套利不得被前日 bond_master 阻塞');
+  });
+
   check('收敛后在役旧任务手工补跑不再被已收敛任务码阻塞', () => {
     const backup = process.env.JOB_CONVERGENCE_ENABLED;
     const legacy = definitionOf('bond_safety_refresh');
@@ -802,6 +822,78 @@ async function main() {
   await checkAsync('JOB_CONVERGENCE_ENABLED=1/0 槽位收敛与回滚', scheduleSwitchChecks);
   console.log('\n[D] 失败隔离');
   await failureIsolationChecks();
+  await checkAsync('线上反馈 #143：exchange_announcements_sync 傍晚打新前置与周末套利模式真实发布目标分区', async () => {
+    const calls = [];
+    const eveningDate = '2027-01-15';
+    const mondayDate = '2027-01-18';
+    const cleanup = async () => {
+      await pool.query(
+        `DELETE FROM ops.dataset_partitions
+          WHERE partition_key = ANY($1::date[]) AND dataset_code = ANY($2::text[])`,
+        [[eveningDate, mondayDate], [
+          'bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events',
+          'bond_listing_liquidity', 'ipo_history', 'arbitrage_cases', 'stock_swap_settlements',
+        ]],
+      );
+    };
+    await cleanup();
+    try {
+      const ev = await convergence.runExchangeAnnouncementsSync('scheduled', eveningDate, { mode: 'ipo_evening' }, async (jobCode, reason, businessDate, stageContext) => {
+        calls.push(`${jobCode}:${stageContext.mode}`);
+        if (jobCode === 'convertible_bond_announcement_history_sync') {
+          return fakeSuccess('calendar', ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity'], eveningDate);
+        }
+        if (stageContext.mode === 'prediction_ready') return fakeSuccess('prediction_ready', [], eveningDate);
+        return fakeSuccess('core', ['ipo_history'], eveningDate);
+      });
+      assert.strictEqual(ev.ok, true);
+      assert.strictEqual(ev.mode, 'ipo_evening');
+      assert.strictEqual(ev.targetTradeDate, eveningDate, '傍晚前置必须发布 T 日分区以供 ipo_calendar_refresh');
+      assert.deepStrictEqual(calls, [
+        'convertible_bond_announcement_history_sync:calendar',
+        'ipo_history_sync:prediction_ready',
+        'ipo_history_sync:core',
+      ]);
+      const { rows: evParts } = await pool.query(
+        `SELECT dataset_code, quality_status FROM ops.dataset_partitions
+          WHERE partition_key = $1::date AND dataset_code = ANY($2::text[])`,
+        [eveningDate, ['ipo_history', 'bond_issuance_events', 'bond_listing_liquidity']],
+      );
+      assert.strictEqual(evParts.length, 3, '打新日报依赖的 3 个 T 日分区必须全部发布落库');
+      assert.ok(evParts.every(r => r.quality_status === 'passed'), '3 个分区质量必须为 passed');
+
+      calls.length = 0;
+      const wk = await convergence.runExchangeAnnouncementsSync('scheduled', mondayDate, { mode: 'weekend_arbitrage' }, async (jobCode, reason, businessDate, stageContext) => {
+        calls.push(`${jobCode}:${stageContext.mode}`);
+        if (stageContext.mode === 'stock_swap_settle') return fakeSuccess('stock_swap_settle', ['stock_swap_settlements'], mondayDate);
+        return fakeSuccess('core', ['arbitrage_cases'], mondayDate);
+      });
+      assert.strictEqual(wk.ok, true);
+      assert.strictEqual(wk.mode, 'weekend_arbitrage');
+      assert.deepStrictEqual(calls, ['arbitrage_sync:core', 'arbitrage_sync:stock_swap_settle']);
+    } finally {
+      await cleanup();
+    }
+  });
+  await checkAsync('线上反馈 #143：stock_analytics_refresh 跨日重试刷新当日 CN 快照，选股仍严格锚定原上一交易日', async () => {
+    const calls = [];
+    const mockChild = async (jobCode, reason, businessDate, stageContext) => {
+      calls.push({ jobCode, businessDate, stageContext });
+      return { ok: true, status: 'succeeded', mode: stageContext.mode || 'core' };
+    };
+    const res = await convergence.runStockAnalyticsRefresh(
+      'auto-retry',
+      '2026-11-28',
+      { now: new Date('2026-11-29T03:00:00+08:00') },
+      mockChild,
+    );
+    assert.strictEqual(res.ok, true);
+    const cnCall = calls.find(c => c.stageContext && c.stageContext.mode === 'core');
+    const selCall = calls.find(c => c.stageContext && c.stageContext.mode === 'selection_archive_light');
+    assert.ok(cnCall && selCall);
+    assert.strictEqual(cnCall.stageContext.targetDate, '2026-11-29', '跨日重试 CN 快照日应推进到上海当日避免 historical_target_unsupported');
+    assert.strictEqual(selCall.stageContext.targetDate, '2026-11-27', '选股轻量归档目标日必须严格保持原上一交易日 2026-11-27');
+  });
   console.log('\n[E] LEGACY_JOB_ALIAS_MAP 历史告警映射');
   await legacyAliasChecks();
   console.log('\n[F] 阶段 4 存量候选清理');

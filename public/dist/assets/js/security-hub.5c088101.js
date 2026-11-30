@@ -157,19 +157,14 @@
     // 保留上方数据装配与跳转处理，仅停止渲染该行，避免改动后端上下文接口与既有跳转契约。
     void badges;
 
-    var uc = ctx.userContext;
-    if (uc && uc.positions && uc.positions.groups && uc.positions.groups.length) {
-      var pos = uc.positions;
-      var rows = pos.groups.map(function (g) {
-        var tag = g.asset_class === 'convertible_bond' ? '转债' : (g.market === 'HK' ? 'H股' : 'A股');
-        return '<span class="hub-pos-group' + (g.is_current ? ' is-current' : '') + '">'
-          + tag + ' ' + esc(g.name || g.canonical_code) + (g.is_current ? '（当前）' : '')
-          + ' · ' + g.quantity + ' · 成本 ' + (g.avg_cost != null ? g.avg_cost : '—')
-          + ' · ' + esc(g.currency_code) + ' · ' + g.accounts_count + ' 个账户</span>';
-      }).join('');
-      parts.push('<div class="hub-bar-row hub-position-strip"><span class="hub-bar-label">本人持仓</span><div class="hub-pills">' + rows
-        + (uc.latestTradeDate ? '<small class="hub-pos-trade">最近交易 ' + esc(uc.latestTradeDate) + '</small>' : '')
-        + '</div></div>');
+    // 线上反馈 #142：证券分析页顶部「本人持仓」模块已关闭（顶部快速下拉已包含持仓与自选）。
+    // 保留后端上下文 userContext.positions 与既有接口契约，仅在 View 层停止渲染该条。
+
+    var hasVisibleContent = parts.length > 0;
+    if (!hasVisibleContent) {
+      bar.hidden = true;
+      bar.innerHTML = '<div id="security-hub-rules" class="hub-rules" hidden></div>';
+      return;
     }
 
     parts.push('<div id="security-hub-rules" class="hub-rules" hidden></div>');

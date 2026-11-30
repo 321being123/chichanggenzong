@@ -91,9 +91,14 @@ function switchMain(main, noPushState, bondSub) {
         return doAutoRefresh();
       }).catch(function (e) { showToast('行情刷新失败: ' + (e.message || e)); });
     }
-    // 仓位对比页：进入时若已有对比数据则重渲染，否则停留在空态（由标杆选择进入）
-    if (main === 'position-compare' && window.PositionComparison && typeof window.PositionComparison.onPageEnter === 'function') {
-      window.PositionComparison.onPageEnter();
+    // 仓位对比页：统一由 ACCESS_POLICY 校验 benchmark.view；无权限时显示提示，不发标杆请求
+    if (main === 'position-compare') {
+      if (ACCESS_POLICY.requiredAction && ACCESS_POLICY.requiredAction('position-compare') && !ACCESS_POLICY.hasRequiredAction('position-compare')) {
+        var pcBody = document.getElementById('position-compare-page-body');
+        if (pcBody) pcBody.innerHTML = '<div class="pc-page-empty">当前账号暂未开通「仓位对比」权限，如需使用请联系站点管理员授权。</div>';
+      } else if (window.PositionComparison && typeof window.PositionComparison.onPageEnter === 'function') {
+        window.PositionComparison.onPageEnter();
+      }
     }
   }).catch(function (e) {
     showToast('页面模块加载失败，请刷新重试: ' + (e.message || e));

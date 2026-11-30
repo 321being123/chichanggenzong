@@ -31,23 +31,23 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
   const adminAccessSrc = readSrc('server/routes/adminAccess.js');
   const authSrc = readSrc('server/middleware/auth.js');
 
-  await check('可转债安全性刷新需要 ops_manage 能力', () => {
-    assert.ok(bondSafetySrc.includes("router.post('/refresh', requireCapability('ops_manage')"),
-      'bondSafety /refresh 未绑定 ops_manage');
+  await check('可转债安全性刷新需要 jobs.run 权限', () => {
+    assert.ok(bondSafetySrc.includes("router.post('/refresh', requirePermission('jobs.run')"),
+      'bondSafety /refresh 未绑定 jobs.run');
   });
-  await check('可转债估值刷新需要 ops_manage 能力', () => {
-    assert.ok(bondValuationSrc.includes("router.post('/refresh', requireCapability('ops_manage')"),
-      'bondValuation /refresh 未绑定 ops_manage');
+  await check('可转债估值刷新需要 jobs.run 权限', () => {
+    assert.ok(bondValuationSrc.includes("router.post('/refresh', requirePermission('jobs.run')"),
+      'bondValuation /refresh 未绑定 jobs.run');
   });
-  await check('首页周期配置与利率文件导入需要 ops_manage 能力', () => {
-    assert.ok(marketVolatilitySrc.includes("router.put('/home-cycle/config', requireCapability('ops_manage')"),
-      '/home-cycle/config 未绑定 ops_manage');
-    assert.ok(marketVolatilitySrc.includes("router.post('/federal-funds/import', requireCapability('ops_manage')"),
-      '/federal-funds/import 未绑定 ops_manage');
+  await check('首页周期配置需要 settings.write、利率文件导入需要 jobs.backfill 权限', () => {
+    assert.ok(marketVolatilitySrc.includes("router.put('/home-cycle/config', requirePermission('settings.write')"),
+      '/home-cycle/config 未绑定 settings.write');
+    assert.ok(marketVolatilitySrc.includes("router.post('/federal-funds/import', requirePermission('jobs.backfill')"),
+      '/federal-funds/import 未绑定 jobs.backfill');
   });
-  await check('官方仓位标杆发布需要 benchmark_publish 能力且保留所有权校验', () => {
-    assert.ok(/requireLogin, requireCapability\('benchmark_publish'\), (asyncHandler\()?assertOwnership/.test(positionComparisonSrc),
-      'position-visibility 未绑定 benchmark_publish 或丢失所有权校验');
+  await check('官方仓位标杆发布校验 benchmark.publish 且保留所有权校验', () => {
+    assert.ok(positionComparisonSrc.includes("benchmark.publish") && /assertOwnership/.test(positionComparisonSrc),
+      'position-visibility 未校验 benchmark.publish 或丢失所有权校验');
   });
   await check('已改造路由不再依赖 requireAdmin', () => {
     [['bondSafety', bondSafetySrc], ['bondValuation', bondValuationSrc],
@@ -56,26 +56,30 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
       assert.ok(pair[1].indexOf('requireAdmin') === -1, pair[0] + ' 仍在使用 requireAdmin');
     });
   });
-  await check('后台入口使用 requireStaff 并按完整路由派发动作', () => {
+  await check('后台入口使用 requireStaff 并按方法与完整路由派发细分动作', () => {
     assert.ok(adminRouteSrc.includes('router.use(requireStaff);'), '后台入口未使用 requireStaff');
     assert.ok(/function adminCapabilityForPath/.test(adminRouteSrc), '缺少动作派发函数');
-    assert.ok(adminRouteSrc.includes("return { kind: 'capability', code: 'user_manage' }"), '缺少 user_manage 映射');
+    assert.ok(adminRouteSrc.includes("return { kind: 'permission', code: 'users.read' }"), '缺少 users.read 映射');
     assert.ok(adminRouteSrc.includes("return { kind: 'permission', code: 'articles.moderate' }"), '缺少 articles.moderate 映射');
-    assert.ok(adminRouteSrc.includes("return { kind: 'capability', code: 'ops_manage' }"), '缺少 ops_manage 映射');
+    assert.ok(adminRouteSrc.includes("return { kind: 'permission', code: 'jobs.read' }"), '缺少 jobs.read 映射');
     assert.ok(adminRouteSrc.includes("requirePermission(need.code)(req, res, next)"), '权限类动作未走 requirePermission');
   });
-  await check('未登记后台路径默认拒绝，概览与全站审计改为独立授权', () => {
+  await check('未登记后台路径默认拒绝，概览、审计与各运维模块按方法精确授权', () => {
     assert.ok(adminRouteSrc.includes('return null; // 未登记路径：默认拒绝'), '缺少默认拒绝分支');
     assert.ok(adminRouteSrc.includes("'该后台接口未登记所需能力'"), '未登记路径必须显式 403，不能默默放行');
     const { adminCapabilityForPath } = require('../routes/admin');
-    assert.deepStrictEqual(adminCapabilityForPath('/overview'), { kind: 'permission', code: 'system.overview_read' });
-    assert.deepStrictEqual(adminCapabilityForPath('/audit'), { kind: 'permission', code: 'audit.read' });
-    assert.deepStrictEqual(adminCapabilityForPath('/access/roles'), { kind: 'permission', code: 'access.manage' });
-    assert.deepStrictEqual(adminCapabilityForPath('/users/someone'), { kind: 'capability', code: 'user_manage' });
-    assert.deepStrictEqual(adminCapabilityForPath('/jobs/slots'), { kind: 'capability', code: 'ops_manage' });
-    assert.deepStrictEqual(adminCapabilityForPath('/notifications/preview'), { kind: 'admin_only', code: 'notifications.broadcast' });
-    assert.strictEqual(adminCapabilityForPath('/not-registered'), null, '未登记路径必须拒绝');
-    assert.strictEqual(adminCapabilityForPath('/overview-extra'), null, '映射必须精确匹配');
+    assert.deepStrictEqual(adminCapabilityForPath('/overview', 'GET'), { kind: 'permission', code: 'system.overview_read' });
+    assert.deepStrictEqual(adminCapabilityForPath('/audit', 'GET'), { kind: 'permission', code: 'audit.read' });
+    assert.deepStrictEqual(adminCapabilityForPath('/analytics/overview', 'GET'), { kind: 'permission', code: 'analytics.read' });
+    assert.deepStrictEqual(adminCapabilityForPath('/access/roles', 'GET'), { kind: 'permission', code: 'access.manage' });
+    assert.deepStrictEqual(adminCapabilityForPath('/users/someone', 'GET'), { kind: 'permission', code: 'users.read' });
+    assert.deepStrictEqual(adminCapabilityForPath('/users/someone/status', 'POST'), { kind: 'permission', code: 'users.status' });
+    assert.deepStrictEqual(adminCapabilityForPath('/users/someone', 'DELETE'), { kind: 'permission', code: 'users.delete' });
+    assert.deepStrictEqual(adminCapabilityForPath('/jobs/slots', 'GET'), { kind: 'permission', code: 'jobs.read' });
+    assert.deepStrictEqual(adminCapabilityForPath('/jobs/classroom-window-backfill', 'POST'), { kind: 'permission', code: 'jobs.backfill' });
+    assert.deepStrictEqual(adminCapabilityForPath('/notifications/preview', 'GET'), { kind: 'admin_only', code: 'notifications.broadcast' });
+    assert.strictEqual(adminCapabilityForPath('/not-registered', 'GET'), null, '未登记路径必须拒绝');
+    assert.strictEqual(adminCapabilityForPath('/overview-extra', 'GET'), null, '映射必须精确匹配');
   });
   await check('鉴权层按显式角色关系算权限，不再按 ADMIN_USERS 或 role 兜底', () => {
     assert.ok(authSrc.includes('accessControl.attachAccess'), '登录态校验未计算有效权限');

@@ -1,6 +1,6 @@
-// 统一游客 / 会员 / 管理员页面级访问矩阵（单一事实来源）
+// 统一游客 / 会员 / 权限动作页面级访问矩阵（单一事实来源）
 // switchMain()、首次 URL 解析、导航显示共用本配置。
-// 口径见《产品功能架构分析整改报告_20260804.md》ACCESS-01。
+// 口径见《产品功能架构分析整改报告_20260804.md》ACCESS-01 与《后台功能权限研发方案_20261129.md》§9.2。
 (function () {
   // 游客可只读的页面（无需登录）
   var publicPages = [
@@ -16,7 +16,6 @@
   ];
 
   // 需要登录的页面（本人资产 / 个人中心 / 仓位对比 / 站内通知 / 股票筛选）
-  // 股票筛选涉及个人资金设置与个人测算，接口全部要求登录只读，页面同样按登录页处理。
   var protectedPages = [
     'holdings',
     'profile',
@@ -25,15 +24,36 @@
     'stock-selection'
   ];
 
+  // 页面级附加动作权限（2026-11-30 权限二期 §9.2）：仓位对比整项由 benchmark.view 授权
+  var pagePermissions = {
+    'position-compare': 'benchmark.view'
+  };
+
   // 所有可作为 ?main= 的页面（公开 + 受限的并集）
   var allowedPages = publicPages.concat(protectedPages);
+
+  function requiredAction(page) {
+    return Object.prototype.hasOwnProperty.call(pagePermissions, page) ? pagePermissions[page] : null;
+  }
+
+  function hasRequiredAction(page) {
+    var action = requiredAction(page);
+    if (!action) return true;
+    if (typeof window !== 'undefined' && window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+      return window.SiteAuth.hasAction(action);
+    }
+    return false;
+  }
 
   window.ACCESS_POLICY = {
     publicPages: publicPages,
     protectedPages: protectedPages,
+    pagePermissions: pagePermissions,
     allowedPages: allowedPages,
     isPublic: function (page) { return publicPages.indexOf(page) >= 0; },
     requiresLogin: function (page) { return protectedPages.indexOf(page) >= 0; },
+    requiredAction: requiredAction,
+    hasRequiredAction: hasRequiredAction,
     isAllowed: function (page) { return allowedPages.indexOf(page) >= 0; }
   };
 })();

@@ -33,7 +33,7 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
   });
   await check('数据运维视图接入（标题/能力/渲染路由）', () => {
     assert.ok(adminJsSrc.includes("ops: '数据运维'"), 'VIEW_TITLES 缺少 ops');
-    assert.ok(adminJsSrc.includes("ops: ['ops.manage']"), 'VIEW_PERMISSION 缺少 ops:ops.manage');
+    assert.ok(adminJsSrc.includes("ops: ['jobs.read', 'jobs.run', 'jobs.backfill']"), 'VIEW_PERMISSION 缺少 ops 细分任务权限');
     assert.ok(/function renderOps\(/.test(adminJsSrc), '缺少 renderOps 函数');
     assert.ok(adminJsSrc.includes("else if (view === 'ops') renderOps()"), 'switchView 未接入 renderOps');
   });

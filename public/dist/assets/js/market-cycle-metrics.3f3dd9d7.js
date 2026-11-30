@@ -52,7 +52,10 @@ function mvcIndexLevel(threshold) {
     : Number(point.value)*target/value;
 }
 function marketCycleIsAdmin() {
-  return !!(typeof myProfile === 'object' && myProfile && myProfile.role === 'admin');
+  if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+    return window.SiteAuth.hasAction('settings.write');
+  }
+  return !!(typeof myProfile === 'object' && myProfile && myProfile.actions && myProfile.actions['settings.write']);
 }
 function marketCycleHomeMatches(metric, market, benchmark) {
   return !!(marketCycleHomeConfig && marketCycleHomeConfig.metric===metric &&

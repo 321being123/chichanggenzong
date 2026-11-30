@@ -5,22 +5,35 @@
 // 本文件只做 DOM/HTML 渲染与事件可达，取数经 window.positionComparisonPresenter 转调。
 (function () {
   if (window.PositionComparison) return;
-  // 当前用户是否可发布官方标杆（管理员，或拥有 benchmark_publish 能力的受信任人员；普通用户不可自行发布）
-  // ⚠️ myProfile 是 index.html 顶层 let（不在 window 上）；同页 script 共享全局词法环境，直接按名引用
+  // 2026-11-30 权限二期 §9.2：统一从 SiteAuth.hasAction 读取仓位对比与标杆发布权限
+  function canCompareBenchmark() {
+    if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+      return window.SiteAuth.hasAction('benchmark.view');
+    }
+    return !!(typeof myProfile === 'object' && myProfile && myProfile.actions && myProfile.actions['benchmark.view']);
+  }
+
   function canPublishBenchmark() {
+    if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+      return window.SiteAuth.hasAction('benchmark.publish');
+    }
     if (typeof myProfile === 'undefined' || !myProfile) return false;
-    if (myProfile.role === 'admin') return true;
+    if (myProfile.actions && typeof myProfile.actions['benchmark.publish'] === 'boolean') {
+      return myProfile.actions['benchmark.publish'];
+    }
     var caps = myProfile.capabilities;
     return !!(caps && caps.benchmark_publish);
   }
 
   // ========== 公开状态控件 ==========
-  // 持仓页标题区：状态下拉（仅管理员）+ 对比按钮。initPositionControls() 在每次持仓页激活/账户切换时调用
+  // 持仓页标题区：发布下拉（有 benchmark.publish 时可选公开/半公开/不发布；无发布权但本人已公开时仅显示撤回提示）+ 对比按钮（仅 benchmark.view）
   function initPositionControls() {
     var wrap = document.getElementById('position-comp-controls');
     if (!wrap) return;
     var current = window.positionComparisonPresenter.getAccount();
-    var visibilityHtml = canPublishBenchmark()
+    var showPublish = canPublishBenchmark();
+    var showCompare = canCompareBenchmark();
+    var visibilityHtml = showPublish
       ? '<span class="pc-label">官方标杆发布：</span>' +
         '<select id="position-visibility-select" class="pc-select">' +
           '<option value="private">不发布</option>' +
@@ -28,25 +41,55 @@
           '<option value="public">完整标杆</option>' +
         '</select>'
       : '';
-    wrap.innerHTML = visibilityHtml +
-      '<button type="button" class="btn btn-outline btn-sm pc-compare-btn" id="pc-open-btn" data-act="PositionComparison.openBenchmarkPicker">仓位对比</button>';
-    if (canPublishBenchmark()) {
+    var compareHtml = showCompare
+      ? '<button type="button" class="btn btn-outline btn-sm pc-compare-btn" id="pc-open-btn" data-act="PositionComparison.openBenchmarkPicker">仓位对比</button>'
+      : '';
+    wrap.innerHTML = visibilityHtml + compareHtml;
+    if (showPublish) {
       document.getElementById('position-visibility-select').addEventListener('change', function (event) {
         window.positionComparisonPresenter.changeVisibility(event.target.value);
       });
       window.positionComparisonPresenter.loadVisibility(current);
     }
-    window.positionComparisonPresenter.refreshBenchmarkButton();
+    if (showCompare) {
+      window.positionComparisonPresenter.refreshBenchmarkButton();
+    }
   }
 
   // ========== 标杆选择弹窗（5.2） ==========
   function onPageEnter() {
     var body = document.getElementById('position-compare-page-body');
     if (!body) return;
+    if (!canCompareBenchmark()) {
+      body.innerHTML = '<div class="pc-page-empty">当前账号暂未开通「仓位对比」权限，如需使用请联系站点管理员授权。</div>';
+      return;
+    }
     var compareData = window.positionComparisonPresenter.getCompareData();
     if (compareData) renderCompare(compareData);
     else body.textContent = '请先选择标杆进行对比';
   }
+
+  function onAccessRevoked(reason) {
+    if (window.positionComparisonPresenter && typeof window.positionComparisonPresenter.clearState === 'function') {
+      window.positionComparisonPresenter.clearState();
+    }
+    initPositionControls();
+    var body = document.getElementById('position-compare-page-body');
+    if (body && !canCompareBenchmark()) {
+      body.innerHTML = '<div class="pc-page-empty">' +
+        (reason === 'account_switched' ? '已切换账号，请重新选择标杆。' : '当前账号已失去「仓位对比」权限，已清空对比结果。') +
+        '</div>';
+    }
+  }
+
+  window.addEventListener('site:permission-refreshed', function () {
+    if (!canCompareBenchmark()) onAccessRevoked('permission_revoked');
+    else initPositionControls();
+  });
+  window.addEventListener('site:permissions-updated', function () {
+    if (!canCompareBenchmark()) onAccessRevoked('permission_revoked');
+    else initPositionControls();
+  });
 
   // 返回持仓页
   function goBackHoldings() {
@@ -338,6 +381,7 @@
     openBenchmarkPicker: window.positionComparisonPresenter.openBenchmarkPicker,
     startCompare: window.positionComparisonPresenter.startCompare,
     onPageEnter: onPageEnter,
+    onAccessRevoked: onAccessRevoked,
     goBackHoldings: goBackHoldings,
     openReplicatePanel: openReplicatePanel,
     closeReplicate: closeReplicate,

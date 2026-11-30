@@ -746,31 +746,35 @@ async function ksSave(status) {
   window.ksShowView('list');
 }
 
-// ---------- 导入（链接 / 文件） ----------
+// ---------- 导入（链接 / 文件；2026-11-30 §9.3.1：显式传递 article_kind，保持当前栏目） ----------
 async function ksImportUrlGo() {
   const url = window.ksReadImportUrl();
   if (!url) { showToast('请先粘贴链接'); return; }
+  const editingKind = ksState.editingKind === 'research' ? 'research' : 'note';
   window.ksSetImportStatus('正在抓取…');
-  const r = await window.siteApi.post('/api/knowledge/import-url', { url: url });
+  const r = await window.siteApi.post('/api/knowledge/import-url', { url: url, article_kind: editingKind });
   if (!r.ok) { const d = r.payload || {}; window.ksSetImportStatus('抓取失败：' + (d.error || '')); return; }
   const d = r.payload || {};
   window.ksSetImportStatus('已抓取，已填入编辑器（请检查后发布）');
   ksState.editingId = null;
+  ksState.editingKind = d.article_kind || editingKind;
   await window.ksPaintImportedArticle(d.title || '', d.content || '');
 }
 
 async function ksImportFileGo() {
   const file = window.ksReadImportFile();
   if (!file) { showToast('请选择文件'); return; }
+  const editingKind = ksState.editingKind === 'research' ? 'research' : 'note';
   window.ksSetImportStatus('正在解析…');
   const fd = new FormData();
   fd.append('file', file);
-  // 文件上传走原始请求：不设 JSON 头，浏览器自己带 multipart 边界。
-  const r = await window.siteApi.request('/api/knowledge/import-file', { method: 'POST', body: fd });
+  // 文件上传走原始请求：不设 JSON 头，查询参数指定 article_kind 供服务端缓冲前校验写作权
+  const r = await window.siteApi.request('/api/knowledge/import-file?article_kind=' + encodeURIComponent(editingKind), { method: 'POST', body: fd });
   if (!r.ok) { const d = r.payload || {}; window.ksSetImportStatus('解析失败：' + (d.error || '')); return; }
   const d = r.payload || {};
   window.ksSetImportStatus('已解析，已填入编辑器（请检查后发布）');
   ksState.editingId = null;
+  ksState.editingKind = d.article_kind || editingKind;
   await window.ksPaintImportedArticle(d.title || '', d.content || '');
 }
 

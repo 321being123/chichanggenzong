@@ -127,20 +127,86 @@
     if (tabId === 'projector') loadProjectorView();
   }
 
+  function hasTeacherAction(profile) {
+    if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+      return window.SiteAuth.hasAction('classroom.teach');
+    }
+    const p = profile || state.me;
+    if (!p) return false;
+    if (p.actions && typeof p.actions['classroom.teach'] === 'boolean') return p.actions['classroom.teach'];
+    return Array.isArray(p.permissions) && p.permissions.indexOf('classroom.teach') >= 0;
+  }
+
+  function refreshUserBadge() {
+    const badge = $('cr-user-badge');
+    const me = (window.SiteAuth && window.SiteAuth.getProfile()) || state.me;
+    if (badge && me) {
+      badge.textContent = (me.nickname || me.username) + (state.isAdmin ? ' · 模拟沙盘教师' : ' · 学员');
+    }
+  }
+
+  function exitTeacherMode(reasonMessage) {
+    disconnectTeacherSse();
+    if (state.teacherReconnectTimer) {
+      clearTimeout(state.teacherReconnectTimer);
+      state.teacherReconnectTimer = null;
+    }
+    state.teacherReconnectAttempts = 0;
+    state.teacherClassroomId = null;
+    state.teacherClassrooms = [];
+    state.teacherData = null;
+    state.projectorRoundNo = null;
+    state.isAdmin = hasTeacherAction();
+    refreshUserBadge();
+    renderTabs();
+    // 教师失权或场次不可访问时清理教师数据并退出教师/投屏视图，学员记录与草稿保持不动
+    if (state.activeTab === 'teacher' || state.activeTab === 'projector') {
+      switchTab(state.classroomId ? 'student' : 'lobby');
+    }
+    if (reasonMessage) showBanner(reasonMessage);
+  }
+
   async function init() {
     try {
-      const me = await api.getMe();
+      const me = (window.SiteAuth && typeof window.SiteAuth.refreshProfile === 'function')
+        ? (await window.SiteAuth.refreshProfile({ reason: 'classroom-init' }))
+        : (await api.getMe());
       if (!me || !me.username) {
         window.location.href = '/login.html?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
         return;
       }
+      if (window.SiteAuth && !window.SiteAuth.getUsername()) {
+        window.SiteAuth.setProfile(me, { reason: 'classroom-init' });
+      }
       state.me = me;
       state.accountIdentity = me.accountIdentity || me.username;
-      state.isAdmin = me.role === 'admin';
+      state.isAdmin = hasTeacherAction(me);
       window.username = me.username;
       window.accountIdentity = state.accountIdentity;
-      const badge = $('cr-user-badge');
-      if (badge) badge.textContent = (me.nickname || me.username) + (state.isAdmin ? ' · 教师/管理员' : ' · 学员');
+      refreshUserBadge();
+
+      window.addEventListener('site:permission-refreshed', function () {
+        const nextTeacher = hasTeacherAction();
+        const prevTeacher = state.isAdmin;
+        state.isAdmin = nextTeacher;
+        refreshUserBadge();
+        if (prevTeacher && !nextTeacher) {
+          exitTeacherMode('您的「模拟沙盘教师」权限已被收回，已退出教师控制台（学员记录已保留）');
+        } else if (!prevTeacher && nextTeacher) {
+          renderTabs();
+        }
+      });
+      window.addEventListener('site:permissions-updated', function () {
+        const nextTeacher = hasTeacherAction();
+        const prevTeacher = state.isAdmin;
+        state.isAdmin = nextTeacher;
+        refreshUserBadge();
+        if (prevTeacher && !nextTeacher) {
+          exitTeacherMode('您的「模拟沙盘教师」权限已被收回，已退出教师控制台（学员记录已保留）');
+        } else if (!prevTeacher && nextTeacher) {
+          renderTabs();
+        }
+      });
 
       bindEvents();
 
@@ -543,6 +609,10 @@
       clearTimeout(state.teacherRefreshTimer);
       state.teacherRefreshTimer = null;
     }
+    if (state.teacherReconnectTimer) {
+      clearTimeout(state.teacherReconnectTimer);
+      state.teacherReconnectTimer = null;
+    }
     if (state.teacherSse) {
       try { state.teacherSse.close(); } catch (e) {}
       state.teacherSse = null;
@@ -553,12 +623,60 @@
     stopTeacherFallbackPolling();
   }
 
+  let teacherProbeInFlight = null;
+
+  async function probeTeacherChannelAfterError(targetId) {
+    if (teacherProbeInFlight) return teacherProbeInFlight;
+    teacherProbeInFlight = (async function () {
+      try {
+        if (window.SiteAuth && typeof window.SiteAuth.refreshProfile === 'function') {
+          await window.SiteAuth.refreshProfile({ reason: 'teacher-sse-error', dropOnSwitch: true });
+        }
+        if (!hasTeacherAction()) {
+          exitTeacherMode('您的「模拟沙盘教师」权限已被收回，已退出教师控制台（学员记录已保留）');
+          return;
+        }
+        await loadTeacherDetail({ preserveScroll: true, throwOnError: true, skipConnectSse: true });
+        if (state.teacherSse || state.activeTab !== 'teacher' || Number(state.teacherClassroomId) !== targetId) return;
+        // 权限与场次仍然有效：判定为瞬时网络中断，先启兜底轮询并按有界退避重连教师 SSE（连上 connected 后自动停轮询）
+        startTeacherFallbackPolling({ recovering: true });
+        const attempt = Number(state.teacherReconnectAttempts || 0) + 1;
+        state.teacherReconnectAttempts = attempt;
+        if (attempt <= 5 && state.activeTab === 'teacher' && Number(state.teacherClassroomId) === targetId) {
+          const delayMs = Math.min(2000 * Math.pow(2, attempt - 1), 30000);
+          state.teacherReconnectTimer = setTimeout(function () {
+            state.teacherReconnectTimer = null;
+            if (state.activeTab === 'teacher' && Number(state.teacherClassroomId) === targetId && hasTeacherAction()) {
+              connectTeacherSse(targetId);
+            }
+          }, delayMs);
+        }
+      } catch (err) {
+        const status = err && Number(err.status || 0);
+        if (status === 401) {
+          window.location.href = '/login.html?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
+          return;
+        }
+        if (status === 403 || status === 404) {
+          exitTeacherMode((err && err.message) || '当前无权访问该课堂教师视图，已退出（学员记录已保留）');
+          return;
+        }
+        startTeacherFallbackPolling({ recovering: true });
+      } finally {
+        teacherProbeInFlight = null;
+      }
+    })();
+    return teacherProbeInFlight;
+  }
+
   function connectTeacherSse(classroomId) {
     const targetId = Number(classroomId);
-    if (!targetId) return;
+    if (!targetId || !hasTeacherAction()) return;
     if (state.teacherSse && Number(state.teacherSseClassroomId) === targetId) return;
     disconnectTeacherSse();
-    const es = api.openEventStream(targetId);
+    const es = typeof api.openTeacherEventStream === 'function'
+      ? api.openTeacherEventStream(targetId)
+      : api.openEventStream(targetId);
     if (!es) {
       startTeacherFallbackPolling();
       return;
@@ -568,8 +686,8 @@
     es.addEventListener('connected', function () {
       const reconnected = state.teacherSseEverConnected;
       state.teacherSseEverConnected = true;
+      state.teacherReconnectAttempts = 0;
       stopTeacherFallbackPolling();
-      // 断线期间可能漏掉提交事件：重连后立即补读一次教师状态（保留滚动位置）。
       if (reconnected && state.activeTab === 'teacher' && Number(state.teacherClassroomId) === targetId) {
         loadTeacherDetail({ preserveScroll: true, throwOnError: true })
           .then(function () { state.teacherPollRecovering = false; })
@@ -579,12 +697,31 @@
     es.addEventListener('state_change', function (ev) {
       stopTeacherFallbackPolling();
       if (Number(state.teacherClassroomId) !== targetId) return;
-      // 提交事件不推进 stateVersion，教师端仍需按事件重载人数；按事件类型统一触发即可。
-      try { JSON.parse(ev.data || '{}'); } catch (e) { /* 事件内容异常也重载一次 */ }
+      try { JSON.parse(ev.data || '{}'); } catch (e) {}
       scheduleTeacherDetailRefresh();
     });
+    es.addEventListener('access_revoked', function (ev) {
+      let info = {};
+      try { info = JSON.parse(ev.data || '{}'); } catch (e) {}
+      disconnectTeacherSse();
+      if (window.SiteAuth && typeof window.SiteAuth.refreshProfile === 'function') {
+        window.SiteAuth.refreshProfile({ reason: 'teacher-sse-revoked', dropOnSwitch: true });
+      }
+      const msg = info.reason === 'handover'
+        ? '该课堂已由站点所有者移交给其他教师，已退出教师控制台'
+        : info.reason === 'classroom_deleted'
+          ? '该课堂已被删除，已退出教师控制台'
+          : '您的模拟沙盘教师权限已被收回，已退出教师控制台（学员记录已保留）';
+      exitTeacherMode(msg);
+    });
     es.onerror = function () {
-      startTeacherFallbackPolling();
+      // 原生 EventSource 的 onerror 无法提供可靠 HTTP 状态码：先关闭旧连接阻止自动盲重试，
+      // 再通过一次合并的权限与状态请求区分「失权/接管」与「瞬时网络故障」。
+      if (state.teacherSse === es) {
+        try { es.close(); } catch (e) {}
+        state.teacherSse = null;
+      }
+      probeTeacherChannelAfterError(targetId);
     };
   }
 
@@ -1937,7 +2074,7 @@
       state.teacherData = null;
       if (panel) panel.hidden = true;
     }
-    connectTeacherSse(targetId);
+    if (!(opts && opts.skipConnectSse)) connectTeacherSse(targetId);
     try {
       const d = await api.adminGetState(targetId);
       if (reqSeq !== state.teacherDetailSeq || Number(state.teacherClassroomId) !== targetId) return;
@@ -2154,7 +2291,9 @@
       }
     } catch (e) {
       if (reqSeq !== state.teacherDetailSeq || Number(state.teacherClassroomId) !== targetId) return;
-      showBanner('加载场次详情失败：' + e.message);
+      if (!(opts && opts.skipConnectSse && (Number(e && e.status) === 401 || Number(e && e.status) === 403 || Number(e && e.status) === 404))) {
+        showBanner('加载场次详情失败：' + e.message);
+      }
       if (opts && opts.throwOnError) throw e;
     } finally {
       // 过期请求（切换场次或同场次被更新请求取代）不得恢复旧滚动位置：

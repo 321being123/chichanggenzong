@@ -3,6 +3,8 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const repo = require('../repositories/classroomRepository');
+const accessControl = require('./accessControl');
+const accessControlRepo = require('../repositories/accessControlRepository');
 const precheckService = require('./classroomPrecheckService');
 const sseHub = require('./classroomSseHub');
 const { buildDemoScenario } = require('../domain/classroomDemoScenario');
@@ -25,6 +27,32 @@ function createHttpError(status, message, extra = null) {
   err.status = status;
   if (extra) err.extra = extra;
   return err;
+}
+
+function assertClassroomOwner(classroom, adminUser) {
+  if (!adminUser) return;
+  const owner = String(classroom.owner_subject_id || classroom.created_by_subject_id || '');
+  const actor = String(adminUser.subject_identity || '');
+  if (!actor || owner !== actor) {
+    throw createHttpError(403, '无权操作他人的课堂场次');
+  }
+}
+
+async function assertTeacherPermissionInTx(client, adminUser) {
+  if (!adminUser || !adminUser.username) return;
+  // 兼容未写入 users 表的纯服务集成单测：仅在存在真实账号行时复核最新权限与账号状态
+  const userRow = await accessControlRepo.lockUserRow(client, adminUser.username);
+  if (!userRow) return;
+  if (userRow.status !== 'active' || String(userRow.subject_id) !== String(adminUser.subject_identity || '')) {
+    throw createHttpError(403, '该账号已失效或被停用');
+  }
+  const access = await accessControl.loadSubjectAccess(adminUser.username, client);
+  if ((access.permissions || []).indexOf('classroom.teach') < 0) {
+    throw createHttpError(403, '无权限：需要 classroom.teach 权限', {
+      permission: 'classroom.teach',
+      denied: 'permission',
+    });
+  }
 }
 
 function generateClassroomCode() {
@@ -150,6 +178,7 @@ async function prepareScenarioAndSummary({
     };
   }
 
+  // 2026-11-30 权限二期 §9.3.1：教师路径严格只读已就绪窗口，不触发外部补数；缺数时提示换窗口或联系运维走 A10 补数任务
   const precheckFn = typeof precheckService.ensureRealClassroomDataAndPrecheck === 'function'
     ? precheckService.ensureRealClassroomDataAndPrecheck
     : precheckService.runRealPrecheck;
@@ -157,11 +186,11 @@ async function prepareScenarioAndSummary({
     industries: industries || [],
     startYear: startYearNum,
     totalRounds,
-    autoBackfill: true,
+    autoBackfill: false,
     deps: { runRealPrecheck: precheckService.runRealPrecheck },
   });
   if (!precheck.pass) {
-    throw createHttpError(400, `真实场次数据预检未通过：${precheck.blockers.join('；')}`, { precheck });
+    throw createHttpError(400, `真实场次数据预检未通过（请更换已就绪窗口或联系运维执行沙盘历史窗口补齐）：${precheck.blockers.join('；')}`, { precheck });
   }
   const scenarioSnapshot = buildScenarioFromRealPrecheck({
     precheck,
@@ -224,6 +253,8 @@ async function persistClassroomWithRound1(client, {
     totalRounds,
     createdBySubjectId: adminUser.subject_identity,
     createdByUsername: adminUser.username,
+    ownerSubjectId: adminUser.subject_identity,
+    ownerUsername: adminUser.username,
     scenarioSnapshot,
     precheckSummary,
   });
@@ -274,7 +305,7 @@ async function createCreationPreview({
       industries: industries || [],
       startYear: startYearNum,
       totalRounds: 15,
-      autoBackfill: true,
+      autoBackfill: false,
       deps: { runRealPrecheck: precheckService.runRealPrecheck },
     });
     if (!precheck.pass) {
@@ -352,11 +383,17 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
 
   const cleanConfirmId = confirmRequestId ? String(confirmRequestId).trim() : null;
   const result = await repo.withTransaction(async (client) => {
+    // 确认建场与幂等回放均在事务内复核当前教师授权，防止预览期间失权仍能建场或重放
+    await assertTeacherPermissionInTx(client, adminUser);
+
     if (cleanConfirmId) {
       const existingByReq = await repo.findCreationPreviewByConfirmRequest(adminUser.subject_identity, cleanConfirmId, client);
       if (existingByReq && existingByReq.confirmed_classroom_id) {
         const cls = await repo.findClassroomById(existingByReq.confirmed_classroom_id, client);
-        if (cls) return { classroom: cls, idempotentReplay: true, needsRefresh: false };
+        if (cls) {
+          assertClassroomOwner(cls, adminUser);
+          return { classroom: cls, idempotentReplay: true, needsRefresh: false };
+        }
       }
     }
 
@@ -367,7 +404,10 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
     }
     if (preview.confirmed_classroom_id) {
       const cls = await repo.findClassroomById(preview.confirmed_classroom_id, client);
-      if (cls) return { classroom: cls, idempotentReplay: true, needsRefresh: false };
+      if (cls) {
+        assertClassroomOwner(cls, adminUser);
+        return { classroom: cls, idempotentReplay: true, needsRefresh: false };
+      }
     }
 
     const expired = new Date(preview.expires_at).getTime() <= Date.now();
@@ -456,17 +496,20 @@ async function createClassroom({
     demoSeed,
   });
 
-  const created = await repo.withTransaction((client) => persistClassroomWithRound1(client, {
-    adminUser,
-    cleanTitle,
-    cleanMode: prepared.cleanMode,
-    blindMode: isBlind,
-    startYearNum: prepared.startYearNum,
-    endYear: prepared.endYear,
-    totalRounds: prepared.totalRounds,
-    scenarioSnapshot: prepared.scenarioSnapshot,
-    precheckSummary: prepared.precheckSummary,
-  }));
+  const created = await repo.withTransaction(async (client) => {
+    await assertTeacherPermissionInTx(client, adminUser);
+    return persistClassroomWithRound1(client, {
+      adminUser,
+      cleanTitle,
+      cleanMode: prepared.cleanMode,
+      blindMode: isBlind,
+      startYearNum: prepared.startYearNum,
+      endYear: prepared.endYear,
+      totalRounds: prepared.totalRounds,
+      scenarioSnapshot: prepared.scenarioSnapshot,
+      precheckSummary: prepared.precheckSummary,
+    });
+  });
 
   return buildClassroomResponse(created, origin);
 }
@@ -487,6 +530,8 @@ function summarizeClassroom(c, { blindActive = false } = {}) {
     endYear: blindActive ? null : Number(c.end_year),
     totalRounds: Number(c.total_rounds),
     dataLabel: c.scenario_snapshot && c.scenario_snapshot.dataLabel ? c.scenario_snapshot.dataLabel : '',
+    createdByUsername: c.created_by_username || '',
+    ownerUsername: c.owner_username || c.created_by_username || '',
     createdAt: c.created_at,
     completedAt: c.completed_at,
   };
@@ -926,10 +971,11 @@ async function submitAllocation({ classroomId, roundNo, authUser, allocations, c
 
 // ---------- 教师控场事务 ----------
 
-async function openRound({ classroomId, roundNo, expectedStateVersion }) {
+async function openRound({ classroomId, roundNo, expectedStateVersion, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
     if (expectedStateVersion != null && Number(classroom.state_version) !== Number(expectedStateVersion)) {
       throw createHttpError(409, '场次状态已变化，请刷新后重试');
     }
@@ -987,10 +1033,11 @@ async function openRound({ classroomId, roundNo, expectedStateVersion }) {
   return summarizeClassroom(result.classroom);
 }
 
-async function lockRound({ classroomId, roundNo, expectedStateVersion }) {
+async function lockRound({ classroomId, roundNo, expectedStateVersion, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
     if (expectedStateVersion != null && Number(classroom.state_version) !== Number(expectedStateVersion)) {
       throw createHttpError(409, '场次状态已变化，请刷新后重试');
     }
@@ -1031,10 +1078,11 @@ async function lockRound({ classroomId, roundNo, expectedStateVersion }) {
   return summarizeClassroom(result.classroom);
 }
 
-async function unlockRound({ classroomId, roundNo, expectedStateVersion }) {
+async function unlockRound({ classroomId, roundNo, expectedStateVersion, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
     if (expectedStateVersion != null && Number(classroom.state_version) !== Number(expectedStateVersion)) {
       throw createHttpError(409, '场次状态已变化，请刷新后重试');
     }
@@ -1070,10 +1118,11 @@ async function unlockRound({ classroomId, roundNo, expectedStateVersion }) {
   return summarizeClassroom(result.classroom);
 }
 
-async function revealRound({ classroomId, roundNo, expectedStateVersion }) {
+async function revealRound({ classroomId, roundNo, expectedStateVersion, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
 
     const round = await repo.findRoundForUpdate(client, classroomId, roundNo);
     if (!round) throw createHttpError(404, '轮次不存在');
@@ -1165,10 +1214,11 @@ async function revealRound({ classroomId, roundNo, expectedStateVersion }) {
   return summarizeClassroom(result.classroom);
 }
 
-async function revealIdentity({ classroomId }) {
+async function revealIdentity({ classroomId, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
     if (classroom.identity_revealed) return classroom;
     return repo.updateClassroomState(client, classroomId, {
       identityRevealed: true,
@@ -1185,7 +1235,10 @@ async function revealIdentity({ classroomId }) {
   return summarizeClassroom(result);
 }
 
-async function manageMemberNickname({ classroomId, memberId, displayNickname, isMasked }) {
+async function manageMemberNickname({ classroomId, memberId, displayNickname, isMasked, adminUser = null }) {
+  const classroom = await repo.findClassroomById(classroomId);
+  if (!classroom) throw createHttpError(404, '场次不存在');
+  assertClassroomOwner(classroom, adminUser);
   const clean = String(displayNickname || '').trim().slice(0, 32);
   if (!clean) throw createHttpError(400, '昵称不能为空');
   try {
@@ -1200,9 +1253,10 @@ async function manageMemberNickname({ classroomId, memberId, displayNickname, is
   }
 }
 
-async function getTeacherState({ classroomId, origin = '' }) {
+async function getTeacherState({ classroomId, origin = '', adminUser = null }) {
   const classroom = await repo.findClassroomById(classroomId);
   if (!classroom) throw createHttpError(404, '场次不存在');
+  assertClassroomOwner(classroom, adminUser);
 
   const curRoundNo = Number(classroom.current_round);
   const rounds = await repo.listRounds(classroomId);
@@ -1306,9 +1360,10 @@ async function getTeacherState({ classroomId, origin = '' }) {
   };
 }
 
-async function getProjectorState({ classroomId, roundNo = null }) {
+async function getProjectorState({ classroomId, roundNo = null, adminUser = null }) {
   const classroom = await repo.findClassroomById(classroomId);
   if (!classroom) throw createHttpError(404, '场次不存在');
+  assertClassroomOwner(classroom, adminUser);
 
   const targetRoundNo = roundNo ? Number(roundNo) : Number(classroom.current_round);
   const round = await repo.findRound(classroomId, targetRoundNo);
@@ -1443,10 +1498,11 @@ async function saveAfterClassNote({ classroomId, authUser, note }) {
   };
 }
 
-async function closeClassroom({ classroomId }) {
+async function closeClassroom({ classroomId, adminUser = null }) {
   const result = await repo.withTransaction(async (client) => {
     const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
     if (!classroom) throw createHttpError(404, '场次不存在');
+    assertClassroomOwner(classroom, adminUser);
     if (classroom.status === 'completed') {
       return { classroom, alreadyClosed: true };
     }
@@ -1470,13 +1526,112 @@ async function closeClassroom({ classroomId }) {
   return summarizeClassroom(result.classroom);
 }
 
-async function deleteClassroom({ classroomId }) {
-  const deleted = await repo.withTransaction(async (client) => {
-    const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
-    if (!classroom) throw createHttpError(404, '场次不存在');
-    return repo.deleteClassroom(client, classroomId);
-  });
+async function deleteClassroom({ classroomId, adminUser = null }) {
+  sseHub.pausePush({ classroomIds: [classroomId] });
+  let deleted;
+  try {
+    deleted = await repo.withTransaction(async (client) => {
+      const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
+      if (!classroom) throw createHttpError(404, '场次不存在');
+      assertClassroomOwner(classroom, adminUser);
+      return repo.deleteClassroom(client, classroomId);
+    });
+  } catch (e) {
+    sseHub.resumePush({ classroomIds: [classroomId] });
+    throw e;
+  }
+  sseHub.revokeConnections({ classroomId, channel: 'all', reason: 'classroom_deleted' });
+  sseHub.resumePush({ classroomIds: [classroomId] });
   return deleted;
+}
+
+// 站点所有者查询全部课堂（用于失管课堂接管界面）
+async function listClassroomsForHandover({ page = 1, pageSize = 50 } = {}) {
+  return repo.listClassroomsForAdmin({ page, pageSize, ownerSubjectId: null });
+}
+
+// 站点所有者将失管课堂移交给指定有效教师：保留原 created_by_*，更新 owner_*，严格审计，
+// 并在事务提交边界内暂停并关闭原负责人的教师 SSE 通道。
+async function handoverClassroom({ classroomId, targetUsername, reason = '', actor = '', requestId = '' }) {
+  const cleanTarget = String(targetUsername || '').trim();
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+  if (!Number.isInteger(Number(classroomId)) || Number(classroomId) <= 0) {
+    throw createHttpError(400, '场次参数无效');
+  }
+  if (!cleanTarget) throw createHttpError(400, '请指定接管教师账号');
+  if (!cleanReason) throw createHttpError(400, '请填写课堂接管原因');
+
+  let oldOwnerSubjectId = null;
+  let updated;
+  try {
+    updated = await repo.withTransaction(async (client) => {
+      const classroom = await repo.findClassroomByIdForUpdate(client, classroomId);
+      if (!classroom) throw createHttpError(404, '场次不存在');
+
+      const targetUser = await accessControlRepo.lockUserRow(client, cleanTarget);
+      if (!targetUser) throw createErrorCompat(404, '目标教师账号不存在');
+      if (targetUser.status !== 'active') throw createHttpError(400, '目标教师账号已禁用，无法接管课堂');
+
+      const targetAccess = await accessControl.loadSubjectAccess(cleanTarget, client);
+      if ((targetAccess.permissions || []).indexOf('classroom.teach') < 0) {
+        throw createHttpError(400, '目标账号不具备「模拟沙盘教师」权限，不能接管课堂');
+      }
+
+      oldOwnerSubjectId = String(classroom.owner_subject_id || classroom.created_by_subject_id || '');
+      const oldOwnerUsername = String(classroom.owner_username || classroom.created_by_username || '');
+      if (oldOwnerSubjectId === String(targetUser.subject_id)) {
+        throw createHttpError(409, '该账号已是当前负责教师');
+      }
+
+      sseHub.pausePush({ subjectIds: [oldOwnerSubjectId], classroomIds: [classroomId] });
+
+      const saved = await repo.updateClassroomOwner(client, {
+        classroomId,
+        ownerSubjectId: targetUser.subject_id,
+        ownerUsername: targetUser.username,
+      });
+
+      await accessControl.auditStrict(client, {
+        actor,
+        action: 'classroom_handover',
+        target: String(classroomId),
+        requestId,
+        detail: `课堂接管：${oldOwnerUsername} → ${targetUser.username}（${cleanReason}）`,
+        metadata: {
+          classroomId: Number(classroomId),
+          classroomCode: classroom.classroom_code,
+          createdBySubjectId: classroom.created_by_subject_id,
+          createdByUsername: classroom.created_by_username,
+          fromOwnerSubjectId: oldOwnerSubjectId,
+          fromOwnerUsername: oldOwnerUsername,
+          toOwnerSubjectId: targetUser.subject_id,
+          toOwnerUsername: targetUser.username,
+          reason: cleanReason,
+        },
+      });
+      return saved;
+    });
+  } catch (e) {
+    if (oldOwnerSubjectId) {
+      sseHub.resumePush({ subjectIds: [oldOwnerSubjectId], classroomIds: [classroomId] });
+    }
+    throw e;
+  }
+
+  if (oldOwnerSubjectId) {
+    sseHub.revokeConnections({
+      classroomId,
+      subjectId: oldOwnerSubjectId,
+      channel: 'teacher',
+      reason: 'handover',
+    });
+    sseHub.resumePush({ subjectIds: [oldOwnerSubjectId], classroomIds: [classroomId] });
+  }
+  return { ok: true, classroom: summarizeClassroom(updated) };
+}
+
+function createErrorCompat(status, msg) {
+  return createHttpError(status, msg);
 }
 
 module.exports = {
@@ -1485,6 +1640,8 @@ module.exports = {
   confirmCreationPreview,
   closeClassroom,
   deleteClassroom,
+  listClassroomsForHandover,
+  handoverClassroom,
   resolveByCode,
   listMyClassrooms,
   joinClassroom,

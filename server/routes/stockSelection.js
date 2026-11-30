@@ -6,7 +6,7 @@ const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireLogin, requireCapability } = require('../middleware/auth');
+const { requireLogin, requirePermission } = require('../middleware/auth');
 const service = require('../services/stockSelectionService');
 const readinessService = require('../services/stockSelectionReadiness');
 const backtestService = require('../services/stockSelectionBacktest');
@@ -471,7 +471,7 @@ const ALLOWED_SELECTION_MODES = [
   'selection_daily', 'selection_weekly',
 ];
 
-adminRouter.post('/runs', requireCapability('ops_manage'), asyncHandler(async (req, res) => {
+adminRouter.post('/runs', requirePermission('jobs.run'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const market = String(body.market || '').toUpperCase();
   if (!['CN', 'HK'].includes(market)) return res.status(400).json({ error: '市场参数不合法' });
@@ -529,7 +529,7 @@ adminRouter.post('/runs', requireCapability('ops_manage'), asyncHandler(async (r
   }
 }));
 
-adminRouter.post('/backfills', requireCapability('ops_manage'), asyncHandler(async (req, res) => {
+adminRouter.post('/backfills', requirePermission('jobs.backfill'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const market = String(body.market || '').toUpperCase();
   if (!['CN', 'HK'].includes(market)) return res.status(400).json({ error: '市场参数不合法' });
@@ -564,7 +564,7 @@ adminRouter.post('/backfills', requireCapability('ops_manage'), asyncHandler(asy
   }
 }));
 
-adminRouter.post('/backtests', requireCapability('ops_manage'), asyncHandler(async (req, res) => {
+adminRouter.post('/backtests', requirePermission('jobs.run'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const market = String(body.market || '').toUpperCase();
   if (!['CN', 'HK'].includes(market)) return res.status(400).json({ error: '市场参数不合法' });

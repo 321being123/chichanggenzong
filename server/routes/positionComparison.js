@@ -1,19 +1,23 @@
 // ========== 仓位对比路由（公开设置 / 标杆列表 / 对比 / 复制测算） ==========
-// 对应 docs/仓位对比功能_开发文档.md 8.4 接口设计：
-//   PUT   /api/accounts/:name/position-visibility   更新当前账户公开状态
-//   GET   /api/position-comparisons/benchmarks      标杆账户列表
-//   POST  /api/position-comparisons/compare         获取对比结果
-//   POST  /api/position-comparisons/replicate       复制测算
-// 2026-08-01 验收修复：
-//   - 统一估值：双方代码合并一次批量拉行情 + 统一汇率（文档 6.1），不再各自请求/各自汇率
-//   - 隐私竞态：返回前按 finalCheck 最新 visibility 脱敏（计算期间 public→semi_public 也要按新状态脱敏）
-//   - 汇率传递：实际汇率传入复制算法，前端用响应汇率反算港币金额
+// 对应 docs/仓位对比功能_开发文档.md 8.4 与 docs/后台功能权限研发方案_20261129.md §9.2：
+//   PUT   /api/accounts/:name/position-visibility   更新当前账户公开状态（公开/半公开需 benchmark.publish + 本人归属；撤回 private 仅需本人归属）
+//   GET   /api/position-comparisons/visibility      本人读取自己账户的公开状态
+//   GET   /api/position-comparisons/benchmarks      标杆账户列表（需 benchmark.view）
+//   POST  /api/position-comparisons/compare         获取对比结果（需 benchmark.view）
+//   POST  /api/position-comparisons/replicate       复制测算（需 benchmark.view）
+// 2026-11-30 二期：
+//   - 发布与撤权在同一用户行锁上串行，提交前在事务内复核有效 benchmark.publish 权限，防止过期发布请求把标杆重新公开
+//   - 列表、对比与复制测算实时复核发布者 active 状态 + benchmark.publish 权限 + 公开状态，返回前再复核查看者 benchmark.view
+//   - 所有仓位对比与公开状态响应均发送 Cache-Control: private, no-store
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireLogin, assertOwnership, requireCapability } = require('../middleware/auth');
+const { requireLogin, assertOwnership, requirePermission, setPrivateNoStore } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
-const { auditEvent } = require('../db');
+const { pool, auditEvent } = require('../db');
+const accessControl = require('../services/accessControl');
+const accessControlRepo = require('../repositories/accessControlRepository');
+const txControl = require('../repositories/transactionControl');
 const positionComparisonRepository = require('../repositories/positionComparisonRepository');
 const { isValidAccountName } = require('../middleware/validate');
 const { fetchTencentQuotes } = require('../services/tencentQuote');
@@ -27,61 +31,110 @@ const { replicatePositions } = require('../services/positionReplication');
 
 const VALID_VISIBILITY = ['public', 'semi_public', 'private'];
 
-// ========== 更新当前账户公开状态（8.4 / 4.3；需 benchmark_publish 能力，且只能改自己的账户） ==========
-router.put('/accounts/:name/position-visibility', requireLogin, requireCapability('benchmark_publish'), asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
+function denyPermission(res, permission) {
+  return res.status(403).json({
+    error: '无权限：需要 ' + permission + ' 权限',
+    permission: permission,
+    denied: 'permission',
+  });
+}
+
+// ========== 更新当前账户公开状态（公开/半公开需 benchmark.publish；主动撤回 private 仅需本人归属） ==========
+router.put('/accounts/:name/position-visibility', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   const name = req.params.name;
+  const username = req.session.user;
   const { visibility } = req.body || {};
   if (!VALID_VISIBILITY.includes(visibility)) {
-    await auditEvent({ actor: req.session.user, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '公开状态不合法' });
+    await auditEvent({ actor: username, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '公开状态不合法' });
     return res.status(400).json({ error: '公开状态不合法' });
   }
-  const rows = await positionComparisonRepository.setVisibility({ visibility, username: req.session.user, accountName: name });
-  if (rows.length === 0) {
-    await auditEvent({ actor: req.session.user, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '账户不存在' });
-    return res.status(404).json({ error: '账户不存在' });
+
+  const needsPublish = visibility !== 'private';
+  if (needsPublish && !accessControl.hasPermission(req.authUser, 'benchmark.publish')) {
+    await auditEvent({ actor: username, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '缺少 benchmark.publish 权限' });
+    return denyPermission(res, 'benchmark.publish');
   }
-  await auditEvent({ actor: req.session.user, action: 'benchmark_publish', target: name, result: 'success', requestId: req.id, detail: '设为' + visibility, metadata: { visibility: visibility } });
+
+  // 发布与撤权在同一用户行锁上串行，提交前在事务内复核最新账号状态与 benchmark.publish 权限，
+  // 防止并发撤权时过期发布请求把标杆重新设为公开。
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const lockedUser = await accessControlRepo.lockUserRow(client, username);
+    if (!lockedUser || lockedUser.status !== 'active') {
+      await txControl.rollback(client);
+      return res.status(403).json({ error: '该账号已被禁用或不存在' });
+    }
+    if (needsPublish) {
+      const freshAccess = await accessControl.loadSubjectAccess(username, client);
+      if ((freshAccess.permissions || []).indexOf('benchmark.publish') < 0) {
+        await txControl.rollback(client);
+        await auditEvent({ actor: username, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '提交复核时已失去 benchmark.publish 权限' });
+        return denyPermission(res, 'benchmark.publish');
+      }
+    }
+    const rows = await positionComparisonRepository.setVisibility({ visibility, username, accountName: name }, client);
+    if (rows.length === 0) {
+      await txControl.rollback(client);
+      await auditEvent({ actor: username, action: 'benchmark_publish', target: name, result: 'failure', requestId: req.id, detail: '账户不存在' });
+      return res.status(404).json({ error: '账户不存在' });
+    }
+    await txControl.commit(client);
+  } catch (e) {
+    await txControl.rollback(client).catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  await auditEvent({ actor: username, action: 'benchmark_publish', target: name, result: 'success', requestId: req.id, detail: '设为' + visibility, metadata: { visibility: visibility } });
   res.json({ ok: true, visibility });
 }));
 
-// ========== 读取当前账户公开状态（前端控件回显） ==========
+// ========== 读取当前账户公开状态（本人可读，不要求 benchmark.publish 或 benchmark.view） ==========
 router.get('/position-comparisons/visibility', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   const accountName = req.query.account || '';
   if (!accountName) return res.json({ visibility: 'private' });
   const visibilityRow = await positionComparisonRepository.readVisibility({ username: req.session.user, accountName });
   res.json({ visibility: visibilityRow ? visibilityRow.position_visibility : 'private' });
 }));
 
-// ========== 标杆账户列表（5.2 / 8.4） ==========
-router.get('/position-comparisons/benchmarks', requireLogin, asyncHandler(async (req, res) => {
+// ========== 标杆账户列表（需 benchmark.view） ==========
+router.get('/position-comparisons/benchmarks', requireLogin, requirePermission('benchmark.view'), asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   const benchmarks = await listBenchmarks(req.session.user);
   res.json(benchmarks);
 }));
 
-// ========== 对比（6 节） ==========
+// ========== 对比（6 节；需 benchmark.view） ==========
 const compareLimiter = rateLimit({ prefix: 'poscmp', windowMs: 10 * 1000, max: 10, message: '请求过于频繁，请稍后再试' });
 
-// 校验标杆账户仍公开（返回 account 行或 null；含持仓/更新时间字段供页面展示）
+// 校验标杆账户仍公开且发布者仍有效并具备 benchmark.publish 权限
 async function requireBenchmarkOpen(accountId) {
   const row = await positionComparisonRepository.readAccountById({ accountId });
   if (!row) return null;
   if (row.position_visibility === 'private') return null;
+  if (row.owner_status && row.owner_status !== 'active') return null;
+  if (!row.owner_can_publish) return null;
   return row;
 }
 
-// 读取我的账户行（本人 + 存在；含持仓更新时间 account_data.updated_at 与账户更新时间）
+// 返回前复核查看者仍具备 benchmark.view 权限
+async function viewerStillCanCompare(username) {
+  const access = await accessControl.loadSubjectAccess(username);
+  return (access.permissions || []).indexOf('benchmark.view') >= 0;
+}
+
 async function requireMyAccount(username, accountName) {
   return positionComparisonRepository.readMyAccount({ username, accountName });
 }
 
-// 持仓更新时间：真实持仓保存时间优先（account_data.updated_at，随持仓保存更新），
-// 其次账户更新时间；不用 position_visibility_updated_at（那是公开状态修改时间，会误导）
 function holdingsUpdatedAt(row) {
   return row.data_updated_at || row.updated_at || null;
 }
 
-// 构造单边对比侧数据：持仓统一估值 + 现金
-// 统一口径（文档 6.1）：quotes 与 hkRate 由调用方一次拉取/确定，双方共用同一批行情、同一汇率
 async function buildSide(username, accountName, visibility, quotes, hkRate) {
   const [positions, cashInfo] = await Promise.all([
     loadEffectivePositions(username, accountName),
@@ -100,8 +153,6 @@ async function buildSide(username, accountName, visibility, quotes, hkRate) {
   };
 }
 
-// 统一估值准备：合并双方全部代码一次批量拉行情 + 统一汇率（优先实时汇率，回退标杆/我的账户汇率）
-// 返回 { quotes, hkRate, hkRateTime }：hkRateTime 为汇率来源时间（实时抓取时刻或账户更新时间）
 async function prepareUnifiedEstimation(myUsername, myAccountName, benchRow) {
   const [myPositions, benchPositions, myCash, benchCash, liveRate] = await Promise.all([
     loadEffectivePositions(myUsername, myAccountName),
@@ -118,12 +169,11 @@ async function prepareUnifiedEstimation(myUsername, myAccountName, benchRow) {
     hkRateTime = benchCash.hkRateUpdatedAt || myCash.hkRateUpdatedAt || null;
   } else {
     hkRate = (benchCash.hkRate > 0 ? benchCash.hkRate : (myCash.hkRate > 0 ? myCash.hkRate : 0.868));
-    hkRateTime = benchCash.hkRateUpdatedAt || myCash.hkRateUpdatedAt || null; // 回退账户汇率：用账户更新时间
+    hkRateTime = benchCash.hkRateUpdatedAt || myCash.hkRateUpdatedAt || null;
   }
   return { quotes, hkRate, hkRateTime };
 }
 
-// 类型/细类差异合并展示
 function mergeGroups(my, bench) {
   const keys = new Set([...my.map(g => g.name), ...bench.map(g => g.name)]);
   return [...keys].map(name => ({
@@ -134,18 +184,16 @@ function mergeGroups(my, bench) {
   })).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
 }
 
-router.post('/position-comparisons/compare', requireLogin, compareLimiter, asyncHandler(async (req, res) => {
+router.post('/position-comparisons/compare', requireLogin, requirePermission('benchmark.view'), compareLimiter, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   const { myAccountName, benchmarkAccountId } = req.body || {};
   if (!myAccountName || !benchmarkAccountId) return res.status(400).json({ error: '缺少参数' });
   if (!isValidAccountName(myAccountName)) return res.status(400).json({ error: '账户名不合法' });
-  // 我的账户归属（本人 + 存在）
   const myRow = await requireMyAccount(req.session.user, myAccountName);
   if (!myRow) return res.status(404).json({ error: '我的账户不存在' });
-  // 标杆账户必须仍为公开/半公开（每次实时校验，不依赖前端）
   const benchRow = await requireBenchmarkOpen(benchmarkAccountId);
   if (!benchRow) return res.status(404).json({ error: '该仓位已取消公开' });
 
-  // 统一估值：同一批行情 + 同一汇率（文档 6.1）
   const uni = await prepareUnifiedEstimation(req.session.user, myAccountName, benchRow);
   const [mySide, benchSide] = await Promise.all([
     buildSide(req.session.user, myAccountName, 'private', uni.quotes, uni.hkRate),
@@ -153,6 +201,7 @@ router.post('/position-comparisons/compare', requireLogin, compareLimiter, async
   ]);
 
   if (!mySide.positions.length && !mySide.cash && !benchSide.positions.length && !benchSide.cash) {
+    if (!(await viewerStillCanCompare(req.session.user))) return denyPermission(res, 'benchmark.view');
     return res.json({ empty: true, message: '双方都没有可对比的资产' });
   }
 
@@ -168,7 +217,6 @@ router.post('/position-comparisons/compare', requireLogin, compareLimiter, async
   const mergedType = mergeGroups(typeGroups.my, typeGroups.benchmark);
   const mergedSubtype = mergeGroups(subtypeGroups.my, subtypeGroups.benchmark);
 
-  // 本次估值时间（同一批行情的最早/最新时间戳，取最新的一个）
   const quoteTimes = [...mySide.positions, ...benchSide.positions].map(p => p.quoteTime).filter(Boolean);
   const valuationTime = quoteTimes.length ? quoteTimes.sort().pop() : null;
 
@@ -195,11 +243,13 @@ router.post('/position-comparisons/compare', requireLogin, compareLimiter, async
     subtypeGroups: mergedSubtype,
   };
 
-  // 返回前再次校验标杆公开状态（文档 11：计算中变更为不公开则丢弃结果）
-  const finalCheck = await requireBenchmarkOpen(benchmarkAccountId);
+  // 返回前再次校验查看者权限与标杆状态
+  const [stillAllowed, finalCheck] = await Promise.all([
+    viewerStillCanCompare(req.session.user),
+    requireBenchmarkOpen(benchmarkAccountId),
+  ]);
+  if (!stillAllowed) return denyPermission(res, 'benchmark.view');
   if (!finalCheck) return res.status(404).json({ error: '该仓位已取消公开' });
-  // 隐私竞态修复：①按【最新】visibility 脱敏（public→semi_public 也按新状态隐藏标杆数量/市值）
-  //              ②响应中的公开状态也必须同步为最新值（否则数据已脱敏但标签仍显示"公开仓位"）
   const effectiveVisibility = finalCheck.position_visibility;
   comparison.benchmarkAccount.visibility = effectiveVisibility;
   comparison.overview.benchmarkUpdatedAt = holdingsUpdatedAt(finalCheck);
@@ -207,8 +257,9 @@ router.post('/position-comparisons/compare', requireLogin, compareLimiter, async
   res.json(result);
 }));
 
-// ========== 复制测算（7 节） ==========
-router.post('/position-comparisons/replicate', requireLogin, compareLimiter, asyncHandler(async (req, res) => {
+// ========== 复制测算（7 节；需 benchmark.view） ==========
+router.post('/position-comparisons/replicate', requireLogin, requirePermission('benchmark.view'), compareLimiter, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   const { myAccountName, benchmarkAccountId, availableCash } = req.body || {};
   if (!myAccountName || !benchmarkAccountId) return res.status(400).json({ error: '缺少参数' });
   if (!isValidAccountName(myAccountName)) return res.status(400).json({ error: '账户名不合法' });
@@ -221,14 +272,12 @@ router.post('/position-comparisons/replicate', requireLogin, compareLimiter, asy
   const benchRow = await requireBenchmarkOpen(benchmarkAccountId);
   if (!benchRow) return res.status(404).json({ error: '该仓位已取消公开' });
 
-  // 统一估值（同一批行情 + 同一汇率）
   const uni = await prepareUnifiedEstimation(req.session.user, myAccountName, benchRow);
   const [mySide, benchSide] = await Promise.all([
     buildSide(req.session.user, myAccountName, 'private', uni.quotes, uni.hkRate),
     buildSide(benchRow.username, benchRow.account_name, benchRow.position_visibility, uni.quotes, uni.hkRate),
   ]);
 
-  // 交易单位：A 股按市场规则，港股查 market.instrument_trade_rules
   const lotRules = new Map();
   const hkInstrumentIds = new Map();
   for (const p of benchSide.positions) {
@@ -239,13 +288,11 @@ router.post('/position-comparisons/replicate', requireLogin, compareLimiter, asy
   const hkLots = await getHkLotRulesByInstrumentIds(hkInstrumentIds);
   for (const [code, rule] of hkLots) lotRules.set(code, { market: 'HK', buy_lot_size_shares: rule.buy_lot_size_shares });
 
-  // 价格表（统一估值中的最新价：A 股人民币、港股港币原价）
   const prices = new Map();
   for (const p of benchSide.positions) prices.set(p.code, p.price);
 
   const result = replicatePositions(mySide, benchSide, cash, lotRules, prices, uni.hkRate);
 
-  // 每手股数数据来源与缓存状态（9.2）
   const tradeRuleSources = [];
   for (const [code, rule] of lotRules) {
     if (rule.market === 'HK') {
@@ -273,10 +320,12 @@ router.post('/position-comparisons/replicate', requireLogin, compareLimiter, asy
     items: result.items,
     summary: result.summary,
   };
-  // 返回前再次校验标杆公开状态（文档 11：计算中变更为不公开则丢弃结果）
-  const finalCheck = await requireBenchmarkOpen(benchmarkAccountId);
+  const [stillAllowed, finalCheck] = await Promise.all([
+    viewerStillCanCompare(req.session.user),
+    requireBenchmarkOpen(benchmarkAccountId),
+  ]);
+  if (!stillAllowed) return denyPermission(res, 'benchmark.view');
   if (!finalCheck) return res.status(404).json({ error: '该仓位已取消公开' });
-  // 隐私竞态：公开状态同步为最新值（计算期间 public→semi_public 时响应不显示"公开仓位"）
   response.benchmarkVisibility = finalCheck.position_visibility;
   res.json(response);
 }));

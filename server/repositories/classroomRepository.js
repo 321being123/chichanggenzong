@@ -269,13 +269,16 @@ async function fetchCbCalibrationBuckets(client) {
 // ---------- 沙盘场次、轮次、成员、草稿、提交、结算 ----------
 
 async function insertClassroom(client, data) {
+  const ownerSubjectId = data.ownerSubjectId || data.createdBySubjectId;
+  const ownerUsername = data.ownerUsername || data.createdByUsername;
   const { rows } = await q(client).query(
     `INSERT INTO public.classroom_classrooms (
        classroom_code, title, mode, blind_mode, identity_revealed, status,
        current_round, state_version, initial_cash_cents, start_year, end_year,
        total_rounds, created_by_subject_id, created_by_username,
+       owner_subject_id, owner_username,
        scenario_snapshot, precheck_summary
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
      RETURNING *`,
     [
       data.classroomCode,
@@ -292,6 +295,8 @@ async function insertClassroom(client, data) {
       data.totalRounds || 15,
       data.createdBySubjectId,
       data.createdByUsername,
+      ownerSubjectId,
+      ownerUsername,
       JSON.stringify(data.scenarioSnapshot),
       JSON.stringify(data.precheckSummary || {}),
     ]
@@ -323,24 +328,31 @@ async function findClassroomByCode(code, client) {
   return rows[0] || null;
 }
 
-async function listClassroomsForAdmin({ page = 1, pageSize = 100 } = {}) {
+async function listClassroomsForAdmin({ page = 1, pageSize = 100, ownerSubjectId = null } = {}) {
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
   const safeSize = Math.min(100, Math.max(1, Number.parseInt(pageSize, 10) || 100));
   const offset = (safePage - 1) * safeSize;
-  const [{ rows: countRows }, { rows }] = await Promise.all([
-    pool.query('SELECT COUNT(*)::int AS total FROM public.classroom_classrooms'),
-    pool.query(
-      `SELECT c.classroom_id, c.classroom_code, c.title, c.mode, c.blind_mode,
+  const hasOwner = ownerSubjectId != null && String(ownerSubjectId).trim() !== '';
+  const countSql = hasOwner
+    ? 'SELECT COUNT(*)::int AS total FROM public.classroom_classrooms WHERE owner_subject_id = $1'
+    : 'SELECT COUNT(*)::int AS total FROM public.classroom_classrooms';
+  const countParams = hasOwner ? [String(ownerSubjectId)] : [];
+  const listSql = `SELECT c.classroom_id, c.classroom_code, c.title, c.mode, c.blind_mode,
               c.identity_revealed, c.status, c.current_round, c.state_version,
               c.start_year, c.end_year, c.total_rounds, c.created_at, c.completed_at,
+              c.created_by_subject_id, c.created_by_username,
+              c.owner_subject_id, c.owner_username,
               COUNT(m.member_id)::int AS member_count
        FROM public.classroom_classrooms c
        LEFT JOIN public.classroom_members m ON m.classroom_id = c.classroom_id
+       ${hasOwner ? 'WHERE c.owner_subject_id = $1' : ''}
        GROUP BY c.classroom_id
        ORDER BY c.created_at DESC, c.classroom_id DESC
-       LIMIT $1 OFFSET $2`,
-      [safeSize, offset]
-    ),
+       LIMIT $${hasOwner ? 2 : 1} OFFSET $${hasOwner ? 3 : 2}`;
+  const listParams = hasOwner ? [String(ownerSubjectId), safeSize, offset] : [safeSize, offset];
+  const [{ rows: countRows }, { rows }] = await Promise.all([
+    pool.query(countSql, countParams),
+    pool.query(listSql, listParams),
   ]);
   const total = Number(countRows[0]?.total || 0);
   return {
@@ -350,6 +362,28 @@ async function listClassroomsForAdmin({ page = 1, pageSize = 100 } = {}) {
     pageSize: safeSize,
     totalPages: Math.max(1, Math.ceil(total / safeSize)),
   };
+}
+
+async function updateClassroomOwner(client, { classroomId, ownerSubjectId, ownerUsername }) {
+  const { rows } = await q(client).query(
+    `UPDATE public.classroom_classrooms
+        SET owner_subject_id = $2, owner_username = $3, updated_at = now()
+      WHERE classroom_id = $1
+      RETURNING *`,
+    [classroomId, String(ownerSubjectId), String(ownerUsername)]
+  );
+  return rows[0] || null;
+}
+
+async function readUserAuthForSseRecheck(subjectId, client) {
+  const { rows } = await q(client).query(
+    `SELECT username, status, auth_version, subject_id::text AS subject_id
+       FROM public.users
+      WHERE subject_id::text = $1
+      LIMIT 1`,
+    [String(subjectId)]
+  );
+  return rows[0] || null;
 }
 
 async function listClassroomsForSubject(subjectId) {
@@ -961,6 +995,8 @@ module.exports = {
   listClassroomsForAdmin,
   listClassroomsForSubject,
   updateClassroomState,
+  updateClassroomOwner,
+  readUserAuthForSseRecheck,
   deleteClassroom,
   insertRound,
   findRound,

@@ -19,16 +19,38 @@ async function checkAuth() {
     var hasAny = typeof profile.staff === 'boolean'
       ? profile.staff
       : (profile.role === 'admin' || Object.keys(caps).some(function (key) { return caps[key]; }));
-    if (!hasAny) { adminProfile = null; window.adminNavigateHome(); return false; }
-    adminProfile = profile; window.adminShowIdentity(profile); return true;
-  } catch (error) { if (authEpoch === adminAuthEpoch) { adminProfile = null; window.adminNavigateLogin(); } return false; }
+    if (!hasAny) {
+      adminProfile = null;
+      if (window.SiteAuth) window.SiteAuth.clear('not_staff');
+      window.adminNavigateHome();
+      return false;
+    }
+    adminProfile = profile;
+    if (window.SiteAuth) window.SiteAuth.setProfile(profile, { reason: 'admin-checkAuth' });
+    window.adminShowIdentity(profile);
+    return true;
+  } catch (error) {
+    if (authEpoch === adminAuthEpoch) {
+      adminProfile = null;
+      if (window.SiteAuth) window.SiteAuth.clear('error');
+      window.adminNavigateLogin();
+    }
+    return false;
+  }
 }
 async function adminLogout() {
   adminAuthEpoch += 1;
   adminProfile = null;
+  if (window.SiteAuth) window.SiteAuth.clear('logout');
   await adminPostLogout();
   window.adminNavigateLoggedOut();
 }
+
+window.SiteSession = {
+  refreshProfile: function () { return checkAuth(); },
+  hasAction: function (code) { return window.SiteAuth ? window.SiteAuth.hasAction(code) : false; },
+  getAccountIdentity: function () { return window.SiteAuth ? window.SiteAuth.getAccountIdentity() : ''; },
+};
 
 // ====== 身份＋序号守卫（通用） ======
 function adminBegin(state) {
@@ -425,6 +447,25 @@ async function adminOpsRefresh(kind) {
 }
 function opsRefreshBondSafety() { return adminOpsRefresh('safety'); }
 function opsRefreshBondValuation() { return adminOpsRefresh('valuation'); }
+async function adminOpsQueueClassroomBackfill(startYear) {
+  var current = adminIdentityCurrent();
+  window.adminSetOpsBusy('ops-classroom-backfill', true);
+  try {
+    var response = await adminPostClassroomWindowBackfill(startYear);
+    if (!current()) return;
+    if (!response.ok) {
+      window.showToast((response.payload && response.payload.error) || '沙盘历史窗口补齐排队失败');
+      return;
+    }
+    var y = Number(startYear || 2011);
+    window.showToast('已排队沙盘历史窗口补齐（' + y + '-' + (y + 14) + '），请在定时任务查看进度');
+    opsLoadJobs();
+  } catch (error) {
+    if (current()) window.showToast('网络错误');
+  } finally {
+    if (current()) window.adminSetOpsBusy('ops-classroom-backfill', false);
+  }
+}
 async function adminOpsImportFederalFunds(form) {
   if (!form) { window.showToast('请先选择利率文件'); return; }
   var current = adminIdentityCurrent(); window.adminSetOpsBusy('ops-fed-import', true);
@@ -644,6 +685,12 @@ async function adminPutHolidays(year, dates) {
 async function adminFetchAudit(qs) { return window.siteApi.get('/api/admin/audit?' + qs); }
 async function adminPostBondSafetyRefresh() { return window.siteApi.post('/api/bond-safety/refresh', {}); }
 async function adminPostBondValuationRefresh() { return window.siteApi.post('/api/bond-valuation/refresh', {}); }
+async function adminPostClassroomWindowBackfill(startYear) {
+  return window.siteApi.post('/api/admin/jobs/classroom-window-backfill', {
+    startYear: Number(startYear || 2011),
+    totalRounds: 15,
+  });
+}
 function adminFetchModels() { return window.siteApi.get('/api/admin/models'); }
 async function adminSaveModelReq(url, method, body) {
   return window.siteApi.request(url, { method: method, headers: window.siteApi.jsonHeaders(), body: JSON.stringify(body) });

@@ -7,7 +7,7 @@ let jobsVisibilityBound = false;
 const VIEW_TITLES = {
   overview: '概览仪表盘',
   analytics: '网站数据看板',
-  users: '用户管理',
+  users: '用户与权限',
   jobs: '定时任务',
   settings: '全局参数',
   audit: '操作审计',
@@ -16,32 +16,38 @@ const VIEW_TITLES = {
   feedback: '反馈管理',
   notifications: '站内通知',
   arbitrage: '套利审核',
-  access: '权限管理'
+  access: '用户与权限'
 };
 
-// 后台视图所需动作权限（数组内任一成立即可见；无映射者仅需任一后台权限，与后端 requireStaff 一致）
-// 2026-11-29 统一授权：概览与全站审计各自独立，不再对员工通用放行
+// 后台视图所需动作权限（数组内任一成立即可见；2026-11-30 二期切换为细分后台权限，合并用户与权限）
 const VIEW_PERMISSION = {
   overview: ['system.overview_read'],
   audit: ['audit.read'],
-  access: ['access.manage'],
-  users: ['users.manage'],
+  access: ['access.manage', 'users.read', 'users.status', 'users.reset_password', 'users.delete'],
+  users: ['users.read', 'users.status', 'users.reset_password', 'users.delete'],
   knowledge: ['articles.moderate'],
   feedback: ['feedback.read'],
   notifications: ['notifications.broadcast'],
-  analytics: ['ops.manage'],
-  jobs: ['ops.manage'],
-  settings: ['ops.manage'],
-  ops: ['ops.manage'],
-  arbitrage: ['ops.manage'],
+  analytics: ['analytics.read'],
+  jobs: ['jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts'],
+  settings: ['settings.read', 'settings.write', 'integrations.read', 'integrations.write', 'brokers.read', 'brokers.write'],
+  ops: ['jobs.read', 'jobs.run', 'jobs.backfill'],
+  arbitrage: ['arbitrage.read', 'arbitrage.review', 'arbitrage.sync'],
 };
 
-// 当前账号的有效动作权限（服务端在 /api/me 与后台接口里按显式角色关系算好）
+// 当前账号的有效动作权限（优先从共享轻量会话模块 SiteAuth 读取）
 function adminPermissions() {
+  if (window.SiteAuth && typeof window.SiteAuth.getPermissions === 'function') {
+    const list = window.SiteAuth.getPermissions();
+    if (list.length || !adminProfile) return list;
+  }
   if (!adminProfile) return [];
   return Array.isArray(adminProfile.permissions) ? adminProfile.permissions : [];
 }
 function adminCanPermission(perm) {
+  if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+    return window.SiteAuth.hasAction(perm);
+  }
   return adminPermissions().indexOf(perm) >= 0;
 }
 function adminCanAny(perms) {
@@ -107,6 +113,11 @@ function applyMenuPermissions() {
 }
 
 function switchView(view) {
+  // 旧链接兼容：原「用户管理」导向合并后的「用户与权限 → 用户」子页
+  if (view === 'users') {
+    view = 'access';
+    if (typeof accessState === 'object' && accessState) accessState.tab = 'users';
+  }
   if (view !== 'jobs' && jobsPollTimer) { clearInterval(jobsPollTimer); jobsPollTimer = null; }
   document.querySelectorAll('.admin-menu-item').forEach(function (i) {
     i.classList.toggle('active', i.dataset.view === view);
@@ -1628,6 +1639,11 @@ function renderOps() {
         '<button class="btn btn-primary" id="ops-bond-valuation-refresh" data-act="opsRefreshBondValuation">立即刷新</button>') +
       opsCard('美国十年期国债收益率', '由 Tushare us_tycr.y10 自动同步，并用于港股格雷厄姆指数计算。',
         '<span data-style="color:#55705d;">定时任务自动更新，无需手工导入</span>') +
+      (adminCanPermission('jobs.backfill')
+        ? opsCard('沙盘历史窗口补齐', '按目标起始年份排队补齐模拟沙盘真实场次 15 年历史行情与停牌日历（复用既有补数任务队列）。',
+            '<div class="filter-bar"><input id="ops-classroom-start-year" type="number" min="1995" max="2020" value="2011" data-style="width:92px;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px;font-size:16px;">' +
+            '<button class="btn btn-primary" id="ops-classroom-backfill" data-act="opsQueueClassroomBackfill">排队补齐</button></div>')
+        : '') +
     '</div>' +
     '<div class="ops-jobs"><div class="ops-jobs-head"><span>最近任务状态</span><button class="btn btn-outline btn-sm" data-act="opsLoadJobs">刷新</button></div>' +
     '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>状态</th><th>开始</th><th>结束</th><th>结果</th></tr></thead>' +
@@ -1648,6 +1664,11 @@ function opsImportFederalFunds() {
   const form = file ? new FormData() : null;
   if (form) form.append('file', file);
   return window.adminOpsImportFederalFunds(form);
+}
+function opsQueueClassroomBackfill() {
+  const input = document.getElementById('ops-classroom-start-year');
+  const startYear = Number(input && input.value ? input.value : 2011);
+  return window.adminOpsQueueClassroomBackfill(startYear);
 }
 function adminPaintOpsJobs(payload) {
   const tb = document.getElementById('ops-jobs-tbody'); if (!tb) return;

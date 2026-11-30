@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
-const { requireLogin, checkLocked, recordFail, clearFail, checkRegLimit, requireSessionStore, isAdminIdentity, hasCapability, CAPABILITY_WHITELIST } = require('../middleware/auth');
+const { requireLogin, checkLocked, recordFail, clearFail, checkRegLimit, requireSessionStore, isAdminIdentity, hasCapability, CAPABILITY_WHITELIST, setPrivateNoStore } = require('../middleware/auth');
 const { mailer, REGISTER_CODE } = require('../config');
 const { registerUser, hashPwd, verifyPwd, isLegacyHash, changePassword, upgradePasswordHash, syncUserAccounts, getUserProfile, getUserAuth, getUserForPasswordReset, updateUserProfile, updateLastLogin, getConfig } = require('../db');
 const { recordServerEvent } = require('../services/siteAnalytics');
@@ -173,6 +173,8 @@ router.post('/logout', (req, res) => {
   });
 });
 router.get('/me', asyncHandler(async (req, res) => {
+  // 2026-11-30 权限二期 §9.3.1：/api/me 响应统一禁止缓存并按 Cookie 区分变体
+  setPrivateNoStore(res);
   if (!req.session.user) return res.json({ username: null });
   // AUTH-01：会话失效（账号删除/禁用/版本不一致）时不再返回旧身份，按游客处理
   const a = await getUserAuth(req.session.user);

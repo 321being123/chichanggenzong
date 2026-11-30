@@ -184,6 +184,10 @@
       if (typeof EventSource === 'undefined') return null;
       return new EventSource('/api/classroom/' + classroomId + '/events');
     },
+    openTeacherEventStream: function (classroomId) {
+      if (typeof EventSource === 'undefined') return null;
+      return new EventSource('/api/classroom/admin/' + classroomId + '/events');
+    },
   };
 
   global.classroomApi = classroomApi;

@@ -2001,7 +2001,14 @@
       "role": "view",
       "batch": 4,
       "status": "registered",
-      "note": "后台权限管理视图：角色说明、成员分配、权限反查、收件设置；取数经 siteApi 与 presenter"
+      "note": "后台用户与权限统一视图：用户、自定义角色与影响预览、功能权限反查、授权记录与失管课堂接管；取数经 siteApi"
+    },
+    {
+      "path": "public/js/site-auth.js",
+      "role": "frontend_infrastructure",
+      "batch": 4,
+      "status": "registered",
+      "note": "站内共享轻量会话与权限模块：主站、后台与模拟沙盘统一从 /api/me 读取 hasAction、accountIdentity 与合并刷新"
     },
     {
       "path": "server/services/accessControl.js",
@@ -2142,6 +2149,7 @@
           "public/js/utils.js",
           "public/js/presenters/utils-presenter.js",
           "public/js/api/client.js",
+          "public/js/site-auth.js",
           "public/shared/dialog.js",
           "public/shared/business-table.js",
           "public/js/admin-analytics.js",

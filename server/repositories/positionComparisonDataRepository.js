@@ -3,16 +3,27 @@ const { pool } = require('../db/connection');
 // 自 server/services/positionComparison.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
 
 async function listBenchmarks(currentUsername) {
+  // 2026-11-30 二期 §9.2：标杆列表每次复核发布者有效状态（active）、当前有效 benchmark.publish 权限与公开状态
   const { rows } = await pool.query(
     `SELECT a.id AS account_id, a.account_name, a.username, a.position_visibility,
             COALESCE(u.nickname, a.username) AS nickname,
             a.updated_at,
             ad.updated_at AS data_updated_at
        FROM accounts a
-       LEFT JOIN users u ON u.username = a.username
+       JOIN users u ON u.username = a.username
        LEFT JOIN account_data ad ON ad.username=a.username AND ad.account_name=a.account_name
       WHERE a.position_visibility <> 'private'
         AND a.username <> $1
+        AND u.status = 'active'
+        AND EXISTS (
+          SELECT 1
+            FROM public.auth_member_roles mr
+            JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
+            JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
+           WHERE mr.username = u.username
+             AND mr.subject_id = u.subject_id
+             AND rp.permission = 'benchmark.publish'
+        )
       ORDER BY a.updated_at DESC NULLS LAST`,
     [currentUsername]
   );

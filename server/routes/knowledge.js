@@ -8,7 +8,7 @@ const dns = require('dns').promises;
 const { pool, auditLog } = require('../db');
 const knowledgeRepository = require('../repositories/knowledgeRepository');
 const commentService = require('../services/commentService');
-const { requireLogin, optionalLogin } = require('../middleware/auth');
+const { requireLogin, optionalLogin, setPrivateNoStore, setAuthVaryCache } = require('../middleware/auth');
 const accessControl = require('../services/accessControl');
 const rateLimit = require('../middleware/rateLimit');
 const { redis } = require('../config');
@@ -150,9 +150,39 @@ function canWriteKind(info, kind) {
   return normalizeKind(kind) === 'research' ? info.canWriteResearch : info.canWriteNotes;
 }
 
-// 文章访问校验：本人文章 + 栏目对应的动作权限。
-// action=edit 时按文章当前状态取权限（已发布用发布权限，草稿用写作权限），
-// 这样「只给草稿权限」的账号无法借编辑接口改动已发布内容。
+// 栏目动作真值表（2026-11-30 权限二期 §9.3.1）：
+// 草稿：有栏目写作权时 can_edit/can_delete 生效；同时有栏目写作与发布权时 can_publish 生效；can_unpublish=false。
+// 已发布：有栏目发布权时 can_edit/can_delete/can_unpublish 生效；can_publish=false。
+function projectArticleActions(article, req, username) {
+  const kind = normalizeKind(article && article.article_kind);
+  const owner = !!username && article && article.author_username === username;
+  const hasWrite = owner && canDo(req, kindPermission(kind, 'write'));
+  const hasPublish = owner && canDo(req, kindPermission(kind, 'publish'));
+  const isPublished = article && article.status === 'published';
+  if (isPublished) {
+    return {
+      can_edit: hasPublish,
+      can_delete: hasPublish,
+      can_publish: false,
+      can_unpublish: hasPublish,
+    };
+  }
+  return {
+    can_edit: hasWrite,
+    can_delete: hasWrite,
+    can_publish: hasWrite && hasPublish,
+    can_unpublish: false,
+  };
+}
+
+function computeOrderVersion(rows) {
+  const sig = (rows || []).map(function (r) {
+    return String(r.id) + ':' + String(r.sort_order == null ? '' : r.sort_order);
+  }).join(',');
+  return crypto.createHash('sha256').update(sig).digest('hex').slice(0, 16);
+}
+
+// 文章访问校验：本人文章 + 栏目对应的动作权限（与真值表完全同源）。
 function requireArticleAccess(action) {
   // 具名函数：静态回归与路由检视都按名字识别文章作者+栏目权限校验
   return async function requireArticleAccessGuard(req, res, next) {
@@ -165,11 +195,23 @@ function requireArticleAccess(action) {
       if (!row) return res.status(404).json({ error: '文章不存在' });
       if (row.author_username !== username) return res.status(403).json({ error: '无权操作该文章' });
       const kind = normalizeKind(row.article_kind);
-      const needPublish = action === 'publish' || (action === 'edit' && row.status === 'published')
-        || (action === 'delete' && row.status === 'published');
-      const permission = kindPermission(kind, needPublish ? 'publish' : 'write');
-      if (!canDo(req, permission)) return deny(res, permission);
-      req.articleAccess = { id: id, kind: kind, status: row.status, permission: permission };
+      const writePerm = kindPermission(kind, 'write');
+      const publishPerm = kindPermission(kind, 'publish');
+      let requiredPerms = [];
+      if (action === 'publish') {
+        // 草稿首次发布须同时具备栏目写作与发布权限；已发布文章复用发布权限
+        requiredPerms = row.status === 'published' ? [publishPerm] : [writePerm, publishPerm];
+      } else if (action === 'unpublish') {
+        requiredPerms = [publishPerm];
+      } else if (action === 'edit' || action === 'delete') {
+        requiredPerms = row.status === 'published' ? [publishPerm] : [writePerm];
+      } else {
+        requiredPerms = [writePerm];
+      }
+      for (const perm of requiredPerms) {
+        if (!canDo(req, perm)) return deny(res, perm);
+      }
+      req.articleAccess = { id: id, kind: kind, status: row.status, permission: requiredPerms[0] };
       next();
     } catch (e) {
       return res.status(500).json({ error: '校验权限失败' });
@@ -196,6 +238,7 @@ async function requireCategoryOwner(req, res, next) {
 
 // 当前登录用户可执行动作（供前端隐藏写按钮、分类管理与发布入口）
 router.get('/can-write', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   try {
     const info = await getUserKsInfo(req);
     res.json(info);
@@ -220,6 +263,7 @@ function buildTree(rows) {
 // ---------- 分类目录树 ----------
 // P2-6：读取接口不再写库（默认分类由迁移 018 幂等种子）
 router.get('/categories', optionalLogin, asyncHandler(async (req, res) => {
+  setAuthVaryCache(req, res);
   try {
     const username = req.authUser && req.authUser.username;
     const rows = await knowledgeRepository.listCategories({ username });
@@ -354,32 +398,79 @@ router.get('/link-targets', requireLogin, requireKsWrite, asyncHandler(async (re
   }
 }));
 
-// ---------- 我的草稿（2026-11-29）----------
-// 有任一写作能力即可进入；只查询当前账号有权编辑的本人草稿，草稿失权后自动从该列表移除。
+// ---------- 我的草稿（2026-11-29；2026-11-30 二期增设失权只读入口）----------
+// 有任一写作能力即可进入；只查询当前账号有权编辑的本人草稿，草稿失权后从可编辑列表移除。
 router.get('/my-drafts', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   try {
     const info = await getUserKsInfo(req);
     const kinds = [];
-    if (info.canWriteNotes) kinds.push('note');
-    if (info.canWriteResearch) kinds.push('research');
-    if (!kinds.length) return res.json({ items: [], total: 0, kinds: [], limit: 20, offset: 0 });
+    const readonlyKinds = [];
+    if (info.canWriteNotes) kinds.push('note'); else readonlyKinds.push('note');
+    if (info.canWriteResearch) kinds.push('research'); else readonlyKinds.push('research');
+    const readonlyData = readonlyKinds.length
+      ? await knowledgeRepository.listMyDrafts({ username: req.session.user, kinds: readonlyKinds, limit: 1, offset: 0 })
+      : { total: 0 };
+    if (!kinds.length) {
+      return res.json({ items: [], total: 0, kinds: [], readonlyTotal: readonlyData.total, limit: 20, offset: 0 });
+    }
     const wanted = ARTICLE_KINDS.indexOf(req.query.kind) >= 0
       ? kinds.filter(function (k) { return k === req.query.kind; })
       : kinds;
-    if (!wanted.length) return res.json({ items: [], total: 0, kinds: kinds, limit: 20, offset: 0 });
+    if (!wanted.length) {
+      return res.json({ items: [], total: 0, kinds: kinds, readonlyTotal: readonlyData.total, limit: 20, offset: 0 });
+    }
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
     const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
     const data = await knowledgeRepository.listMyDrafts({
       username: req.session.user, kinds: wanted, limit: limit, offset: offset,
     });
-    res.json({ items: data.items, total: data.total, kinds: kinds, limit: limit, offset: offset });
+    const items = (data.items || []).map(function (item) {
+      const actions = projectArticleActions(Object.assign({ author_username: req.session.user }, item), req, req.session.user);
+      return Object.assign({}, item, actions);
+    });
+    res.json({ items: items, total: data.total, kinds: kinds, readonlyTotal: readonlyData.total, limit: limit, offset: offset });
   } catch (e) {
     res.status(500).json({ error: '读取我的草稿失败' });
   }
 }));
 
+// 失权历史草稿专有只读入口（2026-11-30 §9.3.1）：作者失去某栏目写作权后仍可只读查看本人历史草稿，但不可编辑/删除/发布。
+router.get('/my-readonly-drafts', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const info = await getUserKsInfo(req);
+    const readonlyKinds = [];
+    if (!info.canWriteNotes) readonlyKinds.push('note');
+    if (!info.canWriteResearch) readonlyKinds.push('research');
+    if (!readonlyKinds.length) return res.json({ items: [], total: 0, kinds: [], limit: 20, offset: 0 });
+    const wanted = ARTICLE_KINDS.indexOf(req.query.kind) >= 0
+      ? readonlyKinds.filter(function (k) { return k === req.query.kind; })
+      : readonlyKinds;
+    if (!wanted.length) return res.json({ items: [], total: 0, kinds: readonlyKinds, limit: 20, offset: 0 });
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+    const data = await knowledgeRepository.listMyDrafts({
+      username: req.session.user, kinds: wanted, limit: limit, offset: offset,
+    });
+    const items = (data.items || []).map(function (item) {
+      return Object.assign({}, item, {
+        readonly: true,
+        can_edit: false,
+        can_delete: false,
+        can_publish: false,
+        can_unpublish: false,
+      });
+    });
+    res.json({ items: items, total: data.total, kinds: readonlyKinds, limit: limit, offset: offset });
+  } catch (e) {
+    res.status(500).json({ error: '读取只读历史草稿失败' });
+  }
+}));
+
 // ---------- 文章列表 ----------
 router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
+  setAuthVaryCache(req, res);
   try {
     // 只信任 optionalLogin 校验后的 req.authUser，禁止用已吊销会话直接读取草稿。
     const username = req.authUser && req.authUser.username;
@@ -392,7 +483,8 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
     const caseId = /^[1-9]\d{0,17}$/.test(caseIdRaw) ? caseIdRaw : null;
     const params = [];
     let where = '';
-    // 可见性规则（P0-2）
+    // 可见性规则（P0-2 + 二期 §9.3.1）：公开列表仅含公开内容；审核走后台专用入口，
+    // 作者可见本人草稿（失权后只读），作者状态不改变他人草稿可见范围。
     if (!isLogin) {
       where = "WHERE a.status='published' ";
     } else if (me.isAdmin) {
@@ -424,6 +516,7 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
     }
     // 列表不返回 share_token（P0-2.5）
     const rawRows = await knowledgeRepository.listArticles({ where, values: params });
+    res.setHeader('X-Order-Version', computeOrderVersion(rawRows));
     const linkRows = rawRows.length
       ? await knowledgeRepository.listEntityLinksForArticles({ articleIds: rawRows.map(a => a.id) })
       : [];
@@ -432,18 +525,14 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
       if (!linksByArticle.has(l.article_id)) linksByArticle.set(l.article_id, []);
       linksByArticle.get(l.article_id).push(l);
     });
-    // 每篇按自己的栏目与状态给出可执行动作：草稿看写作权限，已发布看发布权限
+    // 每篇按真值表输出可执行动作
     const rows = rawRows.map(a => {
-      const kind = normalizeKind(a.article_kind);
-      const owner = !!username && a.author_username === username;
-      const kindWrite = owner && canWriteKind(me, kind);
-      const publishAllowed = owner && canDo(req, kindPermission(kind, 'publish'));
+      const actions = projectArticleActions(a, req, username);
       return {
         ...a,
+        article_kind: normalizeKind(a.article_kind),
         entity_links: linksByArticle.get(a.id) || [],
-        can_edit: kindWrite || publishAllowed,
-        can_delete: kindWrite || publishAllowed,
-        can_publish: publishAllowed,
+        ...actions,
       };
     });
     res.json(rows);
@@ -468,6 +557,7 @@ async function getRawArticle(id) {
 }
 
 router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
+  setAuthVaryCache(req, res);
   try {
     const id = parseInt(req.params.id, 10);
     const article = await getRawArticle(id);
@@ -475,18 +565,19 @@ router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
     const username = req.authUser && req.authUser.username;
     const isLogin = !!username;
     const me = isLogin ? await getUserKsInfo(req) : { isAdmin: false, username: null };
-    // 草稿仅作者或管理员可见
+    // 草稿仅作者（含失权后本人只读）或内容审核员可见
     if (article.status !== 'published' && !(me.isAdmin || article.author_username === username)) {
       return res.status(404).json({ error: '文章不存在或未发布' });
     }
-    const isOwner = !!(article.author_username === username && canWriteKind(me, article.article_kind));
-    const out = { ...article };
+    const actions = projectArticleActions(article, req, username);
+    const out = { ...article, article_kind: normalizeKind(article.article_kind) };
     delete out.share_token;
     out.entity_links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [id] });
-    out.can_edit = isOwner;
-    out.can_delete = isOwner;
-    // share_token 仅作者/管理员读取已发布单篇时返回
-    if (isOwner && article.status === 'published') out.share_token = article.share_token;
+    Object.assign(out, actions);
+    // 已发布文章分享口令：作者本人或审核员可读，公开分享仍按文章可见性判断
+    if (article.status === 'published' && (article.author_username === username || me.isAdmin)) {
+      out.share_token = article.share_token;
+    }
     res.json(out);
   } catch (e) {
     res.status(500).json({ error: '读取文章失败' });
@@ -507,12 +598,20 @@ router.get('/share/:token', asyncHandler(async (req, res) => {
 }));
 
 // ---------- 新建 ----------
-// 新建文章：按目标栏目（默认投资笔记）与目标状态判定动作权限
+// 新建文章：按目标栏目（默认投资笔记）与目标状态判定动作权限；新建即发布需同时具备栏目写作与发布权限
 function requireArticleCreate(req, res, next) {
-  const kind = normalizeKind(req.body && req.body.article_kind);
+  const rawKind = req.body && req.body.article_kind;
+  if (rawKind !== undefined && rawKind !== null && rawKind !== '' && ARTICLE_KINDS.indexOf(rawKind) < 0) {
+    return res.status(400).json({ error: '文章栏目类型无效' });
+  }
+  const kind = normalizeKind(rawKind);
   const needPublish = (req.body && req.body.status) === 'published';
-  const permission = kindPermission(kind, needPublish ? 'publish' : 'write');
-  if (!canDo(req, permission)) return deny(res, permission);
+  const writePerm = kindPermission(kind, 'write');
+  if (!canDo(req, writePerm)) return deny(res, writePerm);
+  if (needPublish) {
+    const publishPerm = kindPermission(kind, 'publish');
+    if (!canDo(req, publishPerm)) return deny(res, publishPerm);
+  }
   req.articleCreate = { kind: kind, needPublish: needPublish };
   next();
 }
@@ -557,13 +656,16 @@ router.post('/articles', requireLogin, requireArticleCreate, asyncHandler(async 
   }
 }));
 
-// ---------- 分类内文章排序 ----------
-router.put('/articles/reorder', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
+// ---------- 分类内投资笔记排序（2026-11-30 §9.3.1 槽位保序 + 并发版本 + 并列冲突校验）----------
+router.put('/articles/reorder', requireLogin, requireNotesWrite, asyncHandler(async (req, res) => {
   const rawCategoryId = req.body.category_id;
   const categoryId = rawCategoryId === null || rawCategoryId === undefined || rawCategoryId === ''
     ? null
     : parseInt(rawCategoryId, 10);
   const orderedIds = Array.isArray(req.body.article_ids) ? req.body.article_ids.map(Number) : [];
+  const expectedOrderVersion = req.body && req.body.expected_order_version
+    ? String(req.body.expected_order_version).trim()
+    : null;
   if ((categoryId !== null && !Number.isInteger(categoryId)) || !orderedIds.length || orderedIds.some(id => !Number.isInteger(id))) {
     return res.status(400).json({ error: '排序参数无效' });
   }
@@ -576,26 +678,66 @@ router.put('/articles/reorder', requireLogin, requireKsWrite, asyncHandler(async
     const scopedRows = categoryId === null
       ? rows.rows
       : rows.rows.filter(row => Number(row.category_id) === categoryId);
-    const actualIds = scopedRows.map(row => row.id);
-    if (actualIds.length !== orderedIds.length || actualIds.some(id => !orderedIds.includes(id))) {
+
+    const currentOrderVersion = computeOrderVersion(scopedRows);
+    if (expectedOrderVersion && expectedOrderVersion !== currentOrderVersion) {
       await txControl.rollback(client);
-      return res.status(409).json({ error: '文章列表已变化，请刷新后重试' });
+      return res.status(409).json({
+        error: '分类内文章顺序已变化，请刷新后重试',
+        code: 'ORDER_VERSION_CONFLICT',
+        order_version: currentOrderVersion,
+      });
     }
-    // 批量排序按实际影响范围核验：只有内容审核权限可以动他人文章行
-    if (!canDo(req, 'articles.moderate') && scopedRows.some(row => row.author_username !== req.session.user)) {
+
+    // 仅允许在当前账号有权编辑的本人投资笔记行原有排序位置中重排；
+    // 研究文章与其他作者行完全保持原 sort_order 不动。
+    const editableRows = scopedRows.filter(row =>
+      row.author_username === req.session.user && normalizeKind(row.article_kind) === 'note'
+    );
+    const editableIdSet = new Set(editableRows.map(row => row.id));
+    if (editableRows.length !== orderedIds.length || orderedIds.some(id => !editableIdSet.has(id))) {
       await txControl.rollback(client);
-      return res.status(403).json({ error: '只能排序自己创建的文章' });
+      return res.status(409).json({
+        error: '可排序的投资笔记列表已变化或包含无权排序的文章，请刷新后重试',
+        code: 'ORDER_SET_CONFLICT',
+        order_version: currentOrderVersion,
+      });
     }
-    const queue = orderedIds.slice();
-    const finalIds = categoryId === null
-      ? queue
-      : rows.rows.map(row => Number(row.category_id) === categoryId ? queue.shift() : row.id);
-    for (let i = 0; i < finalIds.length; i++) {
-      await knowledgeRepository.updateArticleSortOrder({ sortOrder: (i + 1) * 10, id: finalIds[i] }, client);
+
+    // 收集可编辑行原有的排序槽位（已按 sort_order ASC, id ASC 排列）
+    const slots = editableRows.map(row => Number(row.sort_order));
+    const newSortById = new Map();
+    for (let i = 0; i < orderedIds.length; i++) {
+      newSortById.set(orderedIds[i], slots[i]);
     }
+
+    // 按列表稳定次序（sort_order ASC, id ASC）模拟重排后的实际展示结果：
+    // 若历史并列排序值导致仅靠原槽位无法实现目标顺序，直接报冲突并提示先整理历史排序值。
+    const simulated = scopedRows.map(row => ({
+      id: row.id,
+      sort_order: newSortById.has(row.id) ? newSortById.get(row.id) : Number(row.sort_order),
+    })).sort((a, b) => (a.sort_order - b.sort_order) || (a.id - b.id));
+    const resultingEditableOrder = simulated
+      .filter(row => editableIdSet.has(row.id))
+      .map(row => row.id);
+    const matchesRequested = resultingEditableOrder.length === orderedIds.length
+      && resultingEditableOrder.every((id, idx) => id === orderedIds[idx]);
+    if (!matchesRequested) {
+      await txControl.rollback(client);
+      return res.status(409).json({
+        error: '该分类存在并列的历史排序值，无法仅使用原排序位置实现目标顺序，请先整理该分类的历史排序值',
+        code: 'TIED_SORT_ORDER_CONFLICT',
+        order_version: currentOrderVersion,
+      });
+    }
+
+    for (let i = 0; i < orderedIds.length; i++) {
+      await knowledgeRepository.updateArticleSortOrder({ sortOrder: slots[i], id: orderedIds[i] }, client);
+    }
+    const nextOrderVersion = computeOrderVersion(simulated);
     await txControl.commit(client);
-    await auditLog(req.session.user, 'ks_article_reorder', categoryId, '调整分类内文章顺序').catch(() => {});
-    res.json({ ok: true });
+    await auditLog(req.session.user, 'ks_article_reorder', categoryId, '调整分类内本人投资笔记顺序').catch(() => {});
+    res.json({ ok: true, order_version: nextOrderVersion });
   } catch (e) {
     await txControl.rollback(client).catch(() => {});
     res.status(500).json({ error: '文章排序失败' });
@@ -684,7 +826,7 @@ router.post('/articles/:id/publish', requireLogin, requireArticleAccess('publish
   }
 }));
 
-router.post('/articles/:id/unpublish', requireLogin, requireArticleAccess('publish'), asyncHandler(async (req, res) => {
+router.post('/articles/:id/unpublish', requireLogin, requireArticleAccess('unpublish'), asyncHandler(async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     // 撤回为草稿：同事务失效该文章的评论通知（重新发布不自动恢复）
@@ -713,6 +855,7 @@ router.post('/articles/:id/view', asyncHandler(async (req, res) => {
 // ---------- 评论（楼中楼嵌套） ----------
 // 返回嵌套结构：一级评论（parent_id IS NULL）+ 其下 replies 数组
 router.get('/articles/:id/comments', optionalLogin, asyncHandler(async (req, res) => {
+  setAuthVaryCache(req, res);
   try {
     const id = parseInt(req.params.id, 10);
     const article = await getRawArticle(id);
@@ -828,10 +971,47 @@ router.delete('/comments/:id', requireLogin, asyncHandler(async (req, res) => {
   }
 }));
 
-// ---------- 链接导入（抓取网页正文转 Markdown） ----------
+// ---------- 链接导入与文件导入（2026-11-30 §9.3.1：按栏目校验写作权 + 按登录主体限频，抓取/缓冲前执行）----------
+function importSubjectKey(req) {
+  return (req.authUser && req.authUser.subject_identity) || (req.session && req.session.user) || clientIp(req);
+}
+
+function requireImportKind(source) {
+  return function requireImportKindGuard(req, res, next) {
+    const raw = source === 'query'
+      ? (req.query && req.query.article_kind)
+      : (req.body && req.body.article_kind);
+    if (raw !== undefined && raw !== null && raw !== '' && ARTICLE_KINDS.indexOf(raw) < 0) {
+      return res.status(400).json({ error: '导入目标栏目 article_kind 必须为 note 或 research' });
+    }
+    const kind = normalizeKind(raw);
+    const perm = kindPermission(kind, 'write');
+    if (!canDo(req, perm)) return deny(res, perm);
+    req.importKind = kind;
+    next();
+  };
+}
+
+const importUrlLimiter = rateLimit({
+  prefix: 'ks-import-url',
+  windowMs: 60 * 1000,
+  max: 10,
+  getKey: importSubjectKey,
+  message: '链接导入过于频繁，请稍后再试',
+});
+
+const importFileLimiter = rateLimit({
+  prefix: 'ks-import-file',
+  windowMs: 60 * 1000,
+  max: 15,
+  getKey: importSubjectKey,
+  message: '文件导入过于频繁，请稍后再试',
+});
+
 // 优先使用 Jina AI Reader（GitHub: jina-ai/reader），可绕过语雀等反爬站点；
 // 失败时回退到本地 fetch + Readability + Turndown。
-router.post('/import-url', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
+router.post('/import-url', requireLogin, requireImportKind('body'), importUrlLimiter, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   try {
     const url = String(req.body.url || '').trim();
     if (!url) return res.status(400).json({ error: '请提供文章链接' });
@@ -853,8 +1033,8 @@ router.post('/import-url', requireLogin, requireKsWrite, asyncHandler(async (req
     if ((result.content || '').length > LIMITS.markdown) {
       return res.status(413).json({ error: '抓取内容过大' });
     }
-    await auditLog(req.session.user, 'ks_import_url', '-', '链接导入：' + url).catch(() => {});
-    res.json(result);
+    await auditLog(req.session.user, 'ks_import_url', '-', '链接导入（' + req.importKind + '）：' + url).catch(() => {});
+    res.json(Object.assign({}, result, { article_kind: req.importKind }));
   } catch (e) {
     res.status(500).json({ error: '链接抓取失败' });
   }
@@ -931,7 +1111,8 @@ const upload = multer({
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
 });
 
-router.post('/import-file', requireLogin, requireKsWrite, upload.single('file'), asyncHandler(async (req, res) => {
+router.post('/import-file', requireLogin, requireImportKind('query'), importFileLimiter, upload.single('file'), asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
   try {
     if (!req.file) return res.status(400).json({ error: '未收到文件' });
     const fname = req.file.originalname || '';
@@ -956,8 +1137,8 @@ router.post('/import-file', requireLogin, requireKsWrite, upload.single('file'),
     }
     // P2-3：限制最终 Markdown 长度
     if (content.length > LIMITS.markdown) return res.status(413).json({ error: '文件内容过大' });
-    await auditLog(req.session.user, 'ks_import_file', '-', '文件导入：' + fname).catch(() => {});
-    res.json({ title: title, content: content });
+    await auditLog(req.session.user, 'ks_import_file', '-', '文件导入（' + req.importKind + '）：' + fname).catch(() => {});
+    res.json({ title: title, content: content, article_kind: req.importKind });
   } catch (e) {
     res.status(500).json({ error: '文件解析失败' });
   }

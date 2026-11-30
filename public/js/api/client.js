@@ -24,30 +24,83 @@
     return withTelemetry(Object.assign({ 'Content-Type': 'application/json' }, extra || {}));
   }
 
-  // 撤权刷新（2026-11-29）：服务端按动作权限拒绝时返回 denied='permission'。
-  // 页面收到这类拒绝必须合并刷新当前账号权限、刷新菜单与按钮，并保留未提交的编辑内容；
-  // 同一批并发拒绝只触发一次刷新，避免连续重拉 /api/me。
-  var permissionRefresh = { promise: null, timer: null };
+  // 撤权刷新（2026-11-29；2026-11-30 二期扩展到 requestRaw / fetchResponse 并校验账号主体）：
+  // 服务端按动作权限拒绝时返回 403 + denied='permission'。
+  // 页面收到这类拒绝后按发起时的账号主体合并刷新当前权限、重绘菜单与按钮并保留未提交输入；
+  // 若刷新期间账号切换则丢弃旧响应。
+  var permissionRefresh = { promise: null, timer: null, identity: '', epoch: 0 };
 
-  function schedulePermissionRefresh(payload) {
+  function currentAuthIdentity() {
+    if (global.SiteAuth && typeof global.SiteAuth.getAccountIdentity === 'function') {
+      return String(global.SiteAuth.getAccountIdentity() || '');
+    }
+    return typeof global.accountIdentity === 'string' ? global.accountIdentity : '';
+  }
+
+  function currentAuthEpoch() {
+    if (global.SiteAuth && typeof global.SiteAuth.getSessionEpoch === 'function') {
+      return Number(global.SiteAuth.getSessionEpoch() || 0);
+    }
+    return 0;
+  }
+
+  function schedulePermissionRefresh(payload, startIdentity, startEpoch) {
     try {
-      if (global.SiteSession && typeof global.SiteSession.refreshProfile === 'function') {
-        if (!permissionRefresh.promise) {
+      var nowIdentity = currentAuthIdentity();
+      var nowEpoch = currentAuthEpoch();
+      // 发起请求后已切号：丢弃旧账号的 403 拒绝事件，不污染当前账号界面
+      if (startIdentity !== undefined && startIdentity !== nowIdentity) return;
+      if (startEpoch !== undefined && startEpoch !== nowEpoch) return;
+
+      var detail = Object.assign({ accountIdentity: nowIdentity }, payload || {});
+      var refreshFn = (global.SiteSession && typeof global.SiteSession.refreshProfile === 'function')
+        ? function () { return global.SiteSession.refreshProfile({ reason: 'permission-denied', dropOnSwitch: true, forceNotify: true }); }
+        : (global.SiteAuth && typeof global.SiteAuth.refreshProfile === 'function')
+          ? function () { return global.SiteAuth.refreshProfile({ reason: 'permission-denied', dropOnSwitch: true, forceNotify: true }); }
+          : null;
+
+      if (refreshFn) {
+        if (!permissionRefresh.promise || permissionRefresh.identity !== nowIdentity || permissionRefresh.epoch !== nowEpoch) {
+          clearTimeout(permissionRefresh.timer);
+          permissionRefresh.identity = nowIdentity;
+          permissionRefresh.epoch = nowEpoch;
           permissionRefresh.promise = new Promise(function (resolve) {
-            clearTimeout(permissionRefresh.timer);
             permissionRefresh.timer = setTimeout(async function () {
+              var snapIdentity = permissionRefresh.identity;
+              var snapEpoch = permissionRefresh.epoch;
               permissionRefresh.promise = null;
-              try { await global.SiteSession.refreshProfile(); } catch (_) { /* 刷新失败保留旧视图，不打断用户 */ }
-              try {
-                global.dispatchEvent(new CustomEvent('site:permission-refreshed', { detail: payload || {} }));
-              } catch (_) {}
+              if (currentAuthIdentity() !== snapIdentity || currentAuthEpoch() !== snapEpoch) {
+                return resolve();
+              }
+              try { await refreshFn(); } catch (_) { /* 刷新失败保留旧视图，不打断用户 */ }
+              if (currentAuthIdentity() === snapIdentity && currentAuthEpoch() === snapEpoch) {
+                try {
+                  global.dispatchEvent(new CustomEvent('site:permission-refreshed', { detail: detail }));
+                } catch (_) {}
+              }
               resolve();
             }, 30);
           });
         }
       }
-      global.dispatchEvent(new CustomEvent('site:permission-denied', { detail: payload || {} }));
+      global.dispatchEvent(new CustomEvent('site:permission-denied', { detail: detail }));
     } catch (_) { /* 事件派发失败不影响请求结果 */ }
+  }
+
+  function inspectRawPermissionDenied(response, path, startIdentity, startEpoch) {
+    if (!response || response.status !== 403 || typeof response.clone !== 'function') return;
+    try {
+      var ct = response.headers && typeof response.headers.get === 'function'
+        ? String(response.headers.get('content-type') || '').toLowerCase()
+        : '';
+      if (ct && ct.indexOf('json') < 0) return;
+      // 仅使用克隆体读取错误 JSON，完全保留原始响应流与二进制下载合同
+      response.clone().json().then(function (payload) {
+        if (payload && payload.denied === 'permission') {
+          schedulePermissionRefresh({ path: path, permission: payload.permission || '' }, startIdentity, startEpoch);
+        }
+      }).catch(function () {});
+    } catch (_) {}
   }
 
   /**
@@ -76,12 +129,14 @@
       opts.signal = controller.signal;
       if (timeoutMs > 0) timer = setTimeout(function () { controller.abort(); }, timeoutMs);
     }
+    var startIdentity = currentAuthIdentity();
+    var startEpoch = currentAuthEpoch();
     try {
       var response = await fetch(endpoint(path), opts);
       var payload = {};
       try { payload = await response.json(); } catch (_) { payload = {}; }
       if (response.status === 403 && payload && payload.denied === 'permission') {
-        schedulePermissionRefresh({ path: path, permission: payload.permission || '' });
+        schedulePermissionRefresh({ path: path, permission: payload.permission || '' }, startIdentity, startEpoch);
       }
       return { ok: response.ok, status: response.status, payload: payload };
     } catch (error) {
@@ -126,8 +181,11 @@
       opts.signal = controller.signal;
       if (timeoutMs > 0) timer = setTimeout(function () { controller.abort(); }, timeoutMs);
     }
+    var startIdentity = currentAuthIdentity();
+    var startEpoch = currentAuthEpoch();
     try {
       var response = await fetch(relativePath ? path : endpoint(path), opts);
+      inspectRawPermissionDenied(response, path, startIdentity, startEpoch);
       return { ok: response.ok, status: response.status, response: response };
     } catch (error) {
       var aborted = Boolean((externalSignal && externalSignal.aborted) || (error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0)));

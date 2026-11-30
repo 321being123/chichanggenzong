@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireCapability } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/auth');
 const svc = require('../services/convertibleBondValuationService');
 const { runDailyValuation } = require('../jobs/convertibleBondRefresh');
 const { auditEvent } = require('../db');
@@ -77,7 +77,7 @@ router.get('/bonds/:code/alerts', asyncHandler(async (req, res) => {
 }));
 
 // 管理员刷新：复用数据库任务锁，多进程部署也不会重复执行。
-router.post('/refresh', requireCapability('ops_manage'), asyncHandler(async (req, res) => {
+router.post('/refresh', requirePermission('jobs.run'), asyncHandler(async (req, res) => {
   try {
     const result = await runDailyValuation('admin');
     if (result.skipped) {

@@ -278,4 +278,30 @@ function requireStaff(req, res, next) {
   });
 }
 
-module.exports = { requireLogin, optionalLogin, checkLocked, recordFail, clearFail, checkRegLimit, assertOwnership, requireAdmin, isAdminIdentity, sweepAuthMaps, inspectAuthMaps, requireSessionStore, CAPABILITY_WHITELIST, hasCapability, requireCapability, requirePermission, requireAnyPermission, requireStaff };
+// 缓存边界助手（2026-11-30 权限二期 §9.3.1）：
+// /api/me、含账号可执行动作投影或私有业务数据的响应统一发送 Cache-Control: private, no-store；
+// 同 URL 存在公开版和登录版时，两类响应均加 Vary: Cookie，登录版再加 private, no-store。
+function setPrivateNoStore(res) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  res.setHeader('Cache-Control', 'private, no-store');
+  appendVaryCookie(res);
+}
+
+function appendVaryCookie(res) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  const prev = typeof res.getHeader === 'function' ? String(res.getHeader('Vary') || '') : '';
+  const parts = prev ? prev.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
+  if (!parts.some(function (p) { return p.toLowerCase() === 'cookie'; })) {
+    parts.push('Cookie');
+    res.setHeader('Vary', parts.join(', '));
+  }
+}
+
+function setAuthVaryCache(req, res) {
+  appendVaryCookie(res);
+  if (req && (req.authUser || (req.session && req.session.user))) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+}
+
+module.exports = { requireLogin, optionalLogin, checkLocked, recordFail, clearFail, checkRegLimit, assertOwnership, requireAdmin, isAdminIdentity, sweepAuthMaps, inspectAuthMaps, requireSessionStore, CAPABILITY_WHITELIST, hasCapability, requireCapability, requirePermission, requireAnyPermission, requireStaff, setPrivateNoStore, appendVaryCookie, setAuthVaryCache };

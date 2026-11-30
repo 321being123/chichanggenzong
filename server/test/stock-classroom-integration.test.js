@@ -140,7 +140,7 @@ async function run() {
     const sseFrames = [];
     const unsubscribeSse = require('../services/classroomSseHub').subscribe(cid, {
       write: (frame) => { sseFrames.push(String(frame)); },
-    });
+    }, { channel: 'teacher' });
     const sub1 = await classroomService.submitAllocation({
       classroomId: cid,
       roundNo: 1,

@@ -514,13 +514,13 @@ router.post('/data/:name/recompute-nav', requireLogin, asyncHandler(assertOwners
   res.json(body);
 }));
 
-// 2026-11-29 统一授权：账户 JSON 迁移属后台运营动作，按 ops.manage 判定（不再走 role=admin 旧口径）；
+// 2026-11-30 权限二期 A10：账户 JSON 迁移属补录/覆盖类数据运维动作，按 jobs.backfill 判定（不再走 ops.manage 旧口径）；
 // 并校验账号状态与会话版本），不再在此重复实现第二套逻辑（AUTH-03）。
 
 // 一次性手动触发：把 account_data JSON 里残留的净值/持仓/交易/现金流合并进结构化表（幂等，不覆盖已有）。
 // 2026-08-03 架构整改（报告 3.4）：迁移只能执行一次——已归档账户（data_source_version=2）不再回灌，
 // 防止"用户删除的数据被 /migrate-json 再次导入"。全局数据运维任务，仅管理员可调，记录操作人。
-router.post('/migrate-json', requireLogin, requirePermission('ops.manage'), asyncHandler(async (req, res) => {
+router.post('/migrate-json', requireLogin, requirePermission('jobs.backfill'), asyncHandler(async (req, res) => {
   console.log('[migrate-json] 操作人:', req.session.user, '时间:', new Date().toISOString());
   const r = await migrateToStructured();
   res.json({ ok: true, ...r });

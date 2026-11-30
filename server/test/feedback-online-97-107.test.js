@@ -123,7 +123,7 @@ async function test(name, fn) {
     });
 
     window.classroomApi = {
-      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin' }),
+      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin', permissions: ['classroom.teach'], actions: { 'classroom.teach': true } }),
       adminList: async () => ({ items: [{ classroom_id: 7, title: '测试场次', classroom_code: 'ABC123', current_round: 2, status: 'active', member_count: 1 }], total: 1, page: 1, totalPages: 1 }),
       adminGetState: async () => statePayload(),
       adminOpenRound: async () => { roundNo += 1; roundStatus = 'configuring'; return {}; },
@@ -519,7 +519,7 @@ async function test(name, fn) {
     const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
     const pending = [];
     window.classroomApi = {
-      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin' }),
+      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin', permissions: ['classroom.teach'], actions: { 'classroom.teach': true } }),
       adminList: async () => ({ items: [
         { classroom_id: 7, title: '旧场次', classroom_code: 'C7', current_round: 2, status: 'active', member_count: 1 },
         { classroom_id: 8, title: '新场次', classroom_code: 'C8', current_round: 1, status: 'active', member_count: 1 },
@@ -628,7 +628,7 @@ async function test(name, fn) {
     });
     let fakeEs = null;
     window.classroomApi = {
-      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin' }),
+      getMe: async () => ({ username: 'admin', role: 'admin', accountIdentity: 'admin', permissions: ['classroom.teach'], actions: { 'classroom.teach': true } }),
       adminList: async () => ({ items: [{ classroom_id: 7, title: '测试场次', classroom_code: 'ABC123', current_round: 2, status: 'active', member_count: 1 }], total: 1, page: 1, totalPages: 1 }),
       adminGetState: async () => {
         getStateCalls++;
@@ -682,6 +682,7 @@ async function test(name, fn) {
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.ok(getStateCalls > beforeVisible, '回到前台必须补读教师状态');
     assert.ok(panel.textContent.includes('已提交 2 人'), '回到前台后人数必须更新');
+    fakeEs.emit('connected');
 
     // 补读失败：必须继续排兜底轮询，下一次轮询成功后恢复。
     longTimers.clear();
@@ -696,9 +697,10 @@ async function test(name, fn) {
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.ok(panel.textContent.includes('已提交 3 人'), '兜底轮询成功后必须补齐人数');
 
-    // 离开教师页必须关闭 SSE 并清理兜底轮询定时器。
+    // 离开教师页必须关闭 SSE 并清理兜底/退避重连定时器。
     fakeEs.onerror();
-    assert.ok(longTimers.size >= 1, '离开前应存在兜底轮询定时器');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(longTimers.size >= 1, '离开前应存在兜底/重连定时器');
     [...window.document.getElementById('cr-main-tabs').querySelectorAll('button')].find((btn) => btn.textContent.includes('课堂列表')).click();
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.strictEqual(fakeEs.readyState, 2, '切换页面必须关闭教师端 SSE');

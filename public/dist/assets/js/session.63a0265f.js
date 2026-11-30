@@ -195,9 +195,21 @@ function redirectAfterLogout() {
   window.location.href = api('/');
 }
 
-// 统一会话 API（供首页按登录态重排等场景读取，避免直接依赖全局变量）
+// 统一会话 API（2026-11-30 权限二期 §9.3.1：迁移期转发到共享轻量会话模块 window.SiteAuth）
 window.AppSession = {
-  isLoggedIn: function () { return !!username; },
-  getUser: function () { return username; },
-  getProfile: function () { return myProfile; }
+  isLoggedIn: function () {
+    return window.SiteAuth ? window.SiteAuth.isLoggedIn() : !!username;
+  },
+  getUser: function () {
+    return window.SiteAuth ? window.SiteAuth.getUsername() : username;
+  },
+  getProfile: function () {
+    return window.SiteAuth ? window.SiteAuth.getProfile() : myProfile;
+  },
+  getAccountIdentity: function () {
+    return window.SiteAuth ? window.SiteAuth.getAccountIdentity() : accountIdentity;
+  },
+  hasAction: function (code) {
+    return window.SiteAuth ? window.SiteAuth.hasAction(code) : false;
+  }
 };

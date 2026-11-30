@@ -21,4 +21,15 @@ async function markJobSlotForce(params, tx) {
   );
 }
 
-module.exports = { markJobSlotForce, readBroker };
+// 平台全局配置事务写入（供 PUT /api/admin/settings 与审计同事务提交）
+async function upsertPlatformConfig(params, tx) {
+  const runner = tx || pool;
+  await runner.query(
+    `INSERT INTO platform_config (key, value, updated_at)
+     VALUES ($1,$2,now())
+     ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
+    [params.key, params.value == null ? '' : String(params.value)],
+  );
+}
+
+module.exports = { markJobSlotForce, readBroker, upsertPlatformConfig };

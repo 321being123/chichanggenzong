@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireLogin, requireCapability } = require('../middleware/auth');
+const { requireLogin, requirePermission } = require('../middleware/auth');
 const { RATINGS } = require('../services/bondSafety');
 const { getLatestSnapshot, refreshBondSafety } = require('../services/bondSafetyService');
 const { isConfigured } = require('../services/bondSafetyFetcher');
@@ -121,7 +121,7 @@ router.get('/export', asyncHandler(async (req, res) => {
   res.end(Buffer.from(buffer));
 }));
 
-router.post('/refresh', requireCapability('ops_manage'), asyncHandler(async (req, res) => {
+router.post('/refresh', requirePermission('jobs.run'), asyncHandler(async (req, res) => {
   try {
     const result = await refreshBondSafety('manual:' + req.session.user, { readOnly: true });
     if (result.skipped) {

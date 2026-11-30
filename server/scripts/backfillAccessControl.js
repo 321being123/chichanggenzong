@@ -18,13 +18,17 @@ const args = process.argv.slice(2);
 const APPLY = args.indexOf('--apply') >= 0;
 const INCLUDE_ADMIN_USERS = args.indexOf('--include-admin-users') >= 0;
 // --owner 可重复（或逗号分隔）指定多个站点所有者，例如 --owner a --owner b / --owner a,b
+// --teacher 可重复（或逗号分隔）指定显式回填模拟沙盘教师角色（role.classroom_teacher）的授课账号
 const OWNERS = [];
+const TEACHERS = [];
 args.forEach(function (arg, i) {
-  if (arg !== '--owner') return;
-  String(args[i + 1] || '').split(',').forEach(function (name) {
-    const trimmed = name.trim();
-    if (trimmed && OWNERS.indexOf(trimmed) < 0) OWNERS.push(trimmed);
-  });
+  if (arg === '--owner' || arg === '--teacher') {
+    const bucket = arg === '--owner' ? OWNERS : TEACHERS;
+    String(args[i + 1] || '').split(',').forEach(function (name) {
+      const trimmed = name.trim();
+      if (trimmed && bucket.indexOf(trimmed) < 0) bucket.push(trimmed);
+    });
+  }
 });
 
 function parsePermissions(value) {
@@ -94,7 +98,7 @@ async function bindRoles(username, subjectId, roleCodes, source, actor) {
       );
     }
     await client.query(
-      'UPDATE public.users SET access_config_version = access_config_version + 1, auth_version = auth_version + 1 WHERE username=$1',
+      'UPDATE public.users SET access_config_version = access_config_version + 1 WHERE username=$1',
       [username]
     );
     await accessControl.auditStrict(client, {
@@ -156,6 +160,44 @@ function fmt(value) { return value === null || value === undefined || value === 
   }
   const owners = await accessControl.countActiveOwners();
   console.log('当前有效站点所有者数量：' + owners + (owners === 0 ? '（尚未绑定，需要 --owner 显式指定）' : ''));
+
+  // 二期只读盘点：已公开持仓标杆 & 存量模拟沙盘场次创建/负责主体
+  const benchRows = (await pool.query(
+    `SELECT a.id, a.username, a.account_name, a.position_visibility, u.status
+       FROM public.accounts a LEFT JOIN public.users u ON u.username = a.username
+      WHERE a.position_visibility <> 'private' ORDER BY a.username, a.id`
+  )).rows;
+  console.log('\n===== 二期只读盘点：已公开持仓标杆（' + benchRows.length + ' 条）=====');
+  benchRows.forEach(function (b) {
+    console.log(' - [' + b.id + '] ' + b.username + ' / ' + b.account_name + ' (' + b.position_visibility + ', 用户状态=' + fmt(b.status) + ')');
+  });
+
+  const classroomRows = (await pool.query(
+    `SELECT classroom_id, classroom_code, title, status, created_by_username,
+            COALESCE(owner_username, created_by_username) AS owner_username
+       FROM public.classroom_classrooms ORDER BY classroom_id DESC LIMIT 50`
+  )).rows;
+  console.log('\n===== 二期只读盘点：模拟沙盘场次归属（最近 ' + classroomRows.length + ' 场）=====');
+  classroomRows.forEach(function (c) {
+    console.log(' - [' + c.classroom_id + '] ' + c.classroom_code + ' ' + c.title + ' (创建=' + c.created_by_username + ', 负责=' + c.owner_username + ', 状态=' + c.status + ')');
+  });
+
+  if (TEACHERS.length) {
+    for (const teacher of TEACHERS) {
+      const { rows: tRows } = await pool.query(
+        'SELECT username, subject_id::text AS subject_id, status FROM public.users WHERE username=$1', [teacher]
+      );
+      if (!tRows[0] || tRows[0].status !== 'active') {
+        throw new Error('授课账号不存在或非 active：' + teacher);
+      }
+      if (APPLY) {
+        await bindRoles(teacher, tRows[0].subject_id, ['role.classroom_teacher'], 'manual', 'backfill-script');
+        console.log('已授予模拟沙盘教师角色：' + teacher);
+      } else {
+        console.log('[只读预演] 将授予模拟沙盘教师角色：' + teacher);
+      }
+    }
+  }
 
   if (!APPLY) {
     console.log('\n只读盘点完成，未写入任何数据。确认对照无误后加 --apply 写入。');

@@ -34,24 +34,32 @@ async function checkAuth() {
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
+    if ((previousUser !== username || previousIdentity !== accountIdentity) && window.PositionComparison && typeof window.PositionComparison.onAccessRevoked === 'function') {
+      window.PositionComparison.onAccessRevoked('account_switched');
+    }
   }
   try {
-    const result = await window.siteApi.requestRaw('/api/me', { timeoutMs: 0, headers: {} });
+    const result = await window.siteApi.requestRaw('/api/me', { timeoutMs: 0, headers: {}, cache: 'no-store' });
     if (!result.response) throw new Error(result.error || '网络异常');
     const r = result.response;
     const d = await r.json();
     if (!d.username) {
-      username = null; myProfile = null; accountIdentity = ''; invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache(); window.renderTopUser(null); return false;
+      username = null; myProfile = null; accountIdentity = '';
+      if (window.SiteAuth) window.SiteAuth.clear('guest');
+      invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache(); window.renderTopUser(null); return false;
     }
     username = d.username;
     myProfile = d;
     accountIdentity = String(d.accountIdentity || '');
+    if (window.SiteAuth) window.SiteAuth.setProfile(d, { reason: 'checkAuth' });
     invalidateIfChanged();
     window.renderAuthUser(d);
     window.startNotificationPolling();
     return true;
   } catch (e) {
-    username = null; myProfile = null; accountIdentity = ''; invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache(); window.renderTopUser(null); return false;
+    username = null; myProfile = null; accountIdentity = '';
+    if (window.SiteAuth) window.SiteAuth.clear('error');
+    invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache(); window.renderTopUser(null); return false;
   }
 }
 
@@ -62,13 +70,17 @@ async function logout() {
   if (typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
   if (typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
   accountIdentity = '';
+  username = null;
+  myProfile = null;
+  if (window.SiteAuth) window.SiteAuth.clear('logout');
   const result = await window.siteApi.requestRaw('/api/logout', { method: 'POST', timeoutMs: 0, headers: {} });
   if (!result.response) throw new Error(result.error || '网络异常');
   window.redirectAfterLogout();
 }
 
-// 撤权刷新入口（2026-11-29）：请求层收到 denied='permission' 后调用这里，
-// 重拉 /api/me 并重绘身份与菜单；页面自行保留未提交的编辑内容，不在这里清空表单。
+// 撤权刷新入口（2026-11-30 权限二期 §9.3.1）：转发到共享轻量会话模块，并同步主站全局变量与顶部导航
 window.SiteSession = {
-  refreshProfile: function () { return checkAuth(); }
+  refreshProfile: function () { return checkAuth(); },
+  hasAction: function (code) { return window.SiteAuth ? window.SiteAuth.hasAction(code) : false; },
+  getAccountIdentity: function () { return window.SiteAuth ? window.SiteAuth.getAccountIdentity() : accountIdentity; },
 };

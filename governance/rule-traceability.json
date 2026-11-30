@@ -7624,6 +7624,26 @@
       ],
       "owner": "可转债安全性",
       "status": "local_verified"
+    },
+    {
+      "id": "ACCESS-PHASE2-001",
+      "title": "权限二期作用域、自定义角色版本解耦、标杆同事务私有化、文章分权与模拟沙盘独立教师双通道 SSE 撤权必须全链路一致",
+      "implementation": {
+        "file": "server/services/accessControl.js",
+        "symbol": "previewRoleChange"
+      },
+      "tests": [
+        {
+          "file": "server/test/access-phase-two.test.js",
+          "pattern": "角色停用预览、过期预览冲突 409、多角色并集保留标杆、失去最后一个发布权同事务私有化且恢复不自动公开"
+        },
+        {
+          "file": "server/test/access-phase-two.test.js",
+          "pattern": "模拟沙盘：旧运维无隐式教师入口、双教师场次隔离、站点所有者接管与双身份 SSE 收口及合并复核"
+        }
+      ],
+      "owner": "后台功能权限",
+      "status": "local_verified"
     }
   ]
 }

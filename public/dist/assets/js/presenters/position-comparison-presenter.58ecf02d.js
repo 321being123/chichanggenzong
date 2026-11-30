@@ -68,13 +68,27 @@
     } catch (e) { if (current()) { showToast('发布失败，请重试'); window.positionComparisonView.initPositionControls(); } }
   }
 
-  // 有无可用标杆 → 控制"仓位对比"按钮显示
+  function hasComparePermission() {
+    return !!(window.SiteAuth && typeof window.SiteAuth.hasAction === 'function' && window.SiteAuth.hasAction('benchmark.view'));
+  }
+
+  function clearState() {
+    pcEpoch += 1;
+    state.benchmarks = [];
+    state.currentBenchmark = null;
+    state.compareData = null;
+    state.replicateData = null;
+  }
+
+  // 有无可用标杆 → 控制"仓位对比"按钮显示（无 benchmark.view 时绝不请求标杆列表）
   async function refreshBenchmarkButton() {
+    if (!hasComparePermission()) { state.benchmarks = []; return; }
     if (!window.positionComparisonView.compareButtonReady()) return;
     var current = begin();
     try {
       var res = await window.siteApi.get('/api/position-comparisons/benchmarks');
       if (!current()) return;
+      if (res.status === 403) { clearState(); return; }
       state.benchmarks = res.ok ? (res.payload || []) : [];
       window.positionComparisonView.applyCompareButton();
     } catch (e) { if (current()) window.positionComparisonView.failCompareButton(); }
@@ -82,11 +96,13 @@
 
   // ========== 标杆选择弹窗（5.2） ==========
   async function openBenchmarkPicker() {
+    if (!hasComparePermission()) { showToast('当前账号暂无「仓位对比」权限'); return; }
     var current = begin();
     if (!state.benchmarks.length) {
       try {
         var res = await window.siteApi.get('/api/position-comparisons/benchmarks');
         if (!current()) return;
+        if (res.status === 403) { clearState(); showToast((res.payload && res.payload.error) || '暂无仓位对比权限'); return; }
         state.benchmarks = res.ok ? (res.payload || []) : [];
       } catch (e) {}
     }
@@ -146,6 +162,7 @@
   // 最小桥：View（含 window.PositionComparison）经此转调取数；state 供 View 读写标杆与对比结果
   window.positionComparisonPresenter = {
     state: state,
+    clearState: clearState,
     getAccount: getAccount,
     getCompareData: function () { begin(); return state.compareData; },
     loadVisibility: loadVisibility,

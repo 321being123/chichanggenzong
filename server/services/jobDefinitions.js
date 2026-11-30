@@ -163,6 +163,8 @@ const JOB_DEFINITION_SOURCE = [
   // 由槽位续批机制持久化（result_summary.remaining + next_attempt_at），
   // 缺口清空前不宣告完成；行情来源复用既有回放路径，不新增第二套采集。
   { jobCode: 'account_price_backfill', label: '账户持仓基准与缺失行情补齐', manualOnly: true, dataDatePolicy: 'none', requiresDataWatermark: false, strictDatasetPublication: false, timeoutMinutes: 60, deadlineMinutes: 120, category: 'data_sync', importance: 'normal', sourceDescription: '导入账户后按固定业务日补齐持仓基准快照与缺失收盘价，行情走既有 Tushare/腾讯回放路径', mayConsumeQuota: true, externalSources: ['tushare', 'tencent'], retryPolicy: 'external', retryDelaysMinutes: [5, 15, 45], maxAttempts: 4 },
+  // 2026-11-30 权限二期 A10：模拟沙盘历史窗口补齐（复用既有 classroomPrecheckService 补数能力，教师端只读、由运维独立权限触发）
+  { jobCode: 'classroom_window_backfill', label: '沙盘历史窗口补齐', manualOnly: true, dataDatePolicy: 'none', requiresDataWatermark: false, strictDatasetPublication: false, timeoutMinutes: 60, deadlineMinutes: 120, category: 'data_sync', importance: 'normal', sourceDescription: '按目标起始年份与行业补齐模拟沙盘真实场次所需历史日线、复权因子与停牌日历，复用既有预检补数服务', mayConsumeQuota: true, externalSources: ['tushare'], retryPolicy: 'external', retryDelaysMinutes: [5, 15, 45], maxAttempts: 3 },
 ];
 
 // 任务→接口→数据集契约是生成矩阵和预算门禁的唯一输入；没有外部接口的计算任务必须显式保持空数组。
@@ -271,6 +273,7 @@ const JOB_CONTRACTS = {
   // 补价写的是账户私有行情（account_daily_prices 由 market_close 任务发布分区），
   // 本任务不发布金融数据集，只读持仓、补缺失价格与基准快照。
   'account_price_backfill': { externalApis: ['tushare', 'tencent_quote'], producesDatasets: [], consumesDatasets: ['account_positions'], maxExternalCallsPerRun: null },
+  'classroom_window_backfill': { externalApis: ['daily', 'daily_basic', 'adj_factor', 'suspend_d', 'trade_cal'], producesDatasets: [], consumesDatasets: ['stock_master'], maxExternalCallsPerRun: null },
   // ===== 波次二收敛任务契约（阶段 3）=====
   // 发布口径：聚合 Runner 在每个子阶段成功后调用统一发布入口按目标日逐数据集发布；
   // 这里 publish=[] + requireStageComplete=true，通用发布器只做阶段完成校验、不重复发布，

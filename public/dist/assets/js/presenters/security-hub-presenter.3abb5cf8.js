@@ -260,18 +260,11 @@
     state.arbDetail = arbDetail || null;
     state.arbArticles = [];
     try {
-      var tasks = [
-        window.siteApi.get('/api/knowledge/articles?case_id=' + encodeURIComponent(caseId), { cache: 'no-store' }),
-      ];
-      if (typeof username !== 'undefined' && username) {
-        tasks.push(window.siteApi.get('/api/knowledge/can-write', { cache: 'no-store' }));
-      }
-      var results = await Promise.all(tasks);
+      // 2026-11-30 权限二期 §9.3.1：套利详情直接按共享会话的 research.write_own 控制写作入口，不再额外发 /api/knowledge/can-write 请求
+      var listRes = await window.siteApi.get('/api/knowledge/articles?case_id=' + encodeURIComponent(caseId), { cache: 'no-store' });
       if (seq !== state.arbSeq) return;
-      var listRes = results[0];
-      var writeRes = results[1];
       state.arbArticles = listRes && listRes.ok && Array.isArray(listRes.payload) ? listRes.payload : [];
-      state.arbCanWrite = !!(writeRes && writeRes.ok && writeRes.payload && writeRes.payload.canWrite);
+      state.arbCanWrite = !!(window.SiteAuth && typeof window.SiteAuth.hasAction === 'function' && window.SiteAuth.hasAction('research.write_own'));
       if (typeof window.securityHubRenderArbArticles === 'function') {
         window.securityHubRenderArbArticles(caseId, state.arbDetail, state.arbArticles, state.arbCanWrite);
       }

@@ -65,7 +65,7 @@ async function listArticles(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `SELECT a.id, a.title, a.summary, a.category_id, c.name AS category_name,
-            a.status, a.view_count, a.author_username,
+            a.status, a.article_kind, a.view_count, a.author_username,
             a.created_at, a.updated_at, a.published_at, a.sort_order
        FROM articles a
        LEFT JOIN article_categories c ON c.id = a.category_id
@@ -284,7 +284,7 @@ async function deleteComment(params, tx) {
 async function adminListArticles(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    `SELECT a.id, a.title, a.status, a.view_count, a.author_username, a.published_at, a.updated_at,
+    `SELECT a.id, a.title, a.status, a.article_kind, a.view_count, a.author_username, a.published_at, a.updated_at,
             c.name AS category_name
        FROM articles a
        LEFT JOIN article_categories c ON c.id = a.category_id
@@ -401,7 +401,7 @@ async function updateCategorySortOrder({ sortOrder, id }, client = pool) {
 // 文章排序：先整表加锁读出当前顺序，再按最终顺序回写
 async function lockArticlesForReorder(client = pool) {
   return client.query(
-    'SELECT id, category_id, author_username FROM articles ORDER BY sort_order, id FOR UPDATE',
+    'SELECT id, category_id, author_username, article_kind, sort_order FROM articles ORDER BY sort_order ASC, id ASC FOR UPDATE',
   );
 }
 

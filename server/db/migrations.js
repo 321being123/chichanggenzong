@@ -261,7 +261,9 @@ const MIGRATIONS = [
     index: { schema: 'core', table: 'instrument_identifiers', name: 'uq_instrument_identifiers_null_key', columns: ['source_id', 'identifier_type', 'identifier_value', 'valid_from'], unique: true, nullsNotDistinct: true } },
   { version: '228_architecture_valuation_alert_null_key', nonTransactional: true,
     index: { schema: 'analytics', table: 'convertible_bond_valuation_alerts', name: 'uq_cbva_event_state_null_key', columns: ['instrument_id', 'trade_date', 'alert_type', 'current_state', 'model_version'], unique: true, nullsNotDistinct: true } },
-  // 注：analytics.metric_statistics 存在存量空窗口重复行（待独立数据留证去重窗口处理），本批不启用 229 唯一索引以免阻断生产上线。
+  { version: '229_architecture_metric_statistics_null_key', nonTransactional: true,
+    preflight: () => require('./migrations/era21ArchitectureRefactor').checkArchitectureMetricKey(pool),
+    index: { schema: 'analytics', table: 'metric_statistics', name: 'uq_architecture_metric_statistics_null_key', columns: ['instrument_id', 'metric_code', 'as_of_date', 'window_start', 'window_end'], unique: true, nullsNotDistinct: true } },
   { version: '230_architecture_open_quality_issue_scope_key', nonTransactional: true,
     index: { schema: 'ops', table: 'quality_issue_scope', name: 'uq_quality_issue_scope_open', columns: ['scope_kind', 'subject_scope_key', 'dataset_code', 'field_code', 'issue_type'], unique: true, whereTextEquals: { column: 'status', value: 'open' } } },
   { version: '231_architecture_slot_request_key', nonTransactional: true,

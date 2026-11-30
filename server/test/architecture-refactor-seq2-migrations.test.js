@@ -22,17 +22,19 @@ async function main() {
       'idx_nav_history_account_nav_date',
       'uq_instrument_identifiers_null_key',
       'uq_cbva_event_state_null_key',
+      'uq_architecture_metric_statistics_null_key',
       'uq_quality_issue_scope_open'
     )
     ORDER BY c.relname
   `);
-  assert.equal(idxRes.rows.length, 4);
+  assert.equal(idxRes.rows.length, 5);
   for (const row of idxRes.rows) {
     assert.equal(row.indisvalid, true, `${row.relname} 应有效`);
   }
   const nndMap = Object.fromEntries(idxRes.rows.map(r => [r.relname, r.indnullsnotdistinct]));
   assert.equal(nndMap.uq_instrument_identifiers_null_key, true);
   assert.equal(nndMap.uq_cbva_event_state_null_key, true);
+  assert.equal(nndMap.uq_architecture_metric_statistics_null_key, true);
   console.log('  ✓ 并发索引与 NULLS NOT DISTINCT 目录属性核验通过');
 
   // 3. FIX-13: 重复 NULL 键拦截反例（quality_issue_scope 开放态）

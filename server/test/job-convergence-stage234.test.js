@@ -855,12 +855,17 @@ async function main() {
         'ipo_history_sync:core',
       ]);
       const { rows: evParts } = await pool.query(
-        `SELECT dataset_code, quality_status FROM ops.dataset_partitions
+        `SELECT dataset_code, status, is_stale,
+                COALESCE(diagnostics->>'quality_status', quality_status) AS quality_status
+           FROM ops.dataset_partitions
           WHERE partition_key = $1::date AND dataset_code = ANY($2::text[])`,
         [eveningDate, ['ipo_history', 'bond_issuance_events', 'bond_listing_liquidity']],
       );
       assert.strictEqual(evParts.length, 3, '打新日报依赖的 3 个 T 日分区必须全部发布落库');
-      assert.ok(evParts.every(r => r.quality_status === 'passed'), '3 个分区质量必须为 passed');
+      assert.ok(
+        evParts.every(r => r.status === 'published' && !r.is_stale && r.quality_status === 'passed'),
+        '3 个分区必须已发布且质量为 passed',
+      );
 
       calls.length = 0;
       const wk = await convergence.runExchangeAnnouncementsSync('scheduled', mondayDate, { mode: 'weekend_arbitrage' }, async (jobCode, reason, businessDate, stageContext) => {

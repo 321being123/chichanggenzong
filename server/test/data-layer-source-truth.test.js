@@ -65,6 +65,9 @@ const OFFICIAL_VALUATION = [
 let officialValuationCalled = 0;
 // R2-001 后估值历史走详细结果入口：给出 rows 与"计划段全部成功"的完整性信息，
 // 断言仍是"数值必须来自官方"，不只是换标签。
+adapter.resolveCnCompanyProfiles = async () => ([
+  { code: '600519.SH', fsTableType: 'non_financial' },
+]);
 adapter.resolveValuationSeriesDetailed = async () => {
   officialValuationCalled += 1;
   return {

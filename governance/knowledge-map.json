@@ -1307,6 +1307,7 @@
       "paths": [
         "docs/后台功能权限研发方案_*.md",
         "docs/仓位对比功能_开发文档.md",
+        "docs/股市模拟沙盘开发方案_20261122.md",
         "server/middleware/auth.js",
         "server/routes/admin.js",
         "server/routes/adminFeedback.js",
@@ -1317,7 +1318,13 @@
         "server/services/accessControl*.js",
         "server/routes/adminAccess.js",
         "server/routes/classroom.js",
+        "server/services/classroomService.js",
+        "server/repositories/classroomRepository.js",
+        "public/classroom.html",
         "public/js/classroom.js",
+        "public/js/knowledge.js",
+        "public/js/presenters/knowledge-presenter.js",
+        "public/js/presenters/session-presenter.js",
         "public/js/presenters/security-hub-presenter.js",
         "server/routes/positionComparison.js",
         "server/services/positionComparison.js",
@@ -1350,6 +1357,7 @@
       "read": [
         "docs/后台功能权限研发方案_20261129.md",
         "docs/仓位对比功能_开发文档.md",
+        "docs/股市模拟沙盘开发方案_20261122.md",
         "docs/技术架构.md",
         "docs/意见反馈与版本发布闭环研发方案_20261023.md",
         "docs/证券分析全景联动与标的分析文章研发方案_20261126.md"
@@ -1369,7 +1377,11 @@
         "docs/技术架构.md": [
           "### 7.1 页面级访问矩阵（ACCESS-01）",
           "#### 新功能的权限设计",
-          "### 9.2 仓位对比"
+          "### 9.2 仓位对比",
+          "### 9.9 股市模拟沙盘"
+        ],
+        "docs/股市模拟沙盘开发方案_20261122.md": [
+          "## 3. 教师电脑端"
         ],
         "docs/仓位对比功能_开发文档.md": [
           "## 4. 公开状态与权限",

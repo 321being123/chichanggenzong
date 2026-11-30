@@ -447,6 +447,7 @@ const JOB_LABELS = {
   storage_retention: '数据库存储保留清理',
   notification_dispatch: '站内通知投递',
   account_price_backfill: '账户补齐行情与持仓基准',
+  classroom_window_backfill: '沙盘历史窗口补齐',
   // 波次二凌晨收敛任务（阶段 2/3）：同一批既有业务执行函数在凌晨按序串行，中文名称与旧任务保持可区分。
   cn_stock_eod_sync: 'A股日终与财报指数波动同步',
   hk_stock_eod_sync: '港股日终与财报同步',

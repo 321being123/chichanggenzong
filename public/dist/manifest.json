@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.1",
+  "version": "0.9.6.4",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.f694be7e.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.50618a4f.css",
@@ -22,7 +22,7 @@
     "/js/admin-analytics.js": "/dist/assets/js/admin-analytics.b1ff3d54.js",
     "/js/admin-feedback.js": "/dist/assets/js/admin-feedback.0293664c.js",
     "/js/admin-notifications.js": "/dist/assets/js/admin-notifications.bbb38ed7.js",
-    "/js/admin.js": "/dist/assets/js/admin.19871b21.js",
+    "/js/admin.js": "/dist/assets/js/admin.0942b147.js",
     "/js/api/account-nav-api.js": "/dist/assets/js/api/account-nav-api.27147b92.js",
     "/js/api/classroom-api.js": "/dist/assets/js/api/classroom-api.7c899630.js",
     "/js/api/client.js": "/dist/assets/js/api/client.b86fdeb0.js",

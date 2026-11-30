@@ -187,5 +187,5 @@ assert.ok(redemptionSync.includes("COALESCE(parser_version,'') <> ALL(") || rede
 // 必须回放的升级要有可执行入口：manualOnly 任务不能只靠"人工触发"四个字存在。
 assert.ok(adminRoutes.includes('/jobs/convertible-bond-reparse') && adminRoutes.includes("enqueueManualJob('convertible_bond_announcement_reparse'"),
   '可转债旧公告重解析必须提供管理员手动入口（复用统一执行器）');
-assert.ok(adminRoutes.includes('requireCapability(\'ops_manage\')'), '重解析入口必须限运维权限');
+assert.ok(adminRoutes.includes("requirePermission('jobs.backfill')") || adminRoutes.includes("requireCapability('ops_manage')"), '重解析入口必须限任务回补/运维权限');
 console.log('convertible bond redemption tests passed');

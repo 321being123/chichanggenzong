@@ -295,7 +295,7 @@ async function main() {
   const routeModules = {
     express: { Router: () => fakeRouter }, crypto: require('crypto'),
     '../middleware/async': fn => fn,
-    '../middleware/auth': { requireLogin: () => {}, requireCapability: () => () => {} },
+    '../middleware/auth': { requireLogin: () => {}, requireCapability: () => () => {}, requirePermission: () => () => {} },
     '../services/stockSelectionService': {
       saveSettings: async () => { routeWrites += 1; return { revision: 2 }; },
       createSimulation: async () => { routeWrites += 1; return { runId: 1, reused: false }; },

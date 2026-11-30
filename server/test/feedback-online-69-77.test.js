@@ -233,7 +233,7 @@ async function main() {
     const clickIdx = crJs.indexOf('state.teacherClassroomId = Number(c.classroom_id)');
     assert.ok(crJs.indexOf("$('teacher-active-panel').hidden = true;", clickIdx) > clickIdx, '切换场次时应立即隐藏旧场次详情面板防止误操作');
     assert.ok(crJs.includes('删除场次') && crJs.includes('TEACHER_PAGE_SIZE = 10') && crJs.includes('loadTeacherConsole(state.teacherPage + 1)'), '教师场次列表应含删除场次按钮及服务端翻页');
-    assert.ok(crApi.includes('page=') && crRepo.includes('LIMIT $1 OFFSET $2') && crRoute.includes('req.query.page'), '服务端 admin/list 应支持真实分页而非硬编码 LIMIT 100');
+    assert.ok(crApi.includes('page=') && /LIMIT \$/.test(crRepo) && /OFFSET \$/.test(crRepo) && crRoute.includes('req.query.page'), '服务端 admin/list 应支持真实分页而非硬编码 LIMIT 100');
     assert.ok(crJs.includes('formatRoundColumnLabel') && crJs.includes('roundHistoryLeaderboards') && crService.includes('roundHistoryLeaderboards'), '前后端应支持历史轮次榜单矩阵');
     console.log('  [PASS] #73-#76 模拟股市弹框、竞态保护、服务端分页与历史榜单矩阵');
   }

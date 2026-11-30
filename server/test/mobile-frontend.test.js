@@ -91,10 +91,10 @@ async function standaloneAndDialogs() {
     load(dom.window, 'shared/mobile-ui.js');
     if (file === 'admin.html') {
       const button = d.querySelector('.mobile-nav-toggle'); button.click();
-      // 2026-11-29 新增「权限管理」，菜单数由 11 变为 12
-      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 12,
-        '后台 12 个菜单保留完整名字，券商与休市日历已归入全局参数，反馈管理、站内通知与权限管理为新增项');
-      ok(d.querySelector('.admin-menu-item[data-view="access"]'), '后台菜单应包含权限管理入口');
+      // 2026-11-30 权限二期合并「用户管理」与「权限管理」为「用户与权限」，菜单数由 12 变为 11
+      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 11,
+        '后台 11 个菜单保留完整名字，用户与权限已合并，券商与休市日历已归入全局参数');
+      ok(d.querySelector('.admin-menu-item[data-view="access"]'), '后台菜单应包含用户与权限入口');
       d.querySelector('.admin-menu-item').click();
       ok(d.querySelector('.mobile-nav-panel').hidden, '后台选择菜单后收起');
     }

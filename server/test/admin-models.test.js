@@ -10,6 +10,7 @@ const http = require('http');
 const auth = require('../middleware/auth');
 auth.requireStaff = (req, res, next) => next();
 auth.requireCapability = () => (req, res, next) => next();
+auth.requirePermission = () => (req, res, next) => next();
 
 // 2) mock db 读写 + 审计
 const db = require('../db');

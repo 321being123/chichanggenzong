@@ -16,7 +16,7 @@ const adminRoute = fs.readFileSync(path.join(__dirname, '..', 'routes', 'admin.j
 const adminUi = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'admin.js'), 'utf8');
 assert.ok(adminRoute.includes("/settings/external-api/:provider/switch"), '后台应提供手动切换接口');
 assert.ok(adminRoute.includes("/settings/external-api/:provider/test"), '后台应提供外部 API 可用性测试接口');
-assert.ok(adminRoute.includes('external_apis: externalApis'), '后台设置应返回外部 API 状态');
+assert.ok(adminRoute.includes('external_apis: externalApis') || adminRoute.includes('out.external_apis = await getExternalApiSettings()'), '后台设置应返回外部 API 状态');
 assert.ok(adminUi.includes('saveExternalApiSettings'), '后台应提供外部 API 参数保存入口');
 assert.ok(adminUi.includes('switchExternalApiMode'), '后台应提供外部 API 手动切换入口');
 assert.ok(adminUi.includes('testExternalApiAvailability'), '后台应提供外部 API 可用性测试入口');

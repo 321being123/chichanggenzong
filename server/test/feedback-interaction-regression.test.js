@@ -46,7 +46,7 @@ assert.equal(w.document.getElementById('fb-form-title-input').value, '', '同名
 w.feedbackOpenEditForm({feedback:{id:'1',revision:'1',type:'bug',title:'t',description:'d',pagePath:'/?main=holdings'}});
 assert.equal(w.feedbackPresenter.state.form.mode, 'edit');
 assert.equal(w.feedbackPresenter.state.form.accountContext, null, '编辑不得重新采集或替换账户快照');
-let calls = []; w.myProfile = {role: 'admin'};
+let calls = []; w.myProfile = {role: 'admin', permissions: ['benchmark.publish'], actions: { 'benchmark.publish': true }};
 w.positionComparisonPresenter = {getAccount:()=> 'a', loadVisibility:()=>{}, refreshBenchmarkButton:()=>{}, changeVisibility:value=>calls.push(value)};
 w.eval(source('public/js/position-comparison.js'));
 w.PositionComparison.initPositionControls();

@@ -66,7 +66,7 @@ test('后台菜单、视图容器、能力映射三者一致', function () {
   assert.ok(/feedback: '反馈管理'/.test(adminJs), 'VIEW_TITLES 缺少反馈');
   // 2026-11-29：菜单按动作权限控制，反馈工作台要求 feedback.read
   assert.ok(/feedback: \['feedback\.read'\]/.test(adminJs), 'VIEW_PERMISSION 应把反馈登记为 feedback.read');
-  assert.ok(/access: \['access\.manage'\]/.test(adminJs), 'VIEW_PERMISSION 缺少权限管理入口');
+  assert.ok(/access: \['access\.manage'/.test(adminJs), 'VIEW_PERMISSION 缺少权限管理入口');
   assert.ok(adminJs.indexOf("view === 'feedback'") >= 0, 'switchView 缺少反馈分支');
 });
 

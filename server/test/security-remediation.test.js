@@ -65,7 +65,7 @@ check('官方反向代理部署显式启用仅本机可信代理', () => {
 check('知识写入和所有权守卫前统一校验登录态', () => {
   // 2026-11-29：文章级守卫从 requireArticleOwner 细化为 requireArticleAccess(动作)，
   // 动作权限守卫同样内置了登录态校验（未登录直接 401）。
-  const GUARDS = '(requireKsWrite|requireNotesWrite|requireArticleOwner|requireArticleAccess\\([^)]*\\)|requireCategoryOwner|requireArticleCreate)';
+  const GUARDS = '(requireKsWrite|requireNotesWrite|requireArticleOwner|requireArticleAccess\\([^)]*\\)|requireCategoryOwner|requireArticleCreate|requireImportKind\\([^)]*\\))';
   const protectedLines = knowledge.split(/\r?\n/).filter(line =>
     /router\.(post|put|delete)\(/.test(line) && new RegExp(GUARDS).test(line));
   assert.ok(protectedLines.length >= 12);

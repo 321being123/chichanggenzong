@@ -28,13 +28,13 @@ function listOwnConfirmedBefore(executor, ...args) {
 // 不读取任何非目标日期的共享历史行。
 function listSharedConfirmedAt(executor, ...args) {
   return executor(`WITH wanted AS (
-      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date text)
+      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date date)
     )
     SELECT to_char(dp.price_date, 'YYYY-MM-DD') AS date, dp.code, dp.market, dp.price::float8 AS price,
            dp.quality, dp.is_final, dp.source, dp.evidence
     FROM wanted w
     JOIN daily_prices dp
-      ON dp.market=w.market AND dp.code=w.code AND dp.price_date=w.date::date
+      ON dp.market=w.market AND dp.code=w.code AND dp.price_date=w.date
     WHERE dp.quality='confirmed' AND dp.is_final=true AND dp.price>0
       AND COALESCE(dp.source,'') <> ALL($4::text[])
       AND NOT (dp.username=$1 AND dp.account_name=$2)
@@ -58,14 +58,14 @@ function listSharedConfirmedRange(executor, ...args) {
 // 只按目标日期精确读取，不再拉取全历史后由 JS 丢弃旧行。
 function listOwnPricesAt(executor, ...args) {
   return executor(`WITH wanted AS (
-      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date text)
+      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date date)
     )
     SELECT to_char(dp.price_date, 'YYYY-MM-DD') AS date, dp.code, dp.market, dp.price::float8 AS price,
            dp.quality, dp.is_final, dp.source, dp.evidence
     FROM wanted w
     JOIN daily_prices dp
       ON dp.username=$1 AND dp.account_name=$2
-     AND dp.market=w.market AND dp.code=w.code AND dp.price_date=w.date::date
+     AND dp.market=w.market AND dp.code=w.code AND dp.price_date=w.date
     ORDER BY dp.market, dp.code, dp.price_date`, ...args);
 }
 
@@ -73,9 +73,9 @@ function listOwnPricesAt(executor, ...args) {
 // confirmed + final 正价。一次批量 LATERAL，不逐券往返数据库。
 function listOwnConfirmedBeforePairs(executor, ...args) {
   return executor(`WITH wanted AS (
-      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date text)
+      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date date)
     )
-    SELECT w.market AS wanted_market, w.code AS wanted_code, w.date AS wanted_date,
+    SELECT w.market AS wanted_market, w.code AS wanted_code, to_char(w.date, 'YYYY-MM-DD') AS wanted_date,
            to_char(dp.price_date, 'YYYY-MM-DD') AS date, dp.code, dp.market, dp.price::float8 AS price,
            dp.quality, dp.is_final, dp.source, dp.evidence
     FROM wanted w
@@ -83,7 +83,7 @@ function listOwnConfirmedBeforePairs(executor, ...args) {
       SELECT price_date, code, market, price, quality, is_final, source, evidence
       FROM daily_prices
       WHERE username=$1 AND account_name=$2 AND market=w.market AND code=w.code
-        AND price_date < w.date::date AND quality='confirmed' AND is_final=true AND price>0
+        AND price_date < w.date AND quality='confirmed' AND is_final=true AND price>0
       ORDER BY price_date DESC LIMIT 1
     ) dp ON true
     ORDER BY w.market, w.code, w.date`, ...args);
@@ -93,9 +93,9 @@ function listOwnConfirmedBeforePairs(executor, ...args) {
 // （不限定质量）。业务层仅在精确应有收盘日缺失时用它做数值参考，并保持不完整标记。
 function listOwnLatestBeforePairs(executor, ...args) {
   return executor(`WITH wanted AS (
-      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date text)
+      SELECT * FROM jsonb_to_recordset($3::jsonb) AS w(market text, code text, date date)
     )
-    SELECT w.market AS wanted_market, w.code AS wanted_code, w.date AS wanted_date,
+    SELECT w.market AS wanted_market, w.code AS wanted_code, to_char(w.date, 'YYYY-MM-DD') AS wanted_date,
            to_char(dp.price_date, 'YYYY-MM-DD') AS date, dp.code, dp.market, dp.price::float8 AS price,
            dp.quality, dp.is_final, dp.source, dp.evidence
     FROM wanted w
@@ -103,7 +103,7 @@ function listOwnLatestBeforePairs(executor, ...args) {
       SELECT price_date, code, market, price, quality, is_final, source, evidence
       FROM daily_prices
       WHERE username=$1 AND account_name=$2 AND market=w.market AND code=w.code
-        AND price_date <= w.date::date AND price>0
+        AND price_date <= w.date AND price>0
       ORDER BY price_date DESC LIMIT 1
     ) dp ON true
     ORDER BY w.market, w.code, w.date`, ...args);

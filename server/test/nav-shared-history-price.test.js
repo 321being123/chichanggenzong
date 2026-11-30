@@ -56,7 +56,7 @@ function makeQuery(sourceRows) {
       if (/JOIN LATERAL/.test(sql)) {
         const [username, accountName] = params;
         const rows = [];
-        const confirmedOnly = /date < w\.date/.test(sql);
+        const confirmedOnly = /(?:price_date|date) < w\.date/.test(sql);
         for (const pair of pairs) {
           const prior = sourceRows.filter(r => r.username === username && r.account_name === accountName &&
             r.market === pair.market && r.code === pair.code && Number(r.price) > 0 &&
@@ -93,7 +93,7 @@ function makeQuery(sourceRows) {
       }
       return { rows: [...latest.values()] };
     }
-    if (/date >= \$3 AND date <= \$4/.test(sql)) {
+    if (/(?:price_date >= \$3::date AND price_date <= \$4::date|date >= \$3 AND date <= \$4)/.test(sql)) {
       const [username, accountName, lower, upper] = params;
       return { rows: sourceRows.filter(r => r.username === username && r.account_name === accountName &&
         r.date >= lower && r.date <= upper) };

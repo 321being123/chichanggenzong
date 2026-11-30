@@ -188,9 +188,9 @@ async function upsertDailyPrice(params, client = pool) {
   const [row] = params;
   return client.query(
     `INSERT INTO daily_prices
-       (username, account_name, account_id, date, code, name, price, source, quote_at, is_final, quality, revision, evidence, market)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12::jsonb,$13)
-     ON CONFLICT (username, account_name, date, market, code) DO UPDATE SET
+       (username, account_name, account_id, price_date, code, name, price, source, quote_at, is_final, quality, revision, evidence, market)
+     VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,1,$12::jsonb,$13)
+     ON CONFLICT (username, account_name, price_date, market, code) DO UPDATE SET
        name = EXCLUDED.name,
        previous_price = CASE
          WHEN daily_prices.price IS DISTINCT FROM EXCLUDED.price THEN daily_prices.price

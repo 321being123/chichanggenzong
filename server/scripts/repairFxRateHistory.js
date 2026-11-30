@@ -21,14 +21,14 @@ async function reconstruct(account, date, rate) {
   const [cashBase, flows, trades, prices] = await Promise.all([
     pool.query('SELECT cash_base::float8 AS cash_base FROM accounts WHERE username=$1 AND account_name=$2', params.slice(0, 2)),
     pool.query('SELECT COALESCE(SUM(amount::float8),0)::float8 AS net FROM cash_flows WHERE username=$1 AND account_name=$2 AND date <= $3', params),
-    pool.query(`SELECT COALESCE(trade_date,left(date,10)) AS trade_date, code, direction,
+    pool.query(`SELECT to_char(trade_date_d,'YYYY-MM-DD') AS trade_date, code, direction,
                        subtype, quantity::float8 AS quantity, amount::float8 AS amount,
                        (COALESCE(commission::float8,0)+COALESCE(stamp_tax::float8,0)+COALESCE(transfer_fee::float8,0)+COALESCE(other_fee::float8,0))::float8 AS fee
                   FROM trades WHERE username=$1 AND account_name=$2
-                    AND COALESCE(trade_date,left(date,10)) <= $3
-                  ORDER BY COALESCE(trade_date,left(date,10)), created_at`, params),
-    pool.query(`SELECT code, date, price::float8 AS price FROM daily_prices
-                 WHERE username=$1 AND account_name=$2 AND date <= $3 ORDER BY date`, params),
+                    AND trade_date_d <= $3::date
+                  ORDER BY trade_date_d, created_at`, params),
+    pool.query(`SELECT code, to_char(price_date,'YYYY-MM-DD') AS date, price::float8 AS price FROM daily_prices
+                 WHERE username=$1 AND account_name=$2 AND price_date <= $3::date ORDER BY price_date`, params),
   ]);
 
   let cash = asNumber(cashBase.rows[0] && cashBase.rows[0].cash_base) + asNumber(flows.rows[0] && flows.rows[0].net);
@@ -61,9 +61,9 @@ async function reconstruct(account, date, rate) {
 
 async function main() {
   const { rows: navRows } = await pool.query(`
-    SELECT username, account_name, date, total_asset::float8 AS total_asset,
+    SELECT username, account_name, to_char(nav_date,'YYYY-MM-DD') AS date, total_asset::float8 AS total_asset,
            nav::float8 AS nav, hk_rate::float8 AS hk_rate, snapshot_at
-      FROM nav_history ORDER BY username, account_name, date`);
+      FROM nav_history ORDER BY username, account_name, nav_date`);
   const { rows: accounts } = await pool.query('SELECT DISTINCT username, account_name FROM accounts ORDER BY username, account_name');
   const byDate = new Map();
   const byAccount = new Map();
@@ -131,7 +131,7 @@ async function main() {
     }
     for (const change of changes) {
       await client.query(`UPDATE nav_history SET total_asset=$1, hk_rate=$2
-        WHERE username=$3 AND account_name=$4 AND date=$5`, [change.newTotal, change.newRate, change.username, change.accountName, change.date]);
+        WHERE username=$3 AND account_name=$4 AND nav_date=$5::date`, [change.newTotal, change.newRate, change.username, change.accountName, change.date]);
     }
     // 冲突日期之后的净值链按修复后的前一日总资产重新计算，保持实际现金流边界不变。
     for (const conflict of conflicts) {
@@ -149,7 +149,7 @@ async function main() {
         const { rows: cashFlows } = await client.query('SELECT date, amount::float8 AS amount FROM cash_flows WHERE username=$1 AND account_name=$2', [username, accountName]);
         for (const row of rows) {
           const rate = rates.get(row.date);
-          if (rate) await client.query('UPDATE nav_history SET hk_rate=$1 WHERE username=$2 AND account_name=$3 AND date=$4', [rate, username, accountName, row.date]);
+          if (rate) await client.query('UPDATE nav_history SET hk_rate=$1 WHERE username=$2 AND account_name=$3 AND nav_date=$4::date', [rate, username, accountName, row.date]);
           if (!previous) { previous = { date: row.date, nav: asNumber(row.nav), total: asNumber(row.total_asset) }; continue; }
           let pcf = 0;
           for (const flow of cashFlows) if (asDate(flow.date) > previous.date && asDate(flow.date) <= row.date) pcf += asNumber(flow.amount);
@@ -157,7 +157,7 @@ async function main() {
             ? repairedTotals.get(key(username, accountName) + '\n' + row.date)
             : asNumber(row.total_asset);
           const nav = chainNav(previous.nav, previous.total, total, pcf);
-          await client.query('UPDATE nav_history SET nav=$1 WHERE username=$2 AND account_name=$3 AND date=$4', [Number(nav.toFixed(6)), username, accountName, row.date]);
+          await client.query('UPDATE nav_history SET nav=$1 WHERE username=$2 AND account_name=$3 AND nav_date=$4::date', [Number(nav.toFixed(6)), username, accountName, row.date]);
           previous = { date: row.date, nav, total };
         }
       }

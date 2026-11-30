@@ -309,9 +309,134 @@ async function migration234ArchitectureBackfillLedgerDates(db = pool) {
   `);
 }
 
+async function migration239ArchitectureStage4ContractLedgerDates(db = pool) {
+  await db.query(`
+    DO $$
+    DECLARE
+      v_bad INT;
+      v_has_col BOOLEAN;
+      v_pk_uses_old BOOLEAN;
+    BEGIN
+      -- 1. nav_history: precheck & contract
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='nav_history' AND column_name='date'
+      ) INTO v_has_col;
+
+      IF v_has_col THEN
+        UPDATE public.nav_history
+           SET nav_date = public.try_parse_iso_date(date)
+         WHERE nav_date IS NULL AND date IS NOT NULL AND public.try_parse_iso_date(date) IS NOT NULL;
+
+        SELECT count(*)::int INTO v_bad FROM public.nav_history WHERE nav_date IS NULL;
+        IF v_bad > 0 THEN
+          RAISE EXCEPTION 'stage4 blocked: public.nav_history has % rows with NULL nav_date', v_bad;
+        END IF;
+      END IF;
+
+      DROP TRIGGER IF EXISTS trg_nav_history_sync_date_mirror ON public.nav_history;
+      DROP FUNCTION IF EXISTS public.sync_nav_history_date_mirror();
+
+      ALTER TABLE public.nav_history ALTER COLUMN nav_date SET NOT NULL;
+
+      SELECT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = 'public.nav_history'::regclass AND i.indisprimary AND a.attname = 'date'
+      ) INTO v_pk_uses_old;
+      IF v_pk_uses_old THEN
+        ALTER TABLE public.nav_history DROP CONSTRAINT nav_history_pkey;
+        ALTER TABLE public.nav_history ADD CONSTRAINT nav_history_pkey PRIMARY KEY (username, account_name, nav_date);
+      END IF;
+
+      DROP INDEX IF EXISTS public.idx_nav_history_import_anchor;
+      CREATE INDEX IF NOT EXISTS idx_nav_history_import_anchor
+        ON public.nav_history (username, account_name, nav_date, source_priority);
+
+      IF v_has_col THEN
+        ALTER TABLE public.nav_history DROP COLUMN date;
+      END IF;
+
+      -- 2. daily_prices: precheck & contract
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='daily_prices' AND column_name='date'
+      ) INTO v_has_col;
+
+      IF v_has_col THEN
+        UPDATE public.daily_prices
+           SET price_date = public.try_parse_iso_date(date)
+         WHERE price_date IS NULL AND date IS NOT NULL AND public.try_parse_iso_date(date) IS NOT NULL;
+
+        SELECT count(*)::int INTO v_bad FROM public.daily_prices WHERE price_date IS NULL;
+        IF v_bad > 0 THEN
+          RAISE EXCEPTION 'stage4 blocked: public.daily_prices has % rows with NULL price_date', v_bad;
+        END IF;
+      END IF;
+
+      DROP TRIGGER IF EXISTS trg_daily_prices_sync_date_mirror ON public.daily_prices;
+      DROP FUNCTION IF EXISTS public.sync_daily_prices_date_mirror();
+
+      ALTER TABLE public.daily_prices ALTER COLUMN price_date SET NOT NULL;
+
+      SELECT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = 'public.daily_prices'::regclass AND i.indisprimary AND a.attname = 'date'
+      ) INTO v_pk_uses_old;
+      IF v_pk_uses_old THEN
+        ALTER TABLE public.daily_prices DROP CONSTRAINT daily_prices_pkey;
+        ALTER TABLE public.daily_prices ADD CONSTRAINT daily_prices_pkey PRIMARY KEY (username, account_name, price_date, market, code);
+      END IF;
+
+      DROP INDEX IF EXISTS public.idx_daily_prices_account_date;
+      DROP INDEX IF EXISTS public.idx_daily_prices_code_date;
+      DROP INDEX IF EXISTS public.idx_daily_prices_market_code_date;
+      CREATE INDEX IF NOT EXISTS idx_daily_prices_code_price_date
+        ON public.daily_prices (username, code, price_date DESC);
+
+      IF v_has_col THEN
+        ALTER TABLE public.daily_prices DROP COLUMN date;
+      END IF;
+
+      -- 3. trades: precheck & contract (drop legacy TEXT trade_date; keep display timestamp column date)
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='trades' AND column_name='trade_date'
+      ) INTO v_has_col;
+
+      IF v_has_col THEN
+        UPDATE public.trades
+           SET trade_date_d = COALESCE(public.try_parse_iso_date(trade_date), public.try_parse_iso_date(left(date, 10)))
+         WHERE trade_date_d IS NULL
+           AND COALESCE(public.try_parse_iso_date(trade_date), public.try_parse_iso_date(left(date, 10))) IS NOT NULL;
+
+        SELECT count(*)::int INTO v_bad FROM public.trades
+         WHERE trade_date_d IS NULL AND trade_date IS NOT NULL AND btrim(trade_date) <> '';
+        IF v_bad > 0 THEN
+          RAISE EXCEPTION 'stage4 blocked: public.trades has % rows with NULL trade_date_d', v_bad;
+        END IF;
+      END IF;
+
+      DROP TRIGGER IF EXISTS trg_trades_sync_date_mirror ON public.trades;
+      DROP FUNCTION IF EXISTS public.sync_trades_date_mirror();
+
+      DROP INDEX IF EXISTS public.uq_trades_import_dedupe;
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_trades_import_dedupe
+        ON public.trades (username, account_name, import_batch_id, code, trade_date_d, direction, price, quantity)
+        WHERE (import_batch_id IS NOT NULL);
+
+      IF v_has_col THEN
+        ALTER TABLE public.trades DROP COLUMN trade_date;
+      END IF;
+    END $$;
+  `);
+}
+
 module.exports = {
   migration222ArchitectureExpandSchema,
   migration233ArchitectureBidirectionalDateMirrors,
   migration234ArchitectureBackfillLedgerDates,
+  migration239ArchitectureStage4ContractLedgerDates,
   checkArchitectureMetricKey,
 };

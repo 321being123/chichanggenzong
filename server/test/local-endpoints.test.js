@@ -168,17 +168,17 @@ async function checkAsync(name, fn) {
       // 历史锚点必须使用导入日收盘价；测试显式准备两只现有持仓的基准价格。
       await pool.query(
         // 主键含市场（migration 199）：同形代码日价按市场分开存放。
-        `INSERT INTO daily_prices (username, account_name, date, code, name, price, market)
+        `INSERT INTO daily_prices (username, account_name, price_date, code, name, price, market)
          VALUES ($1,$2,'2026-08-02','600519','贵州茅台',1000,'CN'),
                 ($1,$2,'2026-08-02','000858','五粮液',100,'CN')
-         ON CONFLICT (username, account_name, date, market, code) DO UPDATE SET price=EXCLUDED.price`, [U, A]
+         ON CONFLICT (username, account_name, price_date, market, code) DO UPDATE SET price=EXCLUDED.price`, [U, A]
       );
       // 导入后只应清理最新导入日期之前的非导入快照；更晚的非导入快照保留。
       await pool.query(
-        `INSERT INTO nav_history (username, account_name, date, nav, total_asset, invested, snapshot_at)
+        `INSERT INTO nav_history (username, account_name, nav_date, nav, total_asset, invested, snapshot_at)
          VALUES ($1,$2,'2026-07-31',0.98,9800,9000,'2026-07-31 23:59:59'),
                 ($1,$2,'2026-08-03',1.08,10800,9000,'2026-08-03 23:59:59')
-         ON CONFLICT (username, account_name, date) DO UPDATE SET
+         ON CONFLICT (username, account_name, nav_date) DO UPDATE SET
            nav=EXCLUDED.nav, total_asset=EXCLUDED.total_asset, invested=EXCLUDED.invested,
            snapshot_at=EXCLUDED.snapshot_at, snapshot_source='legacy', source_priority=0, is_locked=false`, [U, A]
       );

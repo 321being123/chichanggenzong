@@ -548,7 +548,7 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
     if (allow.trades) {
       await client.query('DELETE FROM trades WHERE username=$1 AND account_name=$2', [username, accountName]);
       await bulkInsert(client, 'trades',
-        ['id', 'username', 'account_name', 'account_id', 'date', 'created_at', 'trade_date', 'executed_at', 'import_batch_id', 'code', 'name', 'direction', 'price', 'quantity', 'amount', 'quote_currency', 'fx_rate_to_cny', 'amount_cny', 'currency_status', 'type', 'subtype', 'note', 'commission', 'stamp_tax', 'transfer_fee', 'other_fee'],
+        ['id', 'username', 'account_name', 'account_id', 'date', 'created_at', 'trade_date_d', 'executed_at', 'import_batch_id', 'code', 'name', 'direction', 'price', 'quantity', 'amount', 'quote_currency', 'fx_rate_to_cny', 'amount_cny', 'currency_status', 'type', 'subtype', 'note', 'commission', 'stamp_tax', 'transfer_fee', 'other_fee'],
         data.trades || [],
         (t) => {
           const price = round(t.price, 4);
@@ -563,7 +563,9 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
           const fxRate = quoteCurrency === 'CNY' ? 1 : (Number(t.fx_rate_to_cny || t.fxRateToCny) || null);
           const amountCny = quoteCurrency === 'CNY' ? amount : (Number(t.amount_cny || t.amountCny) || (fxRate ? amount * fxRate : null));
           const currencyStatus = amountCny != null && fxRate > 0 ? 'complete' : (quoteCurrency === 'CNY' ? 'complete' : 'needs_review');
-          return [t.id, username, accountName, accountId, t.date || '', t.created_at || '', t.trade_date || (t.date || '').slice(0, 10), t.executed_at || t.date || t.created_at || '', t.import_batch_id || null, t.code || '', t.name || '', direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus, t.type || '', t.subtype || '', t.note || '', round(t.commission, 4), round(t.stamp_tax, 4), round(t.transfer_fee, 4), round(t.other_fee, 4)];
+          const rawTradeDate = String(t.trade_date || (t.date || '').slice(0, 10) || '').slice(0, 10);
+          const tradeDateVal = /^\d{4}-\d{2}-\d{2}$/.test(rawTradeDate) ? rawTradeDate : null;
+          return [t.id, username, accountName, accountId, t.date || '', t.created_at || '', tradeDateVal, t.executed_at || t.date || t.created_at || '', t.import_batch_id || null, t.code || '', t.name || '', direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus, t.type || '', t.subtype || '', t.note || '', round(t.commission, 4), round(t.stamp_tax, 4), round(t.transfer_fee, 4), round(t.other_fee, 4)];
         }
       );
     }
@@ -585,10 +587,10 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
         await client.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2', [username, accountName]);
       }
       await bulkInsert(client, 'nav_history',
-        ['username', 'account_name', 'account_id', 'date', 'nav', 'total_asset', 'invested', 'snapshot_at', 'hk_rate'],
+        ['username', 'account_name', 'account_id', 'nav_date', 'nav', 'total_asset', 'invested', 'snapshot_at', 'hk_rate'],
         (data.navHistory || []).filter((n) => !lockedDates.includes(n.date)),
-        (n) => [username, accountName, accountId, n.date || '', round(n.nav, 6), round(n.totalAsset, 2), (n.invested == null ? null : round(n.invested, 2)), n.snapshot_at || new Date().toISOString(), (n.hkRate != null && n.hkRate > 0) ? round(n.hkRate, 6) : ((n.hk_rate != null && n.hk_rate > 0) ? round(n.hk_rate, 6) : null)],
-        'ON CONFLICT (username, account_name, date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate'
+        (n) => [username, accountName, accountId, n.date || null, round(n.nav, 6), round(n.totalAsset, 2), (n.invested == null ? null : round(n.invested, 2)), n.snapshot_at || new Date().toISOString(), (n.hkRate != null && n.hkRate > 0) ? round(n.hkRate, 6) : ((n.hk_rate != null && n.hk_rate > 0) ? round(n.hk_rate, 6) : null)],
+        'ON CONFLICT (username, account_name, nav_date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate'
       );
     }
     // 普通整包保存只能管理手工外部资金，后台/导入事实受来源保护。
@@ -937,8 +939,8 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       );
     }
     await client.query(
-      'INSERT INTO nav_history (username, account_name, account_id, date, nav, total_asset, invested, snapshot_at, hk_rate) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ' +
-      'ON CONFLICT (username, account_name, date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate',
+      'INSERT INTO nav_history (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate) VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9) ' +
+      'ON CONFLICT (username, account_name, nav_date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate',
       [username, accountName, accountId, rec.date, round(rec.nav, 6), round(rec.totalAsset, 2), (rec.invested == null ? null : round(rec.invested, 2)), serverSnapshotAt, (rec.hkRate != null && rec.hkRate > 0) ? round(rec.hkRate, 6) : null]
     );
     if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')||$4::jsonb
@@ -1020,11 +1022,11 @@ async function writeNavHistoryBoth(client, username, accountName, navs) {
   for (const n of navs) {
     await client.query(
       `INSERT INTO nav_history
-        (username, account_name, account_id, date, nav, total_asset, invested, snapshot_at, hk_rate,
+        (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate,
          cash_cny, market_value_cny, system_market_value_at_snapshot, broker_fx_rate,
          snapshot_source, source_priority, import_batch_id, calc_status, diagnostics, is_locked, input_hash)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-       ON CONFLICT (username, account_name, date) DO UPDATE SET
+       VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       ON CONFLICT (username, account_name, nav_date) DO UPDATE SET
          nav=EXCLUDED.nav, total_asset=EXCLUDED.total_asset, invested=EXCLUDED.invested,
          snapshot_at=COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate=EXCLUDED.hk_rate,
          cash_cny=EXCLUDED.cash_cny, market_value_cny=EXCLUDED.market_value_cny,

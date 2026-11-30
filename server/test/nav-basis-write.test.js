@@ -25,14 +25,14 @@ let server;
   await pool.query(`INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)`,[U,A]);
   await pool.query(`INSERT INTO positions(id,username,account_name,code,name,quantity,price,cost,type,subtype)
     VALUES('canonical-p',$1,$2,'600000','测试证券',10,12,10,'股权','沪市')`,[U,A]);
-  await pool.query(`INSERT INTO nav_history(username,account_name,date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
+  await pool.query(`INSERT INTO nav_history(username,account_name,nav_date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
     VALUES($1,$2,'2026-09-22',2,200,100,1,'2026-09-22T07:00:00Z','imported',100,true,100,100,100),
       ($1,$2,'2026-09-23',2.04,200,100,1,'2026-09-23T07:00:00Z','legacy',0,false,NULL,NULL,NULL)`,[U,A]);
   await pool.query(`INSERT INTO nav_position_snapshots(snapshot_id,username,account_name,snapshot_date,instrument_code,quantity,price,quote_currency,fx_rate_to_cny,market_value_cny,source)
     VALUES('canonical-anchor',$1,$2,'2026-09-22','600000',10,10,'CNY',1,100,'manual_reconciliation')`,[U,A]);
   // 已确认收盘价：历史资产重建只接受具备收盘证据的价格。
   // market 必须显式声明：该列默认为 UNKNOWN（身份不明），按真实写入契约（收盘任务）声明市场才可参与重建。
-  await pool.query(`INSERT INTO daily_prices(username,account_name,date,code,name,price,quality,is_final,source,market)
+  await pool.query(`INSERT INTO daily_prices(username,account_name,price_date,code,name,price,quality,is_final,source,market)
     VALUES($1,$2,'2026-09-22','600000','测试证券',10,'confirmed',true,'test_close_task','CN'),
           ($1,$2,'2026-09-23','600000','测试证券',11,'confirmed',true,'test_close_task','CN'),
           ($1,$2,'2026-09-24','600000','测试证券',12,'confirmed',true,'test_close_task','CN')`,[U,A]);
@@ -44,7 +44,7 @@ let server;
   assert.strictEqual(input.performanceHistory.at(-1).date,'2026-09-24','当日实时投影不依赖先保存');
   const background = await require('../jobs/navSnapshot').recordNavSnapshots(U,A,null,'2026-09-24');
   assert.strictEqual(background.ok,true,JSON.stringify(background));
-  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-09-24'`,[U,A])).rows[0].nav,2.2,'后台首次补快照也必须沿同一首页基准');
+  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-24'`,[U,A])).rows[0].nav,2.2,'后台首次补快照也必须沿同一首页基准');
   input=await loadAccountData(U,A);
   const save = async version => {
     const response=await fetch(base+'/api/nav/2026-09-24?version='+version,{method:'PUT',headers:{'Content-Type':'application/json'},
@@ -52,7 +52,7 @@ let server;
     return {status:response.status,body:await response.json()};
   };
   let r=await save(input.version);assert.strictEqual(r.status,200,JSON.stringify(r.body));
-  const stored=await pool.query(`SELECT nav::float8 AS nav,total_asset::float8 AS total,diagnostics FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-09-24'`,[U,A]);
+  const stored=await pool.query(`SELECT nav::float8 AS nav,total_asset::float8 AS total,diagnostics FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-24'`,[U,A]);
   assert.strictEqual(stored.rows[0].nav,2.2,'服务端须忽略客户端NAV及旧2.04基准，按首页资产重建净值链');
   assert.strictEqual(stored.rows[0].total,220);
   assert.strictEqual(stored.rows[0].diagnostics.homepageBasis.previousTotalAsset,210);
@@ -62,11 +62,11 @@ let server;
   r=await save(r.body.data.version);assert.strictEqual(r.status,200);assert.strictEqual(r.body.data.navHistory.at(-1).nav,2.2,'同日重复保存不得复利重复计入');
   assert.strictEqual((await save(0)).status,409,'保留乐观锁');
   await upsertNav(U,A,{date:'2026-09-22',nav:99,totalAsset:99,calculationMode:'system'});
-  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-09-22'`,[U,A])).rows[0].nav,2,'锁定导入不得改写');
-  await pool.query(`DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-09-23'`,[U,A]);
+  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-22'`,[U,A])).rows[0].nav,2,'锁定导入不得改写');
+  await pool.query(`DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-23'`,[U,A]);
   const failed=await save(r.body.data.version);assert.strictEqual(failed.status,409,'缺中间交易日必须阻止自动保存');
   assert(failed.body.error.includes('基准不完整'));
-  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-09-24'`,[U,A])).rows[0].nav,2.2,'失败保留已保存事实');
+  assert.strictEqual((await pool.query(`SELECT nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-24'`,[U,A])).rows[0].nav,2.2,'失败保留已保存事实');
   const recovered = await require('../jobs/navSnapshot').recordNavSnapshots(U,A,null,'2026-09-24');
   assert.strictEqual(recovered.ok,true,'原Runner补齐缺日后必须使用新的同源投影，不可用旧内存继续报缺失：'+JSON.stringify(recovered));
   const manual = await fetch(base+'/api/nav/2026-09-23?version='+r.body.data.version,{method:'PUT',headers:{'Content-Type':'application/json'},
@@ -81,7 +81,7 @@ let server;
     VALUES('canonical-income',$1,$2,$3,'2026-09-24',10,10,'repo_interest','manual','confirmed','2026-09-24 15:45:00')`,[U,A,id]);
   await require('../services/cashIncome').settleCashIncome(U,A,{targetDate:'2026-09-24',enable:true});
   const incomeRow=(await pool.query(`SELECT nav::float8 AS nav,total_asset::float8 AS total,diagnostics FROM nav_history
-    WHERE username=$1 AND account_name=$2 AND date='2026-09-24'`,[U,A])).rows[0];
+    WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-24'`,[U,A])).rows[0];
   assert.strictEqual(incomeRow.total,230,'现金收益后的资产使用统一现金账本');
   assert(Math.abs(incomeRow.nav-2.123*230/210)<0.000001,'现金收益结算也必须复用首页净值投影');
   assert.strictEqual(incomeRow.diagnostics.historicalValuation,'homepage_asset_basis');

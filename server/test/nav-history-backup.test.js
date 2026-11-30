@@ -39,7 +39,7 @@ async function cleanup() {
       [U, A, JSON.stringify({ positions: [], trades: [], navHistory: [], cashFlows: [], cash: 0, hkRate: 0.868, cashBase: 0, totalAsset: 0, fundRecord: null, feeSettings: {} })]
     );
     await pool.query(
-      `INSERT INTO nav_history (username, account_name, date, nav, total_asset, invested) VALUES
+      `INSERT INTO nav_history (username, account_name, nav_date, nav, total_asset, invested) VALUES
        ($1,$2,'2024-01-01',1.0,1000,500),($1,$2,'2024-01-02',1.1,1100,600),($1,$2,'2024-01-03',1.2,1200,700)`,
       [U, A]
     );
@@ -54,13 +54,13 @@ async function cleanup() {
 
     await checkAsync('还原：写回 nav_history 表且 nav_version 提升', async () => {
       // 先破坏：删掉两条 + 改一条 invested
-      await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3', [U, A, '2024-01-02']);
-      await pool.query('UPDATE nav_history SET invested=99999 WHERE username=$1 AND account_name=$2 AND date=$3', [U, A, '2024-01-03']);
+      await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date', [U, A, '2024-01-02']);
+      await pool.query('UPDATE nav_history SET invested=99999 WHERE username=$1 AND account_name=$2 AND nav_date=$3::date', [U, A, '2024-01-03']);
       const { rows: v1 } = await pool.query('SELECT nav_version FROM account_data WHERE username=$1 AND account_name=$2', [U, A]);
       const r = await restoreNavHistory(U, A);
       assert.strictEqual(r.ok, true);
       assert.strictEqual(r.rows, 3);
-      const { rows: hist } = await pool.query('SELECT date, invested FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date', [U, A]);
+      const { rows: hist } = await pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, invested FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [U, A]);
       assert.strictEqual(hist.length, 3);
       assert.strictEqual(hist[1].date, '2024-01-02'); // 被删的恢复了
       assert.strictEqual(Number(hist[2].invested), 700); // 被改的还原了
@@ -91,7 +91,7 @@ async function cleanup() {
     await checkAsync('清理 before-date：删除指定日期前（含）记录', async () => {
       const r = await clearNavHistory(U, A, 'before-date', '2024-01-02');
       assert.strictEqual(r.ok, true);
-      const { rows: hist } = await pool.query('SELECT date FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date', [U, A]);
+      const { rows: hist } = await pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [U, A]);
       assert.strictEqual(hist.length, 1);
       assert.strictEqual(hist[0].date, '2024-01-03');
     });
@@ -100,14 +100,14 @@ async function cleanup() {
       // 先清空再补 3 条
       await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2', [U, A]);
       await pool.query(
-        `INSERT INTO nav_history (username, account_name, date, nav, total_asset, invested) VALUES
+        `INSERT INTO nav_history (username, account_name, nav_date, nav, total_asset, invested) VALUES
          ($1,$2,'2024-01-01',1.0,1000,500),($1,$2,'2024-01-02',1.1,1100,600),($1,$2,'2024-01-03',1.2,1200,700)`,
         [U, A]
       );
       const r = await clearNavHistory(U, A, 'keep-latest');
       assert.strictEqual(r.ok, true);
       assert.strictEqual(r.rows, 2, '应删除最近一天之外的全部（删除 2 条）');
-      const { rows: hist } = await pool.query('SELECT date FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date', [U, A]);
+      const { rows: hist } = await pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [U, A]);
       assert.strictEqual(hist.length, 1);
       assert.strictEqual(hist[0].date, '2024-01-03', '应保留最近一天');
     });
@@ -144,7 +144,7 @@ async function cleanup() {
       await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2', [U2, A2]);
       try {
         // 造一条数据再清掉：验证"导入前有数据 → 备份(1条) → 导入清空 → 还原恢复"之外的场景
-        await pool.query(`INSERT INTO nav_history (username, account_name, date, nav, total_asset, invested)
+        await pool.query(`INSERT INTO nav_history (username, account_name, nav_date, nav, total_asset, invested)
                           VALUES ($1,$2,'2024-01-01',1.0,1000,500)`, [U2, A2]);
         await backupNavHistory(U2, A2); // 备份 1 条
         await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2', [U2, A2]); // 模拟误操作清空
@@ -154,12 +154,12 @@ async function cleanup() {
         // 现在制造"0 条快照"：先清空表再备份（0 条），再插入数据，再还原 → 应清空
         await pool.query('DELETE FROM nav_history WHERE username=$1 AND account_name=$2', [U2, A2]);
         await backupNavHistory(U2, A2); // 覆盖为 0 条快照
-        await pool.query(`INSERT INTO nav_history (username, account_name, date, nav, total_asset, invested)
+        await pool.query(`INSERT INTO nav_history (username, account_name, nav_date, nav, total_asset, invested)
                           VALUES ($1,$2,'2025-05-05',2.0,2000,800)`, [U2, A2]);
         const r2 = await restoreNavHistory(U2, A2); // 0 条快照 → 应成功清空
         assert.strictEqual(r2.ok, true);
         assert.strictEqual(r2.rows, 0);
-        const { rows: hist } = await pool.query('SELECT date FROM nav_history WHERE username=$1 AND account_name=$2', [U2, A2]);
+        const { rows: hist } = await pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history WHERE username=$1 AND account_name=$2`, [U2, A2]);
         assert.strictEqual(hist.length, 0, '0 条快照还原后历史应为空');
       } finally {
         await pool.query('DELETE FROM account_data WHERE username=$1 AND account_name=$2', [U2, A2]);

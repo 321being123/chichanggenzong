@@ -205,7 +205,7 @@ async function gapRows(code) {
 
 async function accountPrice(code, date = DATE) {
   const { rows } = await pool.query(
-    'SELECT quality, is_final, evidence, price, quote_at, market FROM daily_prices WHERE username=$1 AND account_name=$2 AND date=$3 AND code=$4',
+    'SELECT quality, is_final, evidence, price, quote_at, market FROM daily_prices WHERE username=$1 AND account_name=$2 AND price_date=$3::date AND code=$4',
     [USER, ACCOUNT, date, code],
   );
   return rows[0] || null;
@@ -655,7 +655,7 @@ async function scenarioLiveQuotes() {
   assert.strictEqual(basis.covered, true, JSON.stringify(basis));
   const nav = await require('../jobs/navSnapshot').recordNavSnapshots(USER, ACCOUNT, null, TODAY, TODAY);
   assert.strictEqual(nav.ok, true, JSON.stringify(nav));
-  const stored = await pool.query('SELECT total_asset::float8 AS total FROM nav_history WHERE username=$1 AND date=$2', [USER, TODAY]);
+  const stored = await pool.query('SELECT total_asset::float8 AS total FROM nav_history WHERE username=$1 AND nav_date=$2::date', [USER, TODAY]);
   assert.strictEqual(stored.rows[0].total, summary.totalAsset, '持仓、总资产、净值同读一份腾讯收盘价');
   assert.strictEqual(seriesCalls, before, '当日腾讯报价直接确认，不请求日线');
 }
@@ -728,7 +728,7 @@ async function scenarioCrossAccountReuse() {
 
   const { rows } = await pool.query(
     `SELECT price::float8 AS price, quality, is_final, evidence
-       FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3 AND date=$4`,
+       FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3 AND price_date=$4::date`,
     [USER, accountTwo, code, TODAY],
   );
   assert.strictEqual(rows.length, 1);
@@ -830,7 +830,7 @@ async function scenarioBackfillReusesTodayConfirmed() {
     assert.strictEqual(ok, true, '历史补价包含当天且他账户已有确认价时应复用成功');
     const { rows } = await pool.query(
       `SELECT price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND account_name=$2 AND code=$3 AND date=$4`,
+        WHERE username=$1 AND account_name=$2 AND code=$3 AND price_date=$4::date`,
       [USER, accountTwo, code, TODAY],
     );
     assert.strictEqual(rows.length, 1);
@@ -894,7 +894,7 @@ async function scenarioConcurrentMarketCloseAndBackfill() {
 
     const { rows } = await pool.query(
       `SELECT price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND code=$2 AND date=$3 AND quality='confirmed' AND is_final=true`,
+        WHERE username=$1 AND code=$2 AND price_date=$3::date AND quality='confirmed' AND is_final=true`,
       [USER, code, TODAY],
     );
     assert.strictEqual(rows.length, 2);
@@ -956,7 +956,7 @@ async function scenarioLocalConfirmedWhenUpstreamUnavailable() {
 
     const { rows } = await pool.query(
       `SELECT account_name, price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND code=$2 AND date=$3`,
+        WHERE username=$1 AND code=$2 AND price_date=$3::date`,
       [USER, code, TODAY],
     );
     assert.strictEqual(rows.length, 3);
@@ -1008,7 +1008,7 @@ async function scenarioConcurrentHkFiveAndSixDigit() {
 
   const { rows } = await pool.query(
     `SELECT code, price::float8 AS price FROM daily_prices
-      WHERE username=$1 AND date=$2 AND market='HK' AND code IN ('08888','008888')
+      WHERE username=$1 AND price_date=$2::date AND market='HK' AND code IN ('08888','008888')
       ORDER BY code`,
     [USER, TODAY],
   );
@@ -1055,7 +1055,7 @@ async function scenarioMixedReusedAndMissingWhenUpstreamFails() {
 
     const { rows: afterFail } = await pool.query(
       `SELECT code, price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND account_name=$2 AND date=$3`,
+        WHERE username=$1 AND account_name=$2 AND price_date=$3::date`,
       [USER, accountTwo, TODAY],
     );
     assert.strictEqual(afterFail.length, 1, '腾讯报错时可复用的确认价必须先落库保留');
@@ -1098,7 +1098,7 @@ async function scenarioSameAccountHkAliasReuse() {
     assert.strictEqual(ok, true);
     const { rows } = await pool.query(
       `SELECT code, price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND account_name=$2 AND date=$3 AND market='HK' AND code IN ('08888','008888')
+        WHERE username=$1 AND account_name=$2 AND price_date=$3::date AND market='HK' AND code IN ('08888','008888')
         ORDER BY code`,
       [USER, ACCOUNT, TODAY],
     );
@@ -1130,7 +1130,7 @@ async function scenarioPartialBatchRefreshFailureKeepsValid() {
     assert.strictEqual(res.ok, false, '仍有缺价证券补取失败时任务整体应失败');
     const { rows } = await pool.query(
       `SELECT code, price::float8 AS price, quality, is_final FROM daily_prices
-        WHERE username=$1 AND account_name=$2 AND date=$3`,
+        WHERE username=$1 AND account_name=$2 AND price_date=$3::date`,
       [USER, ACCOUNT, TODAY],
     );
     assert.strictEqual(rows.length, 1, '补取缺价股报错时同批已取得的合格报价必须落库保留');

@@ -48,11 +48,11 @@ const tables = ['positions','trades','nav_history','cash_flows','daily_prices','
     await pool.query(`INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)`,[username,account]);
     await pool.query(`INSERT INTO positions(id,username,account_name,code,name,quantity,price,cost,type,subtype)
       VALUES('suspension-fixture-p',$1,$2,$3,'停牌回归',10,10,10,'股权','沪市')`,[username,account,code]);
-    await pool.query(`INSERT INTO nav_history(username,account_name,date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
+    await pool.query(`INSERT INTO nav_history(username,account_name,nav_date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
       VALUES($1,$2,'2026-09-18',2,200,100,1,'2026-09-18T07:00:00Z','imported',100,true,100,100,100)`,[username,account]);
     await pool.query(`INSERT INTO nav_position_snapshots(snapshot_id,username,account_name,snapshot_date,instrument_code,quantity,price,quote_currency,fx_rate_to_cny,market_value_cny,source)
       VALUES('suspension-fixture-anchor',$1,$2,'2026-09-18',$3,10,10,'CNY',1,100,'manual_reconciliation')`,[username,account,code]);
-    await pool.query(`INSERT INTO daily_prices(username,account_name,date,code,name,price,quality,is_final,source,market,evidence)
+    await pool.query(`INSERT INTO daily_prices(username,account_name,price_date,code,name,price,quality,is_final,source,market,evidence)
       VALUES($1,$2,'2026-09-18',$3,'停牌回归',10,'confirmed',true,'history_backfill:test','CN','{"price_adjust":"none"}')`,[username,account,code]);
     for (const day of ['2026-09-21','2026-09-22']) {
       const result = await recordNavSnapshots(username,account,null,day);
@@ -60,7 +60,7 @@ const tables = ['positions','trades','nav_history','cash_flows','daily_prices','
       assert.strictEqual(result.usedPriceDates[day][code],'2026-09-18');
       assert.strictEqual(result.usedSuspensionReferences[day][code].tradeDate,'2026-09-18');
     }
-    const saved=(await pool.query(`SELECT date::text,nav::float8,diagnostics FROM nav_history WHERE username=$1 AND date='2026-09-22'`,[username])).rows[0];
+    const saved=(await pool.query(`SELECT to_char(nav_date,'YYYY-MM-DD') AS date,nav::float8,diagnostics FROM nav_history WHERE username=$1 AND nav_date='2026-09-22'::date`,[username])).rows[0];
     assert.strictEqual(saved.nav,2);
     assert.strictEqual(saved.diagnostics.homepageBasis.suspensionReferencePrices.current[0].tradeDate,'2026-09-18');
     const data=await loadAccountData(username,account);

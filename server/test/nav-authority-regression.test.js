@@ -57,9 +57,9 @@ const previousCloseDate = (() => {
     // 已确认收盘价：统一估值要求基准价与当前价都具备“已确认”资格，才允许判为完整。
     await pool.query(
       // 主键已含市场（migration 199）：同形代码的日价不再互相覆盖。
-      `INSERT INTO daily_prices (username,account_name,date,code,name,price,quality,is_final,source,market)
-       VALUES ($1,$2,$3,'00700','腾讯控股',100,'confirmed',true,'test_close_task','HK')
-       ON CONFLICT (username,account_name,date,market,code) DO UPDATE SET price=EXCLUDED.price, quality=EXCLUDED.quality, is_final=EXCLUDED.is_final, source=EXCLUDED.source`, [U, A, previousCloseDate]
+      `INSERT INTO daily_prices (username,account_name,price_date,code,name,price,quality,is_final,source,market)
+       VALUES ($1,$2,$3::date,'00700','腾讯控股',100,'confirmed',true,'test_close_task','HK')
+       ON CONFLICT (username,account_name,price_date,market,code) DO UPDATE SET price=EXCLUDED.price, quality=EXCLUDED.quality, is_final=EXCLUDED.is_final, source=EXCLUDED.source`, [U, A, previousCloseDate]
     );
 
     const app = express();
@@ -75,16 +75,16 @@ const previousCloseDate = (() => {
        VALUES ('partial_anchor_position',$1,$2,$3,'00005','汇丰控股',20,10,20,'股权','港股','')`, [U, A, accountId]
     );
     await pool.query(
-      `INSERT INTO daily_prices (username,account_name,date,code,name,price,quality,is_final,source,market)
-       VALUES ($1,$2,$3,'00005','汇丰控股',20,'confirmed',true,'test_close_task','HK'),($1,$2,$4,'00700','腾讯控股',99,'candidate',NULL,'test_close_task','HK')
-       ON CONFLICT (username,account_name,date,market,code) DO UPDATE SET price=EXCLUDED.price, quality=EXCLUDED.quality, is_final=EXCLUDED.is_final, source=EXCLUDED.source`, [U, A, previousCloseDate, yesterday]
+      `INSERT INTO daily_prices (username,account_name,price_date,code,name,price,quality,is_final,source,market)
+       VALUES ($1,$2,$3::date,'00005','汇丰控股',20,'confirmed',true,'test_close_task','HK'),($1,$2,$4::date,'00700','腾讯控股',99,'candidate',NULL,'test_close_task','HK')
+       ON CONFLICT (username,account_name,price_date,market,code) DO UPDATE SET price=EXCLUDED.price, quality=EXCLUDED.quality, is_final=EXCLUDED.is_final, source=EXCLUDED.source`, [U, A, previousCloseDate, yesterday]
     );
     const partialPreview = await fetch(base + '/nav/import/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: A, records: [{ date: yesterday, nav: 1, totalAsset: 1400, invested: 1000, cash: 500 }] }) });
     const partialPreviewJson = await partialPreview.json();
     assert.strictEqual(partialPreview.status, 200, '导入日部分行情时预览应成功');
     assert.strictEqual(partialPreviewJson.positionPriceDate, previousCloseDate, '部分行情必须回退到前一个完整收盘日');
     assert.strictEqual(partialPreviewJson.positionPriceFallback, 'previous_complete_close', '部分行情回退必须标记来源');
-    await pool.query(`DELETE FROM daily_prices WHERE username=$1 AND account_name=$2 AND date=$3 AND code IN ('00005','00700')`, [U, A, yesterday]);
+    await pool.query(`DELETE FROM daily_prices WHERE username=$1 AND account_name=$2 AND price_date=$3::date AND code IN ('00005','00700')`, [U, A, yesterday]);
     await pool.query(`DELETE FROM positions WHERE username=$1 AND account_name=$2 AND id='partial_anchor_position'`, [U, A]);
 
     const body = { account: A, records: [{ date: yesterday, nav: 1, totalAsset: 1405, invested: 1000, cash: 500 }], mode: 'merge' };
@@ -172,9 +172,9 @@ const previousCloseDate = (() => {
 
     // 导入历史日期之后已有买入时，锚点必须使用导入日数量，而不是当前数量。
     await pool.query(
-      `INSERT INTO trades (id, username, account_name, date, trade_date, executed_at, code, name, direction, price, quantity, amount,
+      `INSERT INTO trades (id, username, account_name, date, trade_date_d, executed_at, code, name, direction, price, quantity, amount,
                            quote_currency, fx_rate_to_cny, amount_cny, currency_status, subtype, commission, stamp_tax, transfer_fee, other_fee)
-       VALUES ('post_anchor_buy',$1,$2,$3,$3,$3,'00700','腾讯控股','buy',100,10,1000,'HKD',0.9,900,'complete','港股',0,0,0,0)`,
+       VALUES ('post_anchor_buy',$1,$2,$3::text,$3::date,$3::text,'00700','腾讯控股','buy',100,10,1000,'HKD',0.9,900,'complete','港股',0,0,0,0)`,
       [U, A, todayCN()]
     );
     await pool.query(`UPDATE positions SET quantity=20 WHERE username=$1 AND account_name=$2 AND code='00700'`, [U, A]);
@@ -189,9 +189,9 @@ const previousCloseDate = (() => {
 
     // 旧港股记录缺少人民币结算额时必须阻断现金归因，不能把 NULL 当成 0。
     await pool.query(
-      `INSERT INTO trades (id, username, account_name, date, trade_date, executed_at, code, name, direction, price, quantity, amount,
+      `INSERT INTO trades (id, username, account_name, date, trade_date_d, executed_at, code, name, direction, price, quantity, amount,
                            quote_currency, fx_rate_to_cny, amount_cny, currency_status, subtype, commission, stamp_tax, transfer_fee, other_fee)
-       VALUES ('legacy_hkd_missing',$1,$2,$3,$3,$3,'00005','汇丰控股','buy',50,10,500,'HKD',NULL,NULL,'needs_review','港股',0,0,0,0)`,
+       VALUES ('legacy_hkd_missing',$1,$2,$3::text,$3::date,$3::text,'00005','汇丰控股','buy',50,10,500,'HKD',NULL,NULL,'needs_review','港股',0,0,0,0)`,
       [U, A, todayCN()]
     );
     const incompleteCash = await loadAccountData(U, A);
@@ -210,9 +210,9 @@ const previousCloseDate = (() => {
     await pool.query(
       `UPDATE nav_history SET snapshot_source='imported', is_locked=true, cash_cny=500, market_value_cny=1000,
               system_market_value_at_snapshot=1000, calc_status='broker_exact'
-        WHERE username=$1 AND account_name=$2 AND date=$3`, [U, A, todayCN()]
+        WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, [U, A, todayCN()]
     );
-    await pool.query(`DELETE FROM daily_prices WHERE username=$1 AND account_name=$2 AND date <= $3`, [U, A, previousCloseDate]);
+    await pool.query(`DELETE FROM daily_prices WHERE username=$1 AND account_name=$2 AND price_date <= $3::date`, [U, A, previousCloseDate]);
     const preservedBefore = await loadAccountData(U, A);
     const olderBatchId = 'older-history-preserve-current-anchor';
     const olderImport = await fetch(base + '/nav/import?version=' + preservedBefore.version, {
@@ -238,7 +238,7 @@ const previousCloseDate = (() => {
     });
     const blankCashJson = await blankCashImport.json();
     assert.strictEqual(blankCashImport.status, 200, '现金列缺省的同日重导应成功：' + JSON.stringify(blankCashJson));
-    const preservedCash = await pool.query(`SELECT cash_cny::float8 AS cash FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3`, [U, A, todayCN()]);
+    const preservedCash = await pool.query(`SELECT cash_cny::float8 AS cash FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, [U, A, todayCN()]);
     assert.strictEqual(preservedCash.rows[0].cash, 500, '同日现金缺省时必须保留已有券商现金');
     console.log('nav-authority-regression: ALL PASS');
   } finally {

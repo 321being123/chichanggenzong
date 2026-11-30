@@ -5,7 +5,7 @@ const hash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).dige
 async function accountFingerprint(username,name){
  const result={};
  for(const table of ['positions','trades'])result[table]=(await pool.query(`SELECT to_jsonb(t)-'instrument_id'${table==='positions'?"-'price'":''} AS value FROM ${table} t WHERE username=$1 AND account_name=$2 ORDER BY id`,[username,name])).rows.map(r=>r.value);
- result.locked=(await pool.query("SELECT date::text,cash_cny::text,total_asset::text,nav::text,invested::text FROM nav_history WHERE username=$1 AND account_name=$2 AND is_locked ORDER BY date",[username,name])).rows;
+ result.locked=(await pool.query("SELECT to_char(nav_date,'YYYY-MM-DD') AS date,cash_cny::text,total_asset::text,nav::text,invested::text FROM nav_history WHERE username=$1 AND account_name=$2 AND is_locked ORDER BY nav_date",[username,name])).rows;
  result.externalFlows=(await pool.query("SELECT id,date::text,amount::numeric(24,6)::text FROM cash_flows WHERE username=$1 AND account_name=$2 AND flow_type='external_transfer' ORDER BY id",[username,name])).rows;
  return hash(result);
 }

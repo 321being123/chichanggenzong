@@ -69,7 +69,7 @@ async function adminOverview() {
     pool.query('SELECT COUNT(*)::int AS c FROM accounts'),
     pool.query('SELECT COUNT(*)::int AS c FROM users WHERE created_at::date = CURRENT_DATE'),
     pool.query(`SELECT COALESCE(SUM(total_asset),0)::float8 AS s FROM (
-      SELECT total_asset, ROW_NUMBER() OVER (PARTITION BY username, account_name ORDER BY date DESC) rn
+      SELECT total_asset, ROW_NUMBER() OVER (PARTITION BY username, account_name ORDER BY nav_date DESC) rn
       FROM nav_history
     ) t WHERE rn=1`)
   ]);

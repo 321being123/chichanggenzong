@@ -10,7 +10,7 @@ async function main(){
   const targetDate=process.argv.find(a=>a.startsWith('--target-date='))?.slice(14)||CoreDate.todayInZone('Asia/Shanghai');
   const accounts=(await pool.query(`SELECT DISTINCT a.account_name FROM accounts a JOIN nav_history n
     ON n.username=a.username AND n.account_name=a.account_name WHERE a.username=$1
-    AND a.cash_income_policy->>'enabled'='true' AND n.snapshot_source='imported' AND n.is_locked AND n.cash_cny IS NOT NULL AND n.date<=$2`,[username,targetDate])).rows;
+    AND a.cash_income_policy->>'enabled'='true' AND n.snapshot_source='imported' AND n.is_locked AND n.cash_cny IS NOT NULL AND n.nav_date<=$2::date`,[username,targetDate])).rows;
   const result=[];
   for(const account of accounts) result.push({accountName:account.account_name,...await settleCashIncome(username,account.account_name,{targetDate})});
   const destination=path.resolve('_probe/cash-income-calculation.json');

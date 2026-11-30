@@ -182,9 +182,9 @@ const FIVE_ARRAYS = ['positions', 'trades', 'navHistory', 'cashFlows', 'indexHis
     // ⚠️ 按方向语义 JS 重放（SQL 三目不支持 adjust 绝对设置），与账本引擎一致；
     //    必须按交易日+成交时间排序（adjust=目标数量绝对设置，顺序错乱会得出错误结果）
     const allTrs = (await pool.query(
-      `SELECT code, direction, quantity, trade_date, executed_at, date, created_at FROM trades
+      `SELECT code, direction, quantity, to_char(trade_date_d,'YYYY-MM-DD') AS trade_date, executed_at, date, created_at FROM trades
          WHERE username=$1 AND account_name=$2
-        ORDER BY COALESCE(trade_date, left(date,10)) ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`,
+        ORDER BY trade_date_d ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`,
       [username, account_name]
     )).rows;
     const netMap = new Map();

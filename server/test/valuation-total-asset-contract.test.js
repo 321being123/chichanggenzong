@@ -78,7 +78,7 @@ async function seedDelisted(fixedPrice, legacyDailyPrice) {
   );
   if (legacyDailyPrice != null) {
     await pool.query(
-      `INSERT INTO daily_prices (username, account_name, account_id, date, code, name, price, market, quality, is_final, source)
+      `INSERT INTO daily_prices (username, account_name, account_id, price_date, code, name, price, market, quality, is_final, source)
        VALUES ($1,$2,$3,$4,'404002','搜特退债',$5,'CN','legacy_unverified',null,'legacy_import')`,
       [USER, ACCOUNT, ACCOUNT_ID, expectedCloseDate(), legacyDailyPrice]
     );
@@ -175,7 +175,7 @@ async function main() {
   // 3. 补齐已确认收盘价后：totalAsset 恢复数值，持仓价回到统一价格。
   const closeDate = expectedCloseDate();
   await pool.query(
-    `INSERT INTO daily_prices (username, account_name, account_id, date, code, name, price, market, quality, is_final, source)
+    `INSERT INTO daily_prices (username, account_name, account_id, price_date, code, name, price, market, quality, is_final, source)
      VALUES ($1,$2,$3,$4,'600000','测试证券',10,'CN','confirmed',true,'test_close_task')`,
     [USER, ACCOUNT, ACCOUNT_ID, closeDate]
   );
@@ -260,7 +260,7 @@ async function main() {
       [crypto.randomUUID(), USER, ACCOUNT, ACCOUNT_ID, crypto.randomUUID()]
     );
     await pool.query(
-      `INSERT INTO daily_prices (username, account_name, account_id, date, code, name, price, market, quality, is_final, source)
+      `INSERT INTO daily_prices (username, account_name, account_id, price_date, code, name, price, market, quality, is_final, source)
        VALUES ($1,$2,$3,$4,'600000','测试证券',10,'CN','confirmed',true,'test_close_task')`,
       [USER, ACCOUNT, ACCOUNT_ID, day]
     );
@@ -269,7 +269,7 @@ async function main() {
 
     // 两只都补齐后该日不再是缺口。
     await pool.query(
-      `INSERT INTO daily_prices (username, account_name, account_id, date, code, name, price, market, quality, is_final, source)
+      `INSERT INTO daily_prices (username, account_name, account_id, price_date, code, name, price, market, quality, is_final, source)
        VALUES ($1,$2,$3,$4,'600519','测试证券二',10,'CN','confirmed',true,'test_close_task')`,
       [USER, ACCOUNT, ACCOUNT_ID, day]
     );

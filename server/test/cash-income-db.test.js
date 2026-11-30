@@ -25,7 +25,7 @@ return (async () =>{
     await pool.query("INSERT INTO users(username,password,accounts,status,auth_version) VALUES($1,'x',$2,'active',1)",[U,JSON.stringify([A])]);
     await pool.query("INSERT INTO accounts(id,username,account_name,cash_base,hk_rate) VALUES($1,$2,$3,100,1)",[ID,U,A]);
     await pool.query("INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)",[U,A]);
-    await pool.query(`INSERT INTO nav_history(username,account_name,account_id,date,nav,total_asset,invested,cash_cny,
+    await pool.query(`INSERT INTO nav_history(username,account_name,account_id,nav_date,nav,total_asset,invested,cash_cny,
       market_value_cny,system_market_value_at_snapshot,snapshot_source,is_locked,source_priority)
       VALUES($1,$2,$3,'2026-09-01',1,1000,1000,1000,0,0,'imported',true,100)`,[U,A,ID]);
     await pool.query(`INSERT INTO cash_flows(id,username,account_name,account_id,date,amount,origin,flow_type,status,event_key,anchor_date)
@@ -74,11 +74,11 @@ return (async () =>{
     const first=await settleCashIncome(U,A,{targetDate:'2026-09-04',enable:true});
     assert(first.changed>0);
     await require('../db/accounts').upsertNav(U,A,{date:'2026-09-03',nav:1.0001,totalAsset:1011,invested:1010});
-    const saved=(await pool.query("SELECT diagnostics FROM nav_history WHERE username=$1 AND date='2026-09-03'",[U])).rows[0];
+    const saved=(await pool.query("SELECT diagnostics FROM nav_history WHERE username=$1 AND nav_date='2026-09-03'::date",[U])).rows[0];
     assert.strictEqual(saved.diagnostics.cashIncomeVersion,'cash-income-v1');
     await settleCashIncome(U,A,{targetDate:'2026-09-04'});
-    assert.strictEqual(Number((await pool.query("SELECT total_asset FROM nav_history WHERE username=$1 AND date='2026-09-03'",[U])).rows[0].total_asset),1011);
-    assert.strictEqual(Number((await pool.query("SELECT nav FROM nav_history WHERE username=$1 AND date='2026-09-03'",[U])).rows[0].nav),1.0001,'缺首页历史基准时现金收益不得用旧资产伪造新NAV');
+    assert.strictEqual(Number((await pool.query("SELECT total_asset FROM nav_history WHERE username=$1 AND nav_date='2026-09-03'::date",[U])).rows[0].total_asset),1011);
+    assert.strictEqual(Number((await pool.query("SELECT nav FROM nav_history WHERE username=$1 AND nav_date='2026-09-03'::date",[U])).rows[0].nav),1.0001,'缺首页历史基准时现金收益不得用旧资产伪造新NAV');
     const after=await loadAccountData(U,A);
     assert.strictEqual(after.authoritativeInvested,1010);
     const retryIncome=await settleCashIncome(U,A,{targetDate:'2026-09-04'});
@@ -91,7 +91,7 @@ return (async () =>{
     await settleCashIncome(U,A,{targetDate:'2026-09-04'});
     assert.strictEqual(Number((await pool.query('SELECT amount FROM cash_flows WHERE username=$1 AND id=$2',[U,active.id])).rows[0].amount),1.23);
     assert.strictEqual((await pool.query('SELECT count(*)::int AS n FROM cash_flows WHERE username=$1 AND id=$2',[U,active.id])).rows[0].n,1);
-    await pool.query(`INSERT INTO nav_history(username,account_name,account_id,date,nav,total_asset,invested,cash_cny,snapshot_source,is_locked,source_priority)
+    await pool.query(`INSERT INTO nav_history(username,account_name,account_id,nav_date,nav,total_asset,invested,cash_cny,snapshot_source,is_locked,source_priority)
       VALUES($1,$2,$3,'2026-09-04',1,2000,1010,2000,'imported',true,100)`,[U,A,ID]);
     await settleCashIncome(U,A,{targetDate:'2026-09-04'});
     assert.strictEqual((await loadAccountData(U,A)).cash,2000);
@@ -103,7 +103,7 @@ return (async () =>{
     assert(instrument,'隔离库须有标准证券身份');
     const code=instrument.canonical_code;
     await pool.query(`INSERT INTO positions(id,username,account_name,code,instrument_id,quantity,type,subtype) VALUES('cash_preserve_position',$1,$2,$3,$4,100,'股权','A股')`,[U,A,code,instrument.instrument_id]);
-    await pool.query(`INSERT INTO trades(id,username,account_name,date,trade_date,direction,code,quantity,amount) VALUES('cash_preserve_trade',$1,$2,'2026-09-01','2026-09-01','open',$3,100,0)`,[U,A,code]);
+    await pool.query(`INSERT INTO trades(id,username,account_name,date,trade_date_d,direction,code,quantity,amount) VALUES('cash_preserve_trade',$1,$2,'2026-09-01','2026-09-01','open',$3,100,0)`,[U,A,code]);
     const source=(await pool.query('SELECT source_id FROM ops.data_sources ORDER BY source_id LIMIT 1')).rows[0].source_id;
     await pool.query(`INSERT INTO fundamental.corporate_actions(instrument_id,action_type,record_date,pay_date,status,cash_per_share_after_tax,source_id,source_key) VALUES($1,'dividend','2026-09-07','2026-09-08','实施',1,$2,'cash_preserve_test_old')`,[instrument.instrument_id,source]);
     await settleCashIncome(U,A,{targetDate:'2026-09-09'});
@@ -119,7 +119,7 @@ return (async () =>{
     await pool.query(`UPDATE fundamental.corporate_actions SET cash_per_share_after_tax=NULL,cash_per_share_pre_tax=0.8,raw_payload='{"documentId":123,"taxTreatment":{"kind":"CN_personal_deferred_2015","sourceExcerpt":"自然人股东暂不扣缴个人所得税"}}' WHERE source_key='cash_preserve_test_new'`);
     await settleCashIncome(U,A,{targetDate:'2026-09-09'});assert.strictEqual(await amount(),80,'本事件明确递延政策允许按毛额发放初始股息，不预扣卖出税');
     await pool.query("UPDATE trades SET direction='buy' WHERE id='cash_preserve_trade' AND username=$1",[U]);
-    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date,direction,code,quantity,amount) VALUES('cash_tax_sale',$1,$2,'2026-09-09','2026-09-09','sell',$3,50,0)",[U,A,code]);
+    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date_d,direction,code,quantity,amount) VALUES('cash_tax_sale',$1,$2,'2026-09-09','2026-09-09','sell',$3,50,0)",[U,A,code]);
     await pool.query('UPDATE positions SET quantity=50 WHERE username=$1 AND code=$2',[U,code]);
     const taxResult=await settleCashIncome(U,A,{targetDate:'2026-09-10'});
     assert.strictEqual(taxResult.deferredTaxCalculated,-8,'已授权公告/交易计算补税进入系统现金，不要求券商凭证');
@@ -133,7 +133,7 @@ return (async () =>{
       VALUES ('00941.HK','中国移动','HK','HKEX','HKD','stock') ON CONFLICT(canonical_code) DO NOTHING`);
     const hk=(await pool.query("SELECT instrument_id,canonical_code FROM core.instruments WHERE canonical_code='00941.HK'")).rows[0];assert(hk);
     await pool.query("INSERT INTO positions(id,username,account_name,code,instrument_id,quantity,type,subtype) VALUES('cash_hk_position',$1,$2,$3,$4,100,'股权','港股')",[U,A,hk.canonical_code,hk.instrument_id]);
-    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date,direction,code,quantity,amount) VALUES('cash_hk_buy',$1,$2,'2026-09-01','2026-09-01','buy',$3,100,0)",[U,A,hk.canonical_code]);
+    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date_d,direction,code,quantity,amount) VALUES('cash_hk_buy',$1,$2,'2026-09-01','2026-09-01','buy',$3,100,0)",[U,A,hk.canonical_code]);
     for(const [suffix,perShare,nature] of [['normal','1','普通股息'],['special','0.1','特別股息']]){
       const raw={documentId:456,contentHash:'a'.repeat(64),period:'2026-06-30',dividendType:'中期',dividendNature:nature,taxTreatment:require('../services/cashDividendSettlement').parseHkTaxTreatment('股息所涉及的代扣所得稅不適用')};
       await pool.query("INSERT INTO fundamental.corporate_actions(instrument_id,action_type,record_date,pay_date,status,cash_per_share_pre_tax,currency_code,source_id,source_key,raw_payload) VALUES($1,'dividend','2026-09-07','2026-09-08','实施',$2,'CNY',$3,$4,$5)",[hk.instrument_id,perShare,source,'cash_preserve_test_hk_'+suffix,raw]);
@@ -172,7 +172,7 @@ return (async () =>{
     const entitlement=require('../services/cashIncome').holdingAt((await pool.query('SELECT * FROM trades WHERE username=$1',[U])).rows,code,'2026-09-07',(await pool.query('SELECT * FROM positions WHERE username=$1',[U])).rows).quantity;
     const proof={eventKey,code,confirmedBy:U,holdingPeriod:'over_one_year',allEntitledShares:true,quantity:entitlement};
     await pool.query("UPDATE accounts SET cash_income_policy=cash_income_policy||$2::jsonb WHERE id=$1",[ID,JSON.stringify({cnDividendExemptions:[proof],dividendScopeExclusions:[{code:'404002',confirmedBy:U,outsideStockDividendScope:true,reason:'退市转债排除'}]})]);
-    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date,direction,code,quantity,amount) VALUES('scope_exclusion',$1,$2,'2026-09-01','2026-09-01','open','404002',1,0)",[U,A]);
+    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date_d,direction,code,quantity,amount) VALUES('scope_exclusion',$1,$2,'2026-09-01','2026-09-01','open','404002',1,0)",[U,A]);
     await pool.query("INSERT INTO account_cash_income_pending(account_id,pending_key,code,reason,state) VALUES($1,'user_scope_exclusion','404002','missing_or_ambiguous_identity','pending')",[ID]);
     const exemptResult=await settleCashIncome(U,A,{targetDate:'2026-09-11'});
     assert(!exemptResult.pending.some(p=>p.eventKey===eventKey&&p.reason==='missing_net_amount'));
@@ -227,7 +227,7 @@ return (async () =>{try{
   await cleanup();await pool.query("INSERT INTO users(username,password,accounts,status,auth_version) VALUES($1,'x',$2,'active',1)",[U,JSON.stringify([A])]);
   await pool.query('INSERT INTO accounts(id,username,account_name,cash_base,hk_rate) VALUES($1,$2,$3,0,1)',[ID,U,A]);
   await pool.query("INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)",[U,A]);
-  await pool.query(`INSERT INTO nav_history(username,account_name,account_id,date,nav,total_asset,invested,cash_cny,market_value_cny,system_market_value_at_snapshot,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-09-01',1,10000,10000,10000,0,0,'imported',true,100)`,[U,A,ID]);
+  await pool.query(`INSERT INTO nav_history(username,account_name,account_id,nav_date,nav,total_asset,invested,cash_cny,market_value_cny,system_market_value_at_snapshot,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-09-01',1,10000,10000,10000,0,0,'imported',true,100)`,[U,A,ID]);
   await pool.query(`INSERT INTO cash_flows(id,username,account_name,account_id,date,amount,flow_type,origin,status,event_key,anchor_date) VALUES('actual-test',$1,$2,$3,'2026-09-03',3,'repo_interest','system','estimated',$4,'2026-09-01')`,[U,A,ID,key]);
   assert.strictEqual((await importActual(U,A,[record],0)).changed,1);
   let d=await loadAccountData(U,A);assert.strictEqual(d.cash,10001.23);assert.strictEqual(d.authoritativeInvested,10000);
@@ -329,9 +329,9 @@ return (async () =>{
     await pool.query("INSERT INTO users(username,password,accounts,status,auth_version) VALUES($1,'x',$2,'active',1)",[U,JSON.stringify([A])]);
     await pool.query("INSERT INTO accounts(id,username,account_name,cash_base,hk_rate,cash_income_policy) VALUES($1,$2,$3,0,1,$4)",[ID,U,A,{dividendScopeExclusions:[{code:identity.canonical_code,confirmedBy:U,reason:'旧股票分红范围排除',outsideStockDividendScope:true}]}]);
     await pool.query("INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)",[U,A]);
-    await pool.query("INSERT INTO nav_history(username,account_name,account_id,date,nav,total_asset,invested,cash_cny,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-09-01',1,20000,20000,0,'imported',true,100)",[U,A,ID]);
+    await pool.query("INSERT INTO nav_history(username,account_name,account_id,nav_date,nav,total_asset,invested,cash_cny,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-09-01',1,20000,20000,0,'imported',true,100)",[U,A,ID]);
     await pool.query("INSERT INTO positions(id,username,account_name,code,instrument_id,quantity,type,subtype) VALUES('bond_position',$1,$2,$3,$4,200,'债权','可转债')",[U,A,identity.canonical_code,instrument]);
-    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date,direction,code,quantity,amount) VALUES('bond_open',$1,$2,'2026-09-01','2026-09-01','open',$3,200,0)",[U,A,identity.canonical_code]);
+    await pool.query("INSERT INTO trades(id,username,account_name,date,trade_date_d,direction,code,quantity,amount) VALUES('bond_open',$1,$2,'2026-09-01','2026-09-01','open',$3,200,0)",[U,A,identity.canonical_code]);
     const source=(await pool.query('SELECT source_id FROM ops.data_sources ORDER BY source_id LIMIT 1')).rows[0].source_id;
     await pool.query("INSERT INTO fundamental.corporate_actions(instrument_id,action_type,record_date,pay_date,status,cash_per_share_pre_tax,currency_code,source_id,source_key,raw_payload) VALUES($1,'dividend',$2,$3,'实施',1.8,'CNY',$4,'bond_interest_test',$5)",[instrument,fact.recordDate,fact.payDate,source,action.raw_payload]);
     await settleCashIncome(U,A,{targetDate:'2026-09-03',enable:true});
@@ -442,7 +442,7 @@ await cleanup();assert.strictEqual(resolveDatasetScope('account_cash_income',{})
 await assert.rejects(()=>queue.enqueue(U,A,{targetDate:'2026-02-30',version:0}),/目标日/);
 await pool.query("INSERT INTO users(username,password,accounts,status,auth_version) VALUES($1,'x',$2,'active',1)",[U,JSON.stringify([A])]);
 await pool.query('INSERT INTO accounts(id,username,account_name,cash_base,hk_rate) VALUES($1,$2,$3,0,1)',[ID,U,A]);await pool.query("INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)",[U,A]);
-await pool.query(`INSERT INTO nav_history(username,account_name,account_id,date,nav,total_asset,invested,cash_cny,market_value_cny,system_market_value_at_snapshot,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-05-01',1,100000,100000,100000,0,0,'imported',true,100)`,[U,A,ID]);
+await pool.query(`INSERT INTO nav_history(username,account_name,account_id,nav_date,nav,total_asset,invested,cash_cny,market_value_cny,system_market_value_at_snapshot,snapshot_source,is_locked,source_priority) VALUES($1,$2,$3,'2026-05-01',1,100000,100000,100000,0,0,'imported',true,100)`,[U,A,ID]);
 const queued=await queue.enqueue(U,A,{targetDate,enabled:true,version:0}),duplicate=await queue.enqueue(U,A,{targetDate,enabled:true,version:0});assert.strictEqual(queued.slotId,duplicate.slotId);
 assert.strictEqual((await pool.query('SELECT business_date::text FROM ops.job_schedule_slots WHERE slot_id=$1',[queued.slotId])).rows[0].business_date,targetDate);
 const slot=(await pool.query('SELECT *,business_date::text FROM ops.job_schedule_slots WHERE slot_id=$1',[queued.slotId])).rows[0];

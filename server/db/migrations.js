@@ -280,6 +280,7 @@ const MIGRATIONS = [
     index: { schema: 'public', table: 'daily_prices', name: 'idx_daily_prices_market_code_price_date', columns: ['market', 'code', 'price_date'] } },
   { version: '238_architecture_trades_user_date_index', nonTransactional: true,
     index: { schema: 'public', table: 'trades', name: 'idx_trades_user_account_trade_date_d', columns: ['username', 'account_name', 'trade_date_d'] } },
+  { version: '239_architecture_stage4_contract_ledger_dates', up: () => require('./migrations/era21ArchitectureRefactor').migration239ArchitectureStage4ContractLedgerDates(pool) },
 ];
 
 async function ensureMigrationsTable() {
@@ -419,17 +420,18 @@ async function migrateToStructured() {
         const amount = isSnapshotImport ? rawAmount
           : Math.abs(rawAmount - (t.price || 0) * (t.quantity || 0)) > 0.02
             ? Math.round((t.price || 0) * (t.quantity || 0) * 100) / 100 : rawAmount;
-        const tradeDate = t.trade_date || String(t.date || '').slice(0, 10);
+        const rawTradeDate = String(t.trade_date || String(t.date || '').slice(0, 10) || '').slice(0, 10);
+        const tradeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTradeDate) ? rawTradeDate : null;
         const executedAt = t.executed_at || (String(t.date || '').length > 10 ? t.date : (t.created_at || t.date || ''));
         await client.query(
-          'INSERT INTO trades (id, username, account_name, account_id, date, created_at, trade_date, executed_at, import_batch_id, code, name, direction, price, quantity, amount, type, subtype, note, commission, stamp_tax, transfer_fee, other_fee) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (id, username, account_name) DO NOTHING',
+          'INSERT INTO trades (id, username, account_name, account_id, date, created_at, trade_date_d, executed_at, import_batch_id, code, name, direction, price, quantity, amount, type, subtype, note, commission, stamp_tax, transfer_fee, other_fee) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (id, username, account_name) DO NOTHING',
           [t.id, r.username, r.account_name, acctId, t.date || '', t.created_at || '', tradeDate, executedAt, t.import_batch_id || null, t.code || '', t.name || '', direction, t.price || 0, t.quantity || 0, amount, t.type || '', t.subtype || '', t.note || '', t.commission || 0, t.stamp_tax || 0, t.transfer_fee || 0, t.other_fee || 0]
         );
       }
       for (const n of (d.navHistory || [])) {
         await client.query(
-          'INSERT INTO nav_history (username, account_name, account_id, date, nav, total_asset, invested, snapshot_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (username, account_name, date) DO NOTHING',
-          [r.username, r.account_name, acctId, n.date || '', n.nav || 1.0, n.totalAsset || 0, (n.invested == null ? null : n.invested), n.snapshot_at || null]
+          'INSERT INTO nav_history (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at) VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8) ON CONFLICT (username, account_name, nav_date) DO NOTHING',
+          [r.username, r.account_name, acctId, n.date || null, n.nav || 1.0, n.totalAsset || 0, (n.invested == null ? null : n.invested), n.snapshot_at || null]
         );
       }
       for (const c of (d.cashFlows || [])) {

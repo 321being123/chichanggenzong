@@ -140,7 +140,7 @@ async function seedAccount(username, accountId, accountName) {
   );
   // 首页资产基准（换股后必须同步，否则净值归因对不上持仓）
   await pool.query(
-    `INSERT INTO nav_history(username, account_name, date, nav, total_asset, invested, diagnostics)
+    `INSERT INTO nav_history(username, account_name, nav_date, nav, total_asset, invested, diagnostics)
      VALUES($1,$2,'2026-10-16',1,150000,150000,$3::jsonb)`,
     [username, accountName, JSON.stringify({
       homepageBasis: {
@@ -302,7 +302,7 @@ async function tradeCount(username) {
 
     // 首页基准同步：被合并方条目移除、合并方数量并入
     const navRow = await pool.query(
-      "SELECT diagnostics->'homepageBasis' AS basis FROM nav_history WHERE username=$1 AND account_name=$2 AND date='2026-10-16'",
+      "SELECT diagnostics->'homepageBasis' AS basis FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date='2026-10-16'::date",
       [U, A]
     );
     const basisPositions = navRow.rows[0].basis.positions;

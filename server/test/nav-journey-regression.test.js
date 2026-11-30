@@ -101,15 +101,14 @@ function approx(actual, expected, tolerance, message) {
     // 历史资产重建只接受已确认收盘价，测试夹具必须带收盘证据。
     // market 必须显式声明（该列默认 UNKNOWN＝身份不明），与收盘任务的写入契约一致。
     const price = (date, code, value) => pool.query(
-      `INSERT INTO daily_prices(username, account_name, date, code, price, quality, is_final, source, market)
-       VALUES($1,$2,$3,$4,$5,'confirmed',true,'test_close_task',$6)`,
+      `INSERT INTO daily_prices(username, account_name, price_date, code, price, quality, is_final, source, market)
+       VALUES($1,$2,$3::date,$4,$5,'confirmed',true,'test_close_task',$6)`,
       [USER, ACCOUNT, date, code, value, String(code).length === 5 ? 'HK' : 'CN']);
     const holding = async code => (await pool.query(
       'SELECT quantity::float8 AS q, cost::float8 AS c FROM positions WHERE username=$1 AND account_name=$2 AND code=$3',
       [USER, ACCOUNT, code])).rows[0] || null;
     const navOf = async date => (await pool.query(
-      // nav_history.date 是 TEXT 列，不能拿 $3::date 去比（会报「操作符不存在: text = date」）。
-      'SELECT nav::float8 AS nav, total_asset::float8 AS ta, calc_status FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3::text',
+      'SELECT nav::float8 AS nav, total_asset::float8 AS ta, calc_status FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date',
       [USER, ACCOUNT, date])).rows[0] || null;
 
     // ---------- 第 1 天：期初建仓 1000 股 @10 ----------
@@ -150,7 +149,7 @@ function approx(actual, expected, tolerance, message) {
       assert.strictEqual(Number(pos.q), 600, '卖出后剩余 600 股');
       assert.strictEqual(Number(pos.c), 10, '卖出不改变剩余持仓的单位成本');
       const trades = await pool.query(
-        'SELECT direction, quantity::float8 AS q, amount::float8 AS amt, commission::float8 AS cm, stamp_tax::float8 AS st, transfer_fee::float8 AS tf FROM trades WHERE username=$1 AND account_name=$2 ORDER BY trade_date',
+        'SELECT direction, quantity::float8 AS q, amount::float8 AS amt, commission::float8 AS cm, stamp_tax::float8 AS st, transfer_fee::float8 AS tf FROM trades WHERE username=$1 AND account_name=$2 ORDER BY trade_date_d',
         [USER, ACCOUNT]);
       assert.strictEqual(trades.rows.length, 2, '两笔交易都要落库');
       const sell = trades.rows[1];
@@ -231,7 +230,7 @@ function approx(actual, expected, tolerance, message) {
 
     await test('三天净值形成连续链条，日期与顺序完整', async function () {
       const rows = await pool.query(
-        'SELECT date::text AS d, nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date',
+        `SELECT to_char(nav_date, 'YYYY-MM-DD') AS d, nav::float8 AS nav FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`,
         [USER, ACCOUNT]);
       assert.deepStrictEqual(rows.rows.map(r => r.d), [D1, D2, D3], '三天各一条，无缺日无重复');
       assert.strictEqual(Number(rows.rows[0].nav), 1);

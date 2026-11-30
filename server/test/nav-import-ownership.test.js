@@ -91,8 +91,8 @@ async function post(base, path, body) {
 
 async function navRows(username, accountName) {
   const { rows } = await pool.query(
-    `SELECT date::text AS date, nav::float8 AS nav, import_batch_id AS "importBatchId", snapshot_source AS "snapshotSource"
-       FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date`, [username, accountName]);
+    `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav::float8 AS nav, import_batch_id AS "importBatchId", snapshot_source AS "snapshotSource"
+       FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [username, accountName]);
   return rows;
 }
 

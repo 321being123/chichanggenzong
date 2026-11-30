@@ -157,9 +157,9 @@ function payload(over) {
       // 造各表数据（trades 须满足账本约束：direction/price/quantity 合法）
       await pool.query(`INSERT INTO positions (id, username, account_name, code) VALUES ('p_del',$1,$2,'600000')`, [U, A]);
       await pool.query(
-        `INSERT INTO trades (id, username, account_name, date, trade_date, executed_at, direction, price, quantity, amount)
+        `INSERT INTO trades (id, username, account_name, date, trade_date_d, executed_at, direction, price, quantity, amount)
          VALUES ('t_del',$1,$2,'2026-01-01 09:30','2026-01-01','2026-01-01 09:30','buy',10,100,1000)`, [U, A]);
-      await pool.query(`INSERT INTO daily_prices (username, account_name, date, code) VALUES ($1,$2,'2026-01-01','600000')`, [U, A]);
+      await pool.query(`INSERT INTO daily_prices (username, account_name, price_date, code) VALUES ($1,$2,'2026-01-01','600000')`, [U, A]);
       // 确保 users.accounts 列表含该账户
       await pool.query(`UPDATE users SET accounts=$2::jsonb::text WHERE username=$1`,
         [U, JSON.stringify([A, A + '_保留'])]);
@@ -208,7 +208,7 @@ function payload(over) {
         for (const tg of existingGuards) await pool.query(`ALTER TABLE trades DISABLE TRIGGER ${tg}`);
         try {
           await pool.query(
-            `INSERT INTO trades (id, username, account_name, account_id, date, trade_date, executed_at,
+            `INSERT INTO trades (id, username, account_name, account_id, date, trade_date_d, executed_at,
                                  code, name, direction, price, quantity, amount)
              VALUES ('rename_legacy_trade',$1,$2,$3,'2026-01-02 09:30','2026-01-02','2026-01-02 09:30',
                      '600519','贵州茅台','buy',10,100,999)`, [U, A, oldAccountId]

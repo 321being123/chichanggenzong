@@ -535,7 +535,7 @@ async function run() {
       ['p14a_' + tag, uBareAmb, aCode.split('.')[0], 'p14b_' + tag, uFullSuf, aCode],
     );
     await pool.query(
-      `INSERT INTO public.trades (id, username, account_name, date, trade_date, direction, code, price, quantity, amount)
+      `INSERT INTO public.trades (id, username, account_name, date, trade_date_d, direction, code, price, quantity, amount)
        VALUES ($1,$2,'默认账户','2026-11-26','2026-11-26','buy',$3,10,100,1000),
               ($4,$5,'默认账户','2026-11-27','2026-11-27','buy',$6,10,200,2000)`,
       ['t14a_' + tag, uBareAmb, aCode.split('.')[0], 't14b_' + tag, uFullSuf, aCode],

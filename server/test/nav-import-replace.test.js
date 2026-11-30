@@ -68,7 +68,7 @@ async function reset() {
 
 function navRows() {
   return pool.query(
-    'SELECT date, total_asset, import_batch_id FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date', [U, A]
+    `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, total_asset, import_batch_id FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [U, A]
   ).then(r => r.rows.map(x => ({
     date: String(x.date).slice(0, 10),
     totalAsset: Number(x.total_asset),

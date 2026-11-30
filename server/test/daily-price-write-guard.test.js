@@ -74,7 +74,7 @@ async function main() {
   assert.strictEqual(newer.rowCount, 1, '更晚的已确认报价应允许更正');
   assert.strictEqual(newer.rows[0].revision, 2);
   const stored = (await pool.query(
-    'SELECT price::float8 AS price, previous_price::float8 AS previous_price, quote_at FROM daily_prices WHERE username=$1 AND code=$2 AND date=$3',
+    'SELECT price::float8 AS price, previous_price::float8 AS previous_price, quote_at FROM daily_prices WHERE username=$1 AND code=$2 AND price_date=$3::date',
     [USER, '600000', DATE]
   )).rows[0];
   assert.strictEqual(Number(stored.price), 10.5);
@@ -86,7 +86,7 @@ async function main() {
   }));
   assert.strictEqual(late.rowCount, 0, '迟到的旧终盘不得覆盖更新的已确认价');
   const afterLate = (await pool.query(
-    'SELECT price::float8 AS price FROM daily_prices WHERE username=$1 AND code=$2 AND date=$3',
+    'SELECT price::float8 AS price FROM daily_prices WHERE username=$1 AND code=$2 AND price_date=$3::date',
     [USER, '600000', DATE]
   )).rows[0];
   assert.strictEqual(Number(afterLate.price), 10.5, '价格必须保持在更新的修订上');
@@ -97,7 +97,7 @@ async function main() {
   }));
   assert.strictEqual(otherSource.rowCount, 0, '不同来源在同一报价时刻不得覆盖已确认价');
   const keptSource = (await pool.query(
-    'SELECT price::float8 AS price, source FROM daily_prices WHERE username=$1 AND code=$2 AND date=$3',
+    'SELECT price::float8 AS price, source FROM daily_prices WHERE username=$1 AND code=$2 AND price_date=$3::date',
     [USER, '600000', DATE]
   )).rows[0];
   assert.strictEqual(Number(keptSource.price), 10.5, '价格必须保持原来源的修订值');

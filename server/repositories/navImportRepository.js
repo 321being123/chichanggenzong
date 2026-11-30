@@ -159,11 +159,11 @@ async function insertImportBatch(params, client = pool) {
 async function upsertImportedNav(params, client = pool) {
   return client.query(
     `INSERT INTO nav_history
-          (username, account_name, account_id, date, nav, total_asset, invested, snapshot_at, hk_rate,
+          (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate,
            cash_cny, market_value_cny, system_market_value_at_snapshot, broker_fx_rate,
            snapshot_source, source_priority, import_batch_id, calc_status, diagnostics, is_locked, input_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'imported',100,$14,$15,$16,true,$17)
-         ON CONFLICT (username, account_name, date) DO UPDATE SET
+         VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,'imported',100,$14,$15,$16,true,$17)
+         ON CONFLICT (username, account_name, nav_date) DO UPDATE SET
            nav=EXCLUDED.nav, total_asset=EXCLUDED.total_asset, invested=EXCLUDED.invested, snapshot_at=EXCLUDED.snapshot_at,
            hk_rate=EXCLUDED.hk_rate, cash_cny=EXCLUDED.cash_cny, market_value_cny=EXCLUDED.market_value_cny,
            system_market_value_at_snapshot=EXCLUDED.system_market_value_at_snapshot, broker_fx_rate=EXCLUDED.broker_fx_rate,
@@ -178,10 +178,10 @@ async function upsertImportedNav(params, client = pool) {
 // 否则归因会把“导入日锚点价”当成真实收盘证据。
 async function upsertAnchorDailyPrice(params, client = pool) {
   return client.query(
-    `INSERT INTO daily_prices (username, account_name, account_id, date, code, name, price, source, is_final, quality, market)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'nav_import_anchor',NULL,'anchor_carry_forward',
+    `INSERT INTO daily_prices (username, account_name, account_id, price_date, code, name, price, source, is_final, quality, market)
+       VALUES ($1,$2,$3,$4::date,$5,$6,$7,'nav_import_anchor',NULL,'anchor_carry_forward',
                COALESCE($8, CASE WHEN length($5) = 5 THEN 'HK' ELSE 'CN' END))
-       ON CONFLICT (username, account_name, date, market, code) DO UPDATE SET
+       ON CONFLICT (username, account_name, price_date, market, code) DO UPDATE SET
          name=EXCLUDED.name, price=EXCLUDED.price,
          source=EXCLUDED.source, is_final=EXCLUDED.is_final, quality=EXCLUDED.quality,
          market=EXCLUDED.market
@@ -279,10 +279,10 @@ async function lockImportBatch({ batchId, username, accountName }, client = pool
 async function restoreNavRow(params, client = pool) {
   return client.query(
     `INSERT INTO nav_history
-          (username, account_name, account_id, date, nav, total_asset, invested, snapshot_at, hk_rate,
+          (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate,
            cash_cny, market_value_cny, system_market_value_at_snapshot, broker_fx_rate,
            snapshot_source, source_priority, import_batch_id, calc_status, diagnostics, is_locked, input_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, params,
+         VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, params,
   );
 }
 

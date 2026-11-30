@@ -53,13 +53,13 @@ async function select_market_fx_rates(params, client = pool) {
 }
 
 async function insert_trades(params, client = pool) {
-  return client.query(`INSERT INTO trades (id, username, account_name, account_id, date, created_at, trade_date, executed_at, import_batch_id,
+  return client.query(`INSERT INTO trades (id, username, account_name, account_id, date, created_at, trade_date_d, executed_at, import_batch_id,
                            code, name, direction, price, quantity, amount,
                            quote_currency, fx_rate_to_cny, amount_cny, currency_status,
                            commission, stamp_tax, transfer_fee, other_fee, type, subtype, note)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+       VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7::text,'')::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
        ON CONFLICT (id, username, account_name) DO UPDATE SET
-         date=EXCLUDED.date, created_at=EXCLUDED.created_at, trade_date=EXCLUDED.trade_date,
+         date=EXCLUDED.date, created_at=EXCLUDED.created_at, trade_date_d=EXCLUDED.trade_date_d,
          executed_at=EXCLUDED.executed_at, import_batch_id=EXCLUDED.import_batch_id,
          code=EXCLUDED.code, name=EXCLUDED.name, direction=EXCLUDED.direction,
          price=EXCLUDED.price, quantity=EXCLUDED.quantity, amount=EXCLUDED.amount,

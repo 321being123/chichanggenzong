@@ -54,7 +54,7 @@ async function main() {
   await pool.query(`DELETE FROM ops.quality_issue_scope WHERE subject_scope_key = '__seq2_test__'`);
   console.log('  ✓ FIX-13 作用域开放质量工单唯一约束拦截重复插入通过');
 
-  // 4. 阶段 3 双写触发器：写入 nav_history 旧 TEXT 日期自动同步 nav_date DATE
+  // 4. 阶段 3 双向日期镜像触发器：写旧 TEXT 同步新 DATE，仅改新 DATE 也同步回写旧 TEXT（确保回退旧代码读旧列不丢变更）
   await pool.query(`DELETE FROM public.nav_history WHERE username = '__seq2_u__' AND account_name = '__seq2_a__'`);
   await pool.query(`
     INSERT INTO public.nav_history (username, account_name, date, nav)
@@ -66,8 +66,21 @@ async function main() {
     WHERE username = '__seq2_u__' AND account_name = '__seq2_a__' AND date = '2026-11-28'
   `);
   assert.equal(mirrorRes.rows[0].nav_date_str, '2026-11-28');
+
+  await pool.query(`
+    UPDATE public.nav_history
+       SET nav_date = DATE '2026-11-29'
+     WHERE username = '__seq2_u__' AND account_name = '__seq2_a__' AND date = '2026-11-28'
+  `);
+  const reverseRes = await pool.query(`
+    SELECT date, to_char(nav_date, 'YYYY-MM-DD') AS nav_date_str
+    FROM public.nav_history
+    WHERE username = '__seq2_u__' AND account_name = '__seq2_a__' AND nav_date = DATE '2026-11-29'
+  `);
+  assert.equal(reverseRes.rows.length, 1);
+  assert.equal(reverseRes.rows[0].date, '2026-11-29', '仅更新 nav_date 时旧 date 列必须同步更新');
   await pool.query(`DELETE FROM public.nav_history WHERE username = '__seq2_u__' AND account_name = '__seq2_a__'`);
-  console.log('  ✓ 阶段 3 日期镜像双写触发器验证通过');
+  console.log('  ✓ 阶段 3 双向日期镜像双写触发器（TEXT↔DATE）验证通过');
 
   // 5. 同名异定义索引拒绝保护
   await assert.rejects(

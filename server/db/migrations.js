@@ -270,6 +270,7 @@ const MIGRATIONS = [
     index: { schema: 'ops', table: 'job_schedule_slots', name: 'uq_architecture_slot_request_id', columns: ['job_code', 'request_id'], unique: true, whereNotNull: 'request_id' } },
   { version: '232_architecture_selection_running_key', nonTransactional: true,
     index: { schema: 'ops', table: 'job_schedule_slots', name: 'uq_architecture_selection_running_key', columns: ['job_code', 'selection_business_key'], unique: true, whereNotNull: 'selection_business_key', whereTextEquals: { column: 'status', value: 'running' } } },
+  { version: '233_architecture_bidirectional_date_mirrors', up: () => require('./migrations/era21ArchitectureRefactor').migration233ArchitectureBidirectionalDateMirrors(pool) },
 ];
 
 async function ensureMigrationsTable() {

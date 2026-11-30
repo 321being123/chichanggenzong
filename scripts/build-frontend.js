@@ -32,8 +32,11 @@ function collectHtmlAssetRefs() {
   return Array.from(refs).sort();
 }
 
-function hashFile(filePath) {
-  const buf = fs.readFileSync(filePath);
+// 统一按 LF 规范化文本资产字节：保证 Windows(CRLF) 与 Linux/Git(LF) 计算出的 SHA-256 与输出字节完全一致
+function readNormalizedAsset(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const buf = Buffer.from(normalized, 'utf8');
   const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
   return { buf, hash };
 }
@@ -43,14 +46,14 @@ function buildManifestEntries(refs) {
   const filesToWrite = [];
   for (const ref of refs) {
     const srcPath = path.join(PUBLIC_DIR, ref.slice(1));
-    const { buf, hash } = hashFile(srcPath);
+    const { buf, hash } = readNormalizedAsset(srcPath);
     const parsed = path.posix.parse(ref);
     const relDir = parsed.dir.replace(/^\/+/, '');
     const hashedName = `${parsed.name}.${hash}${parsed.ext}`;
     const distUrl = `/dist/assets/${relDir ? relDir + '/' : ''}${hashedName}`;
     const outPath = path.join(ASSETS_DIR, relDir, hashedName);
     entries[ref] = distUrl;
-    filesToWrite.push({ outPath, buf, distUrl, ref });
+    filesToWrite.push({ outPath, buf, hash, distUrl, ref });
   }
   return { entries, filesToWrite };
 }
@@ -74,8 +77,13 @@ function runCheck() {
     if (!fs.existsSync(item.outPath)) {
       throw new Error(`缺少构建产物文件: ${item.outPath}`);
     }
+    // 复算产物实际字节哈希，防止产物内容与文件名哈希脱节
+    const actual = readNormalizedAsset(item.outPath);
+    if (actual.hash !== item.hash) {
+      throw new Error(`产物内容哈希不符: ${item.outPath} -> expected ${item.hash}, got ${actual.hash}`);
+    }
   }
-  console.log(`前端构建产物校验通过：${filesToWrite.length} 个资源哈希与 manifest.json 一致`);
+  console.log(`前端构建产物校验通过：${filesToWrite.length} 个资源哈希与内容均与 manifest.json 一致`);
 }
 
 function runBuild() {
@@ -93,7 +101,7 @@ function runBuild() {
     assets: entries,
   };
   fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-  console.log(`前端构建完成：生成 ${filesToWrite.length} 个内容哈希产物 -> public/dist/manifest.json`);
+  console.log(`前端构建完成：生成 ${filesToWrite.length} 个 LF 规范化内容哈希产物 -> public/dist/manifest.json`);
 }
 
 if (process.argv.includes('--check')) {

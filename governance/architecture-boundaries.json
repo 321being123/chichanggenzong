@@ -347,6 +347,18 @@
   ],
   "fileRoles": [
     {
+      "path": "server/services/convertibleBondValuationSync.js",
+      "role": "application",
+      "batch": 4,
+      "status": "registered"
+    },
+    {
+      "path": "server/scripts/cb_valuation_infer.py",
+      "role": "algorithm",
+      "batch": 4,
+      "status": "registered"
+    },
+    {
       "path": "server/services/pythonRunner.js",
       "role": "infrastructure",
       "batch": 1,

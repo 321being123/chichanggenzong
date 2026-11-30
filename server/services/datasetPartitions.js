@@ -102,6 +102,11 @@ async function publishDatasetPartition(datasetCode, scopeKey, options = {}, exec
     throw new Error(`不支持的数据集分区状态：${status}`);
   }
   const stale = status === 'stale' || Boolean(options.isStale);
+  // FIX-11C：若带 Worker 槽位令牌，在落盘分区前复核执行租约（微秒级 FOR SHARE，失权即抛 SLOT_EXECUTION_LOST 回滚事务）
+  if (options.slotId && options.executionToken) {
+    const { assertSlotLeaseActive } = require('../repositories/jobScheduleSlotsRepository');
+    await assertSlotLeaseActive({ query: executor }, options.slotId, options.executionToken);
+  }
   const result = await executor(
     `INSERT INTO ops.dataset_partitions
        (dataset_code,scope_key,partition_key,status,data_as_of,published_at,is_stale,stale_reason,row_count,source_id,diagnostics)

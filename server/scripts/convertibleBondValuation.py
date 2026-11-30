@@ -460,6 +460,23 @@ def base_evaluation_from_percentile(p):
 # ----------------------------------------------------------------------------
 # 安全性与信用评级（复用现有结果，不改写公允价）
 # ----------------------------------------------------------------------------
+def build_safety_map_from_records(data):
+    if not data:
+        return {}
+    if isinstance(data, str):
+        data = json.loads(data)
+    out = {}
+    for rec in data:
+        code = (rec.get("bond_code") or "").strip()
+        if code:
+            safety = rec.get("safety") or ""
+            out[code] = safety
+            base = code.split(".")[0]
+            if base and base not in out:
+                out[base] = safety
+    return out
+
+
 def load_safety_map():
     with db_connect() as conn:
         with conn.cursor() as cur:
@@ -467,19 +484,7 @@ def load_safety_map():
             row = cur.fetchone()
     if not row or not row[0]:
         return {}
-    data = row[0] if isinstance(row[0], list) else json.loads(row[0])
-    out = {}
-    for rec in data:
-        code = (rec.get("bond_code") or "").strip()
-        if code:
-            safety = rec.get("safety") or ""
-            # 快照存完整代码（如 110092.SH），compute_daily 以不带市场的 base_code 查询；
-            # 两种键都建索引，保证映射一定能命中（2026-10-21 审查 R-13）。
-            out[code] = safety
-            base = code.split(".")[0]
-            if base and base not in out:
-                out[base] = safety
-    return out
+    return build_safety_map_from_records(row[0])
 
 
 def load_bond_profiles(as_of=None):
@@ -538,6 +543,20 @@ def load_historical_safety_map(as_of):
             base = code.split(".")[0]
             if base and base not in out:
                 out[base] = safety
+    return out
+
+
+def build_ratings_map_from_rows(rows):
+    if not rows:
+        return {}
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return {}
+    df["rating_date"] = pd.to_datetime(df["rating_date"], errors="coerce")
+    df["announced_at"] = pd.to_datetime(df["announced_at"], errors="coerce")
+    out = {}
+    for code, g in df.groupby("ts_code"):
+        out[code] = g.sort_values("rating_date")
     return out
 
 
@@ -945,8 +964,8 @@ def _ratings_as_of(ratings_map, code, as_of_ts):
     return sub if not sub.empty else None
 
 
-def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
-                  generate_alerts=False, is_historical=False, index=None, profile_map=None):
+def compute_daily_rows(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+                       is_historical=False, index=None, profile_map=None):
     target = pd.Timestamp(trade_date_iso)
     if index is None:
         built = _build_index(prepared)
@@ -968,16 +987,7 @@ def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ra
             rr = by_code_rows.get(code)
             r0 = rr[bisect.bisect_right(by_code_dates[code], target) - 1] if rr else None
             results.append(_insufficient_row(target, code, r0, reason, is_historical, safety_map, base_code, None, no_model=(booster is None), mv=model["model_version"]))
-        with db_connect() as conn:
-            _validate_snapshot(results, conn, is_historical=is_historical)
-            _persist_daily(results, conn)
-            conn.commit()
-            if generate_alerts:
-                _generate_alerts(results, conn)
-        return (
-            len([r for r in results if r.get("data_status") in ("完整", "行情非当日")]),
-            len([r for r in results if r.get("instrument_id") is not None]),
-        )
+        return results
 
     neutral = float(year_meta["neutral_market_extra"])
     valid, insufficient = _collect_valid(prepared, model, target, index, profile_map)
@@ -1093,6 +1103,15 @@ def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ra
             row["market_heat_pct"] = round(heat * 100, 2)
             row["relative_market_deviation_pct"] = round((row["absolute_deviation_pct"] / 100.0 - heat) * 100, 2)
 
+    return results
+
+
+def compute_daily(trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+                  generate_alerts=False, is_historical=False, index=None, profile_map=None):
+    results = compute_daily_rows(
+        trade_date_iso, prepared, model, full_universe, safety_map, ratings_map,
+        is_historical=is_historical, index=index, profile_map=profile_map,
+    )
     with db_connect() as conn:
         _validate_snapshot(results, conn, is_historical=is_historical)
         _persist_daily(results, conn)

@@ -151,6 +151,8 @@ async function migration222ArchitectureExpandSchema(db = pool) {
         NEW.date := to_char(NEW.nav_date, 'YYYY-MM-DD');
       ELSIF TG_OP = 'UPDATE' AND NEW.date IS DISTINCT FROM OLD.date AND NEW.nav_date IS NOT DISTINCT FROM OLD.nav_date THEN
         NEW.nav_date := public.try_parse_iso_date(NEW.date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.nav_date IS DISTINCT FROM OLD.nav_date AND NEW.date IS NOT DISTINCT FROM OLD.date THEN
+        NEW.date := to_char(NEW.nav_date, 'YYYY-MM-DD');
       END IF;
       RETURN NEW;
     END;
@@ -170,6 +172,8 @@ async function migration222ArchitectureExpandSchema(db = pool) {
         NEW.date := to_char(NEW.price_date, 'YYYY-MM-DD');
       ELSIF TG_OP = 'UPDATE' AND NEW.date IS DISTINCT FROM OLD.date AND NEW.price_date IS NOT DISTINCT FROM OLD.price_date THEN
         NEW.price_date := public.try_parse_iso_date(NEW.date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.price_date IS DISTINCT FROM OLD.price_date AND NEW.date IS NOT DISTINCT FROM OLD.date THEN
+        NEW.date := to_char(NEW.price_date, 'YYYY-MM-DD');
       END IF;
       RETURN NEW;
     END;
@@ -189,6 +193,8 @@ async function migration222ArchitectureExpandSchema(db = pool) {
         NEW.trade_date := to_char(NEW.trade_date_d, 'YYYY-MM-DD');
       ELSIF TG_OP = 'UPDATE' AND NEW.trade_date IS DISTINCT FROM OLD.trade_date AND NEW.trade_date_d IS NOT DISTINCT FROM OLD.trade_date_d THEN
         NEW.trade_date_d := public.try_parse_iso_date(NEW.trade_date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.trade_date_d IS DISTINCT FROM OLD.trade_date_d AND NEW.trade_date IS NOT DISTINCT FROM OLD.trade_date THEN
+        NEW.trade_date := to_char(NEW.trade_date_d, 'YYYY-MM-DD');
       END IF;
       RETURN NEW;
     END;
@@ -216,7 +222,60 @@ async function checkArchitectureMetricKey(db = pool) {
   }
 }
 
+async function migration233ArchitectureBidirectionalDateMirrors(db = pool) {
+  await db.query(`
+    CREATE OR REPLACE FUNCTION public.sync_nav_history_date_mirror()
+    RETURNS TRIGGER AS $$
+    BEGIN
+      IF NEW.nav_date IS NULL AND NEW.date IS NOT NULL THEN
+        NEW.nav_date := public.try_parse_iso_date(NEW.date);
+      ELSIF NEW.date IS NULL AND NEW.nav_date IS NOT NULL THEN
+        NEW.date := to_char(NEW.nav_date, 'YYYY-MM-DD');
+      ELSIF TG_OP = 'UPDATE' AND NEW.date IS DISTINCT FROM OLD.date AND NEW.nav_date IS NOT DISTINCT FROM OLD.nav_date THEN
+        NEW.nav_date := public.try_parse_iso_date(NEW.date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.nav_date IS DISTINCT FROM OLD.nav_date AND NEW.date IS NOT DISTINCT FROM OLD.date THEN
+        NEW.date := to_char(NEW.nav_date, 'YYYY-MM-DD');
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    CREATE OR REPLACE FUNCTION public.sync_daily_prices_date_mirror()
+    RETURNS TRIGGER AS $$
+    BEGIN
+      IF NEW.price_date IS NULL AND NEW.date IS NOT NULL THEN
+        NEW.price_date := public.try_parse_iso_date(NEW.date);
+      ELSIF NEW.date IS NULL AND NEW.price_date IS NOT NULL THEN
+        NEW.date := to_char(NEW.price_date, 'YYYY-MM-DD');
+      ELSIF TG_OP = 'UPDATE' AND NEW.date IS DISTINCT FROM OLD.date AND NEW.price_date IS NOT DISTINCT FROM OLD.price_date THEN
+        NEW.price_date := public.try_parse_iso_date(NEW.date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.price_date IS DISTINCT FROM OLD.price_date AND NEW.date IS NOT DISTINCT FROM OLD.date THEN
+        NEW.date := to_char(NEW.price_date, 'YYYY-MM-DD');
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    CREATE OR REPLACE FUNCTION public.sync_trades_date_mirror()
+    RETURNS TRIGGER AS $$
+    BEGIN
+      IF NEW.trade_date_d IS NULL AND NEW.trade_date IS NOT NULL THEN
+        NEW.trade_date_d := public.try_parse_iso_date(NEW.trade_date);
+      ELSIF NEW.trade_date IS NULL AND NEW.trade_date_d IS NOT NULL THEN
+        NEW.trade_date := to_char(NEW.trade_date_d, 'YYYY-MM-DD');
+      ELSIF TG_OP = 'UPDATE' AND NEW.trade_date IS DISTINCT FROM OLD.trade_date AND NEW.trade_date_d IS NOT DISTINCT FROM OLD.trade_date_d THEN
+        NEW.trade_date_d := public.try_parse_iso_date(NEW.trade_date);
+      ELSIF TG_OP = 'UPDATE' AND NEW.trade_date_d IS DISTINCT FROM OLD.trade_date_d AND NEW.trade_date IS NOT DISTINCT FROM OLD.trade_date THEN
+        NEW.trade_date := to_char(NEW.trade_date_d, 'YYYY-MM-DD');
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+  `);
+}
+
 module.exports = {
   migration222ArchitectureExpandSchema,
+  migration233ArchitectureBidirectionalDateMirrors,
   checkArchitectureMetricKey,
 };

@@ -271,7 +271,6 @@ const MIGRATIONS = [
   { version: '232_architecture_selection_running_key', nonTransactional: true,
     index: { schema: 'ops', table: 'job_schedule_slots', name: 'uq_architecture_selection_running_key', columns: ['job_code', 'selection_business_key'], unique: true, whereNotNull: 'selection_business_key', whereTextEquals: { column: 'status', value: 'running' } } },
   { version: '233_architecture_bidirectional_date_mirrors', up: () => require('./migrations/era21ArchitectureRefactor').migration233ArchitectureBidirectionalDateMirrors(pool) },
-<<<<<<< HEAD
   { version: '234_architecture_backfill_ledger_dates', up: () => require('./migrations/era21ArchitectureRefactor').migration234ArchitectureBackfillLedgerDates(pool) },
   { version: '235_architecture_nav_user_date_index', nonTransactional: true,
     index: { schema: 'public', table: 'nav_history', name: 'idx_nav_history_user_account_nav_date', columns: ['username', 'account_name', 'nav_date'] } },

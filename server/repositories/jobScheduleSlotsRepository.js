@@ -287,7 +287,7 @@ async function update_ops_job_schedule_slots_10(params, client = pool) {
 }
 
 async function select_ops_job_schedule_slots_4(params, client = pool) {
-  return client.query(`SELECT job_code,business_date::text AS business_date,request_payload FROM ops.job_schedule_slots WHERE slot_id=$1`, params);
+  return client.query(`SELECT job_code,status,business_date::text AS business_date,request_payload FROM ops.job_schedule_slots WHERE slot_id=$1`, params);
 }
 
 async function update_ops_job_schedule_slots_11(params, client = pool) {

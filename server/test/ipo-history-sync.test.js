@@ -190,8 +190,9 @@ const migrationSource = readMigrationSource();
 assert.match(migrationSource, /071_deduplicate_instrument_events/, '重复发行事件没有独立迁移');
 assert.match(migrationSource, /uq_instrument_events_business/, '发行事件缺少业务唯一约束');
 const bondRefreshSource = fs.readFileSync(path.join(__dirname, '..', 'jobs', 'convertibleBondRefresh.js'), 'utf8')
-    + fs.readFileSync(path.join(__dirname, '..', 'repositories', 'convertibleBondRefreshRepository.js'), 'utf8');
-assert.match(bondRefreshSource, /ipo-report.*venv.*bin.*python/, '估值任务没有 Linux Python 解释器兜底');
+    + fs.readFileSync(path.join(__dirname, '..', 'repositories', 'convertibleBondRefreshRepository.js'), 'utf8')
+    + fs.readFileSync(path.join(__dirname, '..', 'services', 'pythonRunner.js'), 'utf8');
+assert.match(bondRefreshSource, /ipo-report.*venv.*bin.*python/s, '估值任务没有 Linux Python 解释器兜底');
 
 const reportSource = fs.readFileSync(path.join(__dirname, '..', '..', 'ipo-report', 'ipo_lib_report.py'), 'utf8');
 assert.match(reportSource, /所属行业/, '新股日报详情未展示所属行业');

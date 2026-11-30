@@ -277,3 +277,5 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 本轮 `jobDefinitions.js` 新增 `selection_archive_light` 模式与调度开关，仅作用于 `stock_analysis_refresh`；A 股 IPO 行业采集、行业 PE 与产业链补全的凭据、口径、定向补全入口均未改变，IPO 相关任务契约与数据集声明不变。ADR-0004 的既有结论不变。
 
 > 2026-11-30 架构重构复核：基于 0.9.5.29 主线执行全站架构与工程治理深度重构（序 1–5），原结论与约束经核对保持不变，证据见 [20261130-全站架构与工程治理深度重构](../tasks/active/20261130-全站架构与工程治理深度重构.md)。
+
+> 2026-11-30 0.9.6.0 发版前全量核对：同步 ipo-history-sync Linux Python 路径断言至 pythonRunner.js，原业务口径不变。

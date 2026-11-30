@@ -517,10 +517,10 @@ async function main() {
       const annualCalls = (src.match(/= annualFactsOf\(/g) || []).length;
       assert.strictEqual(annualCalls, 3,
         '年度事实只允许两处计算消费（三项名次 + 年度异常）+ 一处历史回放，实际 ' + annualCalls + ' 处');
-      assert.ok(src.includes('annualFactsOf(profits, annualDividends, row.code, ctx.sourceGaps, row.list_date)'),
-        '三项名次必须把上市日期传进年度事实');
-      assert.ok(src.includes('annualFactsOf(profitRows, dividendRows, row.code, ctx.sourceGaps, row.list_date)'),
-        '年度异常必须与名次用同一套参数（含上市日期）');
+      assert.ok(src.includes('annualFactsOf(profits, annualDividends, row.code, ctx.sourceGaps, row.list_date, ctx.asOfDate)'),
+        '三项名次必须把上市日期与评估日传进年度事实');
+      assert.ok(src.includes('annualFactsOf(profitRows, dividendRows, row.code, ctx.sourceGaps, row.list_date, asOfDate)'),
+        '年度异常必须与名次用同一套参数（含上市日期与评估日）');
       // 历史回放只能复用同一构造器；它只消费 years，因此不要求 list_date，但绝不能再造一份年度数组。
       const replayBlock = src.slice(src.indexOf('async function historicalAnnualReplayOf'), src.indexOf('async function getStockDetail'));
       assert.ok(replayBlock.includes('annualFactsOf('), '历史回放必须复用 annualFactsOf');

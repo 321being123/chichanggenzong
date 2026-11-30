@@ -101,7 +101,8 @@ check('市场身份贯穿读取、回写与历史归因（源码守卫）', () =
     '终盘核验必须先读已发布共享日线，避免多账户重复外采');
   assert.ok(/COALESCE\(d\.market, ''\) = \(CASE WHEN COALESCE\(p\.subtype/.test(read('db', 'accounts.js')),
     '持仓回写必须按市场匹配日价，否则同形 A 股/港股会串价');
-  assert.ok(read('jobs', 'navSnapshot.js').includes("marketText ? 'UNKNOWN'"),
+  assert.ok(read('jobs', 'navSnapshot.js').includes("marketText ? 'UNKNOWN'")
+    || (read('jobs', 'navSnapshot.js').includes('priceRowMarket') && read('services', 'effectivePrice.js').includes("if (marketText) return 'UNKNOWN';")),
     '净值快照不得把身份不明（UNKNOWN）的价格按代码长度当成 A 股');
   assert.ok(read('services', 'navAttribution.js').includes("if (text) return 'UNKNOWN';"),
     '历史归因不得把身份不明的价格按代码长度当成 A 股');

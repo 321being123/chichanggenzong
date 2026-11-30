@@ -224,6 +224,8 @@ async function checkArchitectureMetricKey(db = pool) {
 
 async function migration233ArchitectureBidirectionalDateMirrors(db = pool) {
   await db.query(`
+    DROP FUNCTION IF EXISTS public.mirror_architecture_ledger_date() CASCADE;
+
     CREATE OR REPLACE FUNCTION public.sync_nav_history_date_mirror()
     RETURNS TRIGGER AS $$
     BEGIN

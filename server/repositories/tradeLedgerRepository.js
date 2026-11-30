@@ -14,9 +14,9 @@ async function heldQuantity(client, username, accountName, code) {
 }
 
 async function select_trades(params, client = pool) {
-  return client.query(`SELECT id, direction, price, quantity, amount, commission, stamp_tax, transfer_fee, other_fee, trade_date, executed_at, date, created_at
+  return client.query(`SELECT id, direction, price, quantity, amount, commission, stamp_tax, transfer_fee, other_fee, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, executed_at, date, created_at
        FROM trades WHERE username=$1 AND account_name=$2 AND code=$3
-      ORDER BY COALESCE(trade_date, left(date,10)) ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`, params);
+      ORDER BY trade_date_d ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`, params);
 }
 
 async function select_account_data(params, client = pool) {
@@ -43,7 +43,7 @@ async function select_trades_2(params, client = pool) {
 
 async function select_trades_3(params, client = pool) {
   return client.query(`SELECT id FROM trades WHERE username=$1 AND account_name=$2 AND import_batch_id=$3
-           AND code=$4 AND trade_date=$5 AND direction=$6 AND price=$7 AND quantity=$8 LIMIT 1`, params);
+           AND code=$4 AND trade_date_d=$5::date AND direction=$6 AND price=$7 AND quantity=$8 LIMIT 1`, params);
 }
 
 async function select_market_fx_rates(params, client = pool) {
@@ -115,7 +115,7 @@ async function insert_account_data(params, client = pool) {
 }
 
 async function delete_trades(params, client = pool) {
-  return client.query(`DELETE FROM trades WHERE username=$1 AND account_name=$2 AND id=$3 RETURNING code, date, trade_date`, params);
+  return client.query(`DELETE FROM trades WHERE username=$1 AND account_name=$2 AND id=$3 RETURNING code, date, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date`, params);
 }
 
 async function update_positions_2(params, client = pool) {

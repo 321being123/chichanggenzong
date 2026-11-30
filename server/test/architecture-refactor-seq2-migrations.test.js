@@ -20,6 +20,10 @@ async function main() {
     JOIN pg_index i ON i.indexrelid = c.oid
     WHERE c.relname IN (
       'idx_nav_history_account_nav_date',
+      'idx_nav_history_user_account_nav_date',
+      'idx_daily_prices_user_account_price_date',
+      'idx_daily_prices_market_code_price_date',
+      'idx_trades_user_account_trade_date_d',
       'uq_instrument_identifiers_null_key',
       'uq_cbva_event_state_null_key',
       'uq_architecture_metric_statistics_null_key',
@@ -27,7 +31,7 @@ async function main() {
     )
     ORDER BY c.relname
   `);
-  assert.equal(idxRes.rows.length, 5);
+  assert.equal(idxRes.rows.length, 9);
   for (const row of idxRes.rows) {
     assert.equal(row.indisvalid, true, `${row.relname} 应有效`);
   }

@@ -64,14 +64,14 @@ async function bumpNavVersion({ username, accountName, initialNavVersion = 0 }, 
 async function lockNavRow({ username, accountName, date }, client = pool) {
   return client.query(
     `SELECT is_locked AS "isLocked", source_priority AS "sourcePriority"
-           FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3 FOR UPDATE`,
+           FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date FOR UPDATE`,
     [username, accountName, date],
   );
 }
 
 async function deleteNavByDate({ username, accountName, date }, client = pool) {
   return client.query(
-    'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3',
+    'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date',
     [username, accountName, date],
   );
 }
@@ -107,11 +107,11 @@ async function findImportBatchOwner({ batchId }, client = pool) {
 
 async function listNavHistory({ username, accountName }, client = pool) {
   return client.query(
-    `SELECT date, nav, total_asset AS "totalAsset", invested, snapshot_at, hk_rate AS "hkRate",
+    `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav, total_asset AS "totalAsset", invested, snapshot_at, hk_rate AS "hkRate",
               cash_cny AS "cashCny", market_value_cny AS "marketValueCny", system_market_value_at_snapshot AS "systemMarketValueAtSnapshot",
               snapshot_source AS "snapshotSource", source_priority AS "sourcePriority", import_batch_id AS "importBatchId",
               calc_status AS "calcStatus", diagnostics, is_locked AS "isLocked", input_hash AS "inputHash"
-         FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY date`, [username, accountName],
+         FROM nav_history WHERE username=$1 AND account_name=$2 ORDER BY nav_date`, [username, accountName],
   );
 }
 
@@ -124,7 +124,7 @@ async function listPositionsForImport({ username, accountName }, client = pool) 
 
 async function listTradesForImport({ username, accountName }, client = pool) {
   return client.query(
-    `SELECT code, name, direction, quantity::float8 AS quantity, trade_date, date, executed_at, created_at, subtype, type,
+    `SELECT code, name, direction, quantity::float8 AS quantity, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, date, executed_at, created_at, subtype, type,
               quote_currency, amount_cny::float8 AS amount_cny
          FROM trades WHERE username=$1 AND account_name=$2`, [username, accountName],
   );
@@ -260,8 +260,8 @@ async function deleteLegacyNavRows({ username, accountName }, client = pool) {
     `DELETE FROM nav_history
          WHERE username=$1 AND account_name=$2
            AND COALESCE(snapshot_source, '') <> 'imported'
-           AND date < (
-             SELECT MAX(date) FROM nav_history
+           AND nav_date < (
+             SELECT MAX(nav_date) FROM nav_history
               WHERE username=$1 AND account_name=$2 AND snapshot_source='imported'
            )`,
     [username, accountName],

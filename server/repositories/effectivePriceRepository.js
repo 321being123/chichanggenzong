@@ -11,18 +11,18 @@ const { pool } = require('../db/connection');
 async function listRecentDailyPriceCandidates(params, client = pool) {
   const [username, codes, upperDate, privateSources, dateWindow] = params;
   return client.query(
-    `SELECT code, market, date::text AS date, price::float8 AS price, username, account_name,
+    `SELECT code, market, to_char(price_date, 'YYYY-MM-DD') AS date, price::float8 AS price, username, account_name,
             quality, is_final, source, quote_at, revision, evidence
        FROM (
-         SELECT code, market, date, price, username, account_name, quality, is_final, source, quote_at, revision, evidence,
-                DENSE_RANK() OVER (PARTITION BY market, code ORDER BY date DESC) AS date_rank
+         SELECT code, market, price_date, price, username, account_name, quality, is_final, source, quote_at, revision, evidence,
+                DENSE_RANK() OVER (PARTITION BY market, code ORDER BY price_date DESC) AS date_rank
            FROM daily_prices
           WHERE code = ANY($2::text[])
-            AND date::date <= $3::date
+            AND price_date <= $3::date
             AND (COALESCE(source, '') <> ALL($4::text[]) OR username = $1)
        ) ranked
       WHERE date_rank <= $5
-      ORDER BY market, code, date DESC, revision DESC`,
+      ORDER BY market, code, price_date DESC, revision DESC`,
     [username, codes, upperDate, privateSources, dateWindow]
   );
 }
@@ -77,7 +77,7 @@ const suspensionIntervalSql = `SELECT i.instrument_id, i.exchange_code,
             ))::int AS verified_days,
             NOT EXISTS (
               SELECT 1 FROM daily_prices d
-              WHERE d.code=$5 AND d.market='CN' AND d.date::text=$2::text
+              WHERE d.code=$5 AND d.market='CN' AND d.price_date=$2::date
                 AND d.quality='confirmed' AND d.is_final=true AND d.price>0
                 AND COALESCE(d.source,'') <> ALL($6::text[])
                 AND d.price IS DISTINCT FROM $4::numeric
@@ -116,10 +116,10 @@ async function inspectSuspensionIntervals(requests, privateSources, client = poo
 async function listSwapReferenceCandidates(username, accountName, client = pool) {
   return client.query(`SELECT s.settlement_id,s.case_id,split_part(old.canonical_code,'.',1) AS source_code,
       split_part(new.canonical_code,'.',1) AS target_code,old.delist_date::text AS delist_date,
-      s.settlement_date::text AS settlement_date,src.trade_date::text AS execution_date,
+      s.settlement_date::text AS settlement_date,to_char(src.trade_date_d,'YYYY-MM-DD') AS execution_date,
       s.source_quantity::float8 AS source_quantity,s.target_quantity::float8 AS target_quantity,
       s.ratio_applied::float8 AS ratio,s.evidence_document_id,doc.announced_at::text AS evidence_date,
-      p.date::text AS price_date,p.price::float8 AS target_price,p.source AS price_source
+      to_char(p.price_date,'YYYY-MM-DD') AS price_date,p.price::float8 AS target_price,p.source AS price_source
     FROM event.stock_swap_settlements s
     JOIN event.arbitrage_cases c ON c.case_id=s.case_id AND c.target_instrument_id=s.source_instrument_id
       AND c.reference_instrument_id=s.target_instrument_id AND c.strategy_type='a_share_swap' AND c.swap_ratio=s.ratio_applied
@@ -132,24 +132,24 @@ async function listSwapReferenceCandidates(username, accountName, client = pool)
       AND src.direction='adjust' AND src.quantity=0
     JOIN trades dst ON dst.username=s.username AND dst.account_name=s.account_name
       AND dst.id=s.applied_trade_ids->>1 AND dst.code=split_part(new.canonical_code,'.',1)
-      AND dst.direction='adjust' AND dst.trade_date=src.trade_date
+      AND dst.direction='adjust' AND dst.trade_date_d=src.trade_date_d
       AND dst.quantity=s.target_quantity+COALESCE(s.existing_target_quantity,0)
     JOIN daily_prices p ON p.username=s.username AND p.account_name=s.account_name AND p.market='CN'
-      AND p.code=split_part(new.canonical_code,'.',1) AND p.date::date>=old.delist_date
-      AND p.date::date<src.trade_date::date AND p.quality='confirmed' AND p.is_final=true AND p.price>0
+      AND p.code=split_part(new.canonical_code,'.',1) AND p.price_date>=old.delist_date
+      AND p.price_date<src.trade_date_d AND p.quality='confirmed' AND p.is_final=true AND p.price>0
       AND p.source IS NOT NULL AND p.source<>'nav_import_anchor'
       AND (p.evidence->>'price_adjust'='none' OR p.evidence->>'terminalEvidence'='unadjusted_bar_match')
     WHERE s.username=$1 AND s.account_name=$2 AND s.status='applied'
       AND jsonb_typeof(s.applied_trade_ids)='array' AND jsonb_array_length(s.applied_trade_ids)=2
       AND old.delist_date IS NOT NULL AND s.source_quantity>0 AND s.target_quantity>0 AND s.ratio_applied>0
-      AND s.settlement_date<=src.trade_date::date
+      AND s.settlement_date<=src.trade_date_d
       AND (doc.title LIKE '%换股实施结果%' OR doc.title LIKE '%实施情况暨新增股份上市%' OR doc.title LIKE '%证券变更登记完成%')
       AND EXISTS (SELECT 1 FROM event.arbitrage_case_documents cd WHERE cd.case_id=s.case_id AND cd.document_id=doc.document_id)
       AND floor(s.source_quantity*s.ratio_applied+0.00000001)=s.target_quantity
       AND NOT EXISTS (SELECT 1 FROM daily_prices other WHERE other.market='CN' AND other.code=p.code
-        AND other.date=p.date AND other.quality='confirmed' AND other.is_final=true AND other.price>0
+        AND other.price_date=p.price_date AND other.quality='confirmed' AND other.is_final=true AND other.price>0
         AND COALESCE(other.source,'')<>'nav_import_anchor' AND other.price IS DISTINCT FROM p.price)
-    ORDER BY s.settlement_id,p.date`, [username,accountName]);
+    ORDER BY s.settlement_id,p.price_date`, [username,accountName]);
 }
 
 // 写入时必须带市场：港股 00001 与 A 股 000001 是两只不同证券，缺了市场就无法区分。
@@ -217,7 +217,7 @@ async function upsertDailyPrice(params, client = pool) {
                   AND EXCLUDED.quote_at IS NOT DISTINCT FROM daily_prices.quote_at
                   AND EXCLUDED.price IS DISTINCT FROM daily_prices.price)
             ))
-     RETURNING date::text AS date, code, revision, quality, is_final`,
+     RETURNING to_char(price_date, 'YYYY-MM-DD') AS date, code, revision, quality, is_final`,
     [row.username, row.accountName, row.accountId, row.date, row.code, row.name || '',
       row.price, row.source || null, row.quoteAt || null, row.isFinal == null ? null : !!row.isFinal,
       row.quality || 'candidate',

@@ -6,7 +6,7 @@ async function select_accounts(params, client = pool) {
 }
 
 async function select_trades(params, client = pool) {
-  return client.query(`SELECT * FROM trades WHERE username=$1 AND account_name=$2 ORDER BY id`, params);
+  return client.query(`SELECT *,to_char(trade_date_d,'YYYY-MM-DD') AS trade_date FROM trades WHERE username=$1 AND account_name=$2 ORDER BY id`, params);
 }
 
 async function select_cash_flows(params, client = pool) {
@@ -83,14 +83,14 @@ async function select_cash_flows_1(params, client = pool) {
 }
 
 async function select_nav_history(params, client = pool) {
-  return client.query(`SELECT *,date::text FROM nav_history WHERE username=$1 AND account_name=$2
-      AND date >= $3 ORDER BY date FOR UPDATE`, params);
+  return client.query(`SELECT *,to_char(nav_date,'YYYY-MM-DD') AS date FROM nav_history WHERE username=$1 AND account_name=$2
+      AND nav_date >= $3::date ORDER BY nav_date FOR UPDATE`, params);
 }
 
 async function update_nav_history(params, client = pool) {
   return client.query(`UPDATE nav_history SET total_asset=$4,nav=$5,calc_status='estimated',diagnostics=$6,
           snapshot_at=CASE WHEN $7::boolean THEN $8 ELSE snapshot_at END
-          WHERE username=$1 AND account_name=$2 AND date=$3`, params);
+          WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, params);
 }
 
 async function update_accounts_1(params, client = pool) {

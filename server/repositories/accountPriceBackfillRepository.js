@@ -9,20 +9,20 @@ async function selectPositionCodesMissingPrice(params, client = pool) {
   const [username, accountName, fromDate, limit, targetDate] = params;
   const { rows } = await client.query(
     `WITH need_dates AS (
-       SELECT DISTINCT date::text AS d
+       SELECT DISTINCT nav_date AS d
          FROM nav_history
-        WHERE username = $1 AND account_name = $2 AND date::text >= $3
+        WHERE username = $1 AND account_name = $2 AND nav_date >= $3::date
        UNION
-       SELECT $5::text
+       SELECT $5::date
      )
-     SELECT p.code, min(nd.d) AS first_missing
+     SELECT p.code, to_char(min(nd.d), 'YYYY-MM-DD') AS first_missing
        FROM positions p
        CROSS JOIN need_dates nd
       WHERE p.username = $1 AND p.account_name = $2 AND p.quantity > 0
         AND NOT EXISTS (
               SELECT 1 FROM daily_prices dp
                WHERE dp.username = p.username AND dp.account_name = p.account_name
-                 AND dp.code = p.code AND dp.date::text = nd.d)
+                 AND dp.code = p.code AND dp.price_date = nd.d)
       GROUP BY p.code
       ORDER BY p.code
       LIMIT $4`,
@@ -37,11 +37,11 @@ async function countPositionCodesMissingPrice(params, client = pool) {
   const [username, accountName, fromDate, targetDate] = params;
   const { rows } = await client.query(
     `WITH need_dates AS (
-       SELECT DISTINCT date::text AS d
+       SELECT DISTINCT nav_date AS d
          FROM nav_history
-        WHERE username = $1 AND account_name = $2 AND date::text >= $3
+        WHERE username = $1 AND account_name = $2 AND nav_date >= $3::date
        UNION
-       SELECT $4::text
+       SELECT $4::date
      )
      SELECT count(DISTINCT p.code)::int AS n
        FROM positions p
@@ -50,7 +50,7 @@ async function countPositionCodesMissingPrice(params, client = pool) {
         AND NOT EXISTS (
               SELECT 1 FROM daily_prices dp
                WHERE dp.username = p.username AND dp.account_name = p.account_name
-                 AND dp.code = p.code AND dp.date::text = nd.d)`,
+                 AND dp.code = p.code AND dp.price_date = nd.d)`,
     [username, accountName, fromDate, targetDate]
   );
   return (rows[0] && rows[0].n) || 0;
@@ -119,7 +119,7 @@ async function insertBasisSnapshotsFromPositions(params, client) {
          SELECT coalesce(
                   (SELECT d.price::float8 FROM daily_prices d
                     WHERE d.username=p.username AND d.account_name=p.account_name
-                      AND d.code=p.code AND d.date=$3::text ORDER BY d.date DESC LIMIT 1),
+                      AND d.code=p.code AND d.price_date=$3::date ORDER BY d.price_date DESC LIMIT 1),
                   p.price::float8) AS price
        ) px
       WHERE p.username=$1 AND p.account_name=$2 AND p.quantity > 0
@@ -149,7 +149,7 @@ async function selectUncoveredPositionDetails(params, client = pool) {
               WHEN coalesce(
                      (SELECT d.price::float8 FROM daily_prices d
                        WHERE d.username=p.username AND d.account_name=p.account_name
-                         AND d.code=p.code AND d.date=$3::text ORDER BY d.date DESC LIMIT 1),
+                         AND d.code=p.code AND d.price_date=$3::date ORDER BY d.price_date DESC LIMIT 1),
                      p.price::float8, 0) <= 0 THEN 'no_price'
               ELSE 'other'
             END AS reason

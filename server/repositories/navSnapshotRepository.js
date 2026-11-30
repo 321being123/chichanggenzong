@@ -8,7 +8,7 @@ async function select_accounts(params, client = pool) {
 // 快照预检查必须能判断价格资格：只有已确认终盘价才允许作为历史资产的价格依据。
 async function select_daily_prices(params, client = pool) {
   return client.query(
-    `SELECT date, code, market, price::float8 AS price, quality, is_final, source, evidence FROM daily_prices WHERE username=$1 AND account_name=$2`,
+    `SELECT to_char(price_date, 'YYYY-MM-DD') AS date, code, market, price::float8 AS price, quality, is_final, source, evidence FROM daily_prices WHERE username=$1 AND account_name=$2`,
     params
   );
 }
@@ -23,7 +23,7 @@ async function select_accounts_1(params, client = pool) {
 }
 
 async function select_nav_history(params, client = pool) {
-  return client.query(`SELECT date::text AS date FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3::text`, params);
+  return client.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, params);
 }
 
 module.exports = {

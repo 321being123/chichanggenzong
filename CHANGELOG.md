@@ -1,4 +1,7 @@
 
+## 2026-11-30 · 0.9.6.2
+- 优化：完成 nav_history / daily_prices / trades 历史 DATE 列全量回填、配套并发索引（234–238）与全站后端 SQL 切读新 DATE 列
+
 ## 2026-11-30 · 0.9.6.1
 - 优化：补齐 analytics.metric_statistics 空窗口唯一并发索引（229），从数据库层消除空窗口统计重复行
 

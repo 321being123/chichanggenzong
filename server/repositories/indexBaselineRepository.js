@@ -14,7 +14,7 @@ async function hasIndexBaselineGap() {
   const settled = await loadSettledBaselines();
   const accs = await pool.query('SELECT DISTINCT username, account_name FROM nav_history');
   for (const acc of accs.rows) {
-    const base = await pool.query('SELECT MIN(date) AS d FROM nav_history WHERE username=$1 AND account_name=$2', [acc.username, acc.account_name]);
+    const base = await pool.query(`SELECT to_char(MIN(nav_date), 'YYYY-MM-DD') AS d FROM nav_history WHERE username=$1 AND account_name=$2`, [acc.username, acc.account_name]);
     const baseline = base.rows[0] && base.rows[0].d ? String(base.rows[0].d) : null;
     if (!baseline) continue;
     const accountKey = acc.username + '|' + acc.account_name;
@@ -57,7 +57,7 @@ async function select_nav_history(params, client = pool) {
 }
 
 async function select_nav_history_1(params, client = pool) {
-  return client.query(`SELECT MIN(date) AS d FROM nav_history WHERE username=$1 AND account_name=$2`, params);
+  return client.query(`SELECT to_char(MIN(nav_date), 'YYYY-MM-DD') AS d FROM nav_history WHERE username=$1 AND account_name=$2`, params);
 }
 
 async function select_index_history(params, client = pool) {

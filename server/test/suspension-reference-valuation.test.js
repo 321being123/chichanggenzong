@@ -10,7 +10,8 @@ const { computeNavHistoryTotals, buildNavPerformance } = require('../services/na
     await client.query('BEGIN');
     await client.query(`CREATE TEMP TABLE daily_prices (
       username text, account_name text, date text, code text, market text, price numeric,
-      quality text, is_final boolean, source text, evidence jsonb
+      quality text, is_final boolean, source text, evidence jsonb,
+      price_date date GENERATED ALWAYS AS (make_date(left(date,4)::int, substr(date,6,2)::int, substr(date,9,2)::int)) STORED
     ) ON COMMIT DROP`);
     const source = (await client.query(`SELECT source_id FROM ops.data_sources WHERE source_code='tushare'`)).rows[0];
     assert(source, '测试库须含登记的停牌来源');

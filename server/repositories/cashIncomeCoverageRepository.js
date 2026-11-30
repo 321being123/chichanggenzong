@@ -7,7 +7,7 @@ async function select_accounts(params, client = pool) {
 
 async function select_positions(params, client = pool) {
   return client.query(`SELECT code,name,type,subtype,instrument_id,'position' AS origin FROM positions WHERE username=$1 AND account_name=$2
-      UNION ALL SELECT code,name,type,subtype,NULL,'trade' FROM trades WHERE username=$1 AND account_name=$2 AND COALESCE(trade_date,left(date,10)) <= $3
+      UNION ALL SELECT code,name,type,subtype,NULL,'trade' FROM trades WHERE username=$1 AND account_name=$2 AND trade_date_d <= $3::date
       UNION ALL SELECT instrument_code,'','','',NULL,'snapshot' FROM nav_position_snapshots WHERE username=$1 AND account_name=$2 AND snapshot_date <= $3::date`, params);
 }
 

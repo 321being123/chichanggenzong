@@ -166,7 +166,7 @@ async function loadAccountDataInSession(username, accountName, client) {
     [username, accountName]
   );
   const { rows: trades } = await client.query(
-    `SELECT id, date, created_at, COALESCE(trade_date, left(date,10)) AS trade_date, executed_at, import_batch_id,
+    `SELECT id, date, created_at, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, executed_at, import_batch_id,
             code, name, direction, price::float8 AS price, quantity::float8 AS quantity,
             amount::float8 AS amount, quote_currency, fx_rate_to_cny::float8 AS fx_rate_to_cny,
             amount_cny::float8 AS amount_cny, currency_status, type, subtype, note,
@@ -176,7 +176,7 @@ async function loadAccountDataInSession(username, accountName, client) {
     [username, accountName]
   );
   const { rows: navHistory } = await client.query(
-    `SELECT nh.date, nh.nav::float8 AS nav, nh.total_asset::float8 AS "totalAsset", nh.invested::float8 AS invested,
+    `SELECT to_char(nh.nav_date, 'YYYY-MM-DD') AS date, nh.nav::float8 AS nav, nh.total_asset::float8 AS "totalAsset", nh.invested::float8 AS invested,
             nh.snapshot_at, nh.hk_rate::float8 AS "hkRate",
             nh.cash_cny::float8 AS "cashCny", nh.market_value_cny::float8 AS "marketValueCny",
             nh.system_market_value_at_snapshot::float8 AS "systemMarketValueAtSnapshot",
@@ -185,7 +185,7 @@ async function loadAccountDataInSession(username, accountName, client) {
             nh.import_batch_id AS "importBatchId", nh.calc_status AS "calcStatus",
             nh.diagnostics, nh.is_locked AS "isLocked", nh.input_hash AS "inputHash"
        FROM nav_history nh
-      WHERE nh.username=$1 AND nh.account_name=$2 ORDER BY nh.date`,
+      WHERE nh.username=$1 AND nh.account_name=$2 ORDER BY nh.nav_date`,
     [username, accountName]
   );
   const { rows: positionSnapshots } = await client.query(
@@ -345,11 +345,11 @@ async function loadAccountSummaryInSession(username, accountName, client) {
       [username, accountName]
     ),
     await client.query(
-      `SELECT date, nav::float8 AS nav, total_asset::float8 AS "totalAsset", invested,
+      `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav::float8 AS nav, total_asset::float8 AS "totalAsset", invested,
               hk_rate::float8 AS "hkRate", cash_cny::float8 AS "cashCny",
               snapshot_source AS "snapshotSource", is_locked AS "isLocked"
          FROM nav_history WHERE username=$1 AND account_name=$2
-        ORDER BY date DESC LIMIT 1`,
+        ORDER BY nav_date DESC LIMIT 1`,
       [username, accountName]
     ),
     await client.query(
@@ -571,16 +571,14 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
     if (allow.navHistory) {
       // 权威券商导入行是不可被普通全量保存删除/降级的；保留锁定行，只重建系统来源行。
       const { rows: lockedNav } = await client.query(
-        `SELECT date FROM nav_history
+        `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history
           WHERE username=$1 AND account_name=$2 AND is_locked=true AND source_priority >= 100`,
         [username, accountName]
       );
       const lockedDates = lockedNav.map((n) => n.date);
       if (lockedDates.length) {
         await client.query(
-          // nav_history.date 是 TEXT 列：参数写成 ::date[] 会变成 text = date，PG 没有这个操作符，
-          // 只有「存在锁定净值」时才走到这条分支，属于潜伏到那一刻才炸的写法（2026-10-30 扫描发现）。
-          'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND NOT (date = ANY($3::text[]))',
+          'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND NOT (nav_date = ANY($3::date[]))',
           [username, accountName, lockedDates]
         );
       } else {
@@ -751,7 +749,7 @@ async function saveDailyPrices(username, accountName, date, prices, options = {}
         const { rows: existingConfirmed } = await runner.query(
           `SELECT price::float8 AS price, source, quote_at, evidence
              FROM daily_prices
-            WHERE date = $3 AND market = $4 AND code = ANY($5::text[])
+            WHERE price_date = $3::date AND market = $4 AND code = ANY($5::text[])
               AND quality = 'confirmed' AND is_final = true AND price > 0
               AND COALESCE(source, '') <> ALL($6::text[])
               AND NOT (username = $1 AND account_name = $2 AND code = $7)
@@ -807,7 +805,7 @@ async function syncConfirmedCloseToPositions(username, accountName, date, option
        FROM daily_prices d
       WHERE p.username = $1 AND p.account_name = $2
         AND d.username = $1 AND d.account_name = $2
-        AND d.date = $3 AND d.code = p.code
+        AND d.price_date = $3::date AND d.code = p.code
         AND d.quality = 'confirmed' AND d.is_final = true AND d.price > 0
         -- 市场必须与持仓身份一致：A 股 000001 与港股 00001 同形，只按代码会把另一市场的价格写上。
         -- market 非空（默认 'UNKNOWN'），身份不明（UNKNOWN）的行不得回写任何持仓——失败关闭，保留缺口。
@@ -834,7 +832,7 @@ async function syncConfirmedCloseToPositions(username, accountName, date, option
 
 async function loadDailyPrices(username, accountName, date) {
   const { rows } = await pool.query(
-    'SELECT code, name, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND date=$3',
+    'SELECT code, name, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND price_date=$3::date',
     [username, accountName, date]
   );
   return rows;
@@ -868,7 +866,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       if (!date) return null;
       const { rows } = await client.query(
         `SELECT source_priority AS "sourcePriority", is_locked AS "isLocked"
-           FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3 FOR UPDATE`,
+           FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date FOR UPDATE`,
         [username, accountName, date]
       );
       const row = rows[0];
@@ -934,7 +932,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     // 修改记录日期（2026-08-04 阻断修复）：先删除旧日期，防止"改日期后新旧两条并存"
     if (fromDate && fromDate !== rec.date) {
       await client.query(
-        'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND date=$3',
+        'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date',
         [username, accountName, fromDate]
       );
     }
@@ -944,11 +942,11 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       [username, accountName, accountId, rec.date, round(rec.nav, 6), round(rec.totalAsset, 2), (rec.invested == null ? null : round(rec.invested, 2)), serverSnapshotAt, (rec.hkRate != null && rec.hkRate > 0) ? round(rec.hkRate, 6) : null]
     );
     if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')||$4::jsonb
-      WHERE username=$1 AND account_name=$2 AND date=$3`,
+      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
     [username, accountName, rec.date, JSON.stringify({ homepageBasis })]);
     if (rec.calculationMode === 'manual') await client.query(`UPDATE nav_history SET
       diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')||'{"manualNavOverride":true}'::jsonb
-      WHERE username=$1 AND account_name=$2 AND date=$3`, [username, accountName, rec.date]);
+      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, [username, accountName, rec.date]);
     if(aRows[0]?.cash_income_policy?.enabled && !isImportWrite) {
       const input=await require('../services/accountCash').loadCashInputs(username,accountName,client);
       const anchor=NavMath.selectCashAnchor(input.navHistory,rec.date);
@@ -956,7 +954,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
         const income=round(input.cashFlows.filter(f=>f.origin==='system' && NavMath.isEffectiveFlow(f) && f.date>anchor.date && f.date<=rec.date)
           .reduce((sum,f)=>sum+Number(f.amount),0),2);
         await client.query(`UPDATE nav_history SET diagnostics=COALESCE(diagnostics,'{}'::jsonb)||$4::jsonb,
-          calc_status='estimated' WHERE username=$1 AND account_name=$2 AND date=$3`,
+          calc_status='estimated' WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
           [username,accountName,rec.date,JSON.stringify({cashIncomeBaseAsset:round(rec.totalAsset-income,2),cashIncomeApplied:income,
             cashIncomeVersion:'cash-income-v1',cashIncomeIncludesEstimates:true,brokerReconciled:false})]);
       }
@@ -997,7 +995,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
 // 读取当前实际生效的 navHistory（只读结构化表；表空即空，绝不读 JSON 归档）
 async function readEffectiveNavHistory(username, accountName) {
   const { rows } = await pool.query(
-    `SELECT nh.date, nh.nav::float8 AS nav, nh.total_asset::float8 AS "totalAsset", nh.invested::float8 AS invested,
+    `SELECT to_char(nh.nav_date, 'YYYY-MM-DD') AS date, nh.nav::float8 AS nav, nh.total_asset::float8 AS "totalAsset", nh.invested::float8 AS invested,
             nh.snapshot_at, nh.hk_rate::float8 AS "hkRate",
             nh.cash_cny::float8 AS "cashCny", nh.market_value_cny::float8 AS "marketValueCny",
             nh.system_market_value_at_snapshot::float8 AS "systemMarketValueAtSnapshot",
@@ -1005,7 +1003,7 @@ async function readEffectiveNavHistory(username, accountName) {
             nh.source_priority AS "sourcePriority", nh.import_batch_id AS "importBatchId",
             nh.calc_status AS "calcStatus", nh.diagnostics, nh.is_locked AS "isLocked", nh.input_hash AS "inputHash"
        FROM nav_history nh
-      WHERE nh.username=$1 AND nh.account_name=$2 ORDER BY nh.date`,
+      WHERE nh.username=$1 AND nh.account_name=$2 ORDER BY nh.nav_date`,
     [username, accountName]
   );
   return rows;

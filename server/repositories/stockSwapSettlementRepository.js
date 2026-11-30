@@ -205,10 +205,10 @@ async function updateSettlementStatus(settlementId, status, patch = {}, client =
 // 最新一条净值里的「首页资产基准」快照（换股后需要同步，否则净值任务对不上持仓）。
 async function selectLatestHomepageBasis(username, accountName, client = pool) {
   const { rows } = await client.query(
-    `SELECT date::text AS date, diagnostics->'homepageBasis' AS basis
+    `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, diagnostics->'homepageBasis' AS basis
        FROM nav_history
       WHERE username=$1 AND account_name=$2
-      ORDER BY date DESC
+      ORDER BY nav_date DESC
       LIMIT 1`,
     [username, accountName]
   );
@@ -220,7 +220,7 @@ async function updateHomepageBasis(username, accountName, date, basis, client = 
   await client.query(
     `UPDATE nav_history
         SET diagnostics = COALESCE(diagnostics, '{}'::jsonb) || jsonb_build_object('homepageBasis', $4::jsonb)
-      WHERE username=$1 AND account_name=$2 AND date=$3`,
+      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
     [username, accountName, date, JSON.stringify(basis)]
   );
 }

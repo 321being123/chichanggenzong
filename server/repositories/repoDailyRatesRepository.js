@@ -2,8 +2,8 @@ const { pool } = require('../db/connection');
 
 // 自 server/services/repoDailyRates.js 抽取的 SQL 执行函数：语句原样搬迁，返回 pg 原始结果（rows/rowCount），调用方零改动。
 async function select_nav_history(params, client = pool) {
-  return client.query(`SELECT MIN(anchor_date)::text AS start_date FROM (SELECT MAX(n.date) AS anchor_date FROM nav_history n JOIN accounts a ON a.username=n.username AND a.account_name=n.account_name
-      WHERE a.cash_income_policy->>'enabled'='true' AND (n.is_locked OR n.snapshot_source='imported') AND n.date <= $1 GROUP BY a.id) anchors`, params);
+  return client.query(`SELECT to_char(MIN(anchor_date), 'YYYY-MM-DD') AS start_date FROM (SELECT MAX(n.nav_date) AS anchor_date FROM nav_history n JOIN accounts a ON a.username=n.username AND a.account_name=n.account_name
+      WHERE a.cash_income_policy->>'enabled'='true' AND (n.is_locked OR n.snapshot_source='imported') AND n.nav_date <= $1::date GROUP BY a.id) anchors`, params);
 }
 
 async function select_ops_data_sources(params, client = pool) {

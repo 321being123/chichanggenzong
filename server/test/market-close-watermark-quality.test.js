@@ -11,7 +11,7 @@ const { queryDataAsOf } = require('../services/jobScheduleSlots');
   try {
     await client.query('BEGIN');
     await client.query(`CREATE TEMP TABLE positions (id text, username text, account_name text, code text, name text, subtype text) ON COMMIT DROP`);
-    await client.query(`CREATE TEMP TABLE daily_prices (username text, account_name text, date date, code text, market text, quality text, is_final boolean) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE daily_prices (username text, account_name text, date date, code text, market text, quality text, is_final boolean, price_date date GENERATED ALWAYS AS (date) STORED) ON COMMIT DROP`);
     repo.selectDataAsOfDate = async (sql, params) => (await client.query(sql, params)).rows;
     const date = '2026-11-16';
     const fresh = `${date}T00:00:00.000Z`;

@@ -42,10 +42,12 @@ CREATE TABLE positions (
   price double precision, subtype text, account_id text
 );
 CREATE TABLE nav_history (
-  username text, account_name text, date text
+  username text, account_name text, date text,
+  nav_date date GENERATED ALWAYS AS (make_date(left(date,4)::int, substr(date,6,2)::int, substr(date,9,2)::int)) STORED
 );
 CREATE TABLE daily_prices (
-  username text, account_name text, date text, code text, price double precision
+  username text, account_name text, date text, code text, price double precision,
+  price_date date GENERATED ALWAYS AS (make_date(left(date,4)::int, substr(date,6,2)::int, substr(date,9,2)::int)) STORED
 );
 CREATE TABLE nav_position_snapshots (
   snapshot_id text, username text, account_name text, snapshot_date date,

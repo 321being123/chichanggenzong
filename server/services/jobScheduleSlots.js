@@ -1024,7 +1024,7 @@ async function queryDataAsOf(jobCode, businessDate) {
     // 手动回查可能晚于正式快照写入、但数据日期更旧；水位必须取所有快照中的最新数据日期。
     bond_safety_refresh: `SELECT MAX(COALESCE(source_updated_at, refreshed_at)) AS data_as_of FROM bond_safety_snapshots`,
     hk_rate: `SELECT max(rate_date)::text AS data_as_of FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY'`,
-    nav_snapshot: `SELECT max(date)::text AS data_as_of FROM nav_history`,
+    nav_snapshot: `SELECT to_char(max(nav_date), 'YYYY-MM-DD') AS data_as_of FROM nav_history`,
     index_baseline: `SELECT max(date)::text AS data_as_of FROM index_history`,
     index_recent: `SELECT max(date)::text AS data_as_of FROM index_history`,
     ipo_calendar_refresh: `SELECT max(to_date(report_date, 'YYYYMMDD'))::text AS data_as_of
@@ -1082,7 +1082,7 @@ async function queryDataAsOf(jobCode, businessDate) {
          FROM positions p
         WHERE (${marketPredicate}) AND NOT EXISTS (
           SELECT 1 FROM daily_prices dp
-           WHERE dp.username=p.username AND dp.account_name=p.account_name AND dp.date=$1
+           WHERE dp.username=p.username AND dp.account_name=p.account_name AND dp.price_date=$1::date
              AND ${priceIdentity} AND dp.quality='confirmed' AND dp.is_final=true
         )
       ) THEN $1::text ELSE NULL END AS data_as_of`

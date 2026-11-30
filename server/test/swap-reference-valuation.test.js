@@ -5,8 +5,8 @@ const {loadSwapReferenceCandidates,resolveSwapReference}=require('../services/ef
 const {computeNavHistoryTotals,buildNavPerformance}=require('../services/navAttribution');
 (async()=>{const c=await pool.connect();try{
   await c.query('BEGIN');
-  await c.query(`CREATE TEMP TABLE daily_prices(username text,account_name text,date text,code text,market text,price numeric,quality text,is_final boolean,source text,evidence jsonb) ON COMMIT DROP`);
-  await c.query(`CREATE TEMP TABLE trades(id text,username text,account_name text,code text,direction text,quantity numeric,trade_date text) ON COMMIT DROP`);
+  await c.query(`CREATE TEMP TABLE daily_prices(username text,account_name text,date text,code text,market text,price numeric,quality text,is_final boolean,source text,evidence jsonb,price_date date GENERATED ALWAYS AS (make_date(left(date,4)::int,substr(date,6,2)::int,substr(date,9,2)::int)) STORED) ON COMMIT DROP`);
+  await c.query(`CREATE TEMP TABLE trades(id text,username text,account_name text,code text,direction text,quantity numeric,trade_date text,trade_date_d date GENERATED ALWAYS AS (make_date(left(trade_date,4)::int,substr(trade_date,6,2)::int,substr(trade_date,9,2)::int)) STORED) ON COMMIT DROP`);
   const src=(await c.query(`SELECT source_id FROM ops.data_sources WHERE source_code='sse'`)).rows[0];assert(src);
   const old=(await c.query(`INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,status,delist_date) VALUES('699992.SH','旧股','stock','CN','SSE','delisted','2026-10-19') RETURNING instrument_id`)).rows[0];
   const target=(await c.query(`INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,status) VALUES('699993.SH','新股','stock','CN','SSE','listed') RETURNING instrument_id`)).rows[0];

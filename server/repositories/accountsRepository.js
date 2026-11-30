@@ -17,7 +17,7 @@ async function readExactAnchorPrices(params, tx) {
   const { rows } = await runner.query(
     `SELECT code, price::float8 AS price
        FROM daily_prices
-      WHERE username=$1 AND account_name=$2 AND date=$3
+      WHERE username=$1 AND account_name=$2 AND price_date=$3::date
         AND code=ANY($4::text[]) AND price > 0`,
     [params.username, params.accountName, params.anchorDate, params.codes],
   );
@@ -29,20 +29,20 @@ async function readPreviousCompleteAnchorPrices(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `WITH candidate AS (
-       SELECT date::text AS price_date
+       SELECT price_date
          FROM daily_prices
-        WHERE username=$1 AND account_name=$2 AND date < $3
+        WHERE username=$1 AND account_name=$2 AND price_date < $3::date
           AND code = ANY($4::text[]) AND price > 0
-        GROUP BY date
+        GROUP BY price_date
        HAVING COUNT(DISTINCT code) = $5
-        ORDER BY date DESC
+        ORDER BY price_date DESC
         LIMIT 1
      )
-     SELECT dp.code, dp.price::float8 AS price, c.price_date AS "priceDate"
+     SELECT dp.code, dp.price::float8 AS price, to_char(c.price_date, 'YYYY-MM-DD') AS "priceDate"
        FROM candidate c
        JOIN daily_prices dp
          ON dp.username=$1 AND dp.account_name=$2
-        AND dp.date=c.price_date AND dp.code=ANY($4::text[])
+        AND dp.price_date=c.price_date AND dp.code=ANY($4::text[])
         AND dp.price > 0`,
     [params.username, params.accountName, params.anchorDate, params.codes, params.codes.length],
   );
@@ -99,7 +99,7 @@ async function listDailyPricesAt(params, tx) {
   const { rows } = await runner.query(
     `SELECT code, price::text AS price
        FROM daily_prices
-      WHERE username = $1 AND account_name = $2 AND date = $3 AND code = ANY($4::text[])`,
+      WHERE username = $1 AND account_name = $2 AND price_date = $3::date AND code = ANY($4::text[])`,
     [params.username, params.accountName, params.date, params.codes],
   );
   return rows;
@@ -108,7 +108,7 @@ async function listDailyPricesAt(params, tx) {
 async function listAllDailyPrices(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2',
+    `SELECT to_char(price_date, 'YYYY-MM-DD') AS date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2`,
     [params.username, params.accountName],
   );
   return rows;
@@ -147,7 +147,7 @@ async function listPositionsForNavPreview(params, tx) {
 async function listTradesForNavPreview(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    `SELECT code, name, direction, quantity::float8 AS quantity, trade_date, date, executed_at,
+    `SELECT code, name, direction, quantity::float8 AS quantity, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, date, executed_at,
             created_at, subtype, type, quote_currency, amount_cny::float8 AS amount_cny
        FROM trades WHERE username=$1 AND account_name=$2`,
     [params.username, params.accountName],
@@ -184,7 +184,7 @@ async function listHkdCnyRateRows(params, tx) {
 async function listDailyPricesByCode(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3',
+    `SELECT to_char(price_date, 'YYYY-MM-DD') AS date, code, market, quality, is_final, price::float8 AS price FROM daily_prices WHERE username=$1 AND account_name=$2 AND code=$3`,
     [params.username, params.accountName, params.code],
   );
   return rows;

@@ -7,7 +7,7 @@ async function select_daily_prices(params, client = pool) {
   // market 必须一起返回：缺口判定与幂等跳过都按「市场 + 代码」的身份，
   // 缺了市场就只能按代码判断，同形证券（A 股 000001 / 港股 00001）会互相顶替。
   return client.query(
-    `SELECT code, market, quality, is_final FROM daily_prices WHERE username=$1 AND account_name=$2 AND date=$3`,
+    `SELECT code, market, quality, is_final FROM daily_prices WHERE username=$1 AND account_name=$2 AND price_date=$3::date`,
     params
   );
 }
@@ -18,7 +18,7 @@ async function select_confirmed_daily_prices(params, client = pool) {
   return client.query(
     `SELECT code, market, price::float8 AS price, name, source, quote_at, evidence
        FROM daily_prices
-      WHERE date = $1 AND market = $2
+      WHERE price_date = $1::date AND market = $2
         AND quality = 'confirmed' AND is_final = true AND price > 0
         AND COALESCE(source, '') <> ALL($3::text[])
       ORDER BY quote_at ASC NULLS LAST, revision ASC`,
@@ -97,7 +97,7 @@ async function count_close_bar_coverage(params, client = pool) {
     `WITH scoped AS (
        SELECT regexp_replace(code,'\\D','','g') AS num
          FROM daily_prices
-        WHERE date=$1::text AND upper(market)=upper($2)
+        WHERE price_date=$1::date AND upper(market)=upper($2)
           AND quality='confirmed' AND is_final=true
           AND code IS NOT NULL AND code <> ''
           AND ($4::text[] IS NULL OR username = ANY($4::text[]))
@@ -148,7 +148,7 @@ async function select_accounts(params, client = pool) {
 }
 
 async function select_daily_prices_1(params, client = pool) {
-  return client.query(`SELECT MIN(date)::text AS first_date FROM daily_prices WHERE username=$1 AND account_name=$2`, params);
+  return client.query(`SELECT to_char(MIN(price_date), 'YYYY-MM-DD') AS first_date FROM daily_prices WHERE username=$1 AND account_name=$2`, params);
 }
 
 // 补漏的“已覆盖”必须精确到证券：只返回日期会漏掉“当天部分证券缺价”的情况，
@@ -156,8 +156,8 @@ async function select_daily_prices_1(params, client = pool) {
 // market 缺了就只能按裸代码核对，同形证券（A 股 000001 / 港股 00001）会互相顶替。
 async function select_daily_prices_2(params, client = pool) {
   return client.query(
-    `SELECT DISTINCT date::text AS date, market, code FROM daily_prices
-      WHERE username=$1 AND account_name=$2 AND date BETWEEN $3 AND $4
+    `SELECT DISTINCT to_char(price_date, 'YYYY-MM-DD') AS date, market, code FROM daily_prices
+      WHERE username=$1 AND account_name=$2 AND price_date BETWEEN $3::date AND $4::date
         AND quality = 'confirmed' AND is_final = true`,
     params
   );
@@ -224,7 +224,7 @@ async function select_unsynced_bar_evidence(params, client = pool) {
             COALESCE(evidence->>'terminalTsCode','') AS ts_code,
             COALESCE(evidence->>'terminalKind','') AS kind
        FROM daily_prices
-      WHERE date=$1::text AND market=$2 AND quality='confirmed' AND is_final=true
+      WHERE price_date=$1::date AND market=$2 AND quality='confirmed' AND is_final=true
         AND evidence->>'terminalPersisted' = 'false'
       ORDER BY code`,
     params

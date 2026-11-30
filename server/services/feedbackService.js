@@ -396,8 +396,10 @@ async function createFeedback(actor, input, files) {
       feedbackId: created.id, actorUsername: actor.username, actorSource: 'user',
       eventType: 'create', statusTo: 'new', summary: '提交反馈', revision: created.revision,
     });
-    // 提交即进入工作台待办，并按收件设置投递第一轮提醒（与留言同一套轮次规则）
-    const todo = await feedbackTodo.noteComment(client, { feedbackId: created.id, commentId: null, isStaff: false });
+    // 提交即进入工作台待办；是否投递站内「反馈待处理」提醒由 FEEDBACK_TODO_NOTIFY_ENABLED 控制且排除提交人本人
+    const todo = await feedbackTodo.noteComment(client, {
+      feedbackId: created.id, commentId: null, isStaff: false, actorUsername: actor.username,
+    });
     await txControl.commit(client);
     return { id: created.id, revision: created.revision, created: true, todo: todo };
   } catch (e) {
@@ -784,6 +786,7 @@ async function reopenAndEdit(id, actor, patch, expectedRevision) {
       feedbackId: id,
       commentId: createdComment.id,
       isStaff: false,
+      actorUsername: actor.username,
     });
     await feedbackTodo.notifyAdminComment(client, {
       feedbackId: id,
@@ -843,9 +846,9 @@ async function addComment(id, actor, content, clientRequestId) {
       feedbackId: id, actorUsername: actor.username, actorSource: actor.canHandle ? 'admin' : 'user',
       eventType: 'comment', summary: claimed ? '新增回复并认领' : '新增回复', revision: revision,
     });
-    // 待办推进：同一轮追加只更新工作台，处理完成后的新留言才开新一轮提醒
+    // 待办推进：同一轮追加只更新工作台，处理完成后的新留言才开新一轮提醒（是否投递由开关控制并排除本人）
     const todo = await feedbackTodo.noteComment(client, {
-      feedbackId: id, commentId: created.id, isStaff: !!actor.canHandle,
+      feedbackId: id, commentId: created.id, isStaff: !!actor.canHandle, actorUsername: actor.username,
     });
     // #133：反馈中心任何人留言都通知管理员账号（排除留言者本人与刚由 noteComment 投递过的账号；私密反馈严守 read_private）
     const adminNotice = await feedbackTodo.notifyAdminComment(client, {

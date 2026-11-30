@@ -12,6 +12,7 @@
  *   所有分区发布、PB 投影和选股归档都使用 targetDate，绝不用执行日冒充目标日。
  */
 
+const CoreDate = require('../../public/shared/core-date');
 const { publishJobDatasets, areDatasetPartitionsPublished } = require('./datasetPartitionRegistry');
 const { expectedDataDate, previousTradingDateOf } = require('./jobScheduleSlots');
 
@@ -31,7 +32,7 @@ function numeric(value) {
  * 串行执行子阶段并聚合证据。
  * stage: { id, jobCode, datasets[], run(), context{}, publish:true|false, publishCode, requires[], skip() }
  */
-async function runAggregate({ stages, targetDate, runChild, pendingStages = [] }) {
+async function runAggregate({ stages, targetDate, runChild, pendingStages = [], mode = 'core' }) {
   const failedDatasets = [];
   const pendingStageIds = [];
   const summaries = [];
@@ -139,7 +140,7 @@ async function runAggregate({ stages, targetDate, runChild, pendingStages = [] }
   const aggregate = {
     ok,
     status: ok ? 'succeeded' : 'partial',
-    mode: 'core',
+    mode,
     stageComplete: ok,
     dataAsOf: targetDate,
     partitionKey: targetDate,
@@ -266,6 +267,36 @@ async function runConvertibleBondEodSync(reason, businessDate, context, runChild
 }
 
 async function runExchangeAnnouncementsSync(reason, businessDate, context, runChild) {
+  const mode = String((context && context.mode) || 'core');
+  const runDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '')) ? String(businessDate).slice(0, 10) : null;
+  if (mode === 'weekend_arbitrage') {
+    const targetDate = runDate || targetTradeDateOf('exchange_announcements_sync', businessDate, context);
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少目标日期', failedDatasets: [] };
+    const stages = [
+      { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core', targetDate } },
+      { id: 'stock_swap_settle', jobCode: 'arbitrage_sync', datasets: ['stock_swap_settlements'], context: { mode: 'stock_swap_settle', targetDate }, requires: ['arbitrage_cases'] },
+    ];
+    return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode });
+  }
+  if (mode === 'ipo_evening') {
+    const targetDate = runDate;
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [] };
+    // T 日傍晚前置：为 18:05/19:45 的 ipo_calendar_refresh 发布当日 ipo_history、bond_issuance_events 与 bond_listing_liquidity
+    const stages = [
+      { id: 'bond_calendar', jobCode: 'convertible_bond_announcement_history_sync', datasets: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity'], context: { mode: 'calendar' } },
+      { id: 'ipo_prediction_ready', jobCode: 'ipo_history_sync', datasets: [], publish: false, context: { mode: 'prediction_ready' } },
+      { id: 'ipo_history', jobCode: 'ipo_history_sync', datasets: ['ipo_history'], context: { mode: 'core' } },
+    ];
+    return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode });
+  }
+  if (mode === 'ipo_evening_enrichment') {
+    const targetDate = runDate;
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [] };
+    const stages = [
+      { id: 'ipo_enrichment', jobCode: 'ipo_history_sync', datasets: [], publish: false, context: { mode: 'enrichment' } },
+    ];
+    return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode });
+  }
   const targetDate = targetTradeDateOf('exchange_announcements_sync', businessDate, context);
   if (!targetDate) return { ok: false, status: 'blocked', mode: 'core', error: '缺少目标交易日', failedDatasets: [] };
   const stages = [
@@ -276,7 +307,7 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
     { id: 'cash_dividends', jobCode: 'arbitrage_sync', datasets: ['stock_cash_dividend_facts'], context: { mode: 'cash_dividends' } },
     { id: 'stock_swap_settle', jobCode: 'arbitrage_sync', datasets: ['stock_swap_settlements'], context: { mode: 'stock_swap_settle' }, requires: ['arbitrage_cases'] },
   ];
-  return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages });
+  return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode: 'core' });
 }
 
 async function runBondAnalyticsRefresh(reason, businessDate, context, runChild) {
@@ -295,10 +326,15 @@ async function runStockAnalyticsRefresh(reason, businessDate, context, runChild)
   const targetDate = targetTradeDateOf('stock_analytics_refresh', runDate, context);
   if (!targetDate) return { ok: false, status: 'blocked', mode: 'core', error: '缺少目标交易日', failedDatasets: [] };
   const hkTargetDate = await previousTradingDateOf('HK', runDate || targetDate).catch(() => null);
-  // 三域独立 try/catch：CN/HK 与选股轻量归档互不回滚；个股分析目标日为执行日（快照日），
+  const shanghaiToday = CoreDate.todayInZone('Asia/Shanghai', (context && context.now) || new Date());
+  // 线上反馈 #143（P1）：A 股个股分析快照属于“按当前已落库事实刷新”，若槽位跨午夜重试
+  // （runDate < shanghaiToday）继续把旧 runDate 传给 runStockAnalysisRefresh 会必报 historical_target_unsupported
+  // 并触发 3 次熔断；跨日重试改以当前上海日刷新并记录实际 dataAsOf，选股轻量归档仍严格锚定原 targetDate。
+  const cnSnapshotDate = (runDate && shanghaiToday && runDate < shanghaiToday) ? shanghaiToday : (runDate || targetDate);
+  // 三域独立 try/catch：CN/HK 与选股轻量归档互不回滚；个股分析目标日为快照日，
   // 选股归档目标日为上一交易日（正式日/周结果必须落在已收盘日）。
   const stages = [
-    { id: 'stock_analysis_cn', jobCode: 'stock_analysis_refresh', datasets: ['stock_analysis_snapshot'], publish: false, context: { mode: 'core', targetDate: runDate || targetDate } },
+    { id: 'stock_analysis_cn', jobCode: 'stock_analysis_refresh', datasets: ['stock_analysis_snapshot'], publish: false, context: { mode: 'core', targetDate: cnSnapshotDate } },
     {
       id: 'stock_analysis_hk',
       jobCode: 'stock_analysis_refresh',

@@ -300,7 +300,7 @@ function renderReturnsStats() {
             '<button class="period-btn" data-mode="all" data-act="switchReturnMode" data-arg1="all">全部</button>' +
             '<button class="period-btn" data-mode="custom" data-act="switchReturnMode" data-arg1="custom">自定义区间</button>' +
           '</div>' +
-          '<div id="returns-custom-range" data-style="display:none;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:13px;">' +
+          '<div id="returns-custom-range" class="returns-custom-range" data-style="display:none;margin-top:8px;">' +
             '<label>从 <input type="date" id="returns-range-start" aria-label="收益区间开始日期"></label>' +
             '<span>至</span>' +
             '<label><input type="date" id="returns-range-end" aria-label="收益区间结束日期"></label>' +
@@ -618,13 +618,14 @@ function switchReturnMode(mode) {
     if (mode === 'custom') {
       var startInput = document.getElementById('returns-range-start');
       var endInput = document.getElementById('returns-range-end');
+      var today = (typeof todayCN === 'function') ? todayCN() : '';
       if (startInput && !startInput.value) startInput.value = returnsCustomRange.start || periodStart('1y');
-      if (endInput && !endInput.value) endInput.value = returnsCustomRange.end || new Date().toISOString().slice(0, 10);
+      if (endInput && !endInput.value) endInput.value = returnsCustomRange.end || today;
     }
   }
 }
 
-// 自定义区间：写回全局状态后同时刷新走势图与盈亏概览的「可选期间盈亏」
+// 自定义区间：写回全局状态后同时刷新总览页走势图、收益页走势图与盈亏概览的「可选期间盈亏」
 function applyReturnsCustomRange() {
   var startInput = document.getElementById('returns-range-start');
   var endInput = document.getElementById('returns-range-end');
@@ -633,7 +634,9 @@ function applyReturnsCustomRange() {
   if (!start || !end) { if (typeof showToast === 'function') showToast('请选择起止日期'); return; }
   if (start > end) { if (typeof showToast === 'function') showToast('开始日期不能晚于结束日期'); return; }
   returnsCustomRange = { start: start, end: end };
+  if (typeof syncCustomRangeInputs === 'function') syncCustomRangeInputs(start, end);
   renderReturnsChart();
+  if (typeof renderEarningsReturnsChart === 'function') renderEarningsReturnsChart();
   if (typeof renderPnlOverview === 'function') renderPnlOverview();
 }
 

@@ -95,6 +95,41 @@ function baseConfig() {
       expectedVersion: routing.configVersion, actor: 'sup1', requestId: 'test',
     });
 
+    const prevTodoNotify = process.env.FEEDBACK_TODO_NOTIFY_ENABLED;
+
+    await test('线上反馈 #144：默认关闭「反馈待处理」站内提醒，仅记工作台待办不发铃铛通知', async function () {
+      delete process.env.FEEDBACK_TODO_NOTIFY_ENABLED;
+      assert.strictEqual(todoSvc.todoNotifyEnabled(), false, '默认必须关闭待处理站内提醒');
+      const quietId = await newFeedback('默认静默待办');
+      const fbQuiet = await store.getFeedback(pool, quietId);
+      assert.strictEqual(fbQuiet.todoState, 'pending', '工作台待办账本仍须记为 pending');
+      assert.strictEqual(Number(fbQuiet.todoRound), 1);
+      const rows = await notificationRows(quietId);
+      assert.strictEqual(rows.length, 0, '默认关闭时不得生成「反馈待处理」站内通知');
+      // 改派也不应重新投递待处理通知
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await todoSvc.assignTo(c, quietId, 'agent2', supervisor);
+        await c.query('COMMIT');
+      } finally { c.release(); }
+      const rowsAfterAssign = await notificationRows(quietId);
+      assert.strictEqual(rowsAfterAssign.length, 0, '开关关闭时改派也不应投递待处理通知');
+    });
+
+    // 以下验证显式开启 FEEDBACK_TODO_NOTIFY_ENABLED=1 时的人工值班轮次/水位/改派提醒契约与防自扰
+    process.env.FEEDBACK_TODO_NOTIFY_ENABLED = '1';
+
+    await test('线上反馈 #144：显式开启待处理提醒时，提交人本人作为收件人不会收到自扰提醒', async function () {
+      const selfCreated = await service.createFeedback(agent1, {
+        type: 'bug', title: '管理员自己提交的反馈', description: '验证防自扰过滤', pagePath: '/?main=home', visibility: 'public',
+      }, []);
+      const rows = await notificationRows(selfCreated.id);
+      assert.strictEqual(rows.length, 0, '收件人仅含提交人本人时不应给自己发待处理提醒');
+      const fbSelf = await store.getFeedback(pool, selfCreated.id);
+      assert.strictEqual(fbSelf.todoState, 'pending', '工作台待办仍正常记录');
+    });
+
     let fbId = null;
 
     await test('提交反馈即进入待办并给有效收件人投递首轮提醒', async function () {
@@ -332,6 +367,9 @@ function baseConfig() {
           WHERE feedback_id=$1 AND invalidated_at IS NULL`, [id]);
       assert.strictEqual(live.rows[0].c, 0, '撤回后不应留有有效提醒');
     });
+
+    if (prevTodoNotify === undefined) delete process.env.FEEDBACK_TODO_NOTIFY_ENABLED;
+    else process.env.FEEDBACK_TODO_NOTIFY_ENABLED = prevTodoNotify;
 
     const failed = failures.length;
     console.log('\n通过 ' + pass + ' / 失败 ' + fail);

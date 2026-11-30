@@ -158,12 +158,55 @@ function renderEarningsChart(sorted) {
 // 收益页包装：复用总览页共享走势图（统一全量 + spanGaps，两页一致）
 let earnReturnMode = '1y';
 
+function syncCustomRangeInputs(start, end) {
+  var pairs = [
+    ['earnings-range-start', 'earnings-range-end'],
+    ['returns-range-start', 'returns-range-end'],
+  ];
+  pairs.forEach(function (pair) {
+    var sEl = document.getElementById(pair[0]);
+    var eEl = document.getElementById(pair[1]);
+    if (sEl && start) sEl.value = start;
+    if (eEl && end) eEl.value = end;
+  });
+}
+
 function switchEarnPeriod(mode) {
   earnReturnMode = mode;
   document.querySelectorAll('#earnings-returns-period [data-mode]').forEach(function (b) { b.classList.remove('active'); });
   var btn = document.querySelector('#earnings-returns-period [data-mode="' + mode + '"]');
   if (btn) btn.classList.add('active');
+  var rangeRow = document.getElementById('earnings-custom-range');
+  if (rangeRow) {
+    rangeRow.hidden = mode !== 'custom';
+    if (mode === 'custom') {
+      var startInput = document.getElementById('earnings-range-start');
+      var endInput = document.getElementById('earnings-range-end');
+      var today = (typeof todayCN === 'function') ? todayCN() : '';
+      var fallbackStart = (typeof periodStart === 'function') ? periodStart('1y') : '';
+      if (startInput && !startInput.value) startInput.value = (typeof returnsCustomRange !== 'undefined' && returnsCustomRange.start) || fallbackStart;
+      if (endInput && !endInput.value) endInput.value = (typeof returnsCustomRange !== 'undefined' && returnsCustomRange.end) || today;
+    }
+  }
   renderEarningsReturnsChart();
+}
+
+// 线上反馈 #141：收益页自定义区间与总览页共用 returnsCustomRange，提交后联动刷新两处图表与盈亏概览
+function applyEarningsCustomRange() {
+  var startInput = document.getElementById('earnings-range-start');
+  var endInput = document.getElementById('earnings-range-end');
+  var start = startInput ? String(startInput.value || '') : '';
+  var end = endInput ? String(endInput.value || '') : '';
+  if (!start || !end) { if (typeof showToast === 'function') showToast('请选择起止日期'); return; }
+  if (start > end) { if (typeof showToast === 'function') showToast('开始日期不能晚于结束日期'); return; }
+  if (typeof returnsCustomRange !== 'undefined') {
+    returnsCustomRange = { start: start, end: end };
+  }
+  earnReturnMode = 'custom';
+  syncCustomRangeInputs(start, end);
+  renderEarningsReturnsChart();
+  if (typeof renderReturnsChart === 'function') renderReturnsChart();
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
 }
 
 function renderEarningsReturnsChart() {

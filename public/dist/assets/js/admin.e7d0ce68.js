@@ -593,13 +593,13 @@ const JOB_PURPOSE = {
   storage_retention: ['系统维护', '清理过期的数据库存储数据'],
   notification_dispatch: ['站内通知', '把产生的通知投递给对应账号'],
   account_price_backfill: ['持仓与收益', '补账户缺失的行情和持仓基准数据'],
-  cn_stock_eod_sync: ['A股日终', '收盘后同步 A股价格、财报、指数和波动指标'],
-  hk_stock_eod_sync: ['港股日终', '收盘后同步港股全市场行情和估值'],
-  convertible_bond_eod_sync: ['可转债日终', '同步可转债主档、日线和持有人数据'],
-  exchange_announcements_sync: ['公告中心', '统一采集交易所公告并分发给各业务模块'],
-  bond_analytics_refresh: ['可转债分析', '刷新可转债估值和安全评分'],
-  stock_analytics_refresh: ['个股分析', '刷新个股分析并归档选股轻量结果'],
-  system_retention: ['系统维护', '清理系统过期数据并核对投影'],
+  cn_stock_eod_sync: ['A股日终与市场周期', '交易日次日 01:00 同步 A股全市场日线与 PE/PB 估值、公司财报、主要指数及市场周期波动指标'],
+  hk_stock_eod_sync: ['港股日终与选股估值', '港股交易日次日 01:15 同步港股全市场当日 K 线与 PB 估值、财报、交易日历及每手规则'],
+  convertible_bond_eod_sync: ['可转债日终', '交易日次日 01:30 同步可转债主档、日线与下修持有人/质押数据'],
+  exchange_announcements_sync: ['公告中心（含套利/打新）', '交易日次日 01:45 同步转债/IPO/套利公告与分红换股；周一/节后首日 01:45 补扫周末套利公告；交易日 17:30/19:30 供打新日报前置分区'],
+  bond_analytics_refresh: ['可转债分析', '交易日次日 02:30 刷新可转债估值和安全评分'],
+  stock_analytics_refresh: ['个股分析与选股归档', '交易日次日 02:30 刷新 CN/HK 个股分析并生成选股轻量归档'],
+  system_retention: ['系统维护', '每日 04:00 清理过期数据并抽样核对 PB 投影'],
   manual_backfill: ['手动操作', '人工触发补漏收盘数据'],
   manual_holiday_sync: ['手动操作', '人工核对并更新休市日历'],
 };
@@ -627,6 +627,7 @@ const JOB_MODE_LABELS = {
   stock_analysis_hk: '港股', calendar: '公告日历', analysis_inputs: '可转债资料输入',
   cash_dividends: '现金分红', stock_swap_settle: '换股结算', enrichment: '资料补全',
   prediction_ready: '上市前预测', subscription_midday: '午间申购', subscription_close: '收盘申购',
+  weekend_arbitrage: '周末套利公告', ipo_evening: '打新傍晚前置', ipo_evening_enrichment: '打新首日资料补全',
 };
 const JOB_MODE_MARKETS = { CN: 'A股', HK: '港股' };
 function formatSlotDisplayName(slot) {
@@ -1126,6 +1127,21 @@ function renderJobs() {
   el.innerHTML =
     '<div class="job-help"><div class="job-help-title">后台自动任务</div>' +
       '<div class="job-help-sub">这里同时展示计划时间、实际运行结果、超时任务和邮件告警。失败或漏跑时可直接补跑；补跑和确认操作都会留下审计记录。</div>' +
+      '<details class="job-schedule-guide">' +
+        '<summary>查看完整排程与各业务数据归属（周一/凌晨无任务原因说明）</summary>' +
+        '<div class="job-schedule-guide-body">' +
+          '<p><strong>波次一（每个交易日盘后 15:30–19:45）</strong>：A股/可转债/LOF·ETF 收盘数据（15:30）、港币汇率（16:15）、港股收盘数据（16:30）、净值快照（16:20/18:30）、交易所公告（17:30 打新傍晚前置、19:30 首日资料补全）、打新日历与日报（18:05/19:45）。</p>' +
+          '<p><strong>波次二（交易日次日凌晨 01:00–04:00）</strong>：周五数据在<strong>周六凌晨</strong>执行，周日休市故<strong>周一凌晨不排全量日终</strong>（周一/节后首日 01:45 仅跑周末套利公告补扫）：</p>' +
+          '<ul>' +
+            '<li><strong>01:00 A股日终与财报指数波动同步</strong>：负责<strong>股票筛选 A股 PE/PB 估值</strong>、全市场日线/财报、主要指数及<strong>市场周期指标</strong>。</li>' +
+            '<li><strong>01:15 港股日终与财报同步</strong>：负责<strong>股票筛选 港股当日 K 线与 PB 估值</strong>、港股财报与日历规则。</li>' +
+            '<li><strong>01:30 可转债主档日线与持有人同步</strong>：负责可转债主档/日线与下修持有人/质押输入。</li>' +
+            '<li><strong>01:45 交易所公告统一采集与分发</strong>：负责<strong>套利公告机会识别</strong>、现金分红、换股结算、可转债公告与 IPO 历史（周一/节后首日 01:45 自动补扫周末套利公告）。</li>' +
+            '<li><strong>02:30 可转债估值与安全评分刷新 / 个股分析与选股轻量归档刷新</strong>：只读库内事实刷新分析快照与选股组合。</li>' +
+            '<li><strong>04:00 系统数据保留与投影对账清理</strong>（每日）及<strong>休市日历月度同步</strong>（每月 1 日 04:30）。</li>' +
+          '</ul>' +
+        '</div>' +
+      '</details>' +
     '</div>' +
     '<div class="filter-bar">' +
       '<button class="btn btn-primary btn-sm" id="job-btn-backfill" data-act="runJobBackfill">手动补漏收盘数据</button>' +

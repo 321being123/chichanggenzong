@@ -1,5 +1,7 @@
 # INC-0033：A 股 IPO 行业漏解析与持续补全研发方案
 
+> 2026-11-30 线上反馈 #143 核对（本地未部署）：`jobDefinitions.js`/`jobConvergence.js` 仅在 `exchange_announcements_sync` 增加 `ipo_evening`（17:30）与 `ipo_evening_enrichment`（19:30）附加排程以复用既有 `ipo_history_sync` 供打新日报前置分区，不改动 A 股 IPO 行业解析与补全范围。
+
 > 2026-11-24 线上后台告警与异常修复核对（本地未部署）：`jobOrchestrator.js` 仅在 `buildDatasetDiagnosticAlerts` 中放行显式 `verified_no_change`，不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。
 
 > 2026-11-23 线上任务异常修复核对（本地未部署）：`jobDefinitions.js` 仅补齐 `stock_analysis_hk` 阶段完成证据判断，不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。

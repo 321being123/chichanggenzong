@@ -42,16 +42,18 @@ function stockAnalysisLabelHelp(label) {
   return '';
 }
 (function(){
+  // 全站已由 public/shared/mobile-ui.js 的 AppTooltip 统一接管 .analysis-help，避免重复绑定。
+  if (window.AppTooltip) return;
   var tip;
   function hide(){if(tip)tip.style.display='none'}
   function show(target,x,y){if(!tip){tip=document.createElement('div');tip.className='analysis-help-tooltip app-tooltip';document.body.appendChild(tip)}tip.textContent=target.getAttribute('data-help')||'';tip.style.display='block';var left=Math.min(x+12,window.innerWidth-tip.offsetWidth-8),top=y-tip.offsetHeight-12;if(top<8)top=Math.min(y+18,window.innerHeight-tip.offsetHeight-8);tip.style.left=Math.max(8,left)+'px';tip.style.top=Math.max(8,top)+'px'}
-  document.addEventListener('mouseover',function(e){var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY)});
-  document.addEventListener('mousemove',function(e){var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY)});
-  document.addEventListener('click',function(e){var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY);else hide()});
+  document.addEventListener('mouseover',function(e){if(window.AppTooltip)return;var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY)});
+  document.addEventListener('mousemove',function(e){if(window.AppTooltip)return;var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY)});
+  document.addEventListener('click',function(e){if(window.AppTooltip)return;var target=e.target.closest&&e.target.closest('.analysis-help');if(target)show(target,e.clientX,e.clientY);else hide()});
   document.addEventListener('scroll',hide,true);
-  document.addEventListener('mouseout',function(e){if(e.target.closest&&e.target.closest('.analysis-help'))hide()});
-  document.addEventListener('focusin',function(e){if(e.target.classList&&e.target.classList.contains('analysis-help')){var r=e.target.getBoundingClientRect();show(e.target,r.left,r.top)}});
-  document.addEventListener('focusout',function(e){if(e.target.classList&&e.target.classList.contains('analysis-help'))hide()});
+  document.addEventListener('mouseout',function(e){if(window.AppTooltip)return;if(e.target.closest&&e.target.closest('.analysis-help'))hide()});
+  document.addEventListener('focusin',function(e){if(window.AppTooltip)return;if(e.target.classList&&e.target.classList.contains('analysis-help')){var r=e.target.getBoundingClientRect();show(e.target,r.left,r.top)}});
+  document.addEventListener('focusout',function(e){if(window.AppTooltip)return;if(e.target.classList&&e.target.classList.contains('analysis-help'))hide()});
 })();
 
 function stockAnalysisNumber(value, digits) {

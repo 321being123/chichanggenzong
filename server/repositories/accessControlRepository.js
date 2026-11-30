@@ -273,6 +273,30 @@ async function selectEffectiveRoutRecipients(executor) {
   return rows.map(function (r) { return r.username; });
 }
 
+async function selectActiveRoleUsernames(roleCode, executor) {
+  const { rows } = await runner(executor).query(
+    `SELECT DISTINCT u.username
+       FROM public.users u
+       JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
+       JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
+      WHERE u.status = 'active' AND mr.role_code = $1
+      ORDER BY u.username`, [roleCode]);
+  return rows.map(function (r) { return r.username; });
+}
+
+async function selectPrivateReadableUsernames(usernames, executor) {
+  if (!usernames || !usernames.length) return [];
+  const { rows } = await runner(executor).query(
+    `SELECT DISTINCT u.username
+       FROM public.users u
+       JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
+       JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
+       JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
+      WHERE u.username = ANY($1::text[]) AND u.status = 'active' AND rp.permission = 'feedback.read_private'
+      ORDER BY u.username`, [usernames]);
+  return rows.map(function (r) { return r.username; });
+}
+
 module.exports = {
   upsertBuiltinRole, deleteRolePermissionsExcept, insertRolePermission,
   selectSubjectAccess, insertAudit, selectRoles, selectMemberAccess,
@@ -282,4 +306,5 @@ module.exports = {
   selectRoutingSetting, selectRoutingRecipients, selectRoutingPreview, lockRoutingSetting,
   deleteRoutingRecipients, insertRoutingRecipient, updateRoutingSetting,
   selectCapableUsernames, selectEffectiveRoutRecipients,
+  selectActiveRoleUsernames, selectPrivateReadableUsernames,
 };

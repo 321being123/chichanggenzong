@@ -32,6 +32,7 @@ const PERMISSIONS = {
   'feedback.update_status': { feature: '反馈管理', label: '调整非发布类业务状态' },
   'feedback.manage_routing': { feature: '反馈管理', label: '配置待领反馈的收件人' },
   'feedback.release': { feature: '反馈管理', label: '把反馈标记为已实施并回写发布版本' },
+  'feedback.verify': { feature: '反馈管理', label: '验收通过或打回修订已实施的反馈' },
   'system.overview_read': { feature: '系统管理', label: '查看平台概览（全站汇总资产与账号统计）' },
   'audit.read': { feature: '系统管理', label: '查看全站操作审计' },
   'access.manage': { feature: '系统管理', label: '管理角色分配与授权操作记录' },
@@ -70,9 +71,9 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.feedback_supervisor', name: '反馈主管',
-    description: '在反馈处理员之上增加分派、审核、业务状态与收件策略管理。私密反馈与发布回写仍须显式授权。',
+    description: '在反馈处理员之上增加分派、审核、业务状态、验收与收件策略管理。私密反馈与发布回写仍须显式授权。',
     permissions: ['feedback.read', 'feedback.handle', 'feedback.assign', 'feedback.moderate',
-      'feedback.update_status', 'feedback.manage_routing'],
+      'feedback.update_status', 'feedback.manage_routing', 'feedback.verify'],
   },
   {
     // 私密反馈属于「单独授权」：不能顺带包含在反馈处理或主管角色里，
@@ -83,8 +84,8 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.system_admin', name: '系统管理员',
-    description: '管理分配给自己的后台运营功能，预设包含平台概览、全站操作审计与发布回写。',
-    permissions: ['system.overview_read', 'audit.read', 'ops.manage', 'users.manage', 'benchmark.publish', 'feedback.release'],
+    description: '管理分配给自己的后台运营功能，预设包含平台概览、全站操作审计、反馈验收与发布回写。',
+    permissions: ['system.overview_read', 'audit.read', 'ops.manage', 'users.manage', 'benchmark.publish', 'feedback.release', 'feedback.verify'],
   },
   {
     code: 'role.site_owner', name: '站点所有者',
@@ -102,7 +103,7 @@ const LEGACY_CAPABILITY_MAP = {
   // 发布回写（feedback.release）不在旧 content_manage 的映射内：它已经拆成独立权限，
   // 否则系统管理员只因能回写发布就被判定成「内容管理员」，连带获得内容审核能力。
   content_manage: ['articles.moderate', 'feedback.read', 'feedback.handle', 'feedback.assign',
-    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing'],
+    'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing', 'feedback.verify'],
   ops_manage: ['ops.manage'],
   user_manage: ['users.manage'],
   benchmark_publish: ['benchmark.publish'],
@@ -379,11 +380,24 @@ async function routingRecipients(executor) {
   return preview.effective;
 }
 
+// 反馈留言全量通知管理员名单（#133）：仅面向有效站点所有者（role.site_owner），
+// 不影响普通反馈处理员（routingRecipients）按轮次收敛的工作台待办提醒；
+// 私密反馈只投递给同时具备 feedback.read_private 权限的账号，严守私密内容隔离。
+async function commentAdminRecipients(executor, options) {
+  const opts = options || {};
+  const owners = await repo.selectActiveRoleUsernames(OWNER_ROLE, executor);
+  if (!owners.length) return [];
+  if (opts.isPrivate) {
+    return repo.selectPrivateReadableUsernames(owners, executor);
+  }
+  return owners;
+}
+
 module.exports = {
   PERMISSIONS, BUILTIN_ROLES, BUILTIN_ROLE_CODES, OWNER_ROLE, LEGACY_CAPABILITY_MAP,
   permissionCodes, isKnownPermission, roleDefinition,
   syncBuiltinRoles, loadSubjectAccess, attachAccess, hasPermission, hasAnyPermission, isStaffActor,
   auditStrict, listRoles, listMembers, readMemberRoles, reverseLookup,
   countActiveOwners, ownerCandidates, reportOwnerBootstrapCandidates, assertOwnerRemains, setMemberRoles,
-  readRouting, previewRouting, saveRouting, routingRecipients, capableUsernames,
+  readRouting, previewRouting, saveRouting, routingRecipients, capableUsernames, commentAdminRecipients,
 };

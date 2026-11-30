@@ -176,6 +176,135 @@
     }
     window.addEventListener('resize', syncNavigation); syncNavigation(); syncDialogs();
   }
+  // 全站统一悬停/聚焦/点按提示器（#134）：桌面端悬停即显，移动端保留点按切换，支持标题、分段与键值对齐。
+  function initAppTooltip() {
+    var tip = null;
+    var activeTarget = null;
+    var SEL = '.analysis-help, .app-help';
+    function ensureTip() {
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.className = 'analysis-help-tooltip app-tooltip';
+        tip.setAttribute('role', 'tooltip');
+        document.body.appendChild(tip);
+      }
+      return tip;
+    }
+    function hide() {
+      if (tip) tip.style.display = 'none';
+      activeTarget = null;
+    }
+    function renderContent(el, title, raw) {
+      el.textContent = '';
+      if (title) {
+        var h = document.createElement('div');
+        h.className = 'app-tooltip-title';
+        h.textContent = title;
+        el.appendChild(h);
+      }
+      var blocks = String(raw || '').split(/\n{2,}/).map(function (b) { return b.trim(); }).filter(Boolean);
+      blocks.forEach(function (block) {
+        var sec = document.createElement('div');
+        sec.className = 'app-tooltip-section';
+        var lines = block.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+        lines.forEach(function (line) {
+          if (/^[•·\-]\s+/.test(line)) {
+            var item = document.createElement('div');
+            item.className = 'app-tooltip-item';
+            item.textContent = line.replace(/^[•·\-]\s+/, '');
+            sec.appendChild(item);
+            return;
+          }
+          var kv = line.match(/^([^：:]{1,14})[：:]\s*(.+)$/);
+          if (kv && lines.length > 1) {
+            var row = document.createElement('div');
+            row.className = 'app-tooltip-kv';
+            var k = document.createElement('span');
+            k.className = 'app-tooltip-k';
+            k.textContent = kv[1];
+            var v = document.createElement('span');
+            v.className = 'app-tooltip-v';
+            v.textContent = kv[2];
+            row.appendChild(k);
+            row.appendChild(v);
+            sec.appendChild(row);
+            return;
+          }
+          var p = document.createElement('p');
+          p.className = 'app-tooltip-line';
+          p.textContent = line;
+          sec.appendChild(p);
+        });
+        el.appendChild(sec);
+      });
+    }
+    function position(x, y, rect) {
+      var el = ensureTip();
+      var vw = window.innerWidth || 1024;
+      var vh = window.innerHeight || 768;
+      var w = el.offsetWidth || 260;
+      var h = el.offsetHeight || 80;
+      var anchorX = typeof x === 'number' ? x : (rect ? rect.left : 12);
+      var anchorY = typeof y === 'number' ? y : (rect ? rect.top : 12);
+      var left = Math.min(anchorX + 12, vw - w - 12);
+      var top = anchorY - h - 12;
+      if (top < 10) top = Math.min((rect ? rect.bottom + 8 : anchorY + 18), vh - h - 10);
+      el.style.left = Math.max(10, left) + 'px';
+      el.style.top = Math.max(10, top) + 'px';
+    }
+    function show(target, x, y) {
+      var text = target && target.getAttribute('data-help');
+      var title = target && target.getAttribute('data-help-title');
+      if (!text && !title) return;
+      var el = ensureTip();
+      if (activeTarget !== target) {
+        renderContent(el, title || '', text || '');
+        activeTarget = target;
+      }
+      el.style.display = 'block';
+      position(x, y, target.getBoundingClientRect ? target.getBoundingClientRect() : null);
+    }
+    document.addEventListener('mouseover', function (e) {
+      var target = e.target && e.target.closest && e.target.closest(SEL);
+      if (target) show(target, e.clientX, e.clientY);
+    });
+    document.addEventListener('mousemove', function (e) {
+      var target = e.target && e.target.closest && e.target.closest(SEL);
+      if (target) show(target, e.clientX, e.clientY);
+    });
+    document.addEventListener('mouseout', function (e) {
+      var from = e.target && e.target.closest && e.target.closest(SEL);
+      if (!from) return;
+      var to = e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(SEL);
+      if (to !== from) hide();
+    });
+    document.addEventListener('click', function (e) {
+      var target = e.target && e.target.closest && e.target.closest(SEL);
+      if (!target) { hide(); return; }
+      if (activeTarget === target && tip && tip.style.display === 'block' && e.pointerType === 'touch') {
+        hide();
+        return;
+      }
+      var r = target.getBoundingClientRect ? target.getBoundingClientRect() : null;
+      show(target, e.clientX || (r ? r.left : 12), e.clientY || (r ? r.bottom : 12));
+    });
+    document.addEventListener('focusin', function (e) {
+      var target = e.target && e.target.closest && e.target.closest(SEL);
+      if (target) {
+        var r = target.getBoundingClientRect ? target.getBoundingClientRect() : null;
+        show(target, r ? r.left : 12, r ? r.top : 12);
+      }
+    });
+    document.addEventListener('focusout', function (e) {
+      if (e.target && e.target.closest && e.target.closest(SEL)) hide();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') hide();
+    });
+    document.addEventListener('scroll', hide, true);
+    window.AppTooltip = { show: show, hide: hide };
+  }
   window.MobileUI = { syncNavigation: syncNavigation, closeMenus: function () { menus.forEach(function (m) { m.close(); }); } };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { init(); initAppTooltip(); });
+  else { init(); initAppTooltip(); }
 })(window, document);

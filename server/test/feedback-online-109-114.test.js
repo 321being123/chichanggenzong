@@ -183,7 +183,7 @@ function winner(css, element, property) {
     dom.window.close();
   });
 
-  await test('#110 营业利润/营业外收支/营业外收入/支出/利润总额的层级与角色可区分', () => {
+  await test('#110 营业利润/营业外收入/支出/利润总额的层级与角色可区分（已按 #136/#137 对齐一级标题并移除营业外收支冗余横幅）', () => {
     const dom = mountView();
     const built = buildModel('income', 'non_financial', [{ end_date: '2025-12-31', period_type: 'annual', report_type_label: 'annual_report', scope: 'consolidated', fs_table_type: 'non_financial', currency: 'CNY' }]);
     const wrap = render(dom, {
@@ -195,14 +195,15 @@ function winner(css, element, property) {
     const noi = wrap.querySelector('tr[data-statement-code="ps.noi"]');
     const noe = wrap.querySelector('tr[data-statement-code="ps.noe"]');
     const tp = wrap.querySelector('tr[data-statement-code="ps.tp"]');
-    assert.ok(op && section && noi && noe && tp, '关键行必须存在');
-    assert.strictEqual(op.getAttribute('data-statement-level'), '0', '营业利润为 0 层结构小计');
-    assert.ok(op.classList.contains('statement-role-subtotal') && !op.classList.contains('statement-has-children'), '营业利润是结构小计且没有子项');
-    assert.ok(section.classList.contains('statement-level-0') && section.querySelector('th.statement-section-title'), '营业外收支是 0 层小节标题');
+    assert.ok(op && noi && noe && tp, '关键行必须存在');
+    assert.strictEqual(section, undefined, '营业外收支冗余横幅已按 #137 移除');
+    assert.strictEqual(op.getAttribute('data-statement-level'), '0', '营业利润为 0 层一级标题');
+    assert.ok(op.classList.contains('statement-role-total') && !op.classList.contains('statement-has-children'), '营业利润与资产负债表一级标题一致为 total');
     assert.strictEqual(noi.getAttribute('data-statement-level'), '1', '加：营业外收入缩进 1 层');
     assert.strictEqual(noe.getAttribute('data-statement-level'), '1', '减：营业外支出缩进 1 层');
     assert.ok(noi.classList.contains('statement-has-children') && noe.classList.contains('statement-has-children'), '营业外收入/支出有其中项，应使用中性父级样式');
-    assert.strictEqual(tp.getAttribute('data-statement-level'), '0', '利润总额回到 0 层结构小计');
+    assert.strictEqual(tp.getAttribute('data-statement-level'), '0', '利润总额回到 0 层一级标题');
+    assert.ok(tp.classList.contains('statement-role-total'), '利润总额与资产负债表一级标题一致为 total');
     assert.match(analysisCss, /statement-role-subtotal\.statement-has-children>th\.statement-col-name/, '普通父项必须有中性样式，不与结构小计同色');
     dom.window.close();
   });
@@ -333,13 +334,13 @@ function winner(css, element, property) {
     ]) {
       const row = wrap.querySelector('tr[data-statement-code="' + code + '"]');
       assert.ok(row, '缺少科目行：' + code);
-      const tip = row.querySelector('details.statement-label-tip');
-      assert.ok(tip && tip.querySelector('summary.statement-label-has-tip'), '虚线科目必须渲染可交互说明：' + code);
-      assert.ok(tip.textContent.includes(keyword), '说明文案必须包含科目含义：' + code);
-      assert.ok(tip.querySelector('.statement-label-tip-body'), '说明正文必须存在：' + code);
+      const tip = row.querySelector('span.analysis-help.statement-label-has-tip');
+      assert.ok(tip, '虚线科目必须渲染全站统一悬停说明入口：' + code);
+      assert.ok((tip.getAttribute('data-help') || '').includes(keyword), '说明文案必须包含科目含义：' + code);
+      assert.ok(tip.getAttribute('data-help-title'), '说明标题必须存在：' + code);
     }
-    assert.match(analysisCss, /statement-label-tip:not\(\[open\]\):hover>\.statement-label-tip-body/, '桌面悬停必须展开说明');
-    assert.match(analysisCss, /statement-label-tip:not\(\[open\]\):focus-within>\.statement-label-tip-body/, '键盘聚焦必须展开说明');
+    const sharedJs = fs.readFileSync(path.join(ROOT, 'public/shared/mobile-ui.js'), 'utf8');
+    assert.ok(sharedJs.includes('mouseover') && sharedJs.includes('focusin') && sharedJs.includes('click'), '全站统一提示器必须支持悬停、键盘聚焦和触屏点按');
     assert.match(analysisCss, /statement-label-has-tip\{[^}]*border-bottom:1px dashed/, '说明入口必须保留虚线下划线');
     dom.window.close();
   });

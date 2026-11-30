@@ -177,11 +177,28 @@
     var description = values.description;
     var type = values.type;
     var pagePath = values.pagePath;
+    var reason = values.reason || '';
     if (!title.trim()) { window.feedbackToast('请填写标题'); return; }
     if (!description.trim()) { window.feedbackToast('请填写描述'); return; }
+    if (form.mode === 'reopen' && !reason.trim()) { window.feedbackToast('请填写打回修订说明'); return; }
     window.feedbackBeginSubmit();
     form.submitting = true;
     try {
+      if (form.mode === 'reopen') {
+        await requestJson('/api/feedback/' + encodeURIComponent(form.id) + '/reopen-edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: title, description: description, type: type, pagePath: pagePath,
+            reason: reason, expectedRevision: form.revision,
+          }),
+        });
+        window.feedbackCloseForm(true);
+        window.feedbackToast('已打回修订并保存');
+        state.detailId = String(form.id);
+        await refreshCurrent();
+        return;
+      }
       if (form.mode === 'edit') {
         var result = await requestJson('/api/feedback/' + encodeURIComponent(form.id), {
           method: 'PATCH',
@@ -285,6 +302,20 @@
     }
     if (action === 'edit') {
       window.feedbackOpenEditForm(data);
+      return;
+    }
+    if (action === 'verify') {
+      if (window.projectConfirm && !await window.projectConfirm('确认该反馈已按预期解决并验收通过？')) return;
+      await requestJson('/api/feedback/' + encodeURIComponent(id) + '/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: revision }),
+      });
+      window.feedbackToast('已验收通过');
+      await loadDetail();
+      return;
+    }
+    if (action === 'reopen-edit') {
+      window.feedbackOpenReopenForm(data);
       return;
     }
     if (action === 'reply') {

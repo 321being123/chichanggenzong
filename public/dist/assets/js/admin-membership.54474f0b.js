@@ -1,4 +1,4 @@
-// ========== 后台「用户与权限 → 社群会员」子页（2026-12-01 权限三期 §11.3）==========
+// ========== 后台一级菜单「社群会员」视图（2026-12-01 独立菜单拆分）==========
 // 职责：年度群登记链接 / 单人免审激活码管理、微信扫码图生成、待核对列表搜索、
 // 粘贴已缴费手机号一键匹配勾选、批量通过/驳回/误批撤回与已通过名单 CSV 导出。
 var membershipAdminState = {
@@ -37,6 +37,30 @@ function membershipStatusTag(status) {
   if (status === 'rejected') return '<span class="tag tag-over">已驳回</span>';
   if (status === 'revoked') return '<span class="tag">已撤回</span>';
   return '<span class="tag">' + membershipEsc(status) + '</span>';
+}
+
+async function renderAdminMembership() {
+  var el = document.getElementById('view-membership');
+  if (!el) return;
+  if (typeof adminCanPermission === 'function' && !adminCanPermission('access.manage')) {
+    el.innerHTML = '<div class="admin-placeholder"><div class="icon">⚠️</div>当前账号没有社群会员管理授权</div>';
+    return;
+  }
+  el.innerHTML = '<div class="admin-placeholder"><div class="icon">⏳</div>加载社群会员数据...</div>';
+  try {
+    await loadMembershipAdminData();
+    el.innerHTML = membershipAdminTabHtml();
+    bindMembershipAdminEvents(el);
+  } catch (e) {
+    el.innerHTML = '<div class="admin-placeholder"><div class="icon">⚠️</div>加载社群会员数据失败，请刷新重试</div>';
+  }
+}
+
+function membershipRefreshView() {
+  if (document.getElementById('view-membership')) {
+    return renderAdminMembership();
+  }
+  if (typeof renderAccess === 'function') return renderAccess();
 }
 
 async function loadMembershipAdminData() {
@@ -167,14 +191,14 @@ function bindMembershipAdminEvents(el) {
   if (batchSel) {
     batchSel.addEventListener('change', function () {
       membershipAdminState.filterBatchId = batchSel.value;
-      renderAccess();
+      membershipRefreshView();
     });
   }
   var statusSel = document.getElementById('ms-filter-status');
   if (statusSel) {
     statusSel.addEventListener('change', function () {
       membershipAdminState.filterStatus = statusSel.value;
-      renderAccess();
+      membershipRefreshView();
     });
   }
 
@@ -201,11 +225,11 @@ function bindMembershipAdminEvents(el) {
         });
         if (!r.ok) return showToast((r.payload && r.payload.error) || '操作失败');
         showToast('批次状态已更新');
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'search-claims') {
         var inp = document.getElementById('ms-filter-search');
         membershipAdminState.filterSearch = inp ? inp.value.trim() : '';
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'match-phones') {
         openMatchPhonesModal(el);
       } else if (act === 'approve-selected') {
@@ -214,17 +238,17 @@ function bindMembershipAdminEvents(el) {
         var ar = await window.siteApi.post('/api/admin/access/membership/claims/approve', { claimIds: ids });
         if (!ar.ok) return showToast((ar.payload && ar.payload.error) || '批量通过失败');
         showToast('已通过 ' + ((ar.payload.approved && ar.payload.approved.length) || 0) + ' 人');
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'approve-one') {
         var r1 = await window.siteApi.post('/api/admin/access/membership/claims/approve', { claimIds: [btn.getAttribute('data-id')] });
         if (!r1.ok) return showToast((r1.payload && r1.payload.error) || '通过失败');
         showToast('已核对通过并开通会员');
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'reject-one') {
         var r2 = await window.siteApi.post('/api/admin/access/membership/claims/' + encodeURIComponent(btn.getAttribute('data-id')) + '/reject', { reviewNote: '核对未通过' });
         if (!r2.ok) return showToast((r2.payload && r2.payload.error) || '驳回失败');
         showToast('已驳回');
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'revoke-one') {
         var ok = typeof adminConfirm === 'function'
           ? await adminConfirm('确认撤回「' + (btn.getAttribute('data-user') || '') + '」的本次会员开通？撤回后将恢复其原角色状态。')
@@ -233,7 +257,7 @@ function bindMembershipAdminEvents(el) {
         var r3 = await window.siteApi.post('/api/admin/access/membership/claims/' + encodeURIComponent(btn.getAttribute('data-id')) + '/revoke', { reviewNote: '后台人工撤回' });
         if (!r3.ok) return showToast((r3.payload && r3.payload.error) || '撤回失败');
         showToast('已撤回并恢复原授权');
-        renderAccess();
+        membershipRefreshView();
       } else if (act === 'export-csv') {
         var urlCsv = '/api/admin/access/membership/claims/export' + (membershipAdminState.filterBatchId ? '?batchId=' + encodeURIComponent(membershipAdminState.filterBatchId) : '');
         window.location.href = api(urlCsv);
@@ -271,7 +295,7 @@ function openCreateMembershipBatchModal(requireApproval) {
       if (!res.ok) return showToast((res.payload && res.payload.error) || '创建失败');
       closeAdminModal();
       showToast('已生成登记链接');
-      renderAccess();
+      membershipRefreshView();
     });
   }
 }
@@ -318,3 +342,10 @@ function openMatchPhonesModal(containerEl) {
     });
   }
 }
+
+window.addEventListener('site:permission-refreshed', function () {
+  var view = document.getElementById('view-membership');
+  if (view && view.classList.contains('active')) {
+    renderAdminMembership();
+  }
+});

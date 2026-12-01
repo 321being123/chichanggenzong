@@ -381,9 +381,11 @@ assert.ok(!/await fetch\(/.test(script + stockPresenter), 'View 与 Presenter �
 assert.ok(html.includes('js/api/stock-analysis-api.js'), '页面未加载股票分析 API 客户端');
 assert.ok(html.indexOf('js/stock-analysis.js') < html.indexOf('js/presenters/stock-analysis-presenter.js')
   && html.includes('js/presenters/stock-analysis-presenter.js'), '页面未按序加载股票分析 Presenter');
-assert.ok(/if \(payload\.needs_refresh\)[\s\S]*?showToast\('数据待更新：'/.test(stockPresenter)
+assert.ok(!/showToast\('数据待更新：'/.test(stockPresenter)
+  && script.includes('d.needs_refresh')
+  && script.includes('有更新可刷新')
   && !/if \(payload\.needs_refresh\)[\s\S]*?return stockAnalysisRefresh\(\)/.test(stockPresenter),
-  '股票分析页面打开只能提示过期，不能自动触发外部刷新');
+  '#146: 股票分析页面打开只在顶部状态栏温和提示待更新，不弹黑底警告 Toast 且不自动触发外部刷新');
 assert.ok(/if \(snapshotResult\.status === 404\)[\s\S]*?暂无分析快照[\s\S]*?刷新数据/.test(stockPresenter)
   && !/if \(snapshotResult\.status === 404\)[\s\S]*?return stockAnalysisRefresh\(\)/.test(stockPresenter),
   '股票分析页面首次打开无快照时不能自动建档');

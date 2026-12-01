@@ -938,21 +938,46 @@ async function syncAnalytics(client, instrumentId, analysis, sources, formulaVer
   const dividendHistory = (analysis.stability && analysis.stability.dividend_history) || [];
   const latestDividend = dividendHistory[0] || {};
   const latestEventDate = (analysis.events || []).reduce((max, e) => String(e.event_date || '') > max ? String(e.event_date) : max, '');
+  // 写入快照水位与读侧 readSnapshotFreshnessInputs 同源（#146）：
+  // 避免 A 股/港股在刚刷新后因分红公告日、已过期历史业绩预告、或无序行业多行被误报“数据待更新”。
+  let dbFresh = {};
+  try {
+    const stockAnalysisRepository = require('./stockAnalysisRepository');
+    if (stockAnalysisRepository && typeof stockAnalysisRepository.readSnapshotFreshnessInputs === 'function') {
+      dbFresh = (await stockAnalysisRepository.readSnapshotFreshnessInputs({ instrumentId }, client)) || {};
+    }
+  } catch (_) {
+    dbFresh = {};
+  }
+  const pickLaterIso = (a, b) => {
+    const da = asDate(a), db = asDate(b);
+    if (da && db) return da >= db ? da : db;
+    return da || db || null;
+  };
   const stockWatermark = {
     analysis_type: 'stock',
     as_of: asDate(analysis.as_of),
-    latest_report_end: report.end_date || null,
+    latest_report_end: pickLaterIso(dbFresh.financial_end, report.end_date),
     instrument: { name: analysis.name || '', list_date: asDate(analysis.list_date) },
-    market: { trade_date: asDate(analysis.latest_market_trade_date), quote_time: quote.quote_time || null, quote_source: quote.source || null },
-    financial: { report_end_date: report.end_date || null, report_ann_date: report.ann_date || null },
-    dividend: { latest_ann_date: latestDividend.ann_date || null, latest_ex_date: latestDividend.ex_date || null },
-    guidance: { ann_date: guidance.ann_date || null, end_date: guidance.end_date || null },
+    market: { trade_date: pickLaterIso(dbFresh.trade_date, analysis.latest_market_trade_date), quote_time: quote.quote_time || null, quote_source: quote.source || null },
+    financial: {
+      report_end_date: pickLaterIso(dbFresh.financial_end, report.end_date),
+      report_ann_date: pickLaterIso(dbFresh.financial_ann, report.ann_date),
+    },
+    dividend: {
+      latest_ann_date: pickLaterIso(dbFresh.dividend_ann, latestDividend.ann_date),
+      latest_ex_date: pickLaterIso(dbFresh.dividend_ex, latestDividend.ex_date),
+    },
+    guidance: {
+      ann_date: pickLaterIso(dbFresh.guidance_ann, guidance.ann_date),
+      end_date: pickLaterIso(dbFresh.guidance_end, guidance.end_date),
+    },
     industry: {
-      name: (analysis.industry_info && analysis.industry_info.name) || analysis.industry || '',
+      name: dbFresh.industry_name || (analysis.industry_info && analysis.industry_info.name) || analysis.industry || '',
       system: (analysis.industry_info && analysis.industry_info.system) || '',
     },
-    controller: { name: controller.name || '', source: controller.source || '' },
-    event: { latest_event_date: latestEventDate || null },
+    controller: { name: dbFresh.controller_name || controller.name || '', source: controller.source || '' },
+    event: { latest_event_date: pickLaterIso(dbFresh.event_date, latestEventDate) },
     formula_bundle_version: formulaVersion,
   };
   await client.query(`INSERT INTO analytics.analysis_snapshots(instrument_id,as_of_date,snapshot_type,formula_bundle_version,payload,source_watermark)

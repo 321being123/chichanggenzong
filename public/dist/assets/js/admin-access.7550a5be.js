@@ -17,6 +17,7 @@ var accessState = {
   reversePermission: 'benchmark.publish',
   auditList: [],
   classrooms: { items: [], total: 0 },
+  roleEditor: null,
   loading: false,
 };
 
@@ -49,7 +50,6 @@ function accessAvailableTabs() {
   }
   if (accessHas('access.manage')) {
     tabs.push({ id: 'roles', label: '角色' });
-    tabs.push({ id: 'membership', label: '社群会员' });
     tabs.push({ id: 'permissions', label: '功能权限' });
     tabs.push({ id: 'audit', label: '授权记录' });
   }
@@ -82,8 +82,6 @@ async function renderAccess() {
       var qs = 'limit=' + accessState.members.limit + '&offset=' + accessState.members.offset
         + (accessState.members.search ? '&search=' + encodeURIComponent(accessState.members.search) : '');
       tasks.push(window.siteApi.get(canAccessManage ? ('/api/admin/access/members?' + qs) : ('/api/admin/users?' + qs)));
-    } else if (accessState.tab === 'membership' && canAccessManage) {
-      if (typeof loadMembershipAdminData === 'function') tasks.push(loadMembershipAdminData());
     } else if (accessState.tab === 'audit' && canAccessManage) {
       tasks.push(window.siteApi.get('/api/admin/access/audit?limit=80'));
       tasks.push(window.siteApi.get('/api/admin/access/classrooms?page=1&pageSize=30'));
@@ -135,7 +133,6 @@ function paintAccessView(tabs) {
   var content = '';
   if (accessState.tab === 'users') content = accessUsersTabHtml();
   else if (accessState.tab === 'roles') content = accessRolesTabHtml();
-  else if (accessState.tab === 'membership') content = typeof membershipAdminTabHtml === 'function' ? membershipAdminTabHtml() : '';
   else if (accessState.tab === 'permissions') content = accessPermissionsTabHtml();
   else if (accessState.tab === 'audit') content = accessAuditTabHtml();
 
@@ -147,6 +144,7 @@ function bindAccessEvents(el) {
   el.querySelectorAll('[data-access-tab]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       accessState.tab = btn.getAttribute('data-access-tab');
+      accessState.roleEditor = null;
       renderAccess();
     });
   });
@@ -191,18 +189,20 @@ function bindAccessEvents(el) {
     });
     paintMembersPager();
   } else if (accessState.tab === 'roles') {
-    el.querySelectorAll('[data-role-action]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var act = btn.getAttribute('data-role-action');
-        var code = btn.getAttribute('data-role-code') || '';
-        if (act === 'create') openCustomRoleEditor(null);
-        else if (act === 'edit') openCustomRoleEditor(code);
-        else if (act === 'clone') openCloneRoleModal(code);
-        else if (act === 'toggle') openToggleRolePreview(code, btn.getAttribute('data-next-active') === '1');
+    if (accessState.roleEditor) {
+      bindRoleEditorEvents(el);
+    } else {
+      el.querySelectorAll('[data-role-action]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var act = btn.getAttribute('data-role-action');
+          var code = btn.getAttribute('data-role-code') || '';
+          if (act === 'create') openCustomRoleEditor(null);
+          else if (act === 'edit') openCustomRoleEditor(code);
+          else if (act === 'clone') openCloneRoleModal(code);
+          else if (act === 'toggle') openToggleRolePreview(code, btn.getAttribute('data-next-active') === '1');
+        });
       });
-    });
-  } else if (accessState.tab === 'membership') {
-    if (typeof bindMembershipAdminEvents === 'function') bindMembershipAdminEvents(el);
+    }
   } else if (accessState.tab === 'permissions') {
     var sel = document.getElementById('access-reverse-select');
     if (sel) {
@@ -470,6 +470,9 @@ async function handleAccessDeleteUser(username) {
 
 // ---------- 子页 2：角色（内置 + 自定义角色新建/复制/编辑/启停 + 保存前影响预览）----------
 function accessRolesTabHtml() {
+  if (accessState.roleEditor) {
+    return accessRoleEditorPanelHtml(accessState.roleEditor);
+  }
   var rows = accessState.roles.map(function (r) {
     var isCustom = r.kind === 'custom';
     var active = r.is_active !== false;
@@ -518,52 +521,91 @@ function buildAssignablePermissionGroupsHtml(selectedPerms) {
     if (!groups[groupKey]) groups[groupKey] = [];
     groups[groupKey].push({ code: code, meta: meta });
   });
-  return Object.keys(groups).map(function (groupKey) {
+  return '<div class="role-editor-perm-grid">' + Object.keys(groups).map(function (groupKey) {
     var items = groups[groupKey].map(function (item) {
-      return '<label data-style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;min-height:44px;">' +
+      return '<label class="role-editor-perm-item">' +
         '<input type="checkbox" value="' + accessEscape(item.code) + '"' + (selected[item.code] ? ' checked' : '') + '>' +
         '<span><strong>' + accessEscape(item.code) + '</strong><div class="sub">' + accessEscape(item.meta.label) + '</div></span>' +
       '</label>';
     }).join('');
-    return '<div data-style="margin-bottom:12px;padding:10px;border:1px solid #e5e7eb;border-radius:8px;">' +
-      '<div data-style="font-weight:600;margin-bottom:6px;">' + accessEscape(groupKey) + '</div>' + items +
+    return '<div class="role-editor-perm-group">' +
+      '<div class="role-editor-perm-group-title">' + accessEscape(groupKey) + '</div>' + items +
     '</div>';
-  }).join('');
+  }).join('') + '</div>';
+}
+
+function accessRoleEditorPanelHtml(editor) {
+  var isEdit = editor.mode === 'edit' && !!editor.roleCode;
+  var title = isEdit ? ('编辑自定义角色：' + editor.name) : '新建自定义角色';
+  return '<div class="role-editor-panel">' +
+    '<div class="role-editor-head">' +
+      '<div>' +
+        '<h3 class="role-editor-title">' + accessEscape(title) + '</h3>' +
+        '<div class="sub">仅勾选前台能力时不会开放管理后台入口；受保护权限（授权管理、全站群发）不可加入自定义角色。</div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-outline btn-sm" id="role-edit-back">返回角色列表</button>' +
+    '</div>' +
+    '<div class="role-editor-fields">' +
+      '<div class="form-group"><label for="role-edit-name">角色名称</label>' +
+        '<input id="role-edit-name" type="text" value="' + accessEscape(editor.name || '') + '" placeholder="如：研究协作者 / 标杆发布者"></div>' +
+      '<div class="form-group"><label for="role-edit-desc">角色说明</label>' +
+        '<input id="role-edit-desc" type="text" value="' + accessEscape(editor.description || '') + '" placeholder="简述该角色的适用职责"></div>' +
+    '</div>' +
+    '<div class="form-group">' +
+      '<label>勾选可执行动作（已按前台/后台与模块分组铺开）</label>' +
+      '<div id="role-edit-perms">' +
+        buildAssignablePermissionGroupsHtml(editor.permissions || []) +
+      '</div>' +
+    '</div>' +
+    '<div class="role-editor-actions">' +
+      '<button type="button" class="btn btn-outline" id="role-edit-cancel">取消</button>' +
+      '<button type="button" class="btn btn-primary" id="role-edit-submit">' + (isEdit ? '下一步：预览影响' : '创建角色') + '</button>' +
+    '</div>' +
+  '</div>';
 }
 
 function openCustomRoleEditor(roleCode) {
   var existing = roleCode ? accessState.roles.find(function (r) { return r.code === roleCode; }) : null;
-  var title = existing ? ('编辑自定义角色：' + existing.name) : '新建自定义角色';
-  var body =
-    '<div class="form-row"><label>角色名称</label>' +
-      '<input id="role-edit-name" type="text" value="' + accessEscape(existing ? existing.name : '') + '" placeholder="如：研究协作者 / 标杆发布者" data-style="width:100%;padding:8px;font-size:16px;"></div>' +
-    '<div class="form-row"><label>角色说明</label>' +
-      '<input id="role-edit-desc" type="text" value="' + accessEscape(existing ? existing.description : '') + '" placeholder="简述该角色的适用职责" data-style="width:100%;padding:8px;font-size:16px;"></div>' +
-    '<div class="form-row"><label>勾选可执行动作（仅前台权限不开放后台入口）</label>' +
-      '<div id="role-edit-perms" data-style="max-height:360px;overflow:auto;">' +
-        buildAssignablePermissionGroupsHtml(existing ? existing.permissions : []) +
-      '</div></div>';
+  accessState.roleEditor = {
+    mode: existing ? 'edit' : 'create',
+    roleCode: existing ? existing.code : null,
+    name: existing ? existing.name : '',
+    description: existing ? (existing.description || '') : '',
+    permissions: existing ? (existing.permissions || []).slice() : [],
+  };
+  paintAccessView(accessAvailableTabs());
+}
 
-  openAdminModal(title, body,
-    '<button type="button" class="btn btn-outline" data-act="closeAdminModal">取消</button>' +
-    '<button type="button" class="btn btn-primary" id="role-edit-submit">' + (existing ? '下一步：预览影响' : '创建角色') + '</button>',
-    { wide: true }
-  );
+function bindRoleEditorEvents(el) {
+  var editor = accessState.roleEditor;
+  if (!editor) return;
+  var existing = editor.roleCode ? accessState.roles.find(function (r) { return r.code === editor.roleCode; }) : null;
+  var closeEditor = function () {
+    accessState.roleEditor = null;
+    paintAccessView(accessAvailableTabs());
+  };
+  var backBtn = el.querySelector('#role-edit-back');
+  if (backBtn) backBtn.addEventListener('click', closeEditor);
+  var cancelBtn = el.querySelector('#role-edit-cancel');
+  if (cancelBtn) cancelBtn.addEventListener('click', closeEditor);
 
-  var btn = document.getElementById('role-edit-submit');
+  var btn = el.querySelector('#role-edit-submit');
   if (!btn) return;
   btn.addEventListener('click', async function () {
     var name = (document.getElementById('role-edit-name') || {}).value.trim();
     var description = (document.getElementById('role-edit-desc') || {}).value.trim();
     var permissions = Array.from(document.querySelectorAll('#role-edit-perms input[type=checkbox]:checked'))
       .map(function (n) { return n.value; });
+    editor.name = name;
+    editor.description = description;
+    editor.permissions = permissions;
     if (name.length < 2) { showToast('角色名称至少 2 个字符'); return; }
     if (!existing) {
       var created = await window.siteApi.post('/api/admin/access/roles', {
         name: name, description: description, permissions: permissions,
       });
       if (!created.ok) { showToast((created.payload && created.payload.error) || '创建失败'); return; }
-      closeAdminModal();
+      accessState.roleEditor = null;
       showToast('自定义角色已创建');
       renderAccess();
       return;
@@ -696,6 +738,7 @@ function openRoleImpactConfirmModal(ctx) {
       return;
     }
     closeAdminModal();
+    if (ctx.mode === 'update') accessState.roleEditor = null;
     showToast(ctx.mode === 'toggle' ? (ctx.isActive ? '角色已重新启用' : '角色已停用（成员绑定已保留）') : '角色变更已保存');
     renderAccess();
   });

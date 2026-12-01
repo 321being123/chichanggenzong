@@ -36,14 +36,17 @@
   --bg-surface: #ffffff;
   --bg-subtle: var(--slate-50);
   --bg-muted: var(--slate-100);
+  --bg-disabled: var(--slate-200);
   --border-subtle: #eef1f5;
   --border-default: #e5e7eb;
   --border-strong: var(--slate-300);
+  --border-disabled: var(--slate-300);
   --border-hover: var(--slate-400);
 
   --text-primary: var(--slate-900);
   --text-secondary: var(--slate-600);
   --text-muted: var(--slate-500);
+  --text-disabled: var(--slate-500);
   --text-placeholder: var(--slate-400);
   --text-inverse: #ffffff;
 
@@ -1003,28 +1006,33 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .ui-field-error { margin-top: 4px; font-size: var(--fs-xs); color: var(--danger); }
 .ui-field-hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-muted); }
 
-/* 线上反馈 #140：全站只读与禁用表单控件统一呈现不可编辑/禁止点击状态，豁免手动复制框 .share-manual-text */
+/* 线上反馈 #140（打回修订）：修复 .form-group input 四重 :not() 权重压过禁用态的问题，
+   全站只读与禁用表单控件统一呈现清晰灰色禁用蒙版与禁止点击态，豁免手动复制框 .share-manual-text */
 .ui-input[readonly],
 .u-input-plain[readonly],
+.form-group input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"])[readonly],
 .form-group input[readonly],
 .form-group textarea[readonly]:not(.share-manual-text),
 .ui-textarea[readonly]:not(.share-manual-text),
 .fb-field input[readonly],
 .fb-field textarea[readonly],
 .an-field input[readonly],
-.an-field textarea[readonly] {
-  background: var(--bg-muted);
-  border-color: var(--border-default);
-  color: var(--text-muted);
+.an-field textarea[readonly],
+.filter-bar input:not([type=checkbox]):not([type=radio])[readonly] {
+  background-color: var(--bg-disabled);
+  border-color: var(--border-disabled);
+  color: var(--text-disabled);
   cursor: not-allowed;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.14);
 }
 .ui-input:disabled,
 .ui-select:disabled,
 .ui-textarea:disabled,
+.form-group input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):disabled,
 .form-group input:disabled,
 .form-group select:disabled,
 .form-group textarea:disabled,
+.filter-bar input:not([type=checkbox]):not([type=radio]):disabled,
 .filter-bar input:disabled,
 .filter-bar select:disabled,
 .fb-field input:disabled,
@@ -1040,15 +1048,142 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .u-input-lg:disabled,
 .u-input-sm:disabled,
 .u-input-xs:disabled {
-  background: var(--bg-muted);
-  border-color: var(--border-default);
-  color: var(--text-muted);
-  opacity: 0.78;
+  background-color: var(--bg-disabled);
+  border-color: var(--border-disabled);
+  color: var(--text-disabled);
+  opacity: 0.9;
   cursor: not-allowed;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.16);
 }
 .share-manual-text[readonly] {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  box-shadow: none;
   cursor: text;
+}
+
+/* 线上反馈 #145：后台自定义角色页内全宽编辑面板（替代窄弹窗，平铺一览全部权限） */
+.role-editor-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xl);
+  padding: 20px;
+  margin-top: 12px;
+}
+.role-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.role-editor-head h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+.role-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.role-editor-perm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.role-editor-perm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.role-editor-perm-group {
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+.role-editor-perm-group-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.role-editor-perm-item {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 4px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.role-editor-perm-item input[type="checkbox"] {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+.role-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 线上反馈 #152：文章 Markdown 宽表格通用横向滚动与拖拽滚动容器（知识页、分享页、全景阅读共用） */
+.md-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+  -webkit-overflow-scrolling: touch;
+  margin: 18px 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+}
+.md-table-scroll.is-scrollable {
+  cursor: grab;
+}
+.md-table-scroll.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+.md-table-scroll > table {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+}
+.md-table-scroll > table th,
+.md-table-scroll > table td {
+  min-width: 112px;
+  max-width: 320px;
+  white-space: normal;
+  word-break: break-word;
+  vertical-align: top;
+}
+.md-table-scroll > table thead th {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .role-editor-panel { padding: 14px; }
+  .role-editor-fields { grid-template-columns: minmax(0, 1fr); }
+  .role-editor-perm-grid { grid-template-columns: minmax(0, 1fr); }
+  .role-editor-actions .btn { min-height: 44px; flex: 1; }
 }
 
 /* 线上反馈 #141：收益走势对比自定义区间控件（总览页与收益页共用视觉与移动端规则） */

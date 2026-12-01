@@ -37,8 +37,8 @@ async function collectMissingDomains({ tsCode, asOfDate, missing, inputs, covera
   // 只按单只证券调用，不启动整个选股补数流程；helper 的 ok 不等于分析完整，下面仍按本地覆盖复查。
   const syncInputs = inputs || require('./stockSelectionInputsSync');
   const attempts = [];
-  // 个股分析页需要完整十年股价与复权因子（反馈 #115/#117）；选股补数不受影响。
-  const needsAdjustment = !coverage || Number(coverage.adjustments || 0) === 0;
+  // 个股分析页需要完整十年股价与复权因子（反馈 #115/#117/#118）；若缺复权因子或历史日线不足 2 年则补齐 11 年行情与复权因子。
+  const needsAdjustment = !coverage || Number(coverage.adjustments || 0) === 0 || Number(coverage.bars || 0) < 500;
   const needsMarket = needsAdjustment || missing.some(domain => domain === 'bars' || domain === 'valuation');
   const needsFacts = missing.some(domain => domain === 'reports' || domain === 'dividends');
   if (needsMarket) {

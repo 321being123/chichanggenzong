@@ -72,11 +72,7 @@ async function stockAnalysisSelect(tsCode) {
     var payload = snapshotResult.payload;
     if (stockAnalysisState.selectToken !== selectToken) return;
     if (!snapshotResult.ok) throw new Error(payload.error || '分析读取失败');
-    if (payload.needs_refresh) {
-      var reasons = payload.freshness && payload.freshness.reasons ? payload.freshness.reasons.map(function (r) { return r.message; }).join('；') : '数据待更新';
-      // 页面打开只读本地快照；外部采集必须由用户明确点击“刷新数据”触发。
-      showToast('数据待更新：' + reasons);
-    }
+    // 页面打开只读本地快照；若有待更新提示，在顶部状态栏温和展示而非弹黑底警告 Toast（线上反馈 #146）。
     stockAnalysisRender(payload);
   } catch (error) {
     if (stockAnalysisState.selectToken !== selectToken) return;

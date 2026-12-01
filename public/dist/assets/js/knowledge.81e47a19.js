@@ -1184,16 +1184,16 @@ async function ksPaintEditor(article) {
     }).join('');
   sel.innerHTML = '<option value="">未分类</option>' + categoryOptions;
   ksEl('ks-edit-title').value = article ? (article.title || '') : '';
-  // 研究讨论按关联标的组织，编辑器不提供笔记分类（服务端同样拒绝）
+  // 投资笔记与研究讨论均支持选择所属分类（线上反馈 #151）
   const isResearch = ksState.editingKind === 'research';
-  sel.style.display = isResearch ? 'none' : '';
+  sel.style.display = '';
   sel.value = article ? (article.category_id || '') : (ksState.currentCategory || '');
   const draftButton = ksEl('ks-save-draft');
   const publishButton = ksEl('ks-publish');
   if (draftButton) draftButton.textContent = article && article.status === 'published' ? '保存修改' : '保存草稿';
   // 发布按钮按该栏目的发布权限显隐：只有写作权限时只展示「保存草稿」并说明原因
   const isPublished = !!(article && article.status === 'published');
-  const articleKind = article ? (article.article_kind || 'note') : 'note';
+  const articleKind = article ? (article.article_kind || 'note') : (ksState.editingKind || 'note');
   const canPublish = articleKind === 'research' ? !!ksState.canPublishResearch : !!ksState.canPublishNotes;
   if (publishButton) {
     publishButton.textContent = isPublished ? '更新发布' : '发布文章';
@@ -1202,7 +1202,7 @@ async function ksPaintEditor(article) {
   // 顶部标出当前栏目，避免从证券详情进来还以为在写投资笔记
   const kindTip = document.getElementById('ks-edit-kind-tip');
   if (kindTip) {
-    kindTip.textContent = isResearch ? '研究讨论（按关联标的组织）' : '投资笔记';
+    kindTip.textContent = isResearch ? '研究讨论（可关联标的并归入分类）' : '投资笔记';
     kindTip.hidden = false;
     kindTip.style.display = '';
   }

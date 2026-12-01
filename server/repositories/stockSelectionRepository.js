@@ -2323,6 +2323,61 @@ async function listRuns({ market, quarter, kind, ownerUsername, ownerSubjectId, 
   } else conditions.push(`r.run_kind <> 'personal'`);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   params.push(limit, offset);
+  // 公开批次列表（publishedOnly）按「市场×策略×周期×期次」仅保留最新修订版，并按保留策略收口：
+  // 每日最多 30 期、每周最多 5 期、历史季度最多 2 期（线上反馈 #150），消除同日重复修订与历史列表膨胀。
+  if (publishedOnly && kind !== 'personal') {
+    const { rows } = await exec(`
+      WITH filtered AS (
+        SELECT r.run_id, r.market, r.run_kind, r.quarter, r.as_of_date::text AS as_of_date, r.strategy_id,
+               r.execution_status, r.quality_status, r.business_status, r.universe_count, r.pending_count,
+               r.selected_count, r.market_pb, r.market_pe, r.revision, r.published_at, r.owner_username,
+               r.position_ratio, r.budget_ratio, s.version AS strategy_version, s.strategy_code,
+               r.period_type, r.period_key, r.period_start::text AS period_start, r.period_end::text AS period_end,
+               r.is_shadow, r.computed_at, r.created_at,
+               ROW_NUMBER() OVER (
+                 PARTITION BY r.market, r.strategy_id, r.run_kind, COALESCE(r.period_type, ''),
+                              COALESCE(NULLIF(r.period_key, ''), NULLIF(r.quarter, ''), r.as_of_date::text),
+                              COALESCE(r.owner_username, '')
+                 ORDER BY r.revision DESC NULLS LAST, r.published_at DESC NULLS LAST, r.run_id DESC
+               ) AS period_rev_rn
+          FROM analytics.stock_selection_runs r
+          JOIN analytics.stock_selection_strategies s ON s.strategy_id = r.strategy_id
+          ${where}
+      ),
+      deduped AS (
+        SELECT f.*,
+               ROW_NUMBER() OVER (
+                 PARTITION BY f.market, f.run_kind, COALESCE(f.period_type, ''),
+                              CASE
+                                WHEN f.run_kind = 'quarterly' OR f.period_type = 'quarter' THEN
+                                  CASE WHEN f.strategy_code = 'graham_net_net_v1' THEN 'graham' ELSE 'essentials' END
+                                ELSE f.strategy_id::text
+                              END
+                 ORDER BY f.as_of_date DESC, f.run_id DESC
+               ) AS retention_rn
+          FROM filtered f
+         WHERE f.period_rev_rn = 1
+      ),
+      capped AS (
+        SELECT d.*
+          FROM deduped d
+         WHERE d.run_kind = 'personal'
+            OR (COALESCE(d.period_type, CASE d.run_kind WHEN 'daily' THEN 'day' WHEN 'weekly' THEN 'week' WHEN 'quarterly' THEN 'quarter' ELSE '' END) = 'day' AND d.retention_rn <= 30)
+            OR (COALESCE(d.period_type, CASE d.run_kind WHEN 'daily' THEN 'day' WHEN 'weekly' THEN 'week' WHEN 'quarterly' THEN 'quarter' ELSE '' END) = 'week' AND d.retention_rn <= 5)
+            OR (COALESCE(d.period_type, CASE d.run_kind WHEN 'daily' THEN 'day' WHEN 'weekly' THEN 'week' WHEN 'quarterly' THEN 'quarter' ELSE '' END) = 'quarter' AND d.retention_rn <= 2)
+            OR (COALESCE(d.period_type, CASE d.run_kind WHEN 'daily' THEN 'day' WHEN 'weekly' THEN 'week' WHEN 'quarterly' THEN 'quarter' ELSE '' END) NOT IN ('day', 'week', 'quarter'))
+      )
+      SELECT run_id, market, run_kind, quarter, as_of_date, strategy_id,
+             execution_status, quality_status, business_status, universe_count, pending_count,
+             selected_count, market_pb, market_pe, revision, published_at, owner_username,
+             position_ratio, budget_ratio, strategy_version, strategy_code,
+             period_type, period_key, period_start, period_end,
+             is_shadow, computed_at, created_at, COUNT(*) OVER () AS total
+        FROM capped
+       ORDER BY as_of_date DESC, period_type NULLS LAST, run_id DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    return { rows, total: rows.length ? Number(rows[0].total) : 0 };
+  }
   const { rows } = await exec(`
     SELECT r.run_id, r.market, r.run_kind, r.quarter, r.as_of_date::text AS as_of_date, r.strategy_id,
            r.execution_status, r.quality_status, r.business_status, r.universe_count, r.pending_count,

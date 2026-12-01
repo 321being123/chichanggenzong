@@ -194,7 +194,14 @@ function stockAnalysisRender(d) {
   var buEl=document.getElementById('bond-analysis-updated'); if(buEl) buEl.style.display='none';
   var suEl=document.getElementById('stock-analysis-updated'); if(suEl){suEl.classList.remove('js-hidden');suEl.style.display='';}
   var updated = document.getElementById('stock-analysis-updated');
-  if (updated) updated.textContent = '数据日期：' + (d.as_of || '--') + (d.quote && d.quote.quote_time ? ' · 行情：' + String(d.quote.quote_time).replace('T',' ').slice(0,19) : '');
+  if (updated) {
+    var baseUpdated = '数据日期：' + (d.as_of || '--') + (d.quote && d.quote.quote_time ? ' · 行情：' + String(d.quote.quote_time).replace('T',' ').slice(0,19) : '');
+    var freshReasons = d.needs_refresh && d.freshness && Array.isArray(d.freshness.reasons) && d.freshness.reasons.length
+      ? d.freshness.reasons.map(function (r) { return r.message; }).join('；')
+      : '';
+    updated.textContent = baseUpdated + (d.needs_refresh ? ' · 有更新可刷新' : '');
+    updated.title = freshReasons || '';
+  }
   var summary = document.getElementById('stock-analysis-summary');
   var display=d.display||{},industryInfo=d.industry_info||{},controller=d.actual_controller||{};
   var priceUnit=d.quote&&(d.quote.currency_name||d.quote.unit)||'元';

@@ -7708,6 +7708,30 @@
       ],
       "owner": "股市模拟沙盘",
       "status": "local_verified"
+    },
+    {
+      "id": "FEEDBACK-ONLINE-140-154-001",
+      "title": "线上反馈 #140/#145-#154 与存量 #86/#115/#117/#118/#119 收口：禁用灰蒙版、角色页内编辑、社群会员一级菜单、股票新鲜度上海时区读写同源与状态栏温和提示、三表口径列居中/去竖条/净利润顺位/流量表原生环比与单季补算、选股历史期次去重与日30/周5/季2收口、知识库分类移动导出/研究讨论分类/加粗归一与宽表拖拽、模拟股市严格过滤 SW2021 一级节点与港股 11 年行情复权覆盖检查",
+      "implementation": {
+        "file": "server/services/analysisFreshness.js",
+        "symbol": "isoDateSafe"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-140-154.test.js",
+          "pattern": "#146 股票新鲜度日期按上海时区归一且读写水位同源，不再弹警告 Toast"
+        },
+        {
+          "file": "server/test/feedback-online-140-154.test.js",
+          "pattern": "#150 选股历史批次列表按期次去重最新修订并按日30/周5/季2收口"
+        },
+        {
+          "file": "server/test/feedback-online-140-154.test.js",
+          "pattern": "#119 模拟股市行业树解析严格排除孤立非一级节点"
+        }
+      ],
+      "owner": "意见反馈",
+      "status": "local_verified"
     }
   ]
 }

@@ -403,21 +403,22 @@ function buildStatementPresentation(visibleFields, { metrics = [], statement = '
   });
 
   // 保证同组连续、父先于子、组内其余字段保持原顺序。
+  // 当顶层分组（如利润表「净利润」）后紧跟其子分组（「净利润 › 按经营持续性」「净利润 › 按所有权归属」）时，
+  // 先输出顶层代表行与前置明细，再立即输出所有子分组，最后输出顶层派生/补充指标（#148），
+  // 保持衍生指标仍归属原顶层 group_id，不新增冗余横幅。
   const orderedGroups = [...groupOrder.keys()].sort((a, b) => groupOrder.get(a) - groupOrder.get(b));
   const sortedFields = [];
   const emittedCodes = new Set();
 
-  for (const groupPath of orderedGroups) {
-    const groupFields = resolvedFields
-      .filter(field => (field.group_path || field.section || CONFLICT_GROUP_PATH) === groupPath)
-      .sort((a, b) => {
-        if (statement !== 'cashflow') {
-          const aRep = a.rep_group === groupPath && !a.parent ? 0 : 1;
-          const bRep = b.rep_group === groupPath && !b.parent ? 0 : 1;
-          if (aRep !== bRep) return aRep - bRep;
-        }
-        return (a.catalog_order ?? 0) - (b.catalog_order ?? 0);
-      });
+  const emitGroupFields = (groupPath, fieldsToEmit) => {
+    const groupFields = fieldsToEmit.slice().sort((a, b) => {
+      if (statement !== 'cashflow') {
+        const aRep = a.rep_group === groupPath && !a.parent ? 0 : 1;
+        const bRep = b.rep_group === groupPath && !b.parent ? 0 : 1;
+        if (aRep !== bRep) return aRep - bRep;
+      }
+      return (a.catalog_order ?? 0) - (b.catalog_order ?? 0);
+    });
     const groupSet = new Set(groupFields.map(field => field.code));
     const childrenByParent = new Map();
     const roots = [];
@@ -447,6 +448,45 @@ function buildStatementPresentation(visibleFields, { metrics = [], statement = '
     // 兜底：若存在环导致未遍历到的节点，打破环后按原序输出。
     for (const field of groupFields) {
       if (!emittedCodes.has(field.code)) visit({ ...field, parent: null });
+    }
+  };
+
+  const processedGroups = new Set();
+  for (let gi = 0; gi < orderedGroups.length; gi += 1) {
+    const groupPath = orderedGroups[gi];
+    if (processedGroups.has(groupPath)) continue;
+    processedGroups.add(groupPath);
+    const groupFields = resolvedFields.filter(field => (field.group_path || field.section || CONFLICT_GROUP_PATH) === groupPath);
+    const isTopGroup = !groupPath.includes(' › ');
+    const childSubgroups = (statement !== 'cashflow' && isTopGroup)
+      ? orderedGroups.slice(gi + 1).filter(gp => !processedGroups.has(gp) && gp.startsWith(`${groupPath} › `))
+      : [];
+
+    if (!childSubgroups.length) {
+      emitGroupFields(groupPath, groupFields);
+      continue;
+    }
+
+    const childFieldOrders = resolvedFields
+      .filter(f => childSubgroups.includes(f.group_path || f.section || CONFLICT_GROUP_PATH))
+      .map(f => f.catalog_order ?? Number.MAX_SAFE_INTEGER);
+    const firstChildOrder = childFieldOrders.length ? Math.min(...childFieldOrders) : Number.MAX_SAFE_INTEGER;
+    const leading = [];
+    const trailing = [];
+    for (const field of groupFields) {
+      const isRep = field.rep_group === groupPath && !field.parent;
+      const isPreChildNonSupplement = field.row_role !== 'supplement' && (field.catalog_order ?? 0) < firstChildOrder;
+      if (isRep || isPreChildNonSupplement) leading.push(field);
+      else trailing.push(field);
+    }
+    emitGroupFields(groupPath, leading);
+    for (const childPath of childSubgroups) {
+      processedGroups.add(childPath);
+      const childFields = resolvedFields.filter(field => (field.group_path || field.section || CONFLICT_GROUP_PATH) === childPath);
+      emitGroupFields(childPath, childFields);
+    }
+    if (trailing.length) {
+      emitGroupFields(groupPath, trailing);
     }
   }
 

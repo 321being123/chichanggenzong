@@ -721,8 +721,8 @@ async function ksSave(status) {
     content: content,
     html_content: form.html,
     summary: summary,
-    // 研究讨论按关联标的组织，服务端也拒绝给它写笔记分类
-    category_id: editingKind === 'research' ? null : form.categoryId,
+    // 投资笔记与研究讨论均支持归入所属分类（线上反馈 #151）
+    category_id: form.categoryId || null,
     status: status,
     entity_links: entityLinksPayload,
     article_kind: editingKind,

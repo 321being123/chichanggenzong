@@ -219,11 +219,11 @@ function requireArticleAccess(action) {
   };
 }
 
-// 分类归属校验：仅创建该分类的用户可以管理，且须有投资笔记写作权限
+// 分类归属校验：仅创建该分类的用户可以管理，且须具备任一文章写作权限（笔记或研究讨论，#151）
 async function requireCategoryOwner(req, res, next) {
   const username = req.session && req.session.user;
   if (!username) return res.status(401).json({ error: '未登录' });
-  if (!canDo(req, 'notes.write_own')) return deny(res, 'notes.write_own');
+  if (!canDo(req, 'notes.write_own') && !canDo(req, 'research.write_own')) return deny(res, 'notes.write_own');
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isInteger(id)) return res.status(400).json({ error: '分类参数无效' });
@@ -273,8 +273,8 @@ router.get('/categories', optionalLogin, asyncHandler(async (req, res) => {
   }
 }));
 
-// 有知识写作权限的用户可新增分类，并拥有自己创建的分类
-router.post('/categories', requireLogin, requireNotesWrite, asyncHandler(async (req, res) => {
+// 有任一写作权限（投资笔记或研究讨论）的用户可新增分类，并拥有自己创建的分类（#151）
+router.post('/categories', requireLogin, requireKsWrite, asyncHandler(async (req, res) => {
   try {
     const name = String(req.body.name || '').trim().slice(0, LIMITS.categoryName);
     if (!name) return res.status(400).json({ error: '分类名称不能为空' });
@@ -631,13 +631,9 @@ router.post('/articles', requireLogin, requireArticleCreate, asyncHandler(async 
     const categoryId = req.body.category_id ? parseInt(req.body.category_id, 10) : null;
     const status = req.body.status === 'published' ? 'published' : 'draft';
     const kind = (req.articleCreate && req.articleCreate.kind) || 'note';
-    // 研究讨论按实体关联组织；首期研究文章必须始终保有至少一个有效关联
+    // 研究讨论按实体关联组织；首期研究文章必须始终保有至少一个有效关联，同时允许归入所属分类（#151）
     if (kind === 'research' && (!Array.isArray(req.body.entity_links) || !req.body.entity_links.length)) {
       return res.status(400).json({ error: '研究文章必须关联至少一个证券、公司或套利案例' });
-    }
-    // 研究文章不接受新建笔记分类（服务端同样拒绝，避免前端绕过）
-    if (kind === 'research' && categoryId) {
-      return res.status(400).json({ error: '研究讨论按关联标的组织，不支持新建笔记分类' });
     }
     const shareToken = genToken();
     const created = await commentService.createArticle({

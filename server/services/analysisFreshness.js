@@ -5,6 +5,7 @@
 
 const CONV_PRICE_EPS = 0.001; // 转股价比较容差（元）
 const { normalizeBondRating } = require('../domain/bondRating');
+const CoreDate = require('../../public/shared/core-date.js');
 
 function finiteNum(v) {
   if (v === null || v === undefined || v === '' || (typeof v === 'string' && v.trim() === '')) return null;
@@ -12,14 +13,18 @@ function finiteNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-// 把 Date / 'YYYY-MM-DD' / 'YYYYMMDD' 统一成 'YYYY-MM-DD'；无法识别返回 null
+// 把 Date / 'YYYY-MM-DD' / 'YYYYMMDD' 统一成 'YYYY-MM-DD'；Date 实例按上海时区格式化，
+// 避免 node-pg 把 DATE 解析成本地 00:00 后经 toISOString() 回退一天（#146）。
 function isoDateSafe(v) {
   if (v == null) return null;
-  const s = String(v);
+  if (v instanceof Date) {
+    return CoreDate.dateInZone(v, 'Asia/Shanghai');
+  }
+  const s = String(v).trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
   const d = new Date(v);
-  if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  if (!isNaN(d.getTime())) return CoreDate.dateInZone(d, 'Asia/Shanghai');
   return null;
 }
 

@@ -95,7 +95,7 @@ async function fetchInstrumentsByCodes(codes, client) {
        JOIN core.industry_taxonomies t
          ON t.taxonomy_id = n.taxonomy_id AND t.taxonomy_code = 'SW2021'
        WHERE cim.company_id = ci.company_id AND cim.is_current = TRUE
-       ORDER BY n.industry_node_id ASC
+       ORDER BY (n.level = 1 OR n.parent_id IS NOT NULL) DESC, COALESCE(n.level, 0) DESC, n.industry_node_id ASC
        LIMIT 1
      ) sw ON TRUE
      WHERE i.canonical_code = ANY($1::text[])

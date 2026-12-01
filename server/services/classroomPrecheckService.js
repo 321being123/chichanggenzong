@@ -222,7 +222,8 @@ function resolveSw2021Level1Map(nodes) {
       }
       cur = parent;
     }
-    if (valid && cur) {
+    // 仅承认真正的 SW2021 一级行业节点（level=1），过滤旧来源残留的孤立非一级节点（#119）
+    if (valid && cur && Number(cur.level) === 1) {
       level1ById.set(nodeId, {
         level1NodeId: String(cur.industry_node_id),
         level1Code: cur.industry_code || '',

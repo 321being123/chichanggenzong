@@ -142,13 +142,11 @@ function isPreviousQuarter(current, prior) {
 
 function comparisonOf({ rows, comparisonRows, index, metricCode, metricRawCode, rawValue, statement, compare, measureType, market }) {
   if (compare === 'none') return { value: null, status: null, reason: null, source: null, unit: null };
-  if (compare === 'qoq' && statement !== 'balance') {
-    return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'cumulative_flow_qoq_not_supported', source: null, unit: null };
-  }
   const current = rows[index];
   const nativeCmp = parseCoverage(current && current.statement_comparisons);
   const nativeMap = nativeCmp && nativeCmp[compare];
   const nativeVal = nativeMap && metricRawCode ? contract.finite(nativeMap[metricRawCode]) : null;
+  // 优先透传理杏仁原生同比/环比（含流量表原生 t_c2c，#86）；仅当来源未提供原生环比时，累计流量表仍按规则标记不可比。
   if (nativeVal !== null) {
     return {
       value: nativeVal,
@@ -157,6 +155,9 @@ function comparisonOf({ rows, comparisonRows, index, metricCode, metricRawCode, 
       source: 'lixinger_native',
       unit: measureType === 'percent' ? 'percent' : 'ratio',
     };
+  }
+  if (compare === 'qoq' && statement !== 'balance') {
+    return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'cumulative_flow_qoq_not_supported', source: null, unit: null };
   }
   if (measureType !== 'currency' && measureType !== 'percent') {
     return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'comparison_method_unverified', source: null, unit: null };
@@ -200,49 +201,100 @@ function formatVersionOf(row) {
     || (row && (row.presentation_version || row.format_version)) || '').trim().toUpperCase();
 }
 
-function singleFlowOf({ rows, comparisonRows, index, metricCode, metricRawCode, rawValue, statement, measureType }) {
-  if (statement === 'balance' || !['currency', 'per_share'].includes(measureType)) {
-    return { value: null, yoy: null, qoq: null, source: null, reason: null };
-  }
-  const current = rows[index];
-  const nativeCmp = parseCoverage(current && current.statement_comparisons);
-  const nativeSingle = nativeCmp && nativeCmp.single && metricRawCode ? contract.finite(nativeCmp.single[metricRawCode]) : null;
-  const nativeSingleYoy = nativeCmp && nativeCmp.single_yoy && metricRawCode ? contract.finite(nativeCmp.single_yoy[metricRawCode]) : null;
-  const nativeSingleQoq = nativeCmp && nativeCmp.single_qoq && metricRawCode ? contract.finite(nativeCmp.single_qoq[metricRawCode]) : null;
-  if (nativeSingle !== null) {
-    return { value: nativeSingle, yoy: nativeSingleYoy, qoq: nativeSingleQoq, source: 'lixinger_native', reason: null };
-  }
-  const pt = String(current && current.period_type || '').toLowerCase();
-  if (pt === 'q1') {
-    return { value: rawValue, yoy: null, qoq: null, source: rawValue != null ? 'local_derived' : null, reason: null };
-  }
-  if (pt !== 'semiannual' && pt !== 'q3' && pt !== 'annual') {
-    return { value: null, yoy: null, qoq: null, source: null, reason: 'comparison_basis_uncomparable' };
-  }
-  const poolRows = Array.isArray(comparisonRows) && comparisonRows.length ? comparisonRows : rows;
-  const prior = poolRows.find(row => row && row.report_id !== current.report_id && dateKey(row.period_end) < dateKey(current.period_end)
-    && isPreviousQuarter(current, row));
-  if (!prior) {
-    return { value: null, yoy: null, qoq: null, source: null, reason: 'comparable_period_missing' };
-  }
+function sameSingleFlowBasis(current, prior, requireSameFiscalYear) {
+  if (!current || !prior) return false;
   const curFmt = formatVersionOf(current);
   const priFmt = formatVersionOf(prior);
-  const sameBasis = String(current.currency_code || '').toUpperCase() === String(prior.currency_code || '').toUpperCase()
+  return String(current.currency_code || '').toUpperCase() === String(prior.currency_code || '').toUpperCase()
     && String(current.statement_scope || '') === String(prior.statement_scope || '')
     && String(current.accounting_standard || '') === String(prior.accounting_standard || '')
     && String(current.comp_type || '') === String(prior.comp_type || '')
     && String(current.source_id || '') === String(prior.source_id || '')
     && String(current.update_flag ?? '') === String(prior.update_flag ?? '')
     && curFmt === priFmt
-    && (!current.fiscal_year || !prior.fiscal_year || String(current.fiscal_year) === String(prior.fiscal_year));
-  if (!sameBasis) {
-    return { value: null, yoy: null, qoq: null, source: null, reason: 'comparison_basis_uncomparable' };
+    && (!requireSameFiscalYear || !current.fiscal_year || !prior.fiscal_year || String(current.fiscal_year) === String(prior.fiscal_year));
+}
+
+function resolveSingleFlowValue(targetRow, poolRows, metricCode, metricRawCode) {
+  if (!targetRow) return { value: null, source: null, reason: 'comparable_period_missing' };
+  const nativeCmp = parseCoverage(targetRow.statement_comparisons);
+  const nativeSingle = nativeCmp && nativeCmp.single && metricRawCode ? contract.finite(nativeCmp.single[metricRawCode]) : null;
+  if (nativeSingle !== null) {
+    return { value: nativeSingle, source: 'lixinger_native', reason: null };
+  }
+  const rawValue = contract.finite(targetRow[metricCode]);
+  const pt = String(targetRow.period_type || '').toLowerCase();
+  if (pt === 'q1') {
+    return { value: rawValue, source: rawValue != null ? 'local_derived' : null, reason: rawValue != null ? null : 'comparable_value_missing' };
+  }
+  if (pt !== 'semiannual' && pt !== 'q3' && pt !== 'annual') {
+    return { value: null, source: null, reason: 'comparison_basis_uncomparable' };
+  }
+  const prior = poolRows.find(row => row && row.report_id !== targetRow.report_id && dateKey(row.period_end) < dateKey(targetRow.period_end)
+    && isPreviousQuarter(targetRow, row));
+  if (!prior) {
+    return { value: null, source: null, reason: 'comparable_period_missing' };
+  }
+  if (!sameSingleFlowBasis(targetRow, prior, true)) {
+    return { value: null, source: null, reason: 'comparison_basis_uncomparable' };
   }
   const priorRaw = contract.finite(prior[metricCode]);
   if (rawValue === null || priorRaw === null) {
-    return { value: null, yoy: null, qoq: null, source: null, reason: 'comparable_value_missing' };
+    return { value: null, source: null, reason: 'comparable_value_missing' };
   }
-  return { value: rawValue - priorRaw, yoy: null, qoq: null, source: 'local_derived', reason: null };
+  return { value: rawValue - priorRaw, source: 'local_derived', reason: null };
+}
+
+function positiveGrowthRatio(curVal, refVal) {
+  if (curVal === null || refVal === null) return null;
+  if (refVal <= 0 || curVal < 0) return null;
+  return (curVal - refVal) / Math.abs(refVal);
+}
+
+function singleFlowOf({ rows, comparisonRows, index, metricCode, metricRawCode, rawValue, statement, measureType }) {
+  if (statement === 'balance' || !['currency', 'per_share'].includes(measureType)) {
+    return { value: null, yoy: null, qoq: null, source: null, reason: null };
+  }
+  const current = rows[index];
+  const poolRows = Array.isArray(comparisonRows) && comparisonRows.length ? comparisonRows : rows;
+  const nativeCmp = parseCoverage(current && current.statement_comparisons);
+  const nativeSingle = nativeCmp && nativeCmp.single && metricRawCode ? contract.finite(nativeCmp.single[metricRawCode]) : null;
+  const nativeSingleYoy = nativeCmp && nativeCmp.single_yoy && metricRawCode ? contract.finite(nativeCmp.single_yoy[metricRawCode]) : null;
+  const nativeSingleQoq = nativeCmp && nativeCmp.single_qoq && metricRawCode ? contract.finite(nativeCmp.single_qoq[metricRawCode]) : null;
+
+  const resolved = nativeSingle !== null
+    ? { value: nativeSingle, source: 'lixinger_native', reason: null }
+    : resolveSingleFlowValue(current, poolRows, metricCode, metricRawCode);
+
+  if (resolved.value === null) {
+    return { value: null, yoy: nativeSingleYoy, qoq: nativeSingleQoq, source: resolved.source, reason: resolved.reason };
+  }
+
+  let yoy = nativeSingleYoy;
+  let qoq = nativeSingleQoq;
+  // 若原生缺单季同比/环比（例如早期历史财报未带 __statement_comparisons），在同口径且正基期下本地补算（#86）
+  if (yoy === null && current) {
+    const priorYearRow = poolRows.find(row => row && row !== current && row.report_id !== current.report_id
+      && dateKey(row.period_end) < dateKey(current.period_end)
+      && String(row.period_type || '') === String(current.period_type || '')
+      && sameYearMonthDay(current, row)
+      && sameSingleFlowBasis(current, row, false));
+    if (priorYearRow) {
+      const priorYearSingle = resolveSingleFlowValue(priorYearRow, poolRows, metricCode, metricRawCode);
+      yoy = positiveGrowthRatio(resolved.value, priorYearSingle.value);
+    }
+  }
+  if (qoq === null && current) {
+    const prevQuarterRow = poolRows.find(row => row && row !== current && row.report_id !== current.report_id
+      && dateKey(row.period_end) < dateKey(current.period_end)
+      && isPreviousQuarter(current, row)
+      && sameSingleFlowBasis(current, row, false));
+    if (prevQuarterRow) {
+      const prevQuarterSingle = resolveSingleFlowValue(prevQuarterRow, poolRows, metricCode, metricRawCode);
+      qoq = positiveGrowthRatio(resolved.value, prevQuarterSingle.value);
+    }
+  }
+  return { value: resolved.value, yoy, qoq, source: resolved.source, reason: null };
 }
 
 function valueStatus(raw, coverage, code, sourceCode) {

@@ -213,16 +213,28 @@ async function readSnapshotFreshnessInputs(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `SELECT
-        (SELECT max(trade_date) FROM market.daily_valuations WHERE instrument_id=$1) AS trade_date,
-        (SELECT max(r.period_end) FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments target ON target.instrument_id=ci.instrument_id WHERE ci.instrument_id=$1 AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper(target.canonical_code)) AS financial_end,
-        (SELECT max(r.announced_at) FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments target ON target.instrument_id=ci.instrument_id WHERE ci.instrument_id=$1 AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper(target.canonical_code)) AS financial_ann,
-        (SELECT max(announced_at) FROM fundamental.corporate_actions WHERE instrument_id=$1 AND action_type='dividend') AS dividend_ann,
-        (SELECT max(ex_date) FROM fundamental.corporate_actions WHERE instrument_id=$1 AND action_type='dividend') AS dividend_ex,
-        (SELECT max(announced_at) FROM fundamental.earnings_guidance g JOIN core.company_instruments ci ON ci.company_id=g.company_id WHERE ci.instrument_id=$1) AS guidance_ann,
-        (SELECT max(period_end) FROM fundamental.earnings_guidance g JOIN core.company_instruments ci ON ci.company_id=g.company_id WHERE ci.instrument_id=$1) AS guidance_end,
-        (SELECT n.industry_name FROM core.industry_nodes n JOIN core.company_industry_memberships m ON m.industry_node_id=n.industry_node_id JOIN core.company_instruments ci ON ci.company_id=m.company_id WHERE ci.instrument_id=$1 AND m.is_current LIMIT 1) AS industry_name,
+        (SELECT to_char(max(trade_date), 'YYYY-MM-DD') FROM market.daily_valuations WHERE instrument_id=$1) AS trade_date,
+        (SELECT to_char(max(r.period_end), 'YYYY-MM-DD') FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments target ON target.instrument_id=ci.instrument_id WHERE ci.instrument_id=$1 AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper(target.canonical_code)) AS financial_end,
+        (SELECT to_char(max(r.announced_at), 'YYYY-MM-DD') FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments target ON target.instrument_id=ci.instrument_id WHERE ci.instrument_id=$1 AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper(target.canonical_code)) AS financial_ann,
+        (SELECT to_char(max(announced_at), 'YYYY-MM-DD') FROM fundamental.corporate_actions WHERE instrument_id=$1 AND action_type='dividend') AS dividend_ann,
+        (SELECT to_char(max(ex_date), 'YYYY-MM-DD') FROM fundamental.corporate_actions WHERE instrument_id=$1 AND action_type='dividend') AS dividend_ex,
+        (SELECT to_char(max(announced_at), 'YYYY-MM-DD') FROM fundamental.earnings_guidance g JOIN core.company_instruments ci ON ci.company_id=g.company_id WHERE ci.instrument_id=$1) AS guidance_ann,
+        (SELECT to_char(max(period_end), 'YYYY-MM-DD') FROM fundamental.earnings_guidance g JOIN core.company_instruments ci ON ci.company_id=g.company_id WHERE ci.instrument_id=$1) AS guidance_end,
+        (SELECT n.industry_name
+           FROM core.industry_nodes n
+           LEFT JOIN core.industry_taxonomies t ON t.taxonomy_id=n.taxonomy_id
+           JOIN core.company_industry_memberships m ON m.industry_node_id=n.industry_node_id
+           JOIN core.company_instruments ci ON ci.company_id=m.company_id
+          WHERE ci.instrument_id=$1 AND m.is_current
+          ORDER BY CASE WHEN t.taxonomy_code='SW2021' THEN 0 WHEN t.taxonomy_code='HSICS' THEN 1 ELSE 2 END,
+                   (n.level = 1 OR n.parent_id IS NOT NULL) DESC,
+                   COALESCE(n.level, 0) DESC,
+                   m.valid_from DESC NULLS LAST,
+                   m.announced_at DESC NULLS LAST,
+                   n.industry_node_id DESC
+          LIMIT 1) AS industry_name,
         (SELECT c.controller_name FROM core.company_controllers c WHERE c.company_id=(SELECT ci.company_id FROM core.company_instruments ci WHERE ci.instrument_id=$1 LIMIT 1) AND c.is_current=true ORDER BY c.announced_at DESC LIMIT 1) AS controller_name,
-        (SELECT max(event_date) FROM event.company_events e JOIN core.company_instruments ci ON ci.company_id=e.company_id WHERE ci.instrument_id=$1 AND e.is_official=true) AS event_date`,
+        (SELECT to_char(max(event_date), 'YYYY-MM-DD') FROM event.company_events e JOIN core.company_instruments ci ON ci.company_id=e.company_id WHERE ci.instrument_id=$1 AND e.is_official=true) AS event_date`,
     [params.instrumentId],
   );
   return rows[0] || {};

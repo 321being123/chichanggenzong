@@ -2381,7 +2381,11 @@ async function planClassroomPrewarm({
 
   const planIndustries = [];
   let totalPlannedCodes = 0;
+  let totalBackupCodes = 0;
+  let rawAttemptableCodes = 0;
   const maxCodes = limitCodes != null && Number(limitCodes) > 0 ? Number(limitCodes) : null;
+  const plannedCodeSet = new Set();
+  const backupCodeSet = new Set();
 
   for (const ind of poolRes.industries) {
     if (filterSet.size > 0 && !filterSet.has(ind.industryCode) && !filterSet.has(ind.industryName) && !filterSet.has(ind.industryNodeId)) {
@@ -2395,13 +2399,22 @@ async function planClassroomPrewarm({
       .map((c) => ({ ...c, latestMarketCap: mcapById.get(c.instrumentId) || 0 }))
       .sort((a, b) => (b.latestMarketCap - a.latestMarketCap) || (Number(a.instrumentId) - Number(b.instrumentId)));
 
-    let plannedForInd = need > 0 && ind.coarseCount >= 3 ? unreadySorted.slice(0, need) : [];
-    const backupQueue = need > 0 && ind.coarseCount >= 3 ? unreadySorted.slice(need, need + 6) : [];
+    const eligible = need > 0 && ind.coarseCount >= 3;
+    let plannedForInd = eligible ? unreadySorted.slice(0, need) : [];
+    const backupQueue = eligible ? unreadySorted.slice(need, need + 6) : [];
     if (maxCodes != null) {
-      const remaining = Math.max(0, maxCodes - totalPlannedCodes);
-      plannedForInd = plannedForInd.slice(0, remaining);
+      const remainingPlanned = Math.max(0, maxCodes - totalPlannedCodes);
+      plannedForInd = plannedForInd.slice(0, remainingPlanned);
     }
     totalPlannedCodes += plannedForInd.length;
+    totalBackupCodes += backupQueue.length;
+    rawAttemptableCodes += plannedForInd.length + backupQueue.length;
+    for (const c of plannedForInd) {
+      if (c && c.canonicalCode) plannedCodeSet.add(c.canonicalCode);
+    }
+    for (const c of backupQueue) {
+      if (c && c.canonicalCode && !plannedCodeSet.has(c.canonicalCode)) backupCodeSet.add(c.canonicalCode);
+    }
 
     planIndustries.push({
       industryNodeId: ind.industryNodeId,
@@ -2417,6 +2430,15 @@ async function planClassroomPrewarm({
     });
   }
 
+  const maxAttemptableCodes = maxCodes != null ? Math.min(rawAttemptableCodes, maxCodes) : rawAttemptableCodes;
+  const totalUniqueProfileCandidates = plannedCodeSet.size + backupCodeSet.size;
+  const profilePrefetchCodes = maxCodes != null
+    ? Math.min(totalUniqueProfileCandidates, maxCodes)
+    : totalUniqueProfileCandidates;
+  const estimatedProfileCalls = Math.ceil(profilePrefetchCodes / 100);
+  const estimatedLixingerCallsPreferred = totalPlannedCodes * 6 + Math.ceil(totalPlannedCodes / 100);
+  const estimatedTushareCallsPreferred = totalPlannedCodes * 7 + (lookback.hasFullLookbackCalendar ? 0 : 1);
+
   return {
     startYear: startYearNum,
     endYear,
@@ -2424,12 +2446,20 @@ async function planClassroomPrewarm({
     lookbackStartDate: lookback.lookbackStartDate,
     hasFullLookbackCalendar: lookback.hasFullLookbackCalendar,
     perIndustryTarget: targetPerInd,
+    limitCodes: maxCodes,
     totalIndustries: planIndustries.length,
     readyIndustriesCount: planIndustries.filter((i) => i.status === 'ready').length,
     pendingBackfillIndustriesCount: planIndustries.filter((i) => i.status === 'pending_backfill').length,
     totalPlannedCodes,
-    estimatedLixingerCalls: totalPlannedCodes * 6 + Math.ceil(totalPlannedCodes / 100),
-    estimatedTushareCalls: totalPlannedCodes * 7 + (lookback.hasFullLookbackCalendar ? 0 : 1),
+    totalBackupCodes,
+    maxAttemptableCodes,
+    profilePrefetchCodes,
+    estimatedProfileCalls,
+    // 严格上界：按「首选 + 备选」最坏尝试上限（受 limitCodes 封顶）与前置资料批次合并计算
+    estimatedLixingerCalls: maxAttemptableCodes * 6 + estimatedProfileCalls,
+    estimatedTushareCalls: maxAttemptableCodes * 7 + (lookback.hasFullLookbackCalendar ? 0 : 1),
+    estimatedLixingerCallsPreferred,
+    estimatedTushareCallsPreferred,
     industries: planIndustries,
   };
 }
@@ -2594,14 +2624,31 @@ async function runClassroomWindowBackfill({
     limitCodes,
   });
   const maxAttemptsGlobal = limitCodes != null && Number(limitCodes) > 0 ? Number(limitCodes) : null;
+  // 先收首选股、再补备选股，并严格受 maxAttemptsGlobal（limitCodes）封顶，避免前置资料查询超出本次尝试上限
   const candidateCodesForProfiles = [];
+  const seenProfileCodes = new Set();
+  const pushProfileCode = (c) => {
+    if (maxAttemptsGlobal != null && candidateCodesForProfiles.length >= maxAttemptsGlobal) return false;
+    if (!c || !c.canonicalCode || seenProfileCodes.has(c.canonicalCode)) return true;
+    seenProfileCodes.add(c.canonicalCode);
+    candidateCodesForProfiles.push(c.canonicalCode);
+    return true;
+  };
   for (const ind of plan.industries) {
     if (ind.needCount <= 0) continue;
-    for (const c of [...ind.plannedCandidates, ...ind.backupCandidates]) {
-      candidateCodesForProfiles.push(c.canonicalCode);
+    for (const c of ind.plannedCandidates) {
+      if (!pushProfileCode(c)) break;
+    }
+    if (maxAttemptsGlobal != null && candidateCodesForProfiles.length >= maxAttemptsGlobal) break;
+  }
+  for (const ind of plan.industries) {
+    if (ind.needCount <= 0) continue;
+    if (maxAttemptsGlobal != null && candidateCodesForProfiles.length >= maxAttemptsGlobal) break;
+    for (const c of ind.backupCandidates) {
+      if (!pushProfileCode(c)) break;
     }
   }
-  const fsTypeMap = await prefetchFsTypes([...new Set(candidateCodesForProfiles)]);
+  const fsTypeMap = await prefetchFsTypes(candidateCodesForProfiles);
   const industriesSummary = [];
 
   for (const ind of plan.industries) {

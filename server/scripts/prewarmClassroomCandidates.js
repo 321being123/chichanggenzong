@@ -69,7 +69,12 @@ async function main() {
   console.log(`=== 模拟股市候选预热只读预演（${plan.startYear}–${plan.endYear}，零写库、零外采） ===`);
   console.log(`统一回溯起点：${plan.lookbackStartDate}（前置 250 日历完整：${plan.hasFullLookbackCalendar ? '是' : '否，A10 补数将自动补齐前置 SSE 日历'}）`);
   console.log(`目标：每行业 ${plan.perIndustryTarget} 只干净股 ｜ 行业总数：${plan.totalIndustries} ｜ 已就绪：${plan.readyIndustriesCount} ｜ 待补齐：${plan.pendingBackfillIndustriesCount}`);
-  console.log(`拟补齐证券数：${plan.totalPlannedCodes} 只 ｜ 预计理杏仁调用 ≤ ${plan.estimatedLixingerCalls} 次 ｜ 预计 Tushare 调用 ≤ ${plan.estimatedTushareCalls} 次\n`);
+  console.log(
+    `拟补齐首选股：${plan.totalPlannedCodes} 只 ｜ 含备选最坏尝试上限：${plan.maxAttemptableCodes} 只（备选 ${plan.totalBackupCodes} 只，前置资料查询 ${plan.profilePrefetchCodes} 只 / ${plan.estimatedProfileCalls} 批）`
+  );
+  console.log(
+    `预计理杏仁调用上限 ≤ ${plan.estimatedLixingerCalls} 次（全命中首选约 ${plan.estimatedLixingerCallsPreferred} 次） ｜ 预计 Tushare 调用上限 ≤ ${plan.estimatedTushareCalls} 次（全命中首选约 ${plan.estimatedTushareCallsPreferred} 次）\n`
+  );
 
   for (const ind of plan.industries) {
     const picks = ind.plannedCandidates

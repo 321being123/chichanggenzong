@@ -1053,9 +1053,18 @@ async function resolveIndexValuation({ indexCode, startDate, endDate, market = '
   return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
+function nextCalendarDate(isoDay) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDay || ''));
+  if (!m) return isoDay;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
 // 股票/港股日线：官方 `cn|hk/company/candlestick`。
 // - adjustment='none'（默认）：type=ex_rights，不复权；现有收盘价链路只认这一口径。
-// - adjustment='forward'：type=forward + adjustForwardDate=end，前复权；反馈 #115/#117 用它
+// - adjustment='forward'：type=lxr_fc_rights + adjustForwardDate=nextCalendarDate(end)，比例前复权；
+//   反馈 #115/#117/#118 生产实测：上游仅认 lxr_fc_rights（传 forward 会退化为不复权），且
+//   adjustForwardDate 按 00:00:00 对比 endDate 23:59:59，相等会报 403，必须取 end 次日以保持跨段因子连续。
 //   与不复权收盘价比值生成港股复权因子，绝不写进 market.daily_bars 的收盘价列。
 // 单位换算回 Tushare 口径：官方 volume 是股 → 手(/100)，amount 是元 → 千元(/1000)。
 async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', adjustment = 'none', options = {} } = {}) {
@@ -1064,8 +1073,11 @@ async function resolveStockDaily({ tsCode, startDate, endDate, market = 'cn', ad
   const start = dashDate(startDate), end = dashDate(endDate);
   if (!code || !start || !end) return null;
   const endpoint = market === 'hk' ? 'hk/company/candlestick' : 'cn/company/candlestick';
-  const params = { stockCode: code, type: adjustment === 'forward' ? 'forward' : adjustment === 'backward' ? 'backward' : 'ex_rights' };
-  if (adjustment === 'forward') params.adjustForwardDate = end;
+  const params = {
+    stockCode: code,
+    type: adjustment === 'forward' ? 'lxr_fc_rights' : adjustment === 'backward' ? 'lxr_bc_rights' : 'ex_rights',
+  };
+  if (adjustment === 'forward') params.adjustForwardDate = nextCalendarDate(end);
   if (adjustment === 'backward') params.adjustBackwardDate = start;
   const result = await callEndpointRange(endpoint, params, start, end,
     { dataset: 'market_daily_bars', targetDate: end, ...options });

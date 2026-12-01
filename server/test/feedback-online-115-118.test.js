@@ -162,8 +162,8 @@ assert.ok(syncSrc.includes('readStockForwardAdjustedSeries'), '#115: 港股复�
 const hkRefreshSrc = read('server/services/hkSingleStockRefresh.js');
 assert.ok(hkRefreshSrc.includes('historyYears: 11'), '#117: 单股刷新必须请求十年价格');
 const adapterSrc = read('server/dataAccess/adapters/lixingerDatasetAdapter.js');
-assert.ok(adapterSrc.includes("type: adjustment === 'forward' ? 'forward'"), '#115: 官方 candlestick 必须支持前复权类型');
-assert.ok(adapterSrc.includes('adjustForwardDate'), '#115: 前复权必须指定复权基准日');
+assert.ok(adapterSrc.includes("type: adjustment === 'forward' ? 'lxr_fc_rights'"), '#115: 官方 candlestick 必须使用真实比例前复权枚举 lxr_fc_rights');
+assert.ok(adapterSrc.includes('adjustForwardDate = nextCalendarDate(end)'), '#115: 前复权基准日必须取 end 次日避免上游 403');
 assert.strictEqual(typeof marketDatasets.readStockForwardAdjustedSeries, 'function', '#115: 数据层必须暴露前复权序列读取');
 
 console.log('反馈 #115–#118 个股分析回归通过');

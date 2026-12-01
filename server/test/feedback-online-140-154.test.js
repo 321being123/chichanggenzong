@@ -439,6 +439,49 @@ async function test(name, fn) {
     }
   });
 
+  await test('#115/#117/#118 resolveStockDaily 前复权使用 lxr_fc_rights 且 adjustForwardDate 严格大于所有分段 endDate', async () => {
+    const adapterPath = require.resolve('../dataAccess/adapters/lixingerDatasetAdapter');
+    const officialPath = require.resolve('../services/lixingerOfficial');
+    const identityPath = require.resolve('../services/securityIdentity');
+    const origAdapter = require.cache[adapterPath];
+    const origOfficial = require.cache[officialPath];
+    const origIdentity = require.cache[identityPath];
+    const sent = [];
+    require.cache[officialPath] = {
+      id: officialPath, filename: officialPath, loaded: true,
+      exports: {
+        callEndpoint: async (endpoint, params) => {
+          sent.push({ endpoint, params: { ...params } });
+          return { rows: [{ date: `${params.endDate}T00:00:00+08:00`, close: 6.5, volume: 1000, amount: 6500 }] };
+        },
+      },
+    };
+    require.cache[identityPath] = {
+      id: identityPath, filename: identityPath, loaded: true,
+      exports: { resolveProviderIdentifier: async () => '00152' },
+    };
+    delete require.cache[adapterPath];
+    const adapter = require(adapterPath);
+    try {
+      const rows = await adapter.resolveStockDaily({
+        tsCode: '00152.HK', startDate: '2015-12-01', endDate: '2026-12-01', market: 'hk', adjustment: 'forward',
+      });
+      assert.strictEqual(sent.length, 2, '11 年区间应按 ≤10 年分为 2 段');
+      for (const req of sent) {
+        assert.strictEqual(req.endpoint, 'hk/company/candlestick');
+        assert.strictEqual(req.params.type, 'lxr_fc_rights');
+        assert.strictEqual(req.params.adjustForwardDate, '2026-12-02', 'adjustForwardDate 必须取 end 次日');
+        assert.ok(req.params.adjustForwardDate > req.params.endDate, '每段 adjustForwardDate 必须严格大于分段 endDate');
+      }
+      assert.strictEqual(rows.length, 2);
+      assert.strictEqual(rows[0].price_adjust, 'qfq');
+    } finally {
+      if (origOfficial) require.cache[officialPath] = origOfficial; else delete require.cache[officialPath];
+      if (origIdentity) require.cache[identityPath] = origIdentity; else delete require.cache[identityPath];
+      if (origAdapter) require.cache[adapterPath] = origAdapter; else delete require.cache[adapterPath];
+    }
+  });
+
   console.log(`\n总计: ${passed} 通过 / ${failed} 失败`);
   if (failed > 0) process.exit(1);
 })();

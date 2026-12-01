@@ -283,6 +283,7 @@ const MIGRATIONS = [
   { version: '239_architecture_stage4_contract_ledger_dates', up: () => require('./migrations/era21ArchitectureRefactor').migration239ArchitectureStage4ContractLedgerDates(pool) },
   { version: '240_access_phase_two', up: () => require('./migrations/era22AccessPhaseTwo').migration240AccessPhaseTwo(pool) },
   { version: '241_feedback_verification', up: () => require('./migrations/era22FeedbackVerify').migration241FeedbackVerification(pool) },
+  { version: '242_paid_community_membership', up: () => require('./migrations/era22PaidMembership').migration242PaidCommunityMembership(pool) },
 ];
 
 async function ensureMigrationsTable() {

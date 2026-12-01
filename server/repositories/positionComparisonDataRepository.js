@@ -23,6 +23,7 @@ async function listBenchmarks(currentUsername) {
            WHERE mr.username = u.username
              AND mr.subject_id = u.subject_id
              AND rp.permission = 'benchmark.publish'
+             AND (mr.expires_at IS NULL OR mr.expires_at > now())
         )
       ORDER BY a.updated_at DESC NULLS LAST`,
     [currentUsername]

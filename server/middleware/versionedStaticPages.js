@@ -11,6 +11,7 @@ const PAGE_FILES = Object.freeze({
   '/ipo-report.html': 'ipo-report.html',
   '/bond-revision-motive.html': 'bond-revision-motive.html',
   '/classroom.html': 'classroom.html',
+  '/join.html': 'join.html',
 });
 
 function loadAssetManifest(publicDir) {

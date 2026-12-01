@@ -6,7 +6,7 @@ const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
 const { requireLogin, checkLocked, recordFail, clearFail, checkRegLimit, requireSessionStore, isAdminIdentity, hasCapability, CAPABILITY_WHITELIST, setPrivateNoStore } = require('../middleware/auth');
 const { mailer, REGISTER_CODE } = require('../config');
-const { registerUser, hashPwd, verifyPwd, isLegacyHash, changePassword, upgradePasswordHash, syncUserAccounts, getUserProfile, getUserAuth, getUserForPasswordReset, updateUserProfile, updateLastLogin, getConfig } = require('../db');
+const { registerUser, hashPwd, verifyPwd, isLegacyHash, changePassword, upgradePasswordHash, syncUserAccounts, getUserProfile, getUserAuth, getUserAuthByIdentifier, getUserForPasswordReset, updateUserProfile, updateLastLogin, getConfig } = require('../db');
 const { recordServerEvent } = require('../services/siteAnalytics');
 const accessControl = require('../services/accessControl');
 
@@ -134,14 +134,14 @@ router.post('/register', requireSessionStore, registerIpLimit, asyncHandler(asyn
 // 会话固定防护（P1-1）：登录成功后重建会话，丢弃旧会话ID，防会话固定攻击；
 // R2-002：与注册共用 establishSession，轮换或保存失败不得返回登录成功。
 router.post('/login', requireSessionStore, loginIpLimit, asyncHandler(async (req, res, next) => {
-  const username = (req.body && req.body.username || '').normalize('NFC').trim();
+  const identifier = (req.body && req.body.username || '').normalize('NFC').trim();
   const password = (req.body && req.body.password || '').normalize('NFC');
-  if (!username || !password) return res.status(400).json({ error: '请填写账号和密码' });
-  if (username.length > 64 || password.length > 128) return res.status(400).json({ error: '账号或密码格式错误' });
+  if (!identifier || !password) return res.status(400).json({ error: '请填写账号和密码' });
+  if (identifier.length > 64 || password.length > 128) return res.status(400).json({ error: '账号或密码格式错误' });
   const ip = req.ip || req.connection.remoteAddress;
-  const lockKey = 'login_' + username + '_' + ip;
+  const lockKey = 'login_' + identifier + '_' + ip;
   if (checkLocked(lockKey)) return res.status(429).json({ error: '登录尝试过多，已锁定15分钟' });
-  const user = await getUserAuth(username);
+  const user = await getUserAuthByIdentifier(identifier);
   const passwordOk = verifyPwd(password, user ? user.password : DUMMY_PASSWORD_HASH);
   // 不存在、密码错误和账号禁用统一返回，避免泄露账号及禁用状态。
   if (!user || !passwordOk || (user.status && user.status !== 'active')) {
@@ -149,20 +149,21 @@ router.post('/login', requireSessionStore, loginIpLimit, asyncHandler(async (req
     return res.status(401).json({ error: '账号或密码错误' });
   }
   clearFail(lockKey);
+  const canonicalUsername = user.username;
   // 渐进迁移：旧哈希格式（pbkdf2/sha256）登录成功后，透明升级为新 scrypt 哈希（P1-5）
   // 注意：仅更新哈希、不递增 auth_version，避免刚登录成功的会话被误判过期（AUTH-01 第 8 条）
   if (isLegacyHash(user.password)) {
-    upgradePasswordHash(username, hashPwd(password)).catch(() => {});
+    upgradePasswordHash(canonicalUsername, hashPwd(password)).catch(() => {});
   }
   // 会话固定防护（P1-1）：登录成功后重建会话，丢弃旧会话ID，防会话固定攻击
   try {
     // 写入会话版本与主体身份，供后续请求校验（AUTH-01 / F04）
-    await establishSession(req, username, user.auth_version, user.subject_identity);
+    await establishSession(req, canonicalUsername, user.auth_version, user.subject_identity);
   } catch (e) {
     return next(e);
   }
-  updateLastLogin(username).catch(() => {});
-  res.json({ ok: true, username, role: isAdminIdentity(username, user.role) ? 'admin' : (user.role || 'user') });
+  updateLastLogin(canonicalUsername).catch(() => {});
+  res.json({ ok: true, username: canonicalUsername, role: isAdminIdentity(canonicalUsername, user.role) ? 'admin' : (user.role || 'user') });
 }));
 
 router.post('/logout', (req, res) => {
@@ -199,10 +200,12 @@ router.get('/me', asyncHandler(async (req, res) => {
   // accountIdentity 是不可复用账号身份（建号时间），供前端隔离跨账号缓存；
   // 只暴露这个摘要，不返回注册时间原值或其他内部字段。
   res.json({
-    username: p.username, nickname: p.nickname || '', avatar: p.avatar || '', role, status: p.status || 'active',
+    username: p.username, nickname: p.nickname || '', avatar: p.avatar || '', phone: p.phone || '',
+    role, status: p.status || 'active',
     knowledgeEnabled: p.knowledgeEnabled || false, capabilities, accountIdentity: String(a.account_identity || ''),
     // staff 决定是否显示后台入口；permissions 是当前账号的有效动作权限，前端据此控制菜单与按钮。
-    staff: accessControl.isStaffActor(actor), permissions: granted, roles: access.roles, actions,
+    staff: accessControl.isStaffActor(actor), permissions: granted, roles: access.roles,
+    roleExpirations: access.roleExpirations || {}, actions,
   });
 }));
 router.get('/config', asyncHandler(async (req, res) => {

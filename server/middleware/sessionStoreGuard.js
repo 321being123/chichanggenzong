@@ -43,8 +43,11 @@ function normalizePath(pathname) {
   return String(pathname || '').replace(/\/+$/, '') || '/';
 }
 
+const MEMBERSHIP_SENSITIVE_RE = /^\/api\/membership\/batches\/[^/]+\/(?:register|login-claim)$/;
+
 function isSensitiveSessionPath(pathname) {
-  return SENSITIVE_SESSION_PATHS.includes(normalizePath(pathname));
+  const normalized = normalizePath(pathname);
+  return SENSITIVE_SESSION_PATHS.includes(normalized) || MEMBERSHIP_SENSITIVE_RE.test(normalized);
 }
 
 // 必需存储可用性：非必需环境（生产没开 REDIS_REQUIRED / 非生产）一直放行，行为和以前一致。

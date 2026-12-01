@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="base-url" content="">
+<title>社群会员登记 - 存在小站</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="shared/style.css?v=__APP_VERSION__">
+<link rel="stylesheet" href="css/login.css?v=__APP_VERSION__">
+<link rel="stylesheet" href="css/membership-join.css?v=__APP_VERSION__">
+<script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
+<script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
+</head>
+<body>
+<div class="nav">
+  <div class="nav-inner">
+    <div class="nav-left">
+      <h1><a class="login-brand" href="/">存在小站</a></h1>
+    </div>
+    <div class="nav-right">
+      <a class="top-login-link" href="/">返回首页</a>
+    </div>
+  </div>
+</div>
+
+<main class="login-page join-page">
+  <div class="login-box join-box" id="join-card">
+    <div class="join-loading" id="join-loading">正在加载登记信息...</div>
+
+    <div class="js-hidden" id="join-content">
+      <h1 id="join-title">付费社群会员登记</h1>
+      <p class="sub" id="join-subtitle"></p>
+
+      <div class="join-meta" id="join-meta"></div>
+      <div class="error" id="join-error" role="alert"></div>
+
+      <!-- 已登录状态：直接核对手机号与群昵称一键提交 -->
+      <form id="join-claim-form" class="js-hidden" novalidate>
+        <div class="join-account-banner" id="join-account-banner"></div>
+        <div class="form-group">
+          <label for="claim-phone">手机号（11位，供群主核对）</label>
+          <input type="tel" id="claim-phone" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号" autocomplete="tel">
+        </div>
+        <div class="form-group">
+          <label for="claim-nickname">微信群昵称</label>
+          <input type="text" id="claim-nickname" maxlength="50" placeholder="请输入你在微信群里的昵称" autocomplete="nickname">
+        </div>
+        <button type="submit" class="btn btn-primary join-submit-btn" id="claim-submit-btn">提交本年度会员登记</button>
+      </form>
+
+      <!-- 未登录状态：新群友一步注册登记 / 老账号登录登记 -->
+      <div id="join-guest-wrap" class="js-hidden">
+        <div class="join-mode-tabs" role="tablist" aria-label="登记方式">
+          <button type="button" role="tab" aria-selected="true" class="join-mode-tab active" id="tab-new-user">新群友注册登记</button>
+          <button type="button" role="tab" aria-selected="false" class="join-mode-tab" id="tab-existing-user">已有账号登录登记</button>
+        </div>
+
+        <form id="join-register-form" data-autofill-scope="credential" novalidate>
+          <div class="form-group">
+            <label for="reg-phone">手机号（将作为登录账号）</label>
+            <input type="tel" id="reg-phone" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号（免验证码）" autocomplete="username" data-autofill-credential>
+          </div>
+          <div class="form-group">
+            <label for="reg-nickname">微信群昵称</label>
+            <input type="text" id="reg-nickname" maxlength="50" placeholder="请输入你在微信群里的昵称" autocomplete="nickname">
+          </div>
+          <div class="form-group">
+            <label for="reg-password">设置登录密码</label>
+            <div class="pwd-wrap">
+              <input type="password" id="reg-password" minlength="6" maxlength="128" placeholder="至少 6 位密码" autocomplete="new-password" data-autofill-credential>
+              <button type="button" class="pwd-toggle" id="reg-pwd-toggle" aria-label="显示或隐藏密码" title="显示或隐藏密码">👁</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary join-submit-btn" id="reg-submit-btn">注册并提交会员登记</button>
+        </form>
+
+        <form id="join-login-form" class="js-hidden" data-autofill-scope="credential" novalidate>
+          <div class="form-group">
+            <label for="login-identifier">已有网站账号或手机号</label>
+            <input type="text" id="login-identifier" maxlength="64" placeholder="输入原登录账号或已核验手机号" autocomplete="username" data-autofill-credential>
+          </div>
+          <div class="form-group">
+            <label for="login-password">登录密码</label>
+            <div class="pwd-wrap">
+              <input type="password" id="login-password" maxlength="128" placeholder="输入登录密码" autocomplete="current-password" data-autofill-credential>
+              <button type="button" class="pwd-toggle" id="login-pwd-toggle" aria-label="显示或隐藏密码" title="显示或隐藏密码">👁</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="login-phone">核对手机号（11位）</label>
+            <input type="tel" id="login-phone" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号" autocomplete="tel">
+          </div>
+          <div class="form-group">
+            <label for="login-nickname">微信群昵称</label>
+            <input type="text" id="login-nickname" maxlength="50" placeholder="请输入你在微信群里的昵称" autocomplete="nickname">
+          </div>
+          <button type="submit" class="btn btn-primary join-submit-btn" id="login-submit-btn">登录并提交会员登记</button>
+        </form>
+      </div>
+
+      <!-- 提交结果 / 不可提交说明 -->
+      <div id="join-result" class="join-result js-hidden">
+        <div class="join-result-icon" id="join-result-icon"></div>
+        <h2 class="join-result-title" id="join-result-title"></h2>
+        <p class="join-result-desc" id="join-result-desc"></p>
+        <a class="btn btn-primary join-submit-btn" href="/">进入存在小站</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="shared/core-date.js?v=__APP_VERSION__"></script>
+<script src="js/utils.js?v=__APP_VERSION__"></script>
+<script src="js/presenters/utils-presenter.js?v=__APP_VERSION__"></script>
+<script src="js/api/client.js?v=__APP_VERSION__"></script>
+<script src="js/membership-join.js?v=__APP_VERSION__"></script>
+</body>
+</html>

@@ -37,6 +37,7 @@ async function readAccountById(params, tx) {
                WHERE mr.username = u.username
                  AND mr.subject_id = u.subject_id
                  AND rp.permission = 'benchmark.publish'
+                 AND (mr.expires_at IS NULL OR mr.expires_at > now())
             ) AS owner_can_publish
        FROM accounts a
        JOIN users u ON u.username = a.username

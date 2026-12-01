@@ -162,10 +162,10 @@ function stockAnalysisShowContent(visible) {
   if (el) el.style.display = visible ? '' : 'none';
 }
 
-// 下拉选项的 value 是六位纯数字，证券代码带市场后缀，截取在这里完成。
+// 下拉选项的 value 是纯证券代码（A股 6 位、港股 5 位），去除市场后缀，避免港股 00700.HK 被截成 00700.。
 function stockAnalysisSelectOption(tsCode) {
   var select = document.getElementById('security-analysis-select');
-  if (select) select.value = String(tsCode || '').slice(0, 6);
+  if (select) select.value = String(tsCode || '').trim().replace(/\.(SH|SZ|BJ|HK)$/i, '');
 }
 
 function stockAnalysisReadCodeInput() {

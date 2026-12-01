@@ -58,7 +58,7 @@ check('波动率按真实交易日排序，历史日期计算可复现', () => {
 check('理论偏离度和到期收益率使用附件口径及实际赎回价', () => {
   const row = {
     trade_date: '2026-08-14', close: 110, conversion_value: 100, bond_value: 95,
-    raw_payload: { amount: '10000' }, current_conv_price: 10, stock_close: 20, stock_dividend_yield: 2,
+    raw_payload: { amount: '10000' }, current_conv_price: 10, stock_close: 20, stock_dividend_yield: 0.02,
     stock_market_cap: 1000000000, maturity_date: '2027-08-14', value_date: '2024-08-14',
     remain_size: 100000000, rate_clause: '第一年0.20%，第二年0.40%', coupon_rate: 0.2,
     profile_payload: {}, maturity_call_price: '110', financial_data: { total_assets: 1000, total_liability: 500 },

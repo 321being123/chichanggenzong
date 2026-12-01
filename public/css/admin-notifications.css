@@ -1,7 +1,7 @@
 /* ===== 后台站内通知群发（2026-10-25） ===== */
 /* 控件取值与全站统一规范一致；表格复用 .biz-table。 */
 .an-card {
-  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+  background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg);
   padding: 16px 18px; margin-bottom: 18px;
   box-shadow: var(--shadow-xs);
 }
@@ -27,20 +27,20 @@
   border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--bg-surface);
   font-size: 13px; color: var(--text-primary); cursor: pointer;
 }
-.an-mode.active { border-color: var(--primary); color: var(--primary); background: var(--primary-50); font-weight: 600; }
+.an-mode.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); font-weight: 600; }
 .an-search { display: flex; gap: 8px; margin-bottom: 8px; }
 .an-search input { flex: 1 1 auto; }
-.an-user-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-md); }
+.an-user-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--r-md); }
 .an-user-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 6px 10px; font-size: 13px; color: var(--text-primary); border-bottom: 1px solid var(--border);
+  padding: 6px 10px; font-size: 13px; color: var(--text-primary); border-bottom: 1px solid var(--border-default);
 }
 .an-user-row:last-child { border-bottom: 0; }
 .an-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .an-chip {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 6px 2px 10px; border-radius: var(--r-full);
-  background: var(--primary-50); color: var(--primary); font-size: 12px;
+  background: var(--primary-soft); color: var(--primary); font-size: 12px;
 }
 .an-chip button {
   border: 0; background: transparent; color: var(--primary);
@@ -50,19 +50,19 @@
   display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px;
 }
 .an-filter-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
-.an-hint { font-size: 12px; color: var(--text-faint); }
+.an-hint { font-size: 12px; color: var(--text-muted); }
 .an-warn { font-size: 12px; color: var(--up); margin-top: 6px; }
 .an-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .an-preview {
   margin-top: 12px; padding: 10px 12px;
-  background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-subtle); border: 1px solid var(--border-default); border-radius: var(--r-md);
 }
 .an-preview-line { font-size: 13px; color: var(--text-primary); }
 .an-ops { white-space: nowrap; }
 .an-ops .btn { margin-right: 4px; }
-.an-status { font-size: 12px; padding: 1px 8px; border-radius: var(--r-full); background: var(--primary-50); color: var(--primary); }
-.an-status--completed { background: var(--down-bg); color: var(--down); }
-.an-status--partial, .an-status--running, .an-status--queued { background: var(--warn-bg); color: var(--warn); }
+.an-status { font-size: 12px; padding: 1px 8px; border-radius: var(--r-full); background: var(--primary-soft); color: var(--primary); }
+.an-status--completed { background: var(--down-soft); color: var(--down); }
+.an-status--partial, .an-status--running, .an-status--queued { background: var(--warning-soft); color: var(--warning); }
 .an-status--cancelled { background: var(--bg-muted); color: var(--text-muted); }
 .an-pager-info { font-size: 12px; color: var(--text-muted); padding: 0 8px; }
 .an-detail { display: flex; flex-direction: column; gap: 10px; }

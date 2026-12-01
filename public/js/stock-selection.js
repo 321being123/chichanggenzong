@@ -641,8 +641,20 @@ function ssRenderExclusions(state) {
 function ssRenderDetail(state) {
   var root = ssEl('ss-detail'); if (!root) return; ssCloseMetricTooltip(false); var detail = state.detail; if (!detail) { root.hidden = true; root.innerHTML = ''; return; }
   var candidate = detail.candidate; var rules = (candidate.detail && candidate.detail.rules) || {};
-  var labels = { R01: '当前 PB', R02: '十年 PB', R04: '股息率', R05: '净资产' };
-  var rows = ['R01', 'R02', 'R04', 'R05'].map(function (code) { var rule = rules[code] || {}; return '<tr><td>' + ssEsc(labels[code]) + '</td><td>' + ssEsc(rule.status || '--') + '</td><td>' + ssEsc(rule.reason || '') + '</td><td class="text-right">' + (rule.value === null || rule.value === undefined ? '--' : Number(rule.value).toFixed(4)) + '</td></tr>'; }).join('');
+  var isGraham = (typeof ssIsGrahamScheme === 'function' && ssIsGrahamScheme(state)) ||
+    Boolean(state && (state.scheme === 'graham_net_net' || state.strategyCode === 'graham_net_net_v1')) ||
+    Boolean(rules.G01 && !rules.R01);
+  var rows;
+  if (isGraham) {
+    var g01 = rules.G01 || {};
+    var ncav = candidate.ncav != null ? candidate.ncav : (candidate.detail && candidate.detail.ncav);
+    var surplusRatio = candidate.ncavSurplusRatio != null ? candidate.ncavSurplusRatio : (g01.value != null ? g01.value : null);
+    rows = '<tr><td>G01 净流动资产（NCAV）</td><td>' + ssEsc(g01.status || candidate.filterStatus || '--') + '</td><td>' + ssEsc(g01.reason || '流动资产合计 − 流动负债合计 − 总市值 > 0') + '</td><td class="text-right">' + (surplusRatio === null || surplusRatio === undefined ? '--' : (Number(surplusRatio) * 100).toFixed(2) + '%') + '</td></tr>' +
+      (ncav != null ? '<tr><td>净流动资产值</td><td>参考</td><td>流动资产合计 − 流动负债合计</td><td class="text-right">' + Number(ncav).toFixed(2) + '</td></tr>' : '');
+  } else {
+    var labels = { R01: '当前 PB', R02: '十年 PB', R04: '股息率', R05: '净资产' };
+    rows = ['R01', 'R02', 'R04', 'R05'].map(function (code) { var rule = rules[code] || {}; return '<tr><td>' + ssEsc(labels[code]) + '</td><td>' + ssEsc(rule.status || '--') + '</td><td>' + ssEsc(rule.reason || '') + '</td><td class="text-right">' + (rule.value === null || rule.value === undefined ? '--' : Number(rule.value).toFixed(4)) + '</td></tr>'; }).join('');
+  }
   var batchLabel = detail.runId === null || detail.runId === undefined ? '实时筛选' : '批次 #' + ssEsc(detail.runId);
   root.hidden = false; root.innerHTML = '<div class="ss-detail-head"><h3>' + ssEsc(candidate.name || candidate.code) + '（' + ssEsc(candidate.code) + '）</h3><button class="btn btn-outline btn-sm" id="ss-detail-close">关闭</button></div><div class="ss-detail-meta">' + batchLabel + ' · 目标日 ' + ssEsc(detail.asOfDate) + ' · 行业 ' + ssEsc(candidate.industry ? candidate.industry.name : '待核验') + ' · PB ' + (candidate.currentPb === null || candidate.currentPb === undefined ? '--' : Number(candidate.currentPb).toFixed(3)) + ' · PE（TTM） ' + (candidate.currentPe === null || candidate.currentPe === undefined ? '--' : Number(candidate.currentPe).toFixed(2)) + ' · 股息率 ' + (candidate.dividendYield === null || candidate.dividendYield === undefined ? '--' : (Number(candidate.dividendYield) * 100).toFixed(2) + '%') + '</div><div class="biz-table-scroll"><table class="biz-table"><thead><tr><th>规则</th><th>结论</th><th>原因</th><th class="text-right">取值</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   var personalLabel = ssPersonalCandidateLabel(candidate);

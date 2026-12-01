@@ -256,7 +256,7 @@ function renderBondValDetail(d, hist, alerts) {
   html += '</div>';
 
   // 估值拆解
-  html += '<div class="bond-val-section"><h3>估值拆解</h3><table class="biz-table biz-table--detail bond-val-detail-table"><tbody>';
+  html += '<div class="bond-val-section"><h3>估值拆解</h3><div class="biz-table-scroll"><table class="biz-table biz-table--detail bond-val-detail-table"><tbody>';
   var bd = [
     ['转股价值', num(b.conversion_value, 2), '当前股性基础'],
     ['纯债价值', num(b.bond_value, 2), '当前债性基础'],
@@ -277,30 +277,30 @@ function renderBondValDetail(d, hist, alerts) {
     ['相对市场偏离', pctv(b.relative_market_deviation_pct), '相对当前全市场']
   ];
   for (var x = 0; x < bd.length; x++) html += '<tr><td>' + esc(bd[x][0]) + '</td><td class="num">' + esc(bd[x][1]) + '</td><td class="note">' + esc(bd[x][2]) + '</td></tr>';
-  html += '</tbody></table></div>';
+  html += '</tbody></table></div></div>';
 
   // 安全性与信用风险
   html += '<div class="bond-val-section"><h3>安全性与信用风险</h3>';
   if (d.safety) {
-    html += '<table class="biz-table biz-table--detail bond-val-detail-table"><tbody>' +
+    html += '<div class="biz-table-scroll"><table class="biz-table biz-table--detail bond-val-detail-table"><tbody>' +
       '<tr><td>安全性评价</td><td>' + badge(d.safety.safety, EVAL_CLASS[d.safety.safety]) + '</td><td class="note">来自现有可转债安全性模块</td></tr>' +
       '<tr><td>利息保障倍数</td><td class="num">' + (d.safety.interest_coverage != null ? num(d.safety.interest_coverage, 2) : '—') + '</td><td class="note">-</td></tr>' +
       '<tr><td>现金覆盖率</td><td class="num">' + (d.safety.cash_coverage != null ? num(d.safety.cash_coverage, 2) : '—') + '</td><td class="note">-</td></tr>' +
       '<tr><td>负债市值比</td><td class="num">' + (d.safety.liability_to_market_cap != null ? num(d.safety.liability_to_market_cap, 2) : '—') + '</td><td class="note">-</td></tr>' +
       '<tr><td>财务数据日期</td><td>' + esc(d.safety.source_updated_at || '—') + '</td><td class="note">-</td></tr>' +
-      '</tbody></table>';
+      '</tbody></table></div>';
   } else {
     html += '<p class="bond-val-note">未匹配到安全性快照，估值仅供参考。</p>';
   }
   html += '<h4>信用评级</h4>';
   var creditHistory = d.credit && Array.isArray(d.credit.history) ? d.credit.history : [];
   if (creditHistory.length) {
-    html += '<table class="biz-table biz-table--detail bond-val-detail-table"><thead><tr><th>公告日</th><th>评级</th><th>展望</th><th>评级机构</th></tr></thead><tbody>';
+    html += '<div class="biz-table-scroll"><table class="biz-table biz-table--detail bond-val-detail-table"><thead><tr><th>公告日</th><th>评级</th><th>展望</th><th>评级机构</th></tr></thead><tbody>';
     for (var c = 0; c < creditHistory.length; c++) {
       var cr = creditHistory[c];
       html += '<tr><td>' + esc((cr.announced_at || cr.rating_date || '').slice(0, 10)) + '</td><td>' + esc(cr.rating || '—') + '</td><td>' + esc(cr.rating_outlook || '—') + '</td><td>' + esc(cr.rating_company || '—') + '</td></tr>';
     }
-    html += '</tbody></table>';
+    html += '</tbody></table></div>';
   } else {
     html += '<p class="bond-val-note">评级历史不足。</p>';
   }

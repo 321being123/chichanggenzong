@@ -1,5 +1,5 @@
 .stock-analysis-shell{display:flex;flex-direction:column;gap:16px}
-.stock-analysis-hero{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;padding:20px 22px;border-radius:var(--r-xl);background:var(--bg-surface);border:1px solid var(--border);box-shadow:var(--shadow-xs);color:var(--text-primary)}
+.stock-analysis-hero{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;padding:20px 22px;border-radius:var(--r-xl);background:var(--bg-surface);border:1px solid var(--border-default);box-shadow:var(--shadow-xs);color:var(--text-primary)}
 .stock-analysis-hero h2{margin:0 0 6px;font-size:20px;font-weight:700;color:var(--text-primary);letter-spacing:-0.015em}.stock-analysis-hero p{margin:0;color:var(--text-secondary);font-size:13px}
 #stock-analysis-updated{font-size:12px;color:var(--text-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .stock-analysis-toolbar{display:flex;gap:8px;align-items:center;padding:14px;flex-wrap:wrap;overflow:visible}
@@ -11,8 +11,8 @@
 .stock-analysis-summary{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;padding:18px;border-radius:12px;background:#fff;border:1px solid #e7e9ee}
 .stock-analysis-summary strong{font-size:23px}.stock-analysis-summary span{color:#666;font-size:13px}
 .stock-analysis-summary .stock-analysis-currency{padding:3px 9px;border:1px solid #dbe4f0;border-radius:999px;background:#f3f7fd;color:#31547e;font-size:12px;line-height:1.5}
-.stock-analysis-view-tabs{display:flex;gap:4px;margin-top:12px;padding:4px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg-subtle);width:max-content;max-width:100%;overflow-x:auto}.stock-analysis-view-tabs button{padding:7px 16px;border:0;border-radius:calc(var(--r-md) - 2px);background:transparent;color:var(--text-secondary);cursor:pointer;white-space:nowrap;font-weight:500}.stock-analysis-view-tabs button.selected{background:var(--primary);color:#fff}
-.stock-analysis-section{margin-top:14px;padding:18px;border:1px solid var(--border);border-radius:var(--r-xl);background:var(--bg-surface);box-shadow:var(--shadow-xs)}
+.stock-analysis-view-tabs{display:flex;gap:4px;margin-top:12px;padding:4px;border:1px solid var(--border-default);border-radius:var(--r-md);background:var(--bg-subtle);width:max-content;max-width:100%;overflow-x:auto}.stock-analysis-view-tabs button{padding:7px 16px;border:0;border-radius:calc(var(--r-md) - 2px);background:transparent;color:var(--text-secondary);cursor:pointer;white-space:nowrap;font-weight:500}.stock-analysis-view-tabs button.selected{background:var(--primary);color:#fff}
+.stock-analysis-section{margin-top:14px;padding:18px;border:1px solid var(--border-default);border-radius:var(--r-xl);background:var(--bg-surface);box-shadow:var(--shadow-xs)}
 .stock-analysis-section h3{margin:0 0 14px;font-size:16px;color:#202636}
 .stock-analysis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .stock-analysis-grid>.stock-analysis-cashflow-note{grid-column:1/-1;font-size:12px;line-height:1.6}
@@ -183,8 +183,8 @@
 
 /* ========== 证券分析全景联动与关联研究文章（2026-11-26） ========== */
 .hub-bar {
-  background: var(--card, #fff);
-  border: 1px solid var(--border, #e5e7eb);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
   border-radius: 10px;
   padding: 12px 14px;
   margin-bottom: 14px;
@@ -216,9 +216,9 @@
   gap: 6px;
   padding: 5px 10px;
   border-radius: 999px;
-  border: 1px solid var(--border, #d1d5db);
-  background: var(--bg-soft, #f8fafc);
-  color: var(--text, #1e293b);
+  border: 1px solid var(--border-default);
+  background: var(--bg-muted);
+  color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
 }
@@ -340,10 +340,10 @@
 }
 .hub-art-list { display: flex; flex-direction: column; gap: 10px; }
 .hub-art-card {
-  border: 1px solid var(--border, #e5e7eb);
+  border: 1px solid var(--border-default);
   border-radius: 8px;
   padding: 12px 14px;
-  background: var(--card, #fff);
+  background: var(--bg-surface);
 }
 .hub-art-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hub-art-rel {
@@ -359,7 +359,7 @@
   padding: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--text, #0f172a);
+  color: var(--text-primary);
   cursor: pointer;
   text-align: left;
 }
@@ -369,7 +369,7 @@
 .hub-inline-reader {
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px dashed var(--border, #cbd5e1);
+  border-top: 1px dashed var(--border-default);
 }
 .hub-reader-body { font-size: 14px; line-height: 1.7; margin-bottom: 14px; }
 .hub-reader-comments h4 { margin: 0 0 8px; font-size: 14px; }
@@ -377,7 +377,7 @@
 .hub-comment-input {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 14px;
@@ -389,7 +389,7 @@
 .hub-comment-item.is-reply { margin-left: 18px; border-left: 2px solid #e2e8f0; padding-left: 10px; }
 .hub-comment-meta { display: flex; gap: 10px; align-items: center; font-size: 12px; color: #64748b; }
 .hub-comment-body { margin-top: 4px; font-size: 13px; white-space: pre-wrap; }
-.hub-arb-articles { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border, #e5e7eb); }
+.hub-arb-articles { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border-default); }
 .arb-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* 全景状态、持仓分组、选股体检与文章分页 */
@@ -454,7 +454,7 @@
 .ks-entity-input-wrap input, .ks-entity-filter {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   padding: 6px 10px;
   font-size: 13px;
@@ -466,7 +466,7 @@
   right: 0;
   z-index: 30;
   background: #fff;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
   max-height: 220px;

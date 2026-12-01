@@ -46,6 +46,11 @@ function setAmountGroupSize(size) {
   var next = Number(size) === 4 ? 4 : 3;
   amountGroupSize = next;
   try { window.localStorage.setItem(AMOUNT_GROUP_STORAGE_KEY, String(next)); } catch (e) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('site:display-pref-changed', { detail: { amountGroupSize: next } }));
+    }
+  } catch (e) {}
   return next;
 }
 
@@ -72,6 +77,18 @@ function fmtGroupedNumber(value, digits, opts) {
   var parts = fixed.split('.');
   var text = groupDigits(parts[0]) + (parts.length > 1 ? '.' + parts[1] : '');
   return (negative ? '-' : '') + text;
+}
+
+function fmtCurrency(n, symbol) {
+  var sym = symbol == null ? '¥' : String(symbol);
+  var num = Number(n);
+  if (isNaN(num)) return sym + '0.00';
+  var sign = num < 0 ? '-' : '';
+  var abs = Math.abs(num);
+  var totalCents = Math.round(abs * 100);
+  var intPart = Math.floor(totalCents / 100);
+  var decPart = totalCents % 100;
+  return sign + sym + groupDigits(String(intPart)) + '.' + (decPart < 10 ? '0' : '') + decPart;
 }
 
 function fmt(n) {

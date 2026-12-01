@@ -1203,6 +1203,7 @@ async function ksPaintEditor(article) {
   const kindTip = document.getElementById('ks-edit-kind-tip');
   if (kindTip) {
     kindTip.textContent = isResearch ? '研究讨论（按关联标的组织）' : '投资笔记';
+    kindTip.hidden = false;
     kindTip.style.display = '';
   }
   const publishTipId = 'ks-publish-tip';

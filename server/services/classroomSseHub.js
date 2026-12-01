@@ -35,6 +35,8 @@ function isConnPaused(conn) {
   return false;
 }
 
+const MAX_CONNS_PER_SUBJECT_CLASSROOM = 3;
+
 function subscribe(classroomId, res, opts = {}) {
   const key = String(classroomId);
   if (!subscribersByClassroom.has(key)) {
@@ -53,6 +55,30 @@ function subscribe(classroomId, res, opts = {}) {
     closed: false,
   };
   const set = subscribersByClassroom.get(key);
+  // 同场次同主体同通道最多保留 3 条活跃 SSE 连接，超出时驱逐最早连接并释放心跳定时器
+  const ownerKey = conn.subjectId || conn.username;
+  if (ownerKey) {
+    const sameOwner = [];
+    for (const existing of set) {
+      if (existing.closed) continue;
+      if (existing.channel !== conn.channel) continue;
+      if ((existing.subjectId || existing.username) === ownerKey) sameOwner.push(existing);
+    }
+    while (sameOwner.length >= MAX_CONNS_PER_SUBJECT_CLASSROOM) {
+      const oldest = sameOwner.shift();
+      try {
+        oldest.res.write(`event: connection_replaced\ndata: ${JSON.stringify({ classroomId: oldest.classroomId, channel: oldest.channel, reason: 'connection_limit' })}\n\n`);
+      } catch (_) {}
+      try {
+        if (typeof oldest.res.end === 'function') oldest.res.end();
+      } catch (_) {}
+      oldest.closed = true;
+      set.delete(oldest);
+      if (oldest.onRevoke) {
+        try { oldest.onRevoke('connection_limit'); } catch (_) {}
+      }
+    }
+  }
   set.add(conn);
   return () => {
     conn.closed = true;
@@ -143,6 +169,30 @@ function revokeConnections({ subjectId = null, classroomId = null, channel = 'te
       closedCount++;
     }
     if (set.size === 0) subscribersByClassroom.delete(key);
+  }
+  return closedCount;
+}
+
+function closeAllSubscribers(reason = 'server_shutdown') {
+  let closedCount = 0;
+  for (const [key, set] of Array.from(subscribersByClassroom.entries())) {
+    for (const conn of Array.from(set)) {
+      if (conn.closed) { set.delete(conn); continue; }
+      try {
+        conn.res.write(`event: shutdown\ndata: ${JSON.stringify({ classroomId: conn.classroomId, channel: conn.channel, reason: String(reason || 'server_shutdown') })}\n\n`);
+      } catch (_) {}
+      try {
+        if (typeof conn.res.end === 'function') conn.res.end();
+      } catch (_) {}
+      conn.closed = true;
+      set.delete(conn);
+      unknownPauseKeys.delete(connKey(conn));
+      if (conn.onRevoke) {
+        try { conn.onRevoke(reason); } catch (_) {}
+      }
+      closedCount++;
+    }
+    subscribersByClassroom.delete(key);
   }
   return closedCount;
 }
@@ -281,7 +331,9 @@ module.exports = {
   pausePush,
   resumePush,
   revokeConnections,
+  closeAllSubscribers,
   runAuthoritativeRecheck,
   activeConnectionCount,
   inspectConnections,
+  MAX_CONNS_PER_SUBJECT_CLASSROOM,
 };

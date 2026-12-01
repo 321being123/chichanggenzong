@@ -2235,11 +2235,13 @@
           "public/shared/telemetry.js",
           "public/shared/ui-actions.js",
           "public/shared/business-table.js",
+          "public/js/utils.js",
           "public/js/api/client.js",
           "public/js/presenters/bond-revision-motive-presenter.js",
           "public/js/bond-revision-motive.js"
         ],
         "requiredSymbols": [
+          "fmtGroupedNumber",
           "siteApi"
         ],
         "note": "下修博弈整页脚本契约；无懒加载段"

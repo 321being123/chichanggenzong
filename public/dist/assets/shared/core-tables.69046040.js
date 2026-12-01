@@ -315,6 +315,7 @@ function renderPnlOverview() {
     }
     if (subEl) subEl.textContent = item[2];
   });
+  if (typeof applyStatsPrivacy === 'function') applyStatsPrivacy();
 }
 
 function queryPnlRange() {
@@ -580,7 +581,10 @@ function renderCharts() {
   }
   var typeLabels = Object.keys(typeMap);
   var typeValues = typeLabels.map(k => typeMap[k]);
-  var typeColors = ['#d93025', '#1a73e8', '#137333', '#e37400', '#7b1fa2', '#00838f'];
+  var th = (typeof window !== 'undefined' && window.SiteChartTheme) ? window.SiteChartTheme.get() : null;
+  var typeColors = th
+    ? [th.chart5, th.chart1, th.chart3, th.chart2, th.chart4, th.chart6]
+    : ['#ef4444', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
 
   chartCategory = new Chart(ctx1, {
     type: 'doughnut',
@@ -635,7 +639,9 @@ function renderCharts() {
   }
   const subtypeLabels = Object.keys(subtypeMap);
   const subtypeValues = subtypeLabels.map(k => subtypeMap[k]);
-  const subtypeColors = ['#d93025', '#1a73e8', '#137333', '#e37400', '#7b1fa2', '#00838f', '#c62828', '#283593'];
+  const subtypeColors = th
+    ? [th.chart5, th.chart1, th.chart3, th.chart2, th.chart4, th.chart6, th.up, th.primary]
+    : ['#ef4444', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#dc2626', '#1d4ed8'];
 
   const ctx2 = document.getElementById('chart-subtype').getContext('2d');
   if (chartSubtype) chartSubtype.destroy();

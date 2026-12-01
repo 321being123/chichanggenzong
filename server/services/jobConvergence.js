@@ -156,6 +156,10 @@ async function runAggregate({ stages, targetDate, runChild, pendingStages = [], 
     aggregate.continuationRequired = true;
     aggregate.nextAttemptInMinutes = Number(continuationResult && continuationResult.nextAttemptInMinutes) || 5;
     if (continuationResult && continuationResult.nextAttemptAt) aggregate.nextAttemptAt = continuationResult.nextAttemptAt;
+    if (continuationResult && continuationResult.nextCheckAt) aggregate.nextCheckAt = continuationResult.nextCheckAt;
+    if (continuationResult && continuationResult.remaining != null) aggregate.remaining = continuationResult.remaining;
+    if (continuationResult && Array.isArray(continuationResult.completedKeys)) aggregate.completedKeys = continuationResult.completedKeys;
+    if (continuationResult && Array.isArray(continuationResult.notReadyDatasets)) aggregate.notReadyDatasets = continuationResult.notReadyDatasets;
     aggregate.waitReason = continuationResult && continuationResult.waitReason;
   }
   if (!ok && !continuationRequired) {
@@ -348,7 +352,11 @@ async function runStockAnalyticsRefresh(reason, businessDate, context, runChild)
       jobCode: 'stock_analysis_refresh',
       datasets: ['stock_selection_daily_cn', 'stock_selection_daily_hk', 'stock_selection_weekly_cn', 'stock_selection_weekly_hk', 'stock_selection_shadow_cn', 'stock_selection_shadow_hk'],
       publish: false,
-      context: { mode: 'selection_archive_light', targetDate },
+      context: {
+        mode: 'selection_archive_light',
+        targetDate,
+        ...(context && Array.isArray(context.completedKeys) ? { completedKeys: context.completedKeys } : {}),
+      },
     },
   ];
   return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages });

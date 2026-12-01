@@ -35,6 +35,7 @@ function showCashFlowModal() {
   var html =
     '<div class="modal-overlay show" id="modal-cashflow" data-style="z-index:1001;">' +
     '<div class="modal" data-style="width:400px;">' +
+    '<button type="button" class="modal-close" data-act="closeCashFlowModal" aria-label="关闭">&times;</button>' +
     '<h2>资金转入 / 转出</h2>' +
     '<div data-style="display:flex;gap:10px;margin-bottom:14px;">' +
     '<button type="button" id="cf-btn-in" class="btn btn-primary u-flex-1"  data-act="setCfDir" data-arg1="in">💰 资金转入（入金）</button>' +
@@ -350,16 +351,17 @@ function renderReturnsStats() {
   var totalReturn = period && period.amount != null ? period.amount : null;
   var totalReturnPct = period && period.pct != null ? period.pct * 100 : null;
 
-  var th = (typeof window !== 'undefined' && window.SiteChartTheme) ? window.SiteChartTheme.get() : { up: '#dc2626', down: '#059669' };
+  var th = (typeof window !== 'undefined' && window.SiteChartTheme) ? window.SiteChartTheme.get() : { up: '#dc2626', down: '#059669', textMuted: '#6b7280' };
+  var mutedColor = th.textMuted || '#6b7280';
   document.getElementById('ret-total-return').textContent = totalReturn == null ? '—' : (totalReturn < 0 ? '-' : '') + fmt(Math.abs(totalReturn));
-  document.getElementById('ret-total-return').style.color = totalReturn == null ? th.down : (totalReturn >= 0 ? th.down : th.up);
+  document.getElementById('ret-total-return').style.color = totalReturn == null ? mutedColor : (totalReturn >= 0 ? th.up : th.down);
   document.getElementById('ret-total-return').title = period && period.reason ? period.reason : '';
   document.getElementById('ret-total-return-pct').textContent = totalReturnPct == null ? '—' : (totalReturnPct >= 0 ? '+' : '') + totalReturnPct.toFixed(2) + '%';
-  document.getElementById('ret-total-return-pct').style.color = totalReturn == null ? th.down : (totalReturn >= 0 ? th.down : th.up);
+  document.getElementById('ret-total-return-pct').style.color = totalReturn == null ? mutedColor : (totalReturn >= 0 ? th.up : th.down);
 
   var navEl = document.getElementById('ret-nav');
   navEl.textContent = last.nav == null ? '—' : Number(last.nav).toFixed(4);
-  navEl.style.color = last.nav >= 1 ? th.down : th.up;
+  navEl.style.color = last.nav == null ? mutedColor : (last.nav >= 1 ? th.up : th.down);
   document.getElementById('ret-nav-date').textContent = last.date;
   document.getElementById('ret-days').textContent = data.navHistory.length;
 }

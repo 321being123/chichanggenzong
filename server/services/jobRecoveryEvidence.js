@@ -87,7 +87,7 @@ const WAIT_REASON_POLICIES = Object.freeze({
   // 336h（14 天）是明确硬上限：覆盖最长休市 + 下一交易日复核余量，超过仍按合同触发止损，
   // 不是无限豁免；证据字段缺任何一项仍立即退回普通续批。
   selection_not_ready: {
-    jobs: ['stock_analysis_refresh'],
+    jobs: ['stock_analysis_refresh', 'stock_analytics_refresh'],
     maxWaitHours: 336,
     // 只有本原因允许把续批年龄上限从任务默认值延长到 maxWaitHours：
     // 其他已登记原因（如 field_recheck_cooldown）沿用各自原有续批止损语义，不因本次修订被放宽。

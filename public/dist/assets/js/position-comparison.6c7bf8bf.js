@@ -176,7 +176,7 @@
     if (body) {
       body.innerHTML = html;
       if (window.BusinessTable) {
-        window.BusinessTable.attachAll(body, { page: '#position-compare-page', top: '.nav' });
+        window.BusinessTable.attachAll(body, { page: '#main-position-compare', top: '.nav' });
       }
     } else {
       openBox('position-comp-modal', html, true);
@@ -229,9 +229,10 @@
       var amountText;
       if (it.market === 'HK') {
         var hkAmount = it.suggestedAmount / hkRate; // 人民币 ÷ 真实汇率 = 港币
-        amountText = 'HK$' + fmt(hkAmount) + '<br><span class="u-fs-11 u-c-muted">¥' + fmt(it.suggestedAmount) + '</span>';
+        var fmtCur = typeof fmtCurrency === 'function' ? fmtCurrency : function (v, s) { return (s || '¥') + Number(v || 0).toFixed(2); };
+        amountText = fmtCur(hkAmount, 'HK$') + '<br><span class="u-fs-11 u-c-muted">' + fmtCur(it.suggestedAmount, '¥') + '</span>';
       } else {
-        amountText = '¥' + fmt(it.suggestedAmount);
+        amountText = typeof fmtCurrency === 'function' ? fmtCurrency(it.suggestedAmount, '¥') : fmt(it.suggestedAmount);
       }
       var rule = ruleMap[it.code] || {};
       var lotSourceText = rule.source === 'tushare:hk_basic'
@@ -274,13 +275,13 @@
     if (resultEl) {
       resultEl.innerHTML = html;
       if (window.BusinessTable) {
-        window.BusinessTable.attachAll(resultEl, { page: '#position-compare-page', top: '.nav' });
+        window.BusinessTable.attachAll(resultEl, { page: '#main-position-compare', top: '.nav' });
       }
     } else {
       var body = document.getElementById('position-compare-page-body');
       if (body) {
         body.insertAdjacentHTML('beforeend', '<div class="table-wrap u-mt-18" >' + html + '</div>');
-        if (window.BusinessTable) window.BusinessTable.attachAll(body, { page: '#position-compare-page', top: '.nav' });
+        if (window.BusinessTable) window.BusinessTable.attachAll(body, { page: '#main-position-compare', top: '.nav' });
       }
     }
   }

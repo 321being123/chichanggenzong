@@ -38,6 +38,7 @@ const feedbackRouter = require('./routes/feedback');
 const notificationsRouter = require('./routes/notifications');
 const shareRouter = require('./routes/share');
 const classroomRouter = require('./routes/classroom');
+const classroomSseHub = require('./services/classroomSseHub');
 const telemetryRouter = require('./routes/telemetry');
 // 单一后台任务注册清单（Web 兼容模式与独立 Worker 共用）：见 server/scheduler.js
 const { startScheduler } = require('./scheduler');
@@ -282,6 +283,11 @@ function shutdown(signal) {
   if (shutdownPromise) return shutdownPromise;
   shuttingDown = true;
   console.log(`[shutdown] 收到 ${signal}，停止接收新请求并等待在途请求完成...`);
+  // 主动收口长驻 SSE 订阅，避免 server.close() 永远等待在途响应直至硬截止超时
+  try {
+    const closedSse = classroomSseHub.closeAllSubscribers('server_shutdown');
+    if (closedSse > 0) console.log(`[shutdown] 已主动收口 ${closedSse} 条课堂 SSE 连接`);
+  } catch (_) {}
   shutdownPromise = (async () => {
     const outcome = await drainHttpAndDeps({
       servers: [server, server6],

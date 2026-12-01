@@ -35,7 +35,11 @@ router.get('/search/securities', asyncHandler(async (req, res) => {
 
 // 上市可转债导出：只序列化 Presenter 点击时提交的当前展示行，不回查、不重算、不访问外部。
 // POST 与列表同为公开只读边界；全局 CSRF 来源校验和 JSON 请求体大小限制照常生效。
-router.post('/bonds/export', asyncHandler(async (req, res) => {
+router.post('/bonds/export', rateLimit({
+  windowMs: 60 * 1000,
+  max: 12,
+  message: '导出过于频繁，请 1 分钟后再试',
+}), asyncHandler(async (req, res) => {
   const payload = validateBondListExportPayload(req.body);
   if (!payload.ok) return res.status(400).json({ error: payload.error });
   const workbook = await buildBondListWorkbook(payload.rows);

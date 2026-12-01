@@ -15,10 +15,10 @@ body > svg[version="1.1"] {
 .share-wrap {
   --ks-primary: var(--primary, #2563eb);
   --ks-primary-hover: var(--primary-hover, #1d4ed8);
-  --ks-primary-soft: var(--primary-50, #eff6ff);
+  --ks-primary-soft: var(--primary-soft);
   --ks-text: var(--text-primary, #0f172a);
   --ks-muted: var(--text-muted, #64748b);
-  --ks-border: var(--border, #e2e8f0);
+  --ks-border: var(--border-default);
   --ks-surface: var(--bg-surface, #ffffff);
   --ks-bg: var(--bg-canvas, #f8fafc);
   --ks-danger: var(--up, #dc2626);

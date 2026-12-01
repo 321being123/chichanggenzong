@@ -167,13 +167,13 @@ async function test(name, fn) {
     assert.strictEqual(rows[idxDed].group_id, 'group:净利润', '派生指标仍归属 group:净利润');
   });
 
-  await test('#86 流量表优先透传理杏仁原生环比，并在缺失原生单季同比/环比时本地补算', () => {
-    // 1) 原生 t_c2c 存在时流量表环比必须透传
+  await test('#86 流量表严守累计环比 F-06 守卫，透传原生单季环比并在缺失原生单季比较时本地补算', () => {
+    // 1) 原生单季同比/环比透传，同时累计当期行保持 F-06 守卫（不展示跨累计期环比）
     const nativeFlow = buildStatementPayload({
       market: 'CN',
       type: 'income',
       canonicalCode: '601919.SH',
-      options: { compare: 'qoq' },
+      options: { compare: 'both' },
       rows: [{
         report_id: 10,
         period_end: '2026-09-30',
@@ -188,8 +188,10 @@ async function test(name, fn) {
       }],
     });
     const toiField = nativeFlow.fields.find((f) => f.code === 'ps.toi');
-    assert.strictEqual(toiField.values[0].qoq, 0.125, '流量表有原生 t_c2c 时应透传原生环比');
-    assert.strictEqual(toiField.values[0].qoq_source, 'lixinger_native');
+    assert.strictEqual(toiField.values[0].qoq, null, 'F-06: 累计当期行仍严守不直接算环比');
+    assert.strictEqual(toiField.values[0].qoq_reason, 'cumulative_flow_qoq_not_supported');
+    assert.strictEqual(toiField.values[0].single_yoy, 0.2, '单季行必须透传原生单季同比');
+    assert.strictEqual(toiField.values[0].single_qoq, 0.1, '单季行必须透传原生单季环比');
 
     // 2) 无原生 __statement_comparisons 时，同口径正基期应自动补算单季同比与单季环比
     const derived = buildStatementPayload({

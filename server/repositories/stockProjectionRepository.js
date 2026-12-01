@@ -959,7 +959,7 @@ async function syncAnalytics(client, instrumentId, analysis, sources, formulaVer
     as_of: asDate(analysis.as_of),
     latest_report_end: pickLaterIso(dbFresh.financial_end, report.end_date),
     instrument: { name: analysis.name || '', list_date: asDate(analysis.list_date) },
-    market: { trade_date: pickLaterIso(dbFresh.trade_date, analysis.latest_market_trade_date), quote_time: quote.quote_time || null, quote_source: quote.source || null },
+    market: { trade_date: asDate(analysis.latest_market_trade_date), quote_time: quote.quote_time || null, quote_source: quote.source || null },
     financial: {
       report_end_date: pickLaterIso(dbFresh.financial_end, report.end_date),
       report_ann_date: pickLaterIso(dbFresh.financial_ann, report.ann_date),

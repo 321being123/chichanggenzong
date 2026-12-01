@@ -143,7 +143,7 @@ async function checkAsync(name, fn) {
   check('有知识写作权限的用户可以新增分类', () => {
     const layer = ks.stack.find(item => item.route && item.route.path === '/categories' && item.route.methods.post);
     const middlewareNames = layer.route.stack.map(item => item.handle.name);
-    assert.ok(middlewareNames.includes('requireNotesWrite'), '新增分类未使用投资笔记写作权限');
+    assert.ok(middlewareNames.includes('requireKsWrite'), '新增分类应允许具备笔记或研究讨论写作权限的用户');
   });
   check('分类修改和删除仅限分类所有者', () => {
     const layers = ks.stack.filter(item => item.route && item.route.path === '/categories/:id');
@@ -165,13 +165,13 @@ async function checkAsync(name, fn) {
     assert.ok(presenter.includes('article_kind: editingKind'), '保存时未提交栏目类型');
     assert.ok(/draft\.entityLinks[\s\S]{0,80}'research'/.test(presenter),
       '带实体关联的上下文草稿未识别为研究讨论');
-    assert.ok(/editingKind === 'research' \? null : form\.categoryId/.test(presenter),
-      '研究讨论不应写入笔记分类');
-    // 服务端研究文章必须有关联且拒绝笔记分类
+    assert.ok(/category_id:\s*form\.categoryId\s*\|\|\s*null/.test(presenter),
+      '#151: 投资笔记与研究讨论保存时均应提交所属分类');
+    // 服务端研究文章仍须关联至少一个标的，且不再拒绝设置 category_id（#151）
     const routeSrc = require('fs').readFileSync(
       require('path').join(__dirname, '..', '..', 'server/routes/knowledge.js'), 'utf8');
     assert.ok(routeSrc.includes('研究文章必须关联至少一个证券、公司或套利案例'));
-    assert.ok(routeSrc.includes('研究讨论按关联标的组织，不支持新建笔记分类'));
+    assert.ok(!routeSrc.includes('研究讨论按关联标的组织，不支持新建笔记分类'));
   });
 
   check('文章修改、删除、发布仅限文章作者', () => {

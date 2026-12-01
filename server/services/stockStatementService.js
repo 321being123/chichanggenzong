@@ -142,11 +142,14 @@ function isPreviousQuarter(current, prior) {
 
 function comparisonOf({ rows, comparisonRows, index, metricCode, metricRawCode, rawValue, statement, compare, measureType, market }) {
   if (compare === 'none') return { value: null, status: null, reason: null, source: null, unit: null };
+  // F-06 会计守卫：累计流量表当期行不直接做跨累计期环比（单季环比统一由 singleFlowOf 在单季行提供）
+  if (compare === 'qoq' && statement !== 'balance') {
+    return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'cumulative_flow_qoq_not_supported', source: null, unit: null };
+  }
   const current = rows[index];
   const nativeCmp = parseCoverage(current && current.statement_comparisons);
   const nativeMap = nativeCmp && nativeCmp[compare];
   const nativeVal = nativeMap && metricRawCode ? contract.finite(nativeMap[metricRawCode]) : null;
-  // 优先透传理杏仁原生同比/环比（含流量表原生 t_c2c，#86）；仅当来源未提供原生环比时，累计流量表仍按规则标记不可比。
   if (nativeVal !== null) {
     return {
       value: nativeVal,
@@ -155,9 +158,6 @@ function comparisonOf({ rows, comparisonRows, index, metricCode, metricRawCode, 
       source: 'lixinger_native',
       unit: measureType === 'percent' ? 'percent' : 'ratio',
     };
-  }
-  if (compare === 'qoq' && statement !== 'balance') {
-    return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'cumulative_flow_qoq_not_supported', source: null, unit: null };
   }
   if (measureType !== 'currency' && measureType !== 'percent') {
     return { value: null, status: contract.FIELD_STATUS.NOT_APPLICABLE, reason: 'comparison_method_unverified', source: null, unit: null };

@@ -1211,6 +1211,8 @@
     <div class="profile-card">
       <h3>账号信息</h3>
       <div class="info-row"><span>登录账号</span><span id="info-username"></span></div>
+      <div class="info-row"><span>登记手机号</span><span id="info-phone">—</span></div>
+      <div class="info-row"><span>会员状态</span><span id="info-membership">普通用户</span></div>
       <div class="info-row"><span>最后登录</span><span id="info-lastlogin"></span></div>
       <button class="btn btn-primary btn-logout" data-act="logout">退出登录</button>
     </div>
@@ -1601,6 +1603,24 @@ async function loadProfile() {
     if (pu) pu.textContent = '@' + p.username;
     const iu = document.getElementById('info-username');
     if (iu) iu.textContent = p.username;
+    const ip = document.getElementById('info-phone');
+    if (ip) ip.textContent = p.phone || '未登记';
+    const im = document.getElementById('info-membership');
+    if (im) {
+      const exps = (myProfile && myProfile.roleExpirations) || {};
+      const roles = (myProfile && myProfile.roles) || [];
+      if (roles.indexOf('custom.paid_member') >= 0) {
+        const expTs = exps['custom.paid_member'];
+        if (expTs) {
+          const expDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(expTs));
+          im.textContent = '付费会员（有效期至 ' + expDay + '）';
+        } else {
+          im.textContent = '付费会员（长期有效）';
+        }
+      } else {
+        im.textContent = '普通用户';
+      }
+    }
     const il = document.getElementById('info-lastlogin');
     if (il) il.textContent = p.last_login ? String(p.last_login).replace('T', ' ').slice(0, 19) : '—';
     const list = document.getElementById('profile-accounts');

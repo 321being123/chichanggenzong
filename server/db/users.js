@@ -36,7 +36,7 @@ async function updateUserAccounts(username, accountsList) {
 
 async function getUserProfile(username) {
   const { rows } = await pool.query(
-    'SELECT username, nickname, bio, avatar, email, last_login, role, status, knowledge_enabled, permissions, accounts FROM users WHERE username=$1',
+    'SELECT username, nickname, bio, avatar, email, phone, phone_verified_at, last_login, role, status, knowledge_enabled, permissions, accounts FROM users WHERE username=$1',
     [username]
   );
   const r = rows[0];
@@ -47,6 +47,8 @@ async function getUserProfile(username) {
     bio: r.bio || '',
     avatar: r.avatar || '',
     email: r.email || '',
+    phone: r.phone || '',
+    phoneVerifiedAt: r.phone_verified_at || null,
     last_login: r.last_login || null,
     role: r.role || 'user',
     status: r.status || 'active',
@@ -61,13 +63,36 @@ async function getUserAuth(username) {
   const { rows } = await pool.query(
     // subject_identity 与通知收件人同口径：建号即生成且不可复用的主体身份（迁移 187）。
     // 只暴露摘要给前端缓存隔离，鉴权仍由服务端比对。
-    `SELECT username, password, role, status, email, auth_version,
+    `SELECT username, password, role, status, email, phone, phone_verified_at, auth_version,
             subject_id::text AS subject_identity,
             COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity
        FROM users WHERE username=$1`,
     [username]
   );
   return rows[0] || null;
+}
+
+// 登录标识解析：优先精确匹配 username；未命中且为 11 位中国大陆手机号时，
+// 仅当存在全表唯一一条 active 且经管理员核验通过（phone_verified_at IS NOT NULL）的账号时才返回，
+// 防止未核验冒填或历史重号造成串登。
+async function getUserAuthByIdentifier(identifier) {
+  const id = String(identifier || '').normalize('NFC').trim();
+  if (!id) return null;
+  const direct = await getUserAuth(id);
+  if (direct) return direct;
+  if (!/^1[3-9]\d{9}$/.test(id)) return null;
+  const { rows } = await pool.query(
+    `SELECT username, password, role, status, email, phone, phone_verified_at, auth_version,
+            subject_id::text AS subject_identity,
+            COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity
+       FROM users
+      WHERE phone = $1
+        AND status = 'active'
+        AND phone_verified_at IS NOT NULL
+      LIMIT 2`,
+    [id]
+  );
+  return rows.length === 1 ? rows[0] : null;
 }
 
 async function getUserForPasswordReset(username, email) {
@@ -182,6 +207,7 @@ async function updateUserProfile(username, fields) {
   if (fields.bio !== undefined) { sets.push('bio=$' + (i++)); vals.push(fields.bio); }
   if (fields.avatar !== undefined) { sets.push('avatar=$' + (i++)); vals.push(fields.avatar); }
   if (fields.email !== undefined) { sets.push('email=$' + (i++)); vals.push(fields.email); }
+  if (fields.phone !== undefined) { sets.push('phone=$' + (i++)); vals.push(fields.phone); }
   if (sets.length === 0) return;
   await pool.query('UPDATE users SET ' + sets.join(', ') + ' WHERE username=$1', vals);
 }
@@ -209,6 +235,7 @@ module.exports = {
   updateUserAccounts,
   getUserProfile,
   getUserAuth,
+  getUserAuthByIdentifier,
   getUserForPasswordReset,
   countUsers,
   listUsers,

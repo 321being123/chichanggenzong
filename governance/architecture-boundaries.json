@@ -2004,6 +2004,27 @@
       "note": "后台用户与权限统一视图：用户、自定义角色与影响预览、功能权限反查、授权记录与失管课堂接管；取数经 siteApi"
     },
     {
+      "path": "public/js/admin-membership.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "后台用户与权限→社群会员子页：登记批次、二维码、待核对批量勾选与撤回；取数经 siteApi"
+    },
+    {
+      "path": "public/js/membership-join.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "手机端社群会员一页免验证码登记页逻辑；取数经 siteApi"
+    },
+    {
+      "path": "server/services/membershipService.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "付费社群会员年度授权与登记核对用例编排，0 SQL（SQL 在 membershipRepository / accessControlRepository）"
+    },
+    {
       "path": "public/js/site-auth.js",
       "role": "frontend_infrastructure",
       "batch": 4,
@@ -2154,6 +2175,7 @@
           "public/shared/business-table.js",
           "public/js/admin-analytics.js",
           "public/js/presenters/admin-analytics-presenter.js",
+          "public/js/admin-membership.js",
           "public/js/admin-access.js",
           "public/js/admin-feedback.js",
           "public/js/presenters/admin-feedback-presenter.js",

@@ -1,0 +1,125 @@
+/* 手机端优先的付费社群会员一页登记样式（严格复用 :root 设计令牌，输入字号 >= 16px 防 iOS 缩放） */
+.join-page {
+  align-items: flex-start;
+  padding-top: 28px;
+}
+
+.join-box {
+  width: 440px;
+  max-width: 100%;
+  padding: 28px 24px;
+}
+
+.join-loading {
+  text-align: center;
+  padding: 36px 12px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.join-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 18px;
+}
+
+.join-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+}
+
+.join-account-banner {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+
+.join-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.join-mode-tab {
+  min-height: 44px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 8px 10px;
+}
+
+.join-mode-tab.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--text-inverse);
+}
+
+.join-box .form-group input {
+  font-size: 16px;
+  min-height: 46px;
+}
+
+.join-submit-btn {
+  width: 100%;
+  min-height: 46px;
+  font-size: 15px;
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.join-result {
+  text-align: center;
+  padding: 12px 4px 4px;
+}
+
+.join-result-icon {
+  font-size: 38px;
+  margin-bottom: 10px;
+}
+
+.join-result-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0 0 8px;
+}
+
+.join-result-desc {
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  margin: 0 0 20px;
+}
+
+@media (max-width: 760px) {
+  .join-page {
+    padding: 16px 12px 32px;
+  }
+
+  .join-box {
+    padding: 22px 16px;
+    border-radius: var(--r-lg);
+  }
+}

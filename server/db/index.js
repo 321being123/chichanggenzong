@@ -31,6 +31,7 @@ module.exports = {
   isLegacyHash: util.isLegacyHash,
   getUserProfile: users.getUserProfile,
   getUserAuth: users.getUserAuth,
+  getUserAuthByIdentifier: users.getUserAuthByIdentifier,
   getUserForPasswordReset: users.getUserForPasswordReset,
   countUsers: users.countUsers,
   listUsers: users.listUsers,

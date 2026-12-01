@@ -49,6 +49,7 @@ function accessAvailableTabs() {
   }
   if (accessHas('access.manage')) {
     tabs.push({ id: 'roles', label: '角色' });
+    tabs.push({ id: 'membership', label: '社群会员' });
     tabs.push({ id: 'permissions', label: '功能权限' });
     tabs.push({ id: 'audit', label: '授权记录' });
   }
@@ -81,6 +82,8 @@ async function renderAccess() {
       var qs = 'limit=' + accessState.members.limit + '&offset=' + accessState.members.offset
         + (accessState.members.search ? '&search=' + encodeURIComponent(accessState.members.search) : '');
       tasks.push(window.siteApi.get(canAccessManage ? ('/api/admin/access/members?' + qs) : ('/api/admin/users?' + qs)));
+    } else if (accessState.tab === 'membership' && canAccessManage) {
+      if (typeof loadMembershipAdminData === 'function') tasks.push(loadMembershipAdminData());
     } else if (accessState.tab === 'audit' && canAccessManage) {
       tasks.push(window.siteApi.get('/api/admin/access/audit?limit=80'));
       tasks.push(window.siteApi.get('/api/admin/access/classrooms?page=1&pageSize=30'));
@@ -132,6 +135,7 @@ function paintAccessView(tabs) {
   var content = '';
   if (accessState.tab === 'users') content = accessUsersTabHtml();
   else if (accessState.tab === 'roles') content = accessRolesTabHtml();
+  else if (accessState.tab === 'membership') content = typeof membershipAdminTabHtml === 'function' ? membershipAdminTabHtml() : '';
   else if (accessState.tab === 'permissions') content = accessPermissionsTabHtml();
   else if (accessState.tab === 'audit') content = accessAuditTabHtml();
 
@@ -197,6 +201,8 @@ function bindAccessEvents(el) {
         else if (act === 'toggle') openToggleRolePreview(code, btn.getAttribute('data-next-active') === '1');
       });
     });
+  } else if (accessState.tab === 'membership') {
+    if (typeof bindMembershipAdminEvents === 'function') bindMembershipAdminEvents(el);
   } else if (accessState.tab === 'permissions') {
     var sel = document.getElementById('access-reverse-select');
     if (sel) {
@@ -241,11 +247,16 @@ function accessUsersTabHtml() {
   var rows = list.length ? list.map(function (m) {
     var activeRoles = m.roles || [];
     var inactiveRoles = m.inactive_roles || [];
+    var expiredRoles = m.expired_roles || [];
+    var roleExps = m.role_expirations || {};
     var perms = m.permissions || [];
     var roleTags = activeRoles.map(function (code) {
       var isOwner = code === accessState.ownerRole;
-      return '<span class="tag ' + (isOwner ? 'tag-a' : 'tag-ok') + '">' + accessEscape(roleNames[code] || code) + '</span>';
-    }).concat(inactiveRoles.map(function (code) {
+      var expTxt = roleExps[code] && typeof membershipDateStr === 'function' ? (' · 至 ' + membershipDateStr(roleExps[code])) : '';
+      return '<span class="tag ' + (isOwner ? 'tag-a' : 'tag-ok') + '">' + accessEscape((roleNames[code] || code) + expTxt) + '</span>';
+    }).concat(expiredRoles.map(function (code) {
+      return '<span class="tag tag-over">' + accessEscape((roleNames[code] || code) + '（已过期）') + '</span>';
+    })).concat(inactiveRoles.map(function (code) {
       return '<span class="tag">' + accessEscape((roleNames[code] || code) + '（已停用）') + '</span>';
     })).join(' ') || '<span class="tag">普通用户</span>';
 
@@ -275,6 +286,8 @@ function accessUsersTabHtml() {
 
     return '<tr>' +
       '<td><strong>' + accessEscape(m.username) + '</strong>' + (disabled ? ' <span class="tag tag-over">已禁用</span>' : '') +
+        (m.nickname ? '<div class="sub">昵称：' + accessEscape(m.nickname) + '</div>' : '') +
+        (m.phone ? '<div class="sub">手机：' + accessEscape(m.phone) + '</div>' : '') +
         (m.email ? '<div class="sub">' + accessEscape(m.email) + '</div>' : '') + '</td>' +
       '<td>' + roleTags + '</td>' +
       '<td>' + (frontTags.join(' ') || '<span class="sub">普通用户范围</span>') + '</td>' +

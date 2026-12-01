@@ -39,6 +39,7 @@ const notificationsRouter = require('./routes/notifications');
 const shareRouter = require('./routes/share');
 const classroomRouter = require('./routes/classroom');
 const classroomSseHub = require('./services/classroomSseHub');
+const membershipRouter = require('./routes/membership');
 const telemetryRouter = require('./routes/telemetry');
 // 单一后台任务注册清单（Web 兼容模式与独立 Worker 共用）：见 server/scheduler.js
 const { startScheduler } = require('./scheduler');
@@ -186,6 +187,7 @@ async function start() {
   app.use('/api/feedback', feedbackRouter);      // 意见反馈：公开列表/我的反馈/排名/版本关联/回复/截图
   app.use('/api/notifications', notificationsRouter); // 站内通知：本人收件箱/未读数/已读
   app.use('/api/classroom', classroomRouter); // 股市模拟沙盘：建场/控场/学员配置/结算/SSE
+  app.use('/api/membership', membershipRouter); // 付费社群会员：专属链接摘要/手机一步注册登记/续期提交
   app.use('/', shareRouter);      // 通用分享：公开证券分析页 /s/security/:kind/:code、二维码与微信签名配置
 
   // 健康检查（无需登录）：liveness 与 readiness 供反向代理/编排探测

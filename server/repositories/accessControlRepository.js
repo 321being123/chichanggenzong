@@ -116,19 +116,21 @@ async function selectRolesByCodes(codes, executor) {
   return rows;
 }
 
-// 账号有效权限并集：只认当前主体的有效绑定，角色停用即不贡献权限
+// 账号有效权限并集：只认当前主体未过期的有效绑定，角色停用或到期即不贡献权限
 async function selectSubjectAccess(username, executor) {
   const { rows } = await runner(executor).query(
     `SELECT COALESCE(array_agg(DISTINCT ar.code) FILTER (WHERE ar.code IS NOT NULL), '{}') AS roles,
-            COALESCE(array_agg(DISTINCT rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
+            COALESCE(array_agg(DISTINCT rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions,
+            COALESCE(jsonb_object_agg(ar.code, mr.expires_at) FILTER (WHERE ar.code IS NOT NULL), '{}'::jsonb) AS role_expirations
        FROM public.auth_member_roles mr
        JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE u.username = $1`,
+      WHERE u.username = $1
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())`,
     [username]
   );
-  return rows[0] || { roles: [], permissions: [] };
+  return rows[0] || { roles: [], permissions: [], role_expirations: {} };
 }
 
 async function insertAudit(executor, evt) {
@@ -148,7 +150,7 @@ async function selectRoles(executor, opts) {
             ar.config_version::text AS config_version, ar.created_by, ar.updated_by,
             ar.created_at, ar.updated_at,
             COALESCE(array_agg(DISTINCT rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions,
-            COUNT(DISTINCT mr.subject_id)::int AS member_count
+            COUNT(DISTINCT mr.subject_id) FILTER (WHERE mr.subject_id IS NOT NULL AND (mr.expires_at IS NULL OR mr.expires_at > now()))::int AS member_count
        FROM public.auth_roles ar
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
        LEFT JOIN public.auth_member_roles mr ON mr.role_code = ar.code
@@ -164,22 +166,23 @@ async function selectRoles(executor, opts) {
 async function selectMemberAccess(username, executor) {
   const { rows } = await runner(executor).query(
     `SELECT u.username, u.subject_id::text AS subject_id, u.status, u.role,
-            u.email, u.nickname, u.created_at, u.last_login,
+            u.email, u.nickname, u.phone, u.phone_verified_at, u.created_at, u.last_login,
             u.access_config_version::text AS config_version,
-            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active), '{}') AS roles,
-            COALESCE(array_agg(DISTINCT rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL AND ar.is_active), '{}') AS permissions
+            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active AND (mr.expires_at IS NULL OR mr.expires_at > now())), '{}') AS roles,
+            COALESCE(array_agg(DISTINCT rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL AND ar.is_active AND (mr.expires_at IS NULL OR mr.expires_at > now())), '{}') AS permissions
        FROM public.users u
        LEFT JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
        LEFT JOIN public.auth_roles ar ON ar.code = mr.role_code
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code AND ar.is_active
       WHERE u.username = $1
-      GROUP BY u.username, u.subject_id, u.status, u.role, u.email, u.nickname,
+      GROUP BY u.username, u.subject_id, u.status, u.role, u.email, u.nickname, u.phone, u.phone_verified_at,
                u.created_at, u.last_login, u.access_config_version`,
     [username]
   );
   if (!rows[0]) return null;
   const { rows: bindings } = await runner(executor).query(
-    `SELECT mr.role_code, mr.source, mr.granted_by, mr.granted_at,
+    `SELECT mr.role_code, mr.source, mr.granted_by, mr.granted_at, mr.expires_at,
+            (mr.expires_at IS NOT NULL AND mr.expires_at <= now()) AS is_expired,
             ar.name AS role_name, ar.kind AS role_kind, ar.is_active AS role_active,
             ar.config_version::text AS role_config_version,
             COALESCE(array_agg(rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
@@ -188,9 +191,9 @@ async function selectMemberAccess(username, executor) {
        JOIN public.auth_roles ar ON ar.code = mr.role_code
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
       WHERE u.username = $1
-      GROUP BY mr.role_code, mr.source, mr.granted_by, mr.granted_at,
+      GROUP BY mr.role_code, mr.source, mr.granted_by, mr.granted_at, mr.expires_at,
                ar.name, ar.kind, ar.is_active, ar.config_version
-      ORDER BY ar.is_active DESC, ar.kind, mr.role_code`,
+      ORDER BY (mr.expires_at IS NOT NULL AND mr.expires_at <= now()), ar.is_active DESC, ar.kind, mr.role_code`,
     [username]
   );
   return Object.assign({}, rows[0], { roleBindings: bindings });
@@ -199,7 +202,10 @@ async function selectMemberAccess(username, executor) {
 async function countMembers(search, executor) {
   const params = [];
   let where = '';
-  if (search) { params.push('%' + String(search).trim() + '%'); where = 'WHERE u.username ILIKE $1'; }
+  if (search) {
+    params.push('%' + String(search).trim() + '%');
+    where = 'WHERE (u.username ILIKE $1 OR u.phone ILIKE $1 OR COALESCE(u.nickname, \'\') ILIKE $1)';
+  }
   const { rows } = await runner(executor).query(
     'SELECT COUNT(*)::int AS c FROM public.users u ' + where, params);
   return rows[0].c;
@@ -207,19 +213,21 @@ async function countMembers(search, executor) {
 
 async function selectMembers(params, executor) {
   const { rows } = await runner(executor).query(
-    `SELECT u.username, u.status, u.role, u.email, u.created_at, u.last_login,
+    `SELECT u.username, u.status, u.role, u.email, u.nickname, u.phone, u.phone_verified_at, u.created_at, u.last_login,
             u.access_config_version::text AS config_version,
             (SELECT COUNT(*)::int FROM public.accounts a WHERE a.username = u.username) AS account_count,
-            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active), '{}') AS roles,
+            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active AND (mr.expires_at IS NULL OR mr.expires_at > now())), '{}') AS roles,
             COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND NOT ar.is_active), '{}') AS inactive_roles,
-            COALESCE(array_agg(DISTINCT rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL AND ar.is_active), '{}') AS permissions
+            COALESCE(array_agg(DISTINCT ar.code ORDER BY ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active AND mr.expires_at IS NOT NULL AND mr.expires_at <= now()), '{}') AS expired_roles,
+            COALESCE(jsonb_object_agg(ar.code, mr.expires_at) FILTER (WHERE ar.code IS NOT NULL AND mr.expires_at IS NOT NULL), '{}'::jsonb) AS role_expirations,
+            COALESCE(array_agg(DISTINCT rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL AND ar.is_active AND (mr.expires_at IS NULL OR mr.expires_at > now())), '{}') AS permissions
        FROM public.users u
        LEFT JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
        LEFT JOIN public.auth_roles ar ON ar.code = mr.role_code
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code AND ar.is_active
-       ${params.search ? 'WHERE u.username ILIKE $1' : ''}
-      GROUP BY u.username, u.status, u.role, u.email, u.created_at, u.last_login, u.access_config_version
-      ORDER BY (array_length(array_agg(DISTINCT ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active), 1) IS NULL), u.username
+       ${params.search ? 'WHERE (u.username ILIKE $1 OR u.phone ILIKE $1 OR COALESCE(u.nickname, \'\') ILIKE $1)' : ''}
+      GROUP BY u.username, u.status, u.role, u.email, u.nickname, u.phone, u.phone_verified_at, u.created_at, u.last_login, u.access_config_version
+      ORDER BY (array_length(array_agg(DISTINCT ar.code) FILTER (WHERE ar.code IS NOT NULL AND ar.is_active AND (mr.expires_at IS NULL OR mr.expires_at > now())), 1) IS NULL), u.username
       LIMIT $${params.search ? 2 : 1} OFFSET $${params.search ? 3 : 2}`,
     params.search ? ['%' + String(params.search).trim() + '%', params.limit, params.offset]
       : [params.limit, params.offset]
@@ -239,12 +247,13 @@ async function selectRolesByPermission(permission, executor) {
 
 async function selectMembersByPermission(permission, executor) {
   const { rows } = await runner(executor).query(
-    `SELECT DISTINCT u.username, u.status, mr.role_code, ar.name AS role_name, mr.source
+    `SELECT DISTINCT u.username, u.status, mr.role_code, ar.name AS role_name, mr.source, mr.expires_at
        FROM public.auth_member_roles mr
        JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
        JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
       WHERE rp.permission = $1
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username, mr.role_code`, [permission]);
   return rows;
 }
@@ -257,6 +266,7 @@ async function selectRoleBoundMembers(roleCode, executor) {
        FROM public.auth_member_roles mr
        JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
       WHERE mr.role_code = $1
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username ASC`,
     [roleCode]
   );
@@ -289,6 +299,7 @@ async function selectEffectivePermissionRowsForUsers(usernames, executor) {
        JOIN public.auth_roles ar ON ar.code = mr.role_code
        LEFT JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
       WHERE u.username = ANY($1::text[])
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username, ar.code, rp.permission`,
     [usernames]
   );
@@ -339,7 +350,8 @@ async function countActiveOwners(ownerRole, executor) {
   const { rows } = await runner(executor).query(
     `SELECT COUNT(*)::int AS c FROM public.auth_member_roles mr
        JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-      WHERE mr.role_code = $1 AND u.status = 'active'`, [ownerRole]);
+      WHERE mr.role_code = $1 AND u.status = 'active'
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())`, [ownerRole]);
   return rows[0].c;
 }
 
@@ -347,7 +359,8 @@ async function selectMemberRoleCodes(username, executor) {
   const { rows } = await runner(executor).query(
     `SELECT mr.role_code FROM public.auth_member_roles mr
        JOIN public.users u ON u.username = mr.username AND u.subject_id = mr.subject_id
-      WHERE u.username = $1`, [username]);
+      WHERE u.username = $1
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())`, [username]);
   return rows.map(function (r) { return r.role_code; });
 }
 
@@ -375,9 +388,17 @@ async function deleteMemberRole(client, username, subjectId, roleCode) {
 
 async function insertMemberRole(client, row) {
   await client.query(
-    `INSERT INTO public.auth_member_roles (username, subject_id, role_code, source, granted_by)
-     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (subject_id, role_code) DO NOTHING`,
-    [row.username, row.subjectId, row.roleCode, row.source, row.grantedBy]);
+    `INSERT INTO public.auth_member_roles (username, subject_id, role_code, source, granted_by, expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (subject_id, role_code) DO NOTHING`,
+    [row.username, row.subjectId, row.roleCode, row.source, row.grantedBy, row.expiresAt || null]);
+}
+
+async function updateMemberRoleExpiration(client, row) {
+  await client.query(
+    `UPDATE public.auth_member_roles
+        SET expires_at = $4, granted_by = $5, granted_at = now()
+      WHERE username = $1 AND subject_id = $2 AND role_code = $3`,
+    [row.username, row.subjectId, row.roleCode, row.expiresAt || null, row.grantedBy || '']);
 }
 
 // 2026-11-30 二期：授权版本与登录版本解耦。
@@ -453,7 +474,8 @@ async function selectRoutingPreview(executor) {
             (SELECT COUNT(*)::int FROM public.auth_member_roles mr
                JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
                JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-              WHERE mr.username = r.username AND mr.subject_id = u.subject_id AND rp.permission = 'feedback.handle') AS handle_roles
+              WHERE mr.username = r.username AND mr.subject_id = u.subject_id AND rp.permission = 'feedback.handle'
+                AND (mr.expires_at IS NULL OR mr.expires_at > now())) AS handle_roles
        FROM public.feedback_routing_recipients r
        LEFT JOIN public.users u ON u.username = r.username
       ORDER BY r.username`, [])).rows;
@@ -494,7 +516,8 @@ async function selectCapableUsernames(usernames, executor) {
        JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
        JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
-      WHERE u.username = ANY($1::text[]) AND u.status='active' AND rp.permission='feedback.handle'`,
+      WHERE u.username = ANY($1::text[]) AND u.status='active' AND rp.permission='feedback.handle'
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())`,
     [usernames]);
   return rows.map(function (r) { return r.username; });
 }
@@ -508,6 +531,7 @@ async function selectEffectiveRoutRecipients(executor) {
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
        JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
       WHERE u.status='active' AND rp.permission='feedback.handle'
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username`, []);
   return rows.map(function (r) { return r.username; });
 }
@@ -519,6 +543,7 @@ async function selectActiveRoleUsernames(roleCode, executor) {
        JOIN public.auth_member_roles mr ON mr.username = u.username AND mr.subject_id = u.subject_id
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
       WHERE u.status = 'active' AND mr.role_code = $1
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username`, [roleCode]);
   return rows.map(function (r) { return r.username; });
 }
@@ -532,6 +557,7 @@ async function selectPrivateReadableUsernames(usernames, executor) {
        JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active
        JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
       WHERE u.username = ANY($1::text[]) AND u.status = 'active' AND rp.permission = 'feedback.read_private'
+        AND (mr.expires_at IS NULL OR mr.expires_at > now())
       ORDER BY u.username`, [usernames]);
   return rows.map(function (r) { return r.username; });
 }
@@ -545,7 +571,7 @@ module.exports = {
   selectRoleBoundMembers, lockUsersByUsernames, selectEffectivePermissionRowsForUsers,
   selectPublicBenchmarksByUsernames, privatizeBenchmarksByUsernames, selectOwnedClassroomsBySubjects,
   countActiveOwners, selectMemberRoleCodes,
-  lockUserRow, selectRoleCodesBySubject, deleteMemberRole, insertMemberRole,
+  lockUserRow, selectRoleCodesBySubject, deleteMemberRole, insertMemberRole, updateMemberRoleExpiration,
   bumpAccessVersion, bumpAccessVersionForUsers, updateUserStatusAndBumpAuthVersion,
   selectAccessAuditLogs,
   selectRoutingSetting, selectRoutingRecipients, selectRoutingPreview, lockRoutingSetting,

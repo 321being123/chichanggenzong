@@ -10,6 +10,7 @@ const asyncHandler = require('../middleware/async');
 const { requirePermission, requireAnyPermission, setPrivateNoStore } = require('../middleware/auth');
 const accessControl = require('../services/accessControl');
 const classroomService = require('../services/classroomService');
+const membershipService = require('../services/membershipService');
 
 function actorOf(req) {
   return (req.authUser && req.authUser.username) || (req.session && req.session.user) || '';
@@ -120,12 +121,13 @@ router.get('/members/:username', requirePermission('access.manage'), asyncHandle
   res.json(row);
 }));
 
-// 分配角色：整体覆盖该账号的角色集合，带并发版本与可选角色版本校验
+// 分配角色：整体覆盖该账号的角色集合，带并发版本与可选角色版本/到期日校验
 router.put('/members/:username/roles', requirePermission('access.manage'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const result = await accessControl.setMemberRoles({
     username: req.params.username,
     roleCodes: body.roleCodes,
+    roleExpirations: body.roleExpirations,
     expectedVersion: body.expectedVersion,
     expectedRoleVersions: body.expectedRoleVersions,
     actor: actorOf(req),
@@ -208,6 +210,104 @@ router.put('/routing', requireAnyPermission(['access.manage', 'feedback.manage_r
   });
   const preview = await accessControl.previewRouting();
   res.json({ setting: result, preview: preview });
+}));
+
+// ---------- 付费社群会员批次与登记核对（仅站点所有者 access.manage）----------
+router.get('/membership/batches', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const list = await membershipService.listBatches();
+  res.json({
+    list: list,
+    defaultRoleCode: membershipService.PAID_MEMBER_ROLE,
+    defaultExpiresDate: membershipService.defaultNextJan31DateStr(),
+  });
+}));
+
+router.post('/membership/batches', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const batch = await membershipService.createBatch({
+    title: body.title,
+    roleCode: body.roleCode,
+    membershipExpiresDate: body.membershipExpiresDate || body.membershipExpiresAt,
+    requireApproval: body.requireApproval,
+    maxUses: body.maxUses,
+    linkValidDays: body.linkValidDays,
+    linkExpiresDate: body.linkExpiresDate || body.linkExpiresAt,
+    actor: actorOf(req),
+    requestId: req.id,
+  });
+  res.status(201).json({ batch: batch });
+}));
+
+router.patch('/membership/batches/:id', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const batch = await membershipService.updateBatch({
+    id: req.params.id,
+    title: body.title,
+    isActive: body.isActive,
+    maxUses: body.maxUses,
+    linkExpiresDate: body.linkExpiresDate || body.linkExpiresAt,
+    expectedVersion: body.expectedVersion,
+    actor: actorOf(req),
+    requestId: req.id,
+  });
+  res.json({ batch: batch });
+}));
+
+router.get('/membership/batches/:id/qrcode', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const fallbackOrigin = (req.protocol || 'http') + '://' + req.get('host');
+  const qr = await membershipService.generateBatchQrCode(req.params.id, fallbackOrigin);
+  res.json(qr);
+}));
+
+router.get('/membership/claims', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const data = await membershipService.listClaims({
+    batchId: req.query.batchId,
+    status: req.query.status,
+    search: req.query.search,
+    limit: req.query.limit,
+    offset: req.query.offset,
+  });
+  res.json(data);
+}));
+
+router.post('/membership/claims/approve', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const result = await membershipService.approveClaims({
+    claimIds: body.claimIds,
+    reviewNote: body.reviewNote,
+    actor: actorOf(req),
+    requestId: req.id,
+  });
+  res.json(result);
+}));
+
+router.post('/membership/claims/:id/reject', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const result = await membershipService.rejectClaim({
+    claimId: req.params.id,
+    reviewNote: body.reviewNote,
+    actor: actorOf(req),
+    requestId: req.id,
+  });
+  res.json(result);
+}));
+
+router.post('/membership/claims/:id/revoke', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const result = await membershipService.revokeClaim({
+    claimId: req.params.id,
+    reviewNote: body.reviewNote,
+    actor: actorOf(req),
+    requestId: req.id,
+  });
+  res.json(result);
+}));
+
+router.get('/membership/claims/export', requirePermission('access.manage'), asyncHandler(async (req, res) => {
+  const csv = await membershipService.exportApprovedClaimsCsv(req.query.batchId);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="paid-members-approved.csv"');
+  res.send(csv);
 }));
 
 module.exports = router;

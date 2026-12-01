@@ -342,7 +342,11 @@ async function syncBuiltinRoles(executor) {
 // ---------- 账号有效权限（每请求算一次，同请求复用）----------
 async function loadSubjectAccess(username, executor) {
   const row = await repo.selectSubjectAccess(username, executor);
-  return { roles: row.roles || [], permissions: row.permissions || [] };
+  return {
+    roles: row.roles || [],
+    permissions: row.permissions || [],
+    roleExpirations: (row.role_expirations && typeof row.role_expirations === 'object') ? row.role_expirations : {},
+  };
 }
 
 async function attachAccess(user, executor) {
@@ -350,6 +354,7 @@ async function attachAccess(user, executor) {
   const access = await loadSubjectAccess(user.username, executor);
   user.roles = access.roles;
   user.grantedPermissions = access.permissions;
+  user.roleExpirations = access.roleExpirations;
   return user;
 }
 
@@ -401,16 +406,17 @@ async function readRole(code, executor) {
 async function readMemberRoles(username, executor) {
   const row = await repo.selectMemberAccess(username, executor);
   if (!row) return null;
-  // 按有效权限整理来源角色，供统一「用户与权限」详情页展示
+  // 按有效权限整理来源角色，供统一「用户与权限」详情页展示（已停用或已过期的角色不计入来源）
   const sourcesByPermission = {};
   (row.roleBindings || []).forEach(function (b) {
-    if (!b.role_active) return;
+    if (!b.role_active || b.is_expired) return;
     (b.permissions || []).forEach(function (perm) {
       if (!sourcesByPermission[perm]) sourcesByPermission[perm] = [];
       sourcesByPermission[perm].push({
         roleCode: b.role_code,
         roleName: b.role_name,
         source: b.source,
+        expiresAt: b.expires_at || null,
       });
     });
   });
@@ -924,16 +930,46 @@ async function setMemberRoles(params) {
 
     const removed = before.filter(function (c) { return next.indexOf(c) < 0; });
     const added = next.filter(function (c) { return before.indexOf(c) < 0; });
+    const roleExpirations = p.roleExpirations && typeof p.roleExpirations === 'object' ? p.roleExpirations : null;
+
+    if (roleExpirations) {
+      if (Object.prototype.hasOwnProperty.call(roleExpirations, OWNER_ROLE) && roleExpirations[OWNER_ROLE]) {
+        throw createError(400, '站点所有者角色不允许设置到期时间');
+      }
+    }
+
+    function normalizeOptionalExpiresAt(raw) {
+      if (raw === null || raw === '') return null;
+      const str = String(raw).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str + 'T23:59:59.999+08:00';
+      const parsed = new Date(str);
+      if (Number.isNaN(parsed.getTime())) throw createError(400, '角色到期时间格式不合法：' + str);
+      return parsed.toISOString();
+    }
 
     for (const code of removed) {
       await repo.deleteMemberRole(client, username, user.subject_id, code);
     }
     const source = p.source === 'bootstrap' ? 'bootstrap' : 'manual';
     for (const code of added) {
+      const exp = roleExpirations && Object.prototype.hasOwnProperty.call(roleExpirations, code)
+        ? normalizeOptionalExpiresAt(roleExpirations[code])
+        : null;
       await repo.insertMemberRole(client, {
         username: username, subjectId: user.subject_id, roleCode: code,
-        source: source, grantedBy: p.actor || '',
+        source: source, grantedBy: p.actor || '', expiresAt: exp,
       });
+    }
+    if (roleExpirations) {
+      for (const code of next) {
+        if (added.indexOf(code) >= 0) continue;
+        if (!Object.prototype.hasOwnProperty.call(roleExpirations, code)) continue;
+        const exp = normalizeOptionalExpiresAt(roleExpirations[code]);
+        await repo.updateMemberRoleExpiration(client, {
+          username: username, subjectId: user.subject_id, roleCode: code,
+          expiresAt: exp, grantedBy: p.actor || '',
+        });
+      }
     }
 
     const afterAccess = await repo.selectSubjectAccess(username, client);

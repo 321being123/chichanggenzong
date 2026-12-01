@@ -1351,6 +1351,11 @@
         "public/admin.html",
         "server/services/feedbackTodo.js",
         "public/js/admin-access.js",
+        "server/routes/membership.js",
+        "server/services/membership*.js",
+        "server/repositories/membership*.js",
+        "public/join.html",
+        "public/js/membership*.js",
         "server/db/migrations/era19*.js",
         "server/scripts/backfillAccessControl.js"
       ],
@@ -1368,7 +1373,12 @@
         "研究讨论写作",
         "模拟沙盘教师",
         "反馈留言待办",
-        "反馈收件"
+        "反馈收件",
+        "付费会员",
+        "社群会员",
+        "会员核对",
+        "会员到期",
+        "年度续费"
       ],
       "read": [
         "docs/后台功能权限研发方案_20261129.md",
@@ -1390,6 +1400,10 @@
         "文章关联与发布"
       ],
       "readSections": {
+        "docs/后台功能权限研发方案_20261129.md": [
+          "## 9. 二期方案（2026-11-30，仓位权限粒度已确认）",
+          "## 11. 三期方案：付费社群会员年度授权与登记核对（2026-12-01，待实施）"
+        ],
         "docs/技术架构.md": [
           "### 7.1 页面级访问矩阵（ACCESS-01）",
           "#### 新功能的权限设计",

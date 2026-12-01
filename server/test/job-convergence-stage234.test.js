@@ -849,6 +849,11 @@ async function main() {
       assert.strictEqual(ev.ok, true);
       assert.strictEqual(ev.mode, 'ipo_evening');
       assert.strictEqual(ev.targetTradeDate, eveningDate, '傍晚前置必须发布 T 日分区以供 ipo_calendar_refresh');
+      assert.deepStrictEqual(ev.publishDatasetCodes, [
+        'bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity', 'ipo_history',
+      ], 'ipo_evening 必须显式回传本模式实际尝试的数据集清单');
+      // 模拟 jobRunnerProcess 收尾必经的 publishJobDatasets 门禁校验：缺 publishDatasetCodes 会触发阶段契约不一致
+      await require('../services/datasetPartitionRegistry').publishJobDatasets('exchange_announcements_sync', eveningDate, ev);
       assert.deepStrictEqual(calls, [
         'convertible_bond_announcement_history_sync:calendar',
         'ipo_history_sync:prediction_ready',
@@ -868,6 +873,17 @@ async function main() {
       );
 
       calls.length = 0;
+      const enrich = await convergence.runExchangeAnnouncementsSync('scheduled', eveningDate, { mode: 'ipo_evening_enrichment' }, async (jobCode, reason, businessDate, stageContext) => {
+        calls.push(`${jobCode}:${stageContext.mode}`);
+        return { ok: true, mode: 'enrichment', status: 'succeeded', stageComplete: true, publishDatasetCodes: [] };
+      });
+      assert.strictEqual(enrich.ok, true);
+      assert.strictEqual(enrich.mode, 'ipo_evening_enrichment');
+      assert.deepStrictEqual(enrich.publishDatasetCodes, []);
+      assert.deepStrictEqual(calls, ['ipo_history_sync:enrichment']);
+      await require('../services/datasetPartitionRegistry').publishJobDatasets('exchange_announcements_sync', eveningDate, enrich);
+
+      calls.length = 0;
       const wk = await convergence.runExchangeAnnouncementsSync('scheduled', mondayDate, { mode: 'weekend_arbitrage' }, async (jobCode, reason, businessDate, stageContext) => {
         calls.push(`${jobCode}:${stageContext.mode}`);
         if (stageContext.mode === 'stock_swap_settle') return fakeSuccess('stock_swap_settle', ['stock_swap_settlements'], mondayDate);
@@ -875,7 +891,97 @@ async function main() {
       });
       assert.strictEqual(wk.ok, true);
       assert.strictEqual(wk.mode, 'weekend_arbitrage');
+      assert.deepStrictEqual(wk.publishDatasetCodes, ['arbitrage_cases', 'stock_swap_settlements']);
       assert.deepStrictEqual(calls, ['arbitrage_sync:core', 'arbitrage_sync:stock_swap_settle']);
+      await require('../services/datasetPartitionRegistry').publishJobDatasets('exchange_announcements_sync', mondayDate, wk);
+
+      const blockedEvening = await convergence.runExchangeAnnouncementsSync('scheduled', '', { mode: 'ipo_evening' }, async () => {
+        throw new Error('缺少业务日期时不应执行子阶段');
+      });
+      assert.strictEqual(blockedEvening.ok, false);
+      assert.deepStrictEqual(blockedEvening.publishDatasetCodes, []);
+      await require('../services/datasetPartitionRegistry').publishJobDatasets('exchange_announcements_sync', eveningDate, blockedEvening);
+    } finally {
+      await cleanup();
+    }
+  });
+  await checkAsync('后台告警根因回归：exchange_announcements_sync core 必须向分红与换股子阶段透传目标交易日而非执行日', async () => {
+    const execDate = '2027-01-16';
+    const tradeDate = '2027-01-15';
+    const { publishDatasetPartition } = require('../services/datasetPartitions');
+    const { publishJobDatasets } = require('../services/datasetPartitionRegistry');
+    const cleanup = async () => {
+      await pool.query(
+        `DELETE FROM ops.dataset_partitions
+          WHERE partition_key = ANY($1::date[]) AND dataset_code = ANY($2::text[])`,
+        [[tradeDate, execDate], [
+          'bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events',
+          'ipo_history', 'arbitrage_cases', 'stock_cash_dividend_facts', 'stock_swap_settlements',
+        ]],
+      );
+    };
+    await cleanup();
+    try {
+      const seenArbitrageTargets = {};
+      const res = await convergence.runExchangeAnnouncementsSync('scheduled', execDate, { targetTradeDate: tradeDate }, async (jobCode, reason, businessDate, stageContext) => {
+        if (jobCode === 'convertible_bond_announcement_history_sync') {
+          return fakeSuccess('core', ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'], tradeDate);
+        }
+        if (jobCode === 'ipo_history_sync') return fakeSuccess('core', ['ipo_history'], tradeDate);
+        seenArbitrageTargets[stageContext.mode] = stageContext.targetDate;
+        if (stageContext.mode === 'cash_dividends') {
+          // 真实 cashDividendFacts 行为：按传入的 targetDate 自行发布分区并返回 publishDatasets: false
+          const publishKey = stageContext.targetDate || businessDate;
+          await publishDatasetPartition('stock_cash_dividend_facts', 'GLOBAL', {
+            partitionKey: publishKey, dataAsOf: publishKey, status: 'published', rowCount: 2,
+            diagnostics: { quality_status: 'passed', query_status: 'success' },
+          });
+          return { ok: true, mode: 'cash_dividends', status: 'succeeded', stageComplete: true, dataAsOf: publishKey, publishDatasets: false, publishDatasetCodes: ['stock_cash_dividend_facts'] };
+        }
+        if (stageContext.mode === 'stock_swap_settle') {
+          const publishKey = stageContext.targetDate || businessDate;
+          await publishDatasetPartition('stock_swap_settlements', 'GLOBAL', {
+            partitionKey: publishKey, dataAsOf: publishKey, status: 'published', rowCount: 0,
+            diagnostics: { quality_status: 'passed', verified_no_change: true },
+          });
+          return { ok: true, mode: 'stock_swap_settle', status: 'succeeded', stageComplete: true, dataAsOf: publishKey, publishDatasets: false, publishDatasetCodes: ['stock_swap_settlements'] };
+        }
+        return fakeSuccess('core', ['arbitrage_cases'], tradeDate);
+      });
+      assert.strictEqual(seenArbitrageTargets.core, tradeDate, 'arbitrage_cases 必须收到目标交易日');
+      assert.strictEqual(seenArbitrageTargets.cash_dividends, tradeDate, 'cash_dividends 必须收到目标交易日，不得退回执行日');
+      assert.strictEqual(seenArbitrageTargets.stock_swap_settle, tradeDate, 'stock_swap_settle 必须收到目标交易日，不得退回执行日');
+      assert.strictEqual(res.ok, true, `core 聚合必须成功，实际错误：${res.error || '无'}`);
+      assert.deepStrictEqual(res.failedDatasets, []);
+      await publishJobDatasets('exchange_announcements_sync', tradeDate, res);
+      const { rows } = await pool.query(
+        `SELECT dataset_code, partition_key::text AS partition_key, status
+           FROM ops.dataset_partitions
+          WHERE dataset_code = ANY($1::text[]) AND partition_key = ANY($2::date[])
+          ORDER BY dataset_code, partition_key`,
+        [['stock_cash_dividend_facts', 'stock_swap_settlements'], [tradeDate, execDate]],
+      );
+      assert.deepStrictEqual(rows, [
+        { dataset_code: 'stock_cash_dividend_facts', partition_key: tradeDate, status: 'published' },
+        { dataset_code: 'stock_swap_settlements', partition_key: tradeDate, status: 'published' },
+      ], '分红与换股分区必须严格落在目标交易日而非执行日');
+
+      // 破坏性反例：若子阶段错误写到执行日而目标交易日无分区，发布门禁仍必须拦截并产出诊断告警
+      await cleanup();
+      const bad = await convergence.runExchangeAnnouncementsSync('scheduled', execDate, { targetTradeDate: tradeDate, pendingStages: ['cash_dividends'] }, async (jobCode, reason, businessDate, stageContext) => {
+        await publishDatasetPartition('stock_cash_dividend_facts', 'GLOBAL', {
+          partitionKey: execDate, dataAsOf: execDate, status: 'published', rowCount: 1,
+          diagnostics: { quality_status: 'passed', query_status: 'success' },
+        });
+        return { ok: true, mode: 'cash_dividends', status: 'succeeded', stageComplete: true, dataAsOf: execDate, publishDatasets: false, publishDatasetCodes: ['stock_cash_dividend_facts'] };
+      });
+      assert.strictEqual(bad.ok, false, '目标交易日分区缺失时必须拒绝通过');
+      assert.deepStrictEqual(bad.failedDatasets, ['stock_cash_dividend_facts']);
+      assert.deepStrictEqual(bad.publishDatasetCodes, ['stock_cash_dividend_facts']);
+      const { buildDatasetDiagnosticAlerts } = require('../services/jobOrchestrator');
+      const diagAlerts = buildDatasetDiagnosticAlerts({ job_code: 'exchange_announcements_sync', business_date: execDate, request_payload: { targetTradeDate: tradeDate } }, bad);
+      assert.strictEqual(diagAlerts.length, 1, '失败数据集仍必须产出降级诊断告警');
+      assert.strictEqual(diagAlerts[0].scopeKey, `stock_cash_dividend_facts:GLOBAL:${tradeDate}`);
     } finally {
       await cleanup();
     }

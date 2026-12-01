@@ -136,6 +136,14 @@ async function runAggregate({ stages, targetDate, runChild, pendingStages = [], 
     });
   }
 
+  const attemptedDatasets = [];
+  for (const stage of stages) {
+    if (resumeStages.length && !resumeStages.includes(stage.id)) continue;
+    for (const dataset of stage.datasets || []) {
+      if (!attemptedDatasets.includes(dataset)) attemptedDatasets.push(dataset);
+    }
+  }
+
   const ok = failedDatasets.length === 0 && !continuationRequired;
   const aggregate = {
     ok,
@@ -146,6 +154,10 @@ async function runAggregate({ stages, targetDate, runChild, pendingStages = [], 
     partitionKey: targetDate,
     trade_date: targetDate,
     targetTradeDate: targetDate,
+    // 显式回传本模式实际尝试的数据集清单：jobRunnerProcess 随后会调用 publishJobDatasets，
+    // 缺省该字段会退回使用任务全量 producesDatasets，导致多模式任务（如 ipo_evening / weekend_arbitrage）
+    // 触发「实际发布数据集与阶段契约不一致」；同时保留 buildDatasetDiagnosticAlerts 对本轮失败数据集的告警归属。
+    publishDatasetCodes: attemptedDatasets,
     stageSummaries: summaries,
     failedDatasets,
     pendingStages: pendingStageIds,
@@ -275,7 +287,7 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
   const runDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '')) ? String(businessDate).slice(0, 10) : null;
   if (mode === 'weekend_arbitrage') {
     const targetDate = runDate || targetTradeDateOf('exchange_announcements_sync', businessDate, context);
-    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少目标日期', failedDatasets: [] };
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少目标日期', failedDatasets: [], publishDatasetCodes: [] };
     const stages = [
       { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core', targetDate } },
       { id: 'stock_swap_settle', jobCode: 'arbitrage_sync', datasets: ['stock_swap_settlements'], context: { mode: 'stock_swap_settle', targetDate }, requires: ['arbitrage_cases'] },
@@ -284,7 +296,7 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
   }
   if (mode === 'ipo_evening') {
     const targetDate = runDate;
-    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [] };
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [], publishDatasetCodes: [] };
     // T 日傍晚前置：为 18:05/19:45 的 ipo_calendar_refresh 发布当日 ipo_history、bond_issuance_events 与 bond_listing_liquidity
     const stages = [
       { id: 'bond_calendar', jobCode: 'convertible_bond_announcement_history_sync', datasets: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events', 'bond_listing_liquidity'], context: { mode: 'calendar' } },
@@ -295,21 +307,22 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
   }
   if (mode === 'ipo_evening_enrichment') {
     const targetDate = runDate;
-    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [] };
+    if (!targetDate) return { ok: false, status: 'blocked', mode, error: '缺少业务日期', failedDatasets: [], publishDatasetCodes: [] };
     const stages = [
       { id: 'ipo_enrichment', jobCode: 'ipo_history_sync', datasets: [], publish: false, context: { mode: 'enrichment' } },
     ];
     return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode });
   }
   const targetDate = targetTradeDateOf('exchange_announcements_sync', businessDate, context);
-  if (!targetDate) return { ok: false, status: 'blocked', mode: 'core', error: '缺少目标交易日', failedDatasets: [] };
+  if (!targetDate) return { ok: false, status: 'blocked', mode: 'core', error: '缺少目标交易日', failedDatasets: [], publishDatasetCodes: [] };
   const stages = [
     { id: 'bond_announcements', jobCode: 'convertible_bond_announcement_history_sync', datasets: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'], context: { mode: 'core' } },
     { id: 'ipo_history', jobCode: 'ipo_history_sync', datasets: ['ipo_history'], context: { mode: 'core' } },
-    { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core' } },
-    // 现金分红与换股结算是同一任务的两个独立阶段：任一失败都不得阻断另一阶段。
-    { id: 'cash_dividends', jobCode: 'arbitrage_sync', datasets: ['stock_cash_dividend_facts'], context: { mode: 'cash_dividends' } },
-    { id: 'stock_swap_settle', jobCode: 'arbitrage_sync', datasets: ['stock_swap_settlements'], context: { mode: 'stock_swap_settle' }, requires: ['arbitrage_cases'] },
+    { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core', targetDate } },
+    // 现金分红与换股结算是同一任务的两个独立阶段：任一失败都不得阻断另一阶段；
+    // 两者均须显式传入 targetDate（上一交易日），否则子 Runner 会退回使用执行日 businessDate 导致分区日期错位与校验失败。
+    { id: 'cash_dividends', jobCode: 'arbitrage_sync', datasets: ['stock_cash_dividend_facts'], context: { mode: 'cash_dividends', targetDate } },
+    { id: 'stock_swap_settle', jobCode: 'arbitrage_sync', datasets: ['stock_swap_settlements'], context: { mode: 'stock_swap_settle', targetDate }, requires: ['arbitrage_cases'] },
   ];
   return runAggregate({ stages, targetDate, runChild: stageChild(runChild, reason, businessDate), pendingStages: context && context.pendingStages, mode: 'core' });
 }

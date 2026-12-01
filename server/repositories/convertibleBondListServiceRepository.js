@@ -181,6 +181,7 @@ async function select_bond_safety_snapshots(params, client = pool) {
   return client.query(`
       SELECT data
         FROM bond_safety_snapshots
+       WHERE publication_status = 'published'
        ORDER BY id DESC
        LIMIT 1
     `);

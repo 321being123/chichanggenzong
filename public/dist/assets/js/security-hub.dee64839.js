@@ -265,6 +265,7 @@
       + '<div class="biz-table-scroll"><table class="biz-table"><thead><tr>'
       + '<th>转债</th><th>现价</th><th>转股溢价率</th><th>双低</th><th>剩余规模</th><th>安全性</th><th>强赎状态</th><th>下修状态</th>'
       + '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div></section>';
+    if (window.BusinessTable) window.BusinessTable.attach(el, { sticky: false });
   }
 
   function renderArticlesList(hostId, articles, canWrite, writeSource, titleText, total, hasMore) {

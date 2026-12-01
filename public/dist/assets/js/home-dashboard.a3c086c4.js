@@ -278,8 +278,11 @@ function homeCardError(el, message, retry) {
   if (btn && retry) btn.addEventListener('click', retry);
 }
 
-// U-15c：原内联多语句事件抽为具名函数
-function homeOpenArticleById(id) { switchMain('knowledge'); ksOpenArticle(id); }
+// U-15c：原内联多语句事件抽为具名函数；等待知识库懒加载段就绪后再打开文章
+async function homeOpenArticleById(id) {
+  await switchMain('knowledge');
+  if (typeof ksOpenArticle === 'function') ksOpenArticle(id);
+}
 
 // ---------- 批次4：Presenter 取数后的 DOM 段下沉入口（presenters/home-dashboard-presenter.js 经 window 调用） ----------
 function homeArticlesReady() {

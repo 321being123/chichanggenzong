@@ -1,7 +1,7 @@
 /* 可转债周期页面样式（二级导航 .bond-header / .bond-sub-nav / .bond-sub-tab 已统一收口至 shared/style.css） */
 [hidden] { display: none !important; }
 
-.bond-sub-page { animation: bcFade var(--t-normal) var(--ease); }
+.bond-sub-page { animation: bcFade var(--dur-base) var(--ease); }
 @keyframes bcFade { from { opacity: 0; } to { opacity: 1; } }
 
 /* 页面标题区 */
@@ -14,7 +14,7 @@
   padding: 20px 22px;
   border-radius: var(--r-xl);
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-default);
   box-shadow: var(--shadow-xs);
   color: var(--text-primary);
 }
@@ -23,9 +23,9 @@
 .bond-cycle-updated { color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .bond-cycle-stale {
-  background: var(--warn-bg);
+  background: var(--warning-soft);
   border: 1px solid rgba(217,119,6,.25);
-  color: var(--warn);
+  color: var(--warning);
   padding: 8px 12px;
   border-radius: var(--r-md);
   font-size: 13px;
@@ -44,7 +44,7 @@
 }
 .bond-cycle-card {
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-default);
   border-radius: var(--r-lg);
   padding: 14px 16px;
   box-shadow: var(--shadow-xs);
@@ -56,8 +56,8 @@
 .bond-cycle-card strong { font-size: 22px; color: var(--text-primary); font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .bond-cycle-note {
-  background: var(--primary-50);
-  border: 1px solid var(--primary-100);
+  background: var(--primary-soft);
+  border: 1px solid var(--blue-100);
   color: var(--primary);
   padding: 8px 12px;
   border-radius: var(--r-md);
@@ -72,7 +72,7 @@
 }
 .bond-cycle-metric {
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-default);
   border-radius: var(--r-lg);
   padding: 12px;
   display: flex;
@@ -85,7 +85,7 @@
 /* 图表 */
 .bond-cycle-chart-wrap {
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-default);
   border-radius: var(--r-lg);
   padding: 16px;
   box-shadow: var(--shadow-xs);
@@ -128,8 +128,8 @@
   font-weight: 600;
 }
 .bond-cycle-metric-tabs button.active {
-  background: var(--primary-50);
-  border-color: var(--primary-100);
+  background: var(--primary-soft);
+  border-color: var(--blue-100);
   font-weight: 600;
 }
 .bond-cycle-chart { width: 100%; overflow-x: auto; }
@@ -144,7 +144,7 @@
 .bc-band-中位 { fill: #f4f4f8; }
 .bc-band-偏高 { fill: #fff3e9; }
 .bc-band-高位 { fill: #ffeaea; }
-.bc-band-label { fill: var(--text-faint); font-size: 11px; }
+.bc-band-label { fill: var(--text-muted); font-size: 11px; }
 .bc-line { fill: none; stroke: var(--chart-1); stroke-width: 1.8; }
 .bc-hit { fill: transparent; }
 

@@ -67,49 +67,57 @@
       return fields.map(function (field) { return field[1] + '：' + field[2](data && data[field[0]]); }).join('；');
     } catch (_) { return escapeHtml(displayText(raw)); }
   }
-  function cycleText(raw) {
+  function parseJsonSafe(raw) {
+    if (typeof raw !== 'string') return { ok: true, value: raw };
     try {
-      var cycles = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!Array.isArray(cycles) || !cycles.length) return '暂无历史下修记录';
-      var outcomeText = { open: '目前还在观察中', implemented: '已经完成下修', approved: '股东大会已经通过', rejected: '下修没有通过', no_revision: '明确决定不下修' };
-      return cycles.map(function (cycle, index) {
-        var parts = ['第' + (cycle.cycle_no || index + 1) + '轮'];
-        if (cycle.cycle_start_date) parts.push(chineseDate(cycle.cycle_start_date) + '开始');
-        if (cycle.trigger_date) parts.push(chineseDate(cycle.trigger_date) + '满足下修触发条件');
-        if (cycle.proposal_date) parts.push(chineseDate(cycle.proposal_date) + '提出下修');
-        if (cycle.decision_date && outcomeText[cycle.outcome]) parts.push(chineseDate(cycle.decision_date) + '，' + outcomeText[cycle.outcome]);
-        if (cycle.implementation_date) parts.push(chineseDate(cycle.implementation_date) + '完成实施');
-        if (cycle.lock_until) parts.push('锁定期至' + chineseDate(cycle.lock_until));
-        if (!cycle.decision_date && !cycle.implementation_date && outcomeText[cycle.outcome]) parts.push(outcomeText[cycle.outcome]);
-        if (parts.length === 1) parts.push(outcomeText[cycle.outcome] || '暂无更多记录');
-        return '<div class="motive-cycle-line">' + escapeHtml(parts.join('，')) + '</div>';
-      }).join('');
-    } catch (_) { return escapeHtml(displayText(raw)); }
+      return { ok: true, value: JSON.parse(raw) };
+    } catch (_) {
+      return { ok: false, value: raw };
+    }
+  }
+  function cycleText(raw) {
+    var parsed = parseJsonSafe(raw);
+    if (!parsed.ok) return escapeHtml(displayText(raw));
+    var cycles = parsed.value;
+    if (!Array.isArray(cycles) || !cycles.length) return '暂无历史下修记录';
+    var outcomeText = { open: '目前还在观察中', implemented: '已经完成下修', approved: '股东大会已经通过', rejected: '下修没有通过', no_revision: '明确决定不下修' };
+    return cycles.map(function (cycle, index) {
+      var parts = ['第' + (cycle.cycle_no || index + 1) + '轮'];
+      if (cycle.cycle_start_date) parts.push(chineseDate(cycle.cycle_start_date) + '开始');
+      if (cycle.trigger_date) parts.push(chineseDate(cycle.trigger_date) + '满足下修触发条件');
+      if (cycle.proposal_date) parts.push(chineseDate(cycle.proposal_date) + '提出下修');
+      if (cycle.decision_date && outcomeText[cycle.outcome]) parts.push(chineseDate(cycle.decision_date) + '，' + outcomeText[cycle.outcome]);
+      if (cycle.implementation_date) parts.push(chineseDate(cycle.implementation_date) + '完成实施');
+      if (cycle.lock_until) parts.push('锁定期至' + chineseDate(cycle.lock_until));
+      if (!cycle.decision_date && !cycle.implementation_date && outcomeText[cycle.outcome]) parts.push(outcomeText[cycle.outcome]);
+      if (parts.length === 1) parts.push(outcomeText[cycle.outcome] || '暂无更多记录');
+      return '<div class="motive-cycle-line">' + escapeHtml(parts.join('，')) + '</div>';
+    }).join('');
   }
   function holderText(raw) {
-    try {
-      var holders = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!Array.isArray(holders) || !holders.length) return '<span>暂无前十大持有人数据</span>';
-      return '<div class="motive-holder-list">' + holders.map(function (holder, index) {
-        var name = escapeHtml(holder && holder.holder_name || '未知持有人');
-        var type = displayText(holder && holder.holder_type);
-        var amount = holder && holder.hold_amount != null && Number.isFinite(Number(holder.hold_amount)) ? fmtGroupedNumber(Number(holder.hold_amount), 0) + '张' : '持仓量未知';
-        var ratio = holder && holder.hold_ratio != null && Number.isFinite(Number(holder.hold_ratio)) ? Number(holder.hold_ratio).toFixed(2) + '%' : '占比未知';
-        var date = holder && holder.report_date ? chineseDate(holder.report_date) : '报告期未知';
-        var related = holder && holder.related ? ' · 关联方' : '';
-        return '<div class="motive-holder-line"><span>' + (index + 1) + '. ' + name + '</span><span>' + escapeHtml(type + ' · ' + amount + ' · ' + ratio + related + ' · ' + date) + '</span></div>';
-      }).join('') + '</div>';
-    } catch (_) { return escapeHtml(displayText(raw)); }
+    var parsed = parseJsonSafe(raw);
+    if (!parsed.ok) return escapeHtml(displayText(raw));
+    var holders = parsed.value;
+    if (!Array.isArray(holders) || !holders.length) return '<span>暂无前十大持有人数据</span>';
+    return '<div class="motive-holder-list">' + holders.map(function (holder, index) {
+      var name = escapeHtml(holder && holder.holder_name || '未知持有人');
+      var type = displayText(holder && holder.holder_type);
+      var amount = holder && holder.hold_amount != null && Number.isFinite(Number(holder.hold_amount)) ? fmtGroupedNumber(Number(holder.hold_amount), 0) + '张' : '持仓量未知';
+      var ratio = holder && holder.hold_ratio != null && Number.isFinite(Number(holder.hold_ratio)) ? Number(holder.hold_ratio).toFixed(2) + '%' : '占比未知';
+      var date = holder && holder.report_date ? chineseDate(holder.report_date) : '报告期未知';
+      var related = holder && holder.related ? ' · 关联方' : '';
+      return '<div class="motive-holder-line"><span>' + (index + 1) + '. ' + name + '</span><span>' + escapeHtml(type + ' · ' + amount + ' · ' + ratio + related + ' · ' + date) + '</span></div>';
+    }).join('') + '</div>';
   }
   function controllerText(raw) {
-    try {
-      var controller = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!controller || typeof controller !== 'object' || !Object.keys(controller).length) return '<span>暂无控制人数据</span>';
-      var name = controller.controller_name || controller.name || '控制人未披露';
-      var type = displayText(controller.controller_type || controller.type);
-      var ratio = controller.control_ratio != null || controller.ratio != null ? value(controller.control_ratio != null ? controller.control_ratio : controller.ratio) + '%' : '持股比例未知';
-      return escapeHtml(type + ' · ' + name + ' · 持股' + ratio);
-    } catch (_) { return escapeHtml(displayText(raw)); }
+    var parsed = parseJsonSafe(raw);
+    if (!parsed.ok) return escapeHtml(displayText(raw));
+    var controller = parsed.value;
+    if (!controller || typeof controller !== 'object' || !Object.keys(controller).length) return '<span>暂无控制人数据</span>';
+    var name = controller.controller_name || controller.name || '控制人未披露';
+    var type = displayText(controller.controller_type || controller.type);
+    var ratio = controller.control_ratio != null || controller.ratio != null ? value(controller.control_ratio != null ? controller.control_ratio : controller.ratio) + '%' : '持股比例未知';
+    return escapeHtml(type + ' · ' + name + ' · 持股' + ratio);
   }
   function snapshotValue(item) {
     var raw = item.raw_value == null ? item.value : item.raw_value;

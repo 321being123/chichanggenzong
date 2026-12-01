@@ -196,7 +196,8 @@ function calculateRow(row, stockRows, coupons) {
   const volatility = annualizedVolatility(stockHistory);
   const stockPrice = numberOrNull(row.stock_close);
   const stockDividendRaw = numberOrNull(row.stock_dividend_yield);
-  const stockDividend = stockDividendRaw == null ? null : stockDividendRaw / 100;
+  // market.daily_valuations.dividend_yield_ttm 入库时已归一为小数（如 0.05 表示 5%），禁止再次 / 100
+  const stockDividend = stockDividendRaw == null ? null : stockDividendRaw;
   const riskFreeRate = finite(process.env.CB_RISK_FREE_RATE) == null ? 0.015 : finite(process.env.CB_RISK_FREE_RATE);
   const optionValue = blackScholesConvertible(stockPrice, numberOrNull(row.current_conv_price), years, volatility, riskFreeRate, stockDividend);
   const theoreticalValue = bondValue != null && optionValue != null ? bondValue + optionValue : null;

@@ -285,3 +285,6 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 > 2026-11-30 权限二期核对：`jobDefinitions.js` 仅新增模拟沙盘人工任务 `classroom_window_backfill`，A 股 IPO 行业采集、行业 PE 与定向补全口径均未改变，详见 [后台功能权限研发方案](../后台功能权限研发方案_20261129.md)。
 
 > 2026-11-30 模拟股市候选预热核对：`jobDefinitions.js` 仅补齐模拟沙盘人工任务 `classroom_window_backfill` 的外部来源与接口声明，未触碰 A 股 IPO 行业事实、行业 PE 或定向补全口径。
+
+
+> 2026-12-01 核对（`fix/m1-m2-hotfix-ui-20261201`）：`server/services/jobOrchestrator.js` 本次仅将 `completedKeys` 续跑注入扩展至 `stock_analytics_refresh`（`FIX-31`），不涉及 A 股 IPO 行业事实与 PE 口径隔离逻辑。

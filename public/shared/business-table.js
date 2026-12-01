@@ -27,12 +27,13 @@
 
   function normalizeHeaderCells(table) {
     if (!table || !table.querySelectorAll) return;
+    // 竖排明细表（biz-table--detail）不走通用横排表头换行包装，避免键列被拆行或错位
+    if (table.classList && table.classList.contains('biz-table--detail')) return;
     var isStatementMatrix = Boolean(table.classList && table.classList.contains('stock-analysis-statements-table'));
     table.querySelectorAll('th').forEach(function (cell) {
-      // #109/#111：财报三表的行头由 View 自己生成 label/层级（含 details 说明），
-      // 不能被通用表头包装成居中 inline-block，也不能被 splitLongHeaderLabel 插入 <br>。
-      // 左上角「默认单位：亿元」同样跳过，否则会被拆成两行（#109-1）。
-      if (isStatementMatrix && (cell.closest('tbody') || cell.classList.contains('statement-col-corner'))) return;
+      // tbody 内行头 th 不参与列头包装与折行，财报三表左上角「默认单位：亿元」同样跳过（#109/#111）
+      if (cell.closest && cell.closest('tbody')) return;
+      if (isStatementMatrix && cell.classList.contains('statement-col-corner')) return;
       var hasLabel = false;
       Array.prototype.forEach.call(cell.children, function (child) {
         if (child.classList && child.classList.contains('biz-table-head-label')) hasLabel = true;

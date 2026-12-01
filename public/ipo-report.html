@@ -78,6 +78,15 @@ function ipoReportBack() { document.referrer && new URL(document.referrer).origi
         setState('未找到' + (code ? ('代码 ' + code + ' 的') : (date ? ('日期 ' + date + ' 的') : '')) + '报告。', false);
         return;
       }
+      if (r.status === 503) {
+        var suspendedMsg = '该打新报告功能暂已暂停或维护中，请稍后再试。';
+        try {
+          var errBody = await r.json();
+          if (errBody && errBody.error) suspendedMsg = errBody.error;
+        } catch (_) {}
+        setState(suspendedMsg, false);
+        return;
+      }
       if (r.status >= 500) {
         setState('服务器开小差了（' + r.status + '），请稍后重试。', true);
         return;

@@ -18,7 +18,7 @@ body {
 }
 .login-box {
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-default);
   border-radius: var(--r-xl);
   padding: 36px 34px;
   width: 400px;
@@ -60,7 +60,7 @@ body {
   color: var(--text-primary);
   background: var(--bg-surface);
   outline: none;
-  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .login-box .form-group input:focus {
   border-color: var(--primary);
@@ -120,7 +120,7 @@ body {
   text-align: center;
   padding: 8px 12px;
   margin-bottom: 12px;
-  background: var(--up-bg);
+  background: var(--up-soft);
   border: 1px solid rgba(220, 38, 38, 0.16);
   border-radius: var(--r-md);
   display: none;

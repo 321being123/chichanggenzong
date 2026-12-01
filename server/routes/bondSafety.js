@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
+const rateLimit = require('../middleware/rateLimit');
 const { requireLogin, requirePermission } = require('../middleware/auth');
 const { RATINGS } = require('../services/bondSafety');
 const { getLatestSnapshot, refreshBondSafety } = require('../services/bondSafetyService');
@@ -108,7 +109,11 @@ router.get('/bonds', asyncHandler(async (req, res) => {
   });
 }));
 
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', rateLimit({
+  windowMs: 60 * 1000,
+  max: 12,
+  message: '导出过于频繁，请 1 分钟后再试',
+}), asyncHandler(async (req, res) => {
   const snapshot = await getLatestSnapshot({ includeChangePct: true });
   if (!snapshot) return res.status(404).json({ error: '尚无可导出的安全性快照' });
   const rows = filterAndSortRows(Array.isArray(snapshot.data) ? snapshot.data : [], req.query);

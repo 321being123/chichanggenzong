@@ -526,3 +526,6 @@ v10 修复代码前后格式、代码标签、大类与子类拼接和标准号�
 > 2026-11-30 权限二期核对：`jobDefinitions.js` 仅新增模拟沙盘人工任务 `classroom_window_backfill`，A 股 IPO 行业补全采集入口、解析版本与证据口径不变。
 
 > 2026-11-30 模拟股市候选预热核对：`jobDefinitions.js` 仅补齐模拟沙盘人工任务 `classroom_window_backfill` 的外部来源与接口声明，A 股 IPO 行业补全与证据口径不变。
+
+
+> 2026-12-01 核对（`fix/m1-m2-hotfix-ui-20261201`）：`server/services/jobOrchestrator.js` 本次仅扩展 `stock_analytics_refresh` 续跑上下文（`FIX-31`），不影响 A 股 IPO 行业补全调度。

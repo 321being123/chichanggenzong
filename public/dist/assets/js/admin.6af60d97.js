@@ -244,7 +244,6 @@ function adminPaintUsers(d, offset) {
         '<td class="biz-table-nowrap">' +
           '<button class="btn btn-sm btn-outline" data-action="detail" data-username="' + escapeHtml(u.username) + '">详情</button> ' +
           '<button class="btn btn-sm ' + (disabled ? 'btn-success' : 'btn-warning') + '" data-action="status" data-username="' + escapeHtml(u.username) + '" data-cur="' + (disabled ? 'disabled' : 'active') + '">' + (disabled ? '启用' : '禁用') + '</button> ' +
-          '<button class="btn btn-sm ' + (isAdmin ? 'btn-outline' : 'btn-info') + '" data-action="role" data-username="' + escapeHtml(u.username) + '" data-cur="' + u.role + '"' + (self ? ' disabled title="不能修改自己"' : '') + '>' + (isAdmin ? '取消管理员' : '设管理员') + '</button> ' +
           '<button class="btn btn-sm btn-ghost" data-action="pwd" data-username="' + escapeHtml(u.username) + '">重置密码</button> ' +
           '<button class="btn btn-sm btn-danger" data-action="del" data-username="' + escapeHtml(u.username) + '"' + (self ? ' disabled title="不能删除自己"' : '') + '>删除</button> ' +
         '</td>' +
@@ -1822,19 +1821,18 @@ let ksAdminCommentFilter = '';
 function renderKnowledge() {
   const el = document.getElementById('view-knowledge');
   if (!el) return;
+  if (ksAdminTab === 'permissions') ksAdminTab = 'articles';
   el.innerHTML =
     '<div class="ks-admin-tabs">' +
       '<button class="ks-admin-tab ' + (ksAdminTab === 'articles' ? 'active' : '') + '" data-tab="articles">文章管理</button>' +
       '<button class="ks-admin-tab ' + (ksAdminTab === 'comments' ? 'active' : '') + '" data-tab="comments">评论管理</button>' +
-      '<button class="ks-admin-tab ' + (ksAdminTab === 'permissions' ? 'active' : '') + '" data-tab="permissions">写权限管理</button>' +
     '</div>' +
     '<div id="ks-admin-body"></div>';
   el.querySelectorAll('.ks-admin-tab').forEach(function (b) {
     b.addEventListener('click', function () { ksAdminTab = b.dataset.tab; renderKnowledge(); });
   });
-  if (ksAdminTab === 'articles') ksRenderKsArticles();
-  else if (ksAdminTab === 'comments') ksRenderKsComments();
-  else ksRenderKsPermissions();
+  if (ksAdminTab === 'comments') ksRenderKsComments();
+  else ksRenderKsArticles();
 }
 
 async function ksRenderKsArticles() {

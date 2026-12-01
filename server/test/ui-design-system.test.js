@@ -90,9 +90,52 @@ check('9. 图表主题读取器注册并接入', () => {
   });
 });
 
-check('10. 公开分享页取消白色 hero 标题覆盖', () => {
+check('10. 公开分享页取消白色 hero 标题覆盖且分享按钮适配浅色底', () => {
   const shareCss = read('public/css/share.css');
   assert.ok(!/\.stock-analysis-hero h1\s*\{[^}]*color:\s*#fff/i.test(shareCss), 'share.css 不得保留白色 hero 标题');
+  const btnRule = shareCss.match(/\.btn-hero-share\s*\{[^}]*\}/);
+  assert.ok(btnRule && !/color:\s*#fff/i.test(btnRule[0]), '.btn-hero-share 不得在浅色页头使用白色文字');
+});
+
+check('11. 全站源 CSS var(--*) 完备性（零未定义无兜底变量）', () => {
+  const RUNTIME_DYNAMIC_VARS = new Set(['--mobile-viewport-height', '--mobile-viewport-top']);
+  function collectCss(dir) {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (['dist', 'vendor', 'node_modules'].includes(entry.name)) continue;
+        out.push(...collectCss(full));
+      } else if (entry.name.endsWith('.css')) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+  function extractDefs(txt) {
+    const defs = new Set();
+    const re = /(--[a-zA-Z0-9_-]+)\s*:/g;
+    let m;
+    while ((m = re.exec(txt))) defs.add(m[1]);
+    return defs;
+  }
+  const styleDefs = extractDefs(styleCss);
+  const violations = [];
+  for (const full of collectCss(path.join(ROOT, 'public'))) {
+    const rel = path.relative(ROOT, full).replace(/\\/g, '/');
+    const txt = fs.readFileSync(full, 'utf8');
+    const localDefs = extractDefs(txt);
+    const re = /var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)/g;
+    let m;
+    while ((m = re.exec(txt))) {
+      const name = m[1];
+      if (RUNTIME_DYNAMIC_VARS.has(name)) continue;
+      if (!styleDefs.has(name) && !localDefs.has(name)) {
+        violations.push(`${rel}: ${name}`);
+      }
+    }
+  }
+  assert.deepStrictEqual(violations, [], '存在未定义的 CSS 自定义属性:\n' + violations.join('\n'));
 });
 
 console.log(`ui-design-system: ${passed} 项门禁检查全部通过`);

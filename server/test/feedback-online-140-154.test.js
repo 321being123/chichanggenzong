@@ -325,6 +325,118 @@ async function test(name, fn) {
       '必须复用既有 collectHkMarketData 补齐 11 年日线与复权因子'
     );
     assert.strictEqual(typeof hkSingleStockRefresh.runHkSingleStockRefresh, 'function');
+
+    // coverageSegments.valuation 为空（估值已在库中全覆盖）时，不得误判 valuation 失败
+    const fCovered = hkSingleStockRefresh.attemptFailuresByDomain([{
+      domain: 'hk_market',
+      result: {
+        ok: true,
+        bars: 2600,
+        valuations: 0,
+        adjustments: 2600,
+        partial: false,
+        coverageSegments: { valuation: [], bars: [{ startDate: '2015-12-01', endDate: '2026-12-01' }] },
+      },
+    }]);
+    assert.strictEqual(fCovered.has('valuation'), false, '估值段为空（已全覆盖）时不应判 valuations_not_written');
+    assert.strictEqual(fCovered.has('bars'), false, '日线写入成功时不应判 bars 失败');
+
+    // coverageSegments.valuation 非空但 valuations=0 时仍必须判 valuations_not_written
+    const fUncovered = hkSingleStockRefresh.attemptFailuresByDomain([{
+      domain: 'hk_market',
+      result: {
+        ok: true,
+        bars: 2600,
+        valuations: 0,
+        partial: false,
+        coverageSegments: { valuation: [{ startDate: '2026-11-28', endDate: '2026-12-01' }], bars: [{ startDate: '2015-12-01', endDate: '2026-12-01' }] },
+      },
+    }]);
+    assert.strictEqual(fUncovered.get('valuation'), 'valuations_not_written', '确有估值缺口却未写入时必须报错');
+  });
+
+  await test('#115/#117/#118 collectHkMarketData 单股直调自动解析 fsTableType，批量显式传入空表仍 fail-closed', async () => {
+    const repoPath = require.resolve('../repositories/stockSelectionRepository');
+    const hkRepoPath = require.resolve('../repositories/hkSecurityAnalysisRepository');
+    const storePath = require.resolve('../services/convertibleBondAnalysisStore');
+    const servicePath = require.resolve('../services/stockSelectionInputsSync');
+    const origRepo = require.cache[repoPath];
+    const origHkRepo = require.cache[hkRepoPath];
+    const origStore = require.cache[storePath];
+    const origService = require.cache[servicePath];
+
+    let savedAdj = 0;
+    require.cache[repoPath] = {
+      id: repoPath, filename: repoPath, loaded: true,
+      exports: {
+        upsertDailyValuationRows: async ({ rows }) => rows.length,
+        upsertDailyBarRows: async ({ rows }) => rows.length,
+      },
+    };
+    require.cache[hkRepoPath] = {
+      id: hkRepoPath, filename: hkRepoPath, loaded: true,
+      exports: {
+        saveAdjustmentFactors: async ({ rows }) => { savedAdj = rows.length; return rows.length; },
+      },
+    };
+    require.cache[storePath] = {
+      id: storePath, filename: storePath, loaded: true,
+      exports: { sourceIds: async () => ({ lixinger_official: 9, tencent: 3 }) },
+    };
+    delete require.cache[servicePath];
+    const inputs = require(servicePath);
+    try {
+      let resolvedCount = 0;
+      const calendar = ['2026-11-28', '2026-12-01'];
+      const covered = new Set(calendar);
+      // 1) 单股直调（不传 fsTableTypeByCode / fsTableType）：应自动解析 fsTableType 并完成 11 年日线与复权因子落库
+      const singleRes = await inputs.collectHkMarketData(
+        { code: '00152.HK', historyYears: 11, includeAdjustments: true }, '2026-12-01', null, {
+          readMeta: async () => ({ instrument_id: 77, ts_code: '00152.HK', market: 'HK', currency_code: 'HKD' }),
+          resolveBatchFsTableTypes: async ({ codes }) => {
+            resolvedCount += 1;
+            assert.deepStrictEqual(codes, ['00152.HK']);
+            return new Map([['00152.HK', 'non_financial']]);
+          },
+          loadHkCoverageDates: async () => ({ valuation: covered, bars: covered }),
+          loadHkTradeCalendar: async () => calendar,
+          datasets: {
+            readStockValuationSeriesBatch: async () => [],
+            readStockDailySeries: async () => [
+              { ts_code: '00152.HK', trade_date: '20261128', close: 8.0, source_code: 'lixinger_official' },
+              { ts_code: '00152.HK', trade_date: '20261201', close: 8.2, source_code: 'lixinger_official' },
+            ],
+            readStockForwardAdjustedSeries: async () => [
+              { ts_code: '00152.HK', trade_date: '20261128', close: 7.6, source_code: 'lixinger_official' },
+              { ts_code: '00152.HK', trade_date: '20261201', close: 8.2, source_code: 'lixinger_official' },
+            ],
+          },
+        }
+      );
+      assert.strictEqual(resolvedCount, 1, '单股直调必须自动调用 resolveBatchFsTableTypes');
+      assert.strictEqual(singleRes.ok, true);
+      assert.strictEqual(singleRes.bars, 2);
+      assert.strictEqual(singleRes.adjustments, 2);
+      assert.strictEqual(savedAdj, 2);
+
+      // 2) 批量调用显式传入 fsTableTypeByCode（缺该股）时必须继续 fail-closed，不静默兜底
+      let batchResolved = 0;
+      const batchRes = await inputs.collectHkMarketData(
+        { code: '00152.HK' }, '2026-12-01', null, {
+          fsTableTypeByCode: new Map(),
+          readMeta: async () => ({ instrument_id: 77, ts_code: '00152.HK', market: 'HK', currency_code: 'HKD' }),
+          resolveBatchFsTableTypes: async () => { batchResolved += 1; return new Map([['00152.HK', 'non_financial']]); },
+        }
+      );
+      assert.strictEqual(batchRes.ok, false);
+      assert.strictEqual(batchRes.reason, 'financial_type_unknown');
+      assert.strictEqual(batchResolved, 0, '批量显式传入 fsTableTypeByCode 时不得绕过未知类型拦截');
+    } finally {
+      if (origRepo) require.cache[repoPath] = origRepo; else delete require.cache[repoPath];
+      if (origHkRepo) require.cache[hkRepoPath] = origHkRepo; else delete require.cache[hkRepoPath];
+      if (origStore) require.cache[storePath] = origStore; else delete require.cache[storePath];
+      if (origService) require.cache[servicePath] = origService; else delete require.cache[servicePath];
+    }
   });
 
   console.log(`\n总计: ${passed} 通过 / ${failed} 失败`);

@@ -64,8 +64,10 @@ function attemptFailuresByDomain(attempts) {
         failures.set('bars', reason);
         failures.set('valuation', reason);
       } else {
-        if (!(Number(attempt.result.bars) > 0)) failures.set('bars', 'bars_not_written');
-        if (!(Number(attempt.result.valuations) > 0) || attempt.result.partial) {
+        const requestedBars = !attempt.result.coverageSegments || (attempt.result.coverageSegments.bars || []).length > 0;
+        const requestedVals = !attempt.result.coverageSegments || (attempt.result.coverageSegments.valuation || []).length > 0;
+        if (requestedBars && !(Number(attempt.result.bars) > 0)) failures.set('bars', 'bars_not_written');
+        if (attempt.result.partial || (requestedVals && !(Number(attempt.result.valuations) > 0))) {
           failures.set('valuation', attempt.result.partial ? 'valuations_partial' : 'valuations_not_written');
         }
       }
@@ -266,4 +268,11 @@ async function runHkSingleStockRefresh(options = {}) {
   };
 }
 
-module.exports = { runHkSingleStockRefresh, REQUIRED_DOMAINS, OPTIONAL_DOMAINS, coverageOf, cursorSucceeded };
+module.exports = {
+  runHkSingleStockRefresh,
+  REQUIRED_DOMAINS,
+  OPTIONAL_DOMAINS,
+  coverageOf,
+  cursorSucceeded,
+  attemptFailuresByDomain,
+};

@@ -440,11 +440,17 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
   const priceYears = Number(gap.historyYears) > 0 ? Number(gap.historyYears) : HK_PRICE_YEARS;
   const priceStart = dashDate(shiftYears(asOfDate, priceYears)) || valuationStart;
   const includeAdjustments = gap.includeAdjustments === true && priceYears >= HK_ANALYSIS_PRICE_YEARS;
-  // B2-3：历史估值也按 fsTableType 分流；选股补数要求类型先确认，未知类型不猜非金融端点，
-  // 留缺口等档案核对（也避免为此白查覆盖与日历）。
-  const fsTableType = deps.fsTableTypeByCode
+  // B2-3：历史估值也按 fsTableType 分流；选股批量调用已传入 fsTableTypeByCode 时未知类型直接留缺口，
+  // 单股刷新直调（未传 fsTableTypeByCode / fsTableType）则复用 resolveBatchFsTableTypes 先读本地主档/财报再按需补查档案（#115/#117/#118）。
+  let fsTableType = deps.fsTableTypeByCode
     ? (deps.fsTableTypeByCode.get(String(meta.ts_code || '').toUpperCase()) || null)
     : (deps.fsTableType || null);
+  if (!fsTableType && !deps.fsTableTypeByCode && !deps.fsTableType) {
+    const resolvedMap = await (deps.resolveBatchFsTableTypes || resolveBatchFsTableTypes)({
+      codes: [meta.ts_code], deps,
+    });
+    fsTableType = resolvedMap.get(String(meta.ts_code || '').toUpperCase()) || null;
+  }
   if (!fsTableType) return { code: gap.code, ok: false, reason: 'financial_type_unknown' };
   // B2-3：先查本地已覆盖区间，只拉真实断档起止段。尾部只缺 1–5 天时不再重拉 11 年全历史；
   // 内部断档按连续缺失日分段，每段仍由数据层按 ≤10 年自动再分段。

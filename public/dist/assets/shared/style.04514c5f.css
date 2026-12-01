@@ -1023,6 +1023,9 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   border-color: var(--border-disabled);
   color: var(--text-disabled);
   cursor: not-allowed;
+  caret-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
   box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.14);
 }
 .ui-input:disabled,
@@ -1053,6 +1056,9 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   color: var(--text-disabled);
   opacity: 0.9;
   cursor: not-allowed;
+  caret-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
   box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.16);
 }
 .share-manual-text[readonly] {
@@ -1060,6 +1066,9 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   color: var(--text-primary);
   box-shadow: none;
   cursor: text;
+  caret-color: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* 线上反馈 #145：后台自定义角色页内全宽编辑面板（替代窄弹窗，平铺一览全部权限） */

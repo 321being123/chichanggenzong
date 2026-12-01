@@ -264,7 +264,7 @@
         invalidateTeacherPreview();
         syncTeacherModeUi();
         if ($('teacher-new-mode').value === 'real') {
-          loadTeacherCreationOptions(false, true);
+          sampleTeacherSelection(null, false);
         } else {
           setTeacherRealCreateEnabled(true);
         }
@@ -286,21 +286,12 @@
       });
       $('teacher-start-year').addEventListener('change', function () {
         if ($('teacher-new-mode') && $('teacher-new-mode').value === 'real') {
-          loadTeacherCreationOptions(false, true);
+          sampleTeacherSelection(null, false);
         }
       });
     }
     if ($('btn-teacher-precheck')) {
       $('btn-teacher-precheck').addEventListener('click', runTeacherPrecheck);
-    }
-    if ($('btn-teacher-load-options')) {
-      $('btn-teacher-load-options').addEventListener('click', function () { loadTeacherCreationOptions(false); });
-    }
-    if ($('btn-teacher-random-year')) {
-      $('btn-teacher-random-year').addEventListener('click', pickRandomAvailableYear);
-    }
-    if ($('btn-teacher-sample-all')) {
-      $('btn-teacher-sample-all').addEventListener('click', function () { sampleTeacherSelection(null, false); });
     }
     if ($('btn-teacher-sample-next')) {
       $('btn-teacher-sample-next').addEventListener('click', function () { sampleTeacherSelection(null, true); });
@@ -1571,6 +1562,7 @@
     activePreview: null,
     confirmRequestId: null,
     confirming: false,
+    sampling: false,
   };
 
   function setTeacherRealCreateEnabled(enabled) {
@@ -1841,15 +1833,22 @@
   }
 
   async function sampleTeacherSelection(targetGroupIndex, excludeCurrent) {
+    if (teacherOptionsState.sampling) return;
     $('teacher-create-error').textContent = '';
+    const statusEl = $('teacher-window-status');
+    const nextBtn = $('btn-teacher-sample-next');
     const inputs = readTeacherCreateInputs();
     const reqSeq = ++teacherOptionsState.sampleReqSeq;
     const reqYear = inputs.startYear;
-    const excludeComboKey = excludeCurrent
+    const hasExisting = inputs.industries.some(function (g) { return g.codes && g.codes.length > 0; });
+    const excludeComboKey = (excludeCurrent && hasExisting)
       ? inputs.industries.map(function (g) {
         return (g.industryNodeId || g.industryName) + ':' + g.codes.slice().sort().join(',');
       }).sort().join('|')
       : null;
+    teacherOptionsState.sampling = true;
+    if (nextBtn) { nextBtn.disabled = true; nextBtn.textContent = '正在生成…'; }
+    if (statusEl) statusEl.textContent = '正在随机生成 4 个一级行业及 12 只股票...';
     try {
       const res = await api.adminSample({
         startYear: reqYear,
@@ -1859,14 +1858,26 @@
       });
       const currentYear = Math.trunc(Number(($('teacher-start-year') && $('teacher-start-year').value) || 2011));
       if (reqSeq !== teacherOptionsState.sampleReqSeq || currentYear !== reqYear) return; // 忽略过期或切年份后的迟到响应
+      if (Array.isArray(res.industries) && res.industries.length) {
+        teacherOptionsState.industries = res.industries;
+        renderIndustryDropdowns(teacherOptionsState.industries);
+      }
       applySampledGroupsToRows(res.groups);
-      if (res.notes && res.notes.length && $('teacher-window-status')) {
-        $('teacher-window-status').textContent = res.notes.join('；');
+      setTeacherRealCreateEnabled(true);
+      if (statusEl) {
+        const enabledCount = (teacherOptionsState.industries || []).filter(function (i) { return i.enabled; }).length;
+        const baseText = '已随机生成 4 个一级行业 × 12 只可用股票' + (enabledCount ? '（当前窗口合格一级行业 ' + enabledCount + ' 个）' : '');
+        statusEl.textContent = (res.notes && res.notes.length) ? (baseText + ' ｜ ' + res.notes.join('；')) : baseText;
       }
     } catch (e) {
       const currentYear = Math.trunc(Number(($('teacher-start-year') && $('teacher-start-year').value) || 2011));
       if (reqSeq !== teacherOptionsState.sampleReqSeq || currentYear !== reqYear) return; // 忽略过期或切年份后的迟到失败
+      if (statusEl) statusEl.textContent = '';
+      setTeacherRealCreateEnabled(false);
       $('teacher-create-error').textContent = '抽样失败：' + e.message;
+    } finally {
+      teacherOptionsState.sampling = false;
+      if (nextBtn) { nextBtn.disabled = false; nextBtn.textContent = '换一批'; }
     }
   }
 

@@ -772,13 +772,13 @@ async function test(name, fn) {
     const partialTip = partial.tooltip();
     assert.ok(/120 HKD/.test(partialTip) && !/\b0 HKD/.test(partialTip) && /--/.test(partialTip), '部分缺失 tooltip 必须保留有值项并显示 --');
 
-    // 真实零：正常显示 0 HKD 并画柱。
+    // 真实零：摘要/明细/tooltip 仍严格区分缺失(--)与真实零(0 HKD)，但按 #155 柱图不绘制 1px 假柱。
     const zero = render(
       [{ year: '2025', profit: 0, dividend: 0, payout_ratio: 0 }],
       [{ year: '2025', ann_date: '2025-12-31', amount: 0, div_proc: '实施' }]
     );
     assert.ok(/0 HKD/.test(zero.html), '真实零必须显示 0 HKD');
-    assert.ok(/<rect class="profit"/.test(zero.html) && /<rect class="dividend"/.test(zero.html), '真实零仍应画柱');
+    assert.ok(!/<rect class="profit"/.test(zero.html) && !/<rect class="dividend"/.test(zero.html), '#155 金额为 0 时柱图不绘制 1px 假柱');
     assert.ok(/0 HKD/.test(zero.tooltip()), '真实零 tooltip 必须为 0 HKD');
 
     // 已换汇：HKD 单位显示且不出现亿元。

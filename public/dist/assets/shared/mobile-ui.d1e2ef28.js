@@ -3,9 +3,16 @@
   var menus = [], dialogs = new Map();
   var navMedia = window.matchMedia('(max-width: 900px)');
   var phoneMedia = window.matchMedia('(max-width: 760px)');
+  function isCaretBlockedField(el) {
+    if (!el || !el.matches) return false;
+    if (el.matches('input:disabled, textarea:disabled, select:disabled')) return true;
+    if (el.matches('input[readonly]:not(.share-manual-text), textarea[readonly]:not(.share-manual-text)')) return true;
+    return false;
+  }
   function focusables(root) {
     return Array.from(root.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')).filter(function (el) {
-      return !el.disabled && !el.closest('[hidden], .hidden') && window.getComputedStyle(el).display !== 'none';
+      if (isCaretBlockedField(el)) return false;
+      return !el.closest('[hidden], .hidden') && window.getComputedStyle(el).display !== 'none';
     });
   }
   function trap(event, root) {
@@ -87,7 +94,7 @@
     document.querySelectorAll('.modal-overlay.show').forEach(function (overlay) {
       if (dialogs.has(overlay)) {
         prepareDialog(overlay);
-        if (document.activeElement === document.body) {
+        if (document.activeElement === document.body || isCaretBlockedField(document.activeElement)) {
           var updatedBox = overlay.querySelector('.modal');
           if (updatedBox) (focusables(updatedBox)[0] || updatedBox).focus();
         }
@@ -96,7 +103,7 @@
       dialogs.set(overlay, overlay.__returnFocus || document.activeElement); overlay.__returnFocus = null;
       menus.forEach(function (menu) { menu.close(); }); prepareDialog(overlay);
       var box = overlay.querySelector('.modal');
-      if (box && !box.contains(document.activeElement)) (focusables(box)[0] || box).focus();
+      if (box && (!box.contains(document.activeElement) || isCaretBlockedField(document.activeElement))) (focusables(box)[0] || box).focus();
     });
     dialogs.forEach(function (trigger, overlay) {
       if (overlay.isConnected && overlay.classList.contains('show')) return;
@@ -174,6 +181,18 @@
       }
       window.visualViewport.addEventListener('resize', viewportChanged); window.visualViewport.addEventListener('scroll', viewportChanged); viewportChanged();
     }
+    // #162：全站禁用态及非复制型只读输入框禁止落焦或出现插入光标（保留 .share-manual-text 复制能力）。
+    document.addEventListener('pointerdown', function (event) {
+      if (isCaretBlockedField(event.target)) event.preventDefault();
+    }, true);
+    document.addEventListener('mousedown', function (event) {
+      if (isCaretBlockedField(event.target)) event.preventDefault();
+    }, true);
+    document.addEventListener('focusin', function (event) {
+      if (isCaretBlockedField(event.target) && typeof event.target.blur === 'function') {
+        event.target.blur();
+      }
+    }, true);
     window.addEventListener('resize', syncNavigation); syncNavigation(); syncDialogs();
   }
   // 全站统一悬停/聚焦/点按提示器（#134）：桌面端悬停即显，移动端保留点按切换，支持标题、分段与键值对齐。

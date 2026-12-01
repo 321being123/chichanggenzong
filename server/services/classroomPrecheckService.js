@@ -1760,19 +1760,6 @@ async function verifyIndustryPool({
     const cbStats = sharedBase ? sharedBase.cbStats : await repo.fetchCbCalibrationSampleStats(client);
     const cbBucketRows = sharedBase ? sharedBase.cbBuckets : await repo.fetchCbCalibrationBuckets(client);
 
-    // 若单测显式 monkey-patch 了 fetchFactsDataVersion 则兼容调用之；正常路径走轻量 fetchWindowPoolVersion
-    const factsVersionPatched = repo._origFetchFactsDataVersion && repo.fetchFactsDataVersion !== repo._origFetchFactsDataVersion;
-    const snapDataVersion = sharedBase
-      ? sharedBase.dataVersion
-      : (factsVersionPatched
-        ? await repo.fetchFactsDataVersion({ startDate: snapLookback.lookbackStartDate, endDate }, client)
-        : await repo.fetchWindowPoolVersion({
-          lookbackStartDate: snapLookback.lookbackStartDate,
-          startDate: `${startYearNum}-01-01`,
-          endDate,
-          anchorDates,
-        }, client));
-
     const calSummaryMap = new Map((calSummaryRows || []).map((r) => [Number(r.year), r]));
     const snapWindowStatus = evaluateBondAndCbPublicGate({
       startYear: startYearNum,
@@ -1788,7 +1775,7 @@ async function verifyIndustryPool({
     const snapEndDates = snapLookback.tradeDatesByYear.get(endYear) || [];
     if (skipIndustriesWhenWindowBlocked && !snapWindowStatus.pass) {
       return {
-        dataVersion: snapDataVersion,
+        dataVersion: sharedBase && typeof sharedBase.dataVersion === 'string' ? sharedBase.dataVersion : '',
         lookback: snapLookback,
         windowStatus: snapWindowStatus,
         startDates: snapStartDates,
@@ -1798,7 +1785,7 @@ async function verifyIndustryPool({
     }
     if (snapStartDates.length < 2 || snapEndDates.length < 2) {
       return {
-        dataVersion: snapDataVersion,
+        dataVersion: sharedBase && typeof sharedBase.dataVersion === 'string' ? sharedBase.dataVersion : '',
         lookback: snapLookback,
         windowStatus: snapWindowStatus,
         startDates: snapStartDates,
@@ -1806,6 +1793,20 @@ async function verifyIndustryPool({
         cached: null,
       };
     }
+
+    // 若单测显式 monkey-patch 了 fetchFactsDataVersion 则兼容调用之；正常路径走轻量 fetchWindowPoolVersion。
+    // 反馈 #119：始终按当前窗口计算 dataVersion，保证 getCreationOptions 与 sampleRealClassroomSelection 命中同一 windowPoolCache。
+    const factsVersionPatched = repo._origFetchFactsDataVersion && repo.fetchFactsDataVersion !== repo._origFetchFactsDataVersion;
+    const snapDataVersion = factsVersionPatched
+      ? await repo.fetchFactsDataVersion({ startDate: snapLookback.lookbackStartDate, endDate }, client)
+      : (sharedBase && typeof sharedBase.dataVersion === 'string' && (!client || typeof client.query !== 'function')
+        ? sharedBase.dataVersion
+        : await repo.fetchWindowPoolVersion({
+          lookbackStartDate: snapLookback.lookbackStartDate,
+          startDate: `${startYearNum}-01-01`,
+          endDate,
+          anchorDates,
+        }, client));
 
     const cacheKey = `${startYearNum}|${totalRounds}|SW2021|${PRECHECK_RULE_VERSION}|${snapDataVersion}`;
     let snapCached = windowPoolCache.get(cacheKey);
@@ -2240,7 +2241,7 @@ async function sampleRealClassroomSelection({
   targetGroupIndex = null,
   excludeComboKey = null,
   seed = null,
-  timeoutMs = 30000,
+  timeoutMs = 60000,
   now = new Date(),
 }) {
   const targetIndId = (targetGroupIndex != null && lockedGroups[targetGroupIndex])
@@ -2313,6 +2314,19 @@ async function sampleRealClassroomSelection({
     dataVersion: poolRes.dataVersion,
     taxonomy: 'SW2021',
     survivorBiasNotice: SURVIVOR_BIAS_NOTICE,
+    windowStatus: poolRes.windowStatus,
+    industries: poolRes.industries.map((ind) => ({
+      industryNodeId: ind.industryNodeId,
+      industryCode: ind.industryCode,
+      industryName: ind.industryName,
+      coarseCount: ind.coarseCount,
+      verifiedCount: ind.verifiedCount,
+      cleanCount: ind.cleanCount,
+      longSuspensionCount: ind.longSuspensionCount,
+      qualifiedCount: ind.qualifiedCount,
+      enabled: ind.enabled,
+      status: ind.status,
+    })),
     groups: sampled.groups,
     notes: sampled.notes,
   };

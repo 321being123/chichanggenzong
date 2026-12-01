@@ -39,6 +39,7 @@ const notificationsRouter = require('./routes/notifications');
 const shareRouter = require('./routes/share');
 const classroomRouter = require('./routes/classroom');
 const classroomSseHub = require('./services/classroomSseHub');
+const stockSelectionService = require('./services/stockSelectionService');
 const membershipRouter = require('./routes/membership');
 const telemetryRouter = require('./routes/telemetry');
 // 单一后台任务注册清单（Web 兼容模式与独立 Worker 共用）：见 server/scheduler.js
@@ -219,6 +220,9 @@ async function start() {
     } else {
       console.log('[scheduler] DISABLE_SCHEDULER=1：Web 进程不运行后台任务（由独立 worker 承担）');
     }
+    if (process.env.NODE_ENV === 'production' && stockSelectionService.screenPrewarmEnabled()) {
+      stockSelectionService.startRealtimeScreenPrewarm();
+    }
   });
   // 同时监听 IPv6 回环地址 ::1：现代浏览器打开 localhost 常先解析到 ::1，
   // 若仅监听 IPv4 会导致"本地打不开"(连接被拒)。双栈监听，::1 失败不影响 IPv4。
@@ -286,6 +290,9 @@ function shutdown(signal) {
   shuttingDown = true;
   console.log(`[shutdown] 收到 ${signal}，停止接收新请求并等待在途请求完成...`);
   // 主动收口长驻 SSE 订阅，避免 server.close() 永远等待在途响应直至硬截止超时
+  try {
+    stockSelectionService.stopRealtimeScreenPrewarm();
+  } catch (_) {}
   try {
     const closedSse = classroomSseHub.closeAllSubscribers('server_shutdown');
     if (closedSse > 0) console.log(`[shutdown] 已主动收口 ${closedSse} 条课堂 SSE 连接`);

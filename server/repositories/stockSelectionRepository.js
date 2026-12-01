@@ -651,7 +651,7 @@ async function loadEquityFacts({ companyIds, asOfDate, availableBefore, market =
   const exec = executorOf(tx);
   const marketPredicate = market ? marketFinancialCandidatePredicate('r', market, 'balance') : 'TRUE';
   const marketUnverified = market ? marketFinancialUnverifiedForMarket('r', market, 'balance') : 'FALSE';
-  const { rows } = await exec(`
+  const queryWithKind = kindPredicate => `
     SELECT picked.*
       FROM (SELECT DISTINCT company_id FROM unnest($1::bigint[]) AS cid(company_id)) c
       CROSS JOIN LATERAL (
@@ -663,6 +663,7 @@ async function loadEquityFacts({ companyIds, asOfDate, availableBefore, market =
           FROM fundamental.financial_reports r
           JOIN fundamental.financial_facts f ON f.report_id = r.report_id AND f.metric_code = 'equity_parent'
          WHERE r.company_id = c.company_id
+           AND ${kindPredicate}
            AND ${marketPredicate}
            AND r.statement_scope = 'consolidated'
            AND r.announced_at IS NOT NULL
@@ -670,8 +671,11 @@ async function loadEquityFacts({ companyIds, asOfDate, availableBefore, market =
            AND ($3::timestamptz IS NULL OR r.available_at IS NULL OR r.available_at < $3::timestamptz)
          ORDER BY r.period_end DESC, r.announced_at DESC, r.report_id DESC
          LIMIT 1
-      ) picked`, [companyIds, asOfDate, availableBefore || null]);
-  return new Map(rows.map(row => [String(row.company_id), {
+      ) picked`;
+
+  // #160：生产 100% equity_parent 落在 balance 报表，先按 (company_id, report_kind='balance', period_end DESC)
+  // 命中反向索引（减少 3 倍无关利润/现金流报表扫描），再仅对未命中的少数公司兜底非 balance 报表，保持严格零差异。
+  const toEntry = row => ({
     reportId: row.report_id,
     amount: row.numeric_value === null ? null : Number(row.numeric_value),
     currency: row.currency_code || null,
@@ -681,7 +685,19 @@ async function loadEquityFacts({ companyIds, asOfDate, availableBefore, market =
     availableAt: row.available_at,
     availabilityBasis: row.availability_basis,
     sourceVersion: row.source_version,
-  }]));
+  });
+
+  const primary = await exec(queryWithKind(`r.report_kind = 'balance'`), [companyIds, asOfDate, availableBefore || null]);
+  const map = new Map(primary.rows.map(row => [String(row.company_id), toEntry(row)]));
+  const missingIds = companyIds.filter(id => !map.has(String(id)));
+  if (missingIds.length) {
+    const fallback = await exec(queryWithKind(`r.report_kind <> 'balance'`), [missingIds, asOfDate, availableBefore || null]);
+    fallback.rows.forEach(row => {
+      const key = String(row.company_id);
+      if (!map.has(key)) map.set(key, toEntry(row));
+    });
+  }
+  return map;
 }
 
 /**
@@ -1018,14 +1034,18 @@ function buildAnnualDividendsSql(market, projection = 'all') {
   const amountKey = `COALESCE(ca.total_cash_amount::text, ca.cash_per_share_pre_tax::text, '0')`;
   const actionColumns = ANNUAL_DIVIDEND_ACTION_COLUMNS[projection] || ANNUAL_DIVIDEND_ACTION_COLUMNS.all;
   const text = `
-    WITH annual_ends AS (
+    WITH annual_ends AS MATERIALIZED (
       -- R5-02：财年期末集合必须与利润查询用**同一套信息截止**。
       -- 只过滤公告日会让"公告在目标日前、但目标日之后才可取到"的年报版本混进来，
       -- 把旧季度的分红从"待补"变成"通过"（未来数据泄漏）。
       -- 期间类型分两支：声明类型明确的走等值（可命中索引），只有声明为空/unknown 的少数存量行
       -- 才回退官方标签。生产实测两者等价（同为 90,301 行），但合并成一句 COALESCE+标签表达式时
       -- 全表逐行解 JSON，单这条过滤就要 13 秒并让索引失效（2026-11-27 定位）。
-      SELECT DISTINCT company_id, period_end FROM (
+      -- #160：提前物化并展开 fiscal_year / fiscal_month 整数列，避免 per_instrument 误选 3,800 万行 Nested Loop。
+      SELECT DISTINCT company_id, period_end,
+             date_part('year', period_end)::int AS fiscal_year,
+             date_part('month', period_end)::int AS fiscal_month
+        FROM (
         SELECT r.company_id, r.period_end
           FROM fundamental.financial_reports r
          WHERE r.company_id = ANY($1::bigint[])
@@ -1049,12 +1069,14 @@ function buildAnnualDividendsSql(market, projection = 'all') {
            AND r.announced_at < $2::date
            AND ($3::timestamptz IS NULL OR r.available_at IS NULL OR r.available_at < $3::timestamptz)
       ) declared_or_label_annual
-    ), scoped_instruments AS (
-      SELECT DISTINCT ci.instrument_id
+    ), scoped_company_instruments AS MATERIALIZED (
+      SELECT DISTINCT ci.company_id, ci.instrument_id
         FROM core.company_instruments ci
         JOIN core.instruments div_i ON div_i.instrument_id = ci.instrument_id ${instrumentMarketPredicate}
        WHERE ci.company_id = ANY($1::bigint[])
          AND ci.relation_type = 'issued_by'
+    ), scoped_instruments AS (
+      SELECT DISTINCT instrument_id FROM scoped_company_instruments
     ), visible_actions AS (
       -- 可见性先于去重：同一笔分红备源公告更晚时，不能因为"官方那条还没到公告日"
       -- 就把一条本来可见的记录整笔丢掉，否则旧季度会把已可见分红当成"该年没有分红"。
@@ -1102,7 +1124,7 @@ function buildAnnualDividendsSql(market, projection = 'all') {
       UNION ALL
       -- 无除息日的行（官方"该财年不派现"= 实施 + 每股 0）不参与按除息日去重，原样保留。
       SELECT * FROM visible_actions WHERE ex_date IS NULL
-    ), ca_year AS (
+    ), ca_year AS MATERIALIZED (
       -- 分红明细先按「证券 + 财年」预聚合：与年报期末关联时键是整数年份，
       -- 不再对每一条分红行做 date_part(...) 表达式比较（原写法把函数压在连接条件里，
       -- 全市场口径下无法走哈希连接，118 万行财报表 + 11 万条分红时单条要跑数百秒）。
@@ -1128,7 +1150,7 @@ function buildAnnualDividendsSql(market, projection = 'all') {
         FROM ca_kept ca
        WHERE ca.fiscal_period_end IS NOT NULL
        GROUP BY 1, 2
-    ), ca_month AS (
+    ), ca_month AS MATERIALIZED (
       -- 「财年末那笔已实施」按年报期末所在月份取值，月份依赖年报本身，
       -- 不能提前并进财年合计，因此单独按「证券 + 财年 + 月份」留一份已实施笔数。
       SELECT ca.instrument_id,
@@ -1143,7 +1165,7 @@ function buildAnnualDividendsSql(market, projection = 'all') {
       -- 某个财年一笔分红记录都没有，就是该财年**确实没有分红事件**，判 0 而不是未知。
       -- 原实现从 corporate_actions 出发，无记录的财年根本不出行，于是永远挂在"年度分红未知"上。
       SELECT ci.company_id,
-             date_part('year', ae.period_end)::int AS fiscal_year,
+             ae.fiscal_year,
              ci.instrument_id,
              SUM(COALESCE(cy.implemented_cash, 0)) AS implemented_cash,
              STRING_AGG(DISTINCT cy.dividend_currencies, ',') AS dividend_currencies,
@@ -1179,20 +1201,14 @@ function buildAnnualDividendsSql(market, projection = 'all') {
              -- 分红方案公告晚于年报、甚至跨年才实施都常见。给足 1 年，避免把"尚未公告"误判成"没有分红"。
              BOOL_OR(ae.period_end <= ($2::date - INTERVAL '1 year')) AS fiscal_year_settled
         FROM annual_ends ae
-        JOIN core.company_instruments ci ON ci.company_id = ae.company_id AND ci.relation_type = 'issued_by'
-        JOIN core.instruments div_i ON div_i.instrument_id = ci.instrument_id ${instrumentMarketPredicate}
-        -- 按「证券 + 财年」关联，而不是按 period_end 精确相等（R5-02）：
-        -- 中期分红的 fiscal_period_end 是期中日期，精确相等会让它以"该财年一笔记录都没有"的身份消失，
-        -- 于是"只有中期记录"被误判成"该财年零分红"。
-        -- 预聚合后的 ca_year / ca_month 用整数年份做连接键，不再对每一条分红行套 date_part 函数。
+        JOIN scoped_company_instruments ci ON ci.company_id = ae.company_id
         LEFT JOIN ca_year cy
           ON cy.instrument_id = ci.instrument_id
-         AND cy.fiscal_year = date_part('year', ae.period_end)::int
+         AND cy.fiscal_year = ae.fiscal_year
         LEFT JOIN ca_month cm
           ON cm.instrument_id = ci.instrument_id
-         AND cm.fiscal_year = date_part('year', ae.period_end)::int
-         AND cm.fiscal_month = date_part('month', ae.period_end)::int
-       WHERE ci.company_id = ANY($1::bigint[])
+         AND cm.fiscal_year = ae.fiscal_year
+         AND cm.fiscal_month = ae.fiscal_month
        GROUP BY 1, 2, 3
     )
     SELECT company_id, fiscal_year,
@@ -1401,7 +1417,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
          WHERE fr.company_id = c.company_id
            AND fr.report_kind = 'balance'
            AND fr.statement_scope = 'consolidated'
-           AND COALESCE(fr.report_type, '1') = '1'
+           AND (fr.report_type = '1' OR fr.report_type IS NULL)
            AND ${lateralMarketPredicate}
            AND fr.announced_at IS NOT NULL
            AND fr.announced_at < $2::date

@@ -8,6 +8,7 @@ const { saveAnalysisResults } = require('./financialDataArchitecture');
 const statementService = require('./stockStatementService');
 const contract = require('../domain/securityAnalysisContract');
 const { financialPeriodLabel } = require('../domain/financialReportPeriod');
+const { average, growthMetric, threeYearAverageGrowth } = require('../domain/stockValuation');
 
 const FORMULA_VERSION = 'hk-8';
 const { FORMULA_VERSION: STATEMENT_FORMULA_VERSION } = require('./hkStockStatements');
@@ -151,6 +152,109 @@ function resolveEventFiscalYear(row) {
 
 function statusOf(entry) {
   return entry ? { value: entry.value, status: entry.status, reason: entry.reason } : { value: null, status: contract.FIELD_STATUS.MISSING };
+}
+
+// 反馈 #157：港股盈利增长统一复用 A 股 growthMetric / threeYearAverageGrowth 口径；
+// 同币种优先原币比较避免汇率噪声，跨币种统一折算到交易币种；扣非净利润标注港股财报未单独披露。
+function computeHkGrowthFromSeries(annualSeries, { convertToMarketCurrency = null, latestInterim = null, priorInterim = null } = {}) {
+  const byYear = new Map();
+  for (const row of (annualSeries || [])) {
+    const yr = Number(String(row.year || String(row.period_end || '').slice(0, 4)));
+    const profit = contract.finite(row.profit);
+    if (!Number.isInteger(yr) || profit === null || row.currency_unverified) continue;
+    if (!byYear.has(yr)) {
+      byYear.set(yr, { year: yr, profit, currency: row.currency || row.profit_currency || null });
+    }
+  }
+  const ordered = [...byYear.values()].sort((a, b) => b.year - a.year);
+  const comparablePair = (startItem, endItem) => {
+    if (!startItem || !endItem) return { start: null, end: null };
+    if (startItem.currency && endItem.currency && startItem.currency === endItem.currency) {
+      return { start: startItem.profit, end: endItem.profit };
+    }
+    if (!startItem.currency && !endItem.currency) {
+      return { start: startItem.profit, end: endItem.profit };
+    }
+    if (typeof convertToMarketCurrency === 'function') {
+      return {
+        start: convertToMarketCurrency(startItem.profit, startItem.currency),
+        end: convertToMarketCurrency(endItem.profit, endItem.currency),
+      };
+    }
+    return { start: null, end: null };
+  };
+  const HK_NO_DEDUCTED = Object.freeze({ value: null, method: '港股财报未单独披露扣非净利润' });
+  const latest = ordered[0] || null;
+  const periods = {};
+  [3, 5, 10].forEach(n => {
+    const startItem = latest ? byYear.get(latest.year - n) || null : null;
+    const { start, end } = comparablePair(startItem, latest);
+    periods[n] = {
+      parent: growthMetric(start, end, n),
+      deducted: { ...HK_NO_DEDUCTED },
+    };
+  });
+
+  const normalizeSlice = slice => {
+    if (!slice.length) return [];
+    const currencies = new Set(slice.map(item => item.currency).filter(Boolean));
+    if (currencies.size <= 1) return slice.map(item => item.profit);
+    if (typeof convertToMarketCurrency !== 'function') return [];
+    const converted = slice.map(item => convertToMarketCurrency(item.profit, item.currency));
+    return converted.every(v => v !== null) ? converted : [];
+  };
+  const lateSlice = ordered.slice(0, 3);
+  const earlySlice = ordered.slice(10, 13);
+  let lateAvg = null;
+  let earlyAvg = null;
+  if (lateSlice.length >= 3 && earlySlice.length >= 1) {
+    const allCurrencies = new Set([...lateSlice, ...earlySlice].map(item => item.currency).filter(Boolean));
+    if (allCurrencies.size <= 1) {
+      lateAvg = average(lateSlice.map(item => item.profit));
+      earlyAvg = average(earlySlice.map(item => item.profit));
+    } else if (typeof convertToMarketCurrency === 'function') {
+      const lateVals = normalizeSlice(lateSlice);
+      const earlyVals = normalizeSlice(earlySlice);
+      if (lateVals.length === lateSlice.length && earlyVals.length === earlySlice.length) {
+        lateAvg = average(lateVals);
+        earlyAvg = average(earlyVals);
+      }
+    }
+  }
+  const tenYearAvg = Object.assign(threeYearAverageGrowth(earlyAvg, lateAvg), {
+    early_average: earlyAvg,
+    late_average: lateAvg,
+  });
+
+  let latestInterimYoy = null;
+  if (latestInterim && priorInterim && !latestInterim.currency_unverified && !priorInterim.currency_unverified) {
+    const curProfit = contract.finite(latestInterim.profit);
+    const prevProfit = contract.finite(priorInterim.profit);
+    if (curProfit !== null && prevProfit !== null) {
+      const { start, end } = comparablePair(
+        { profit: prevProfit, currency: priorInterim.currency },
+        { profit: curProfit, currency: latestInterim.currency },
+      );
+      if (start !== null && end !== null && start !== 0) {
+        latestInterimYoy = {
+          end_date: latestInterim.period_end || '',
+          parent: (end - start) / Math.abs(start),
+          deducted: null,
+        };
+      }
+    }
+  }
+
+  const hasAny = [3, 5, 10].some(n => periods[n].parent.value !== null)
+    || tenYearAvg.value !== null
+    || (latestInterimYoy !== null && latestInterimYoy.parent !== null);
+
+  return {
+    ten_year_average: tenYearAvg,
+    periods,
+    latest_interim_yoy: latestInterimYoy,
+    status: hasAny ? contract.FIELD_STATUS.AVAILABLE : contract.FIELD_STATUS.INSUFFICIENT_HISTORY,
+  };
 }
 
 /**
@@ -839,6 +943,19 @@ function buildHkAnalysis(data, options = {}) {
       dividend_details: divEntry ? divEntry.details : [],
     };
   });
+  const latestInterimForGrowth = latestFact && !isAnnual(latestFact) && ofKind(latestFact, 'income') ? latestFact : null;
+  const priorInterimForGrowth = latestInterimForGrowth
+    ? consolidatedFacts.find(group => ofKind(group, 'income')
+      && !isAnnual(group)
+      && String(group.period_type || '').toLowerCase() === String(latestInterimForGrowth.period_type || '').toLowerCase()
+      && String(group.period_end || '') === `${Number(String(latestInterimForGrowth.period_end || '').slice(0, 4)) - 1}${String(latestInterimForGrowth.period_end || '').slice(4)}`) || null
+    : null;
+  const hkGrowth = computeHkGrowthFromSeries(annual, {
+    convertToMarketCurrency,
+    latestInterim: latestInterimForGrowth,
+    priorInterim: priorInterimForGrowth,
+  });
+
   const fieldStatus = {
     market_cap: statusOf(cap), pe_ttm: statusOf(contract.metric(peTtm)),
     pe_static: statusOf(peStaticStatus), pe_forecast: statusOf(peForecastStatus), pe_three_year_avg: statusOf(peThreeYearAvgStatus),
@@ -934,7 +1051,7 @@ function buildHkAnalysis(data, options = {}) {
       },
       note: '港股正估值分位只用可比的有效正样本；当前值为非正时不输出。价格与估值独立读取，缺复权因子时标注未复权且不计算依赖复权的分位。',
     },
-    growth: { ten_year_average: {}, periods: {}, latest_interim_yoy: null, status: contract.FIELD_STATUS.INSUFFICIENT_HISTORY },
+    growth: hkGrowth,
     safety: {
       net_cash: netCash, interest_coverage: interestCoverage, market_cap_to_liability: marketCapToLiability,
       net_cash_reason: netCashStatus.status === contract.FIELD_STATUS.AVAILABLE ? netCashStatus.reason : (netCashStatus.reason || 'net_cash_unavailable'),
@@ -1034,7 +1151,16 @@ function hasCoreData(analysis) {
 // 旧快照没有逐财报的来源和币种证据，无法事后识别受影响的单个指标。
 // 保留行情等无关内容，暂时屏蔽财报派生结果，直至受保护的公式重新生成快照。
 function safeSnapshotOf(analysis) {
-  if (!analysis || (analysis.display && analysis.display.formula_version === FORMULA_VERSION)) return analysis;
+  if (!analysis) return analysis;
+  if (analysis.display && analysis.display.formula_version === FORMULA_VERSION) {
+    // 反馈 #157：兼容历史 hk-8 快照（此前 growth 为空壳），只读从已落库年度利润派生盈利增长，避免上线后存量港股仍显示全空。
+    const hasPeriods = analysis.growth && analysis.growth.periods && Object.keys(analysis.growth.periods).length > 0;
+    const years = analysis.stability && Array.isArray(analysis.stability.years) ? analysis.stability.years : [];
+    if (!hasPeriods && years.length > 0) {
+      return { ...analysis, growth: computeHkGrowthFromSeries(years) };
+    }
+    return analysis;
+  }
   const unavailable = { value: null, status: contract.FIELD_STATUS.SOURCE_UNAVAILABLE, reason: 'source_currency_unverified' };
   const display = { ...(analysis.display || {}), field_status: {
     ...((analysis.display && analysis.display.field_status) || {}),

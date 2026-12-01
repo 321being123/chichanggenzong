@@ -463,7 +463,7 @@ async function main() {
   const stmtJs = fsNode.readFileSync(pathNode.join(__dirname, '..', '..', 'public', 'js', 'stock-analysis-statements.js'), 'utf8');
   const stmtCss = fsNode.readFileSync(pathNode.join(__dirname, '..', '..', 'public', 'css', 'stock-analysis.css'), 'utf8');
   assert.ok(stmtJs.includes('stockAnalysisKeepUnitTag') && stmtJs.includes('stockAnalysisFormatCellValue'), '#87 应实现去单位与百分比带 %');
-  assert.ok(stmtCss.includes('#0f766e') && stmtCss.includes('#b43c2f'), '#88 应包含一级青绿与二级深砖红配色');
+  assert.ok(stmtCss.includes('#1e3a8a') && stmtCss.includes('#b45309') && stmtCss.includes('#0f766e') && stmtCss.includes('#9f1239'), '#88/#161 应包含一级深蓝、二级琥珀棕、总计青绿与小计绛红配色');
   assert.ok(stmtCss.includes('left:var(--stmt-col1-w)'), '#86 双固定列第 2 列必须使用 left: var(--stmt-col1-w) 独立偏移');
 
   // F-05 Round 7: 真实隔离库事务实测 syncReportRows（不完整批次合并 + 跨币种/公告日修订隔离）

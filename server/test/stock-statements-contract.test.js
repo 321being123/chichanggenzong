@@ -446,7 +446,8 @@ assert.strictEqual(field(singleValidFlow, 'ps.tp').values[0].comparison_reason, 
     await selection.loadEquityFacts({ companyIds: [1], asOfDate: '2026-11-01' }, tx);
     await selection.loadAnnualProfits({ companyIds: [1], asOfDate: '2026-11-01' }, tx);
     await selection.loadTtmInputs({ companyIds: [1], asOfDate: '2026-11-01' }, tx);
-    assert.strictEqual(selectionSql.length, 4);
+    // #160：loadEquityFacts 先按 report_kind='balance' 走索引，桩返回空时触发一次非 balance 回退查询（两条均须带币种保护）
+    assert.strictEqual(selectionSql.length, 5);
     assert.ok(!selectionSql[0].includes('financial_facts'), 'B4-1B 后 loadUniverse 不再直接查询财报事实表');
     for (const statement of selectionSql.slice(1)) assert.ok(statement.includes(selection.SAFE_FINANCIAL_FACT_SQL), '所有选股事实读取均需币种保护');
     const rules = require('../domain/stockSelectionRules');

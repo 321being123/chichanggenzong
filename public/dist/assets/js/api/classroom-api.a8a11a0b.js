@@ -117,6 +117,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {}),
+        timeoutMs: 120000,
       });
     },
     adminClose: function (classroomId) {

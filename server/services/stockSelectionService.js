@@ -100,6 +100,20 @@ function screenCacheMaxKeys() {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 20;
 }
 
+/** Web 进程低优先级实时筛选预热开关：默认开启（测试环境自动关闭，设 SCREEN_PREWARM_ENABLED=0 可停用）。 */
+function screenPrewarmEnabled() {
+  if (process.env.NODE_ENV === 'test') return false;
+  if (!realtimeSelectionEnabled()) return false;
+  const raw = process.env.SCREEN_PREWARM_ENABLED;
+  return String(raw === undefined || raw === null || raw === '' ? '1' : raw).trim() !== '0';
+}
+
+function screenPrewarmIntervalMs() {
+  const explicit = Number(process.env.SCREEN_PREWARM_INTERVAL_MS);
+  if (Number.isFinite(explicit) && explicit >= 60 * 1000) return Math.floor(explicit);
+  return Math.max(60 * 1000, Math.min(Math.floor(screenCacheTtlMs() * 0.6), 15 * 60 * 1000));
+}
+
 function screenOverloadedError() {
   const error = new Error('实时筛选计算繁忙，请稍后重试');
   error.status = 503;
@@ -4614,7 +4628,114 @@ async function listIndustries({ market }) {
   };
 }
 
+const screenPrewarmState = {
+  initialTimer: null,
+  intervalTimer: null,
+  running: false,
+  stopped: true,
+};
+
+/**
+ * 低优先级实时筛选预热（#160）：
+ * - 仅在 Web 进程后台串行预热当前默认激活策略的 A股/港股最新估值日缓存；
+ * - 复用 loadScreenDataset（同一水位键、单飞去重与只读超时执行器），绝不绕过任何规则或并发保护；
+ * - 水位未变命中缓存时仅续期 TTL，避免无意义重算；若已有线上用户在算，主动让路避免争抢连接池。
+ */
+async function prewarmRealtimeScreenOnce(options = {}) {
+  if (!options.force && !screenPrewarmEnabled()) return { skipped: true, reason: 'disabled', results: [] };
+  if (screenPrewarmState.running) return { skipped: true, reason: 'already_running', results: [] };
+  screenPrewarmState.running = true;
+  const results = [];
+  try {
+    const strategyCode = normalizeStrategyCode(options.strategyCode || DEFAULT_STRATEGY_CODE);
+    const overview = await getMarkets({ strategyCode });
+    const markets = Array.isArray(overview && overview.markets) ? overview.markets : [];
+    for (const item of markets) {
+      if (screenPrewarmState.stopped && !options.force) break;
+      const market = item && item.market;
+      const asOfDate = item && (item.latestValuationDate || item.asOfDate);
+      if (!market || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) continue;
+      // 线上用户正在计算时主动让路，低优先级预热不抢占并发槽。
+      if (screenComputeState.active > 0) {
+        results.push({ market, asOfDate, status: 'yielded_busy' });
+        continue;
+      }
+      const startedAt = Date.now();
+      try {
+        const load = await loadScreenDataset({
+          market,
+          asOfDate,
+          strategyCode,
+          waitMs: 1000,
+        });
+        if (load && load.cacheHit && load.cacheKey && load.entry) {
+          // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
+          writeScreenCache(load.cacheKey, load.entry);
+        }
+        results.push({
+          market,
+          asOfDate,
+          strategyCode,
+          status: load && load.cacheHit ? 'refreshed_ttl' : 'warmed',
+          elapsedMs: Date.now() - startedAt,
+        });
+      } catch (error) {
+        results.push({
+          market,
+          asOfDate,
+          strategyCode,
+          status: 'error',
+          error: error && error.message ? String(error.message).slice(0, 160) : 'unknown',
+          elapsedMs: Date.now() - startedAt,
+        });
+      }
+    }
+    return { skipped: false, results };
+  } catch (error) {
+    console.warn('[stock-selection] 实时筛选预热失败:', error && error.message ? error.message : error);
+    return { skipped: false, error: error && error.message ? error.message : String(error), results };
+  } finally {
+    screenPrewarmState.running = false;
+  }
+}
+
+function startRealtimeScreenPrewarm(options = {}) {
+  if (!screenPrewarmEnabled()) return false;
+  stopRealtimeScreenPrewarm();
+  screenPrewarmState.stopped = false;
+  const initialDelayMs = Math.max(0, Number(options.initialDelayMs !== undefined ? options.initialDelayMs : 8000) || 0);
+  const intervalMs = Math.max(60 * 1000, Number(options.intervalMs) || screenPrewarmIntervalMs());
+  const runQuietly = () => {
+    if (screenPrewarmState.stopped) return;
+    prewarmRealtimeScreenOnce().then(summary => {
+      if (!summary || summary.skipped || !Array.isArray(summary.results) || !summary.results.length) return;
+      const warmed = summary.results.filter(r => r.status === 'warmed' || r.status === 'error');
+      if (warmed.length) {
+        console.log('[stock-selection] 实时筛选预热完成:', JSON.stringify(warmed));
+      }
+    }).catch(() => {});
+  };
+  screenPrewarmState.initialTimer = setTimeout(runQuietly, initialDelayMs);
+  if (screenPrewarmState.initialTimer.unref) screenPrewarmState.initialTimer.unref();
+  screenPrewarmState.intervalTimer = setInterval(runQuietly, intervalMs);
+  if (screenPrewarmState.intervalTimer.unref) screenPrewarmState.intervalTimer.unref();
+  return true;
+}
+
+function stopRealtimeScreenPrewarm() {
+  screenPrewarmState.stopped = true;
+  if (screenPrewarmState.initialTimer) {
+    clearTimeout(screenPrewarmState.initialTimer);
+    screenPrewarmState.initialTimer = null;
+  }
+  if (screenPrewarmState.intervalTimer) {
+    clearInterval(screenPrewarmState.intervalTimer);
+    screenPrewarmState.intervalTimer = null;
+  }
+}
+
 function resetScreenStateForTests() {
+  stopRealtimeScreenPrewarm();
   screenCache.clear();
   screenInflight.clear();
   screenComputeState.waiters.splice(0).forEach(waiter => {
@@ -4706,6 +4827,10 @@ module.exports = {
   screenLocalWorkMem,
   screenFunnelEnabled,
   screenFunnelMinUniverse,
+  screenPrewarmEnabled,
+  prewarmRealtimeScreenOnce,
+  startRealtimeScreenPrewarm,
+  stopRealtimeScreenPrewarm,
   hydrateProjectionRows,
   resetScreenStateForTests,
 };

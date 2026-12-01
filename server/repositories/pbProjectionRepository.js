@@ -500,8 +500,13 @@ const EDGE_AGGREGATE_ALL_SQL = `
         FROM analytics.stock_daily_pb_picked p
         JOIN inst i ON i.instrument_id = p.instrument_id
        WHERE p.market = $1
-         AND ((p.trade_date > $2::date AND p.trade_date <= $5::date)
-           OR (p.trade_date >= $6::date AND p.trade_date <= $3::date))
+         AND p.trade_date > $2::date AND p.trade_date <= $5::date
+      UNION ALL
+      SELECT p.instrument_id, p.trade_date, p.pb
+        FROM analytics.stock_daily_pb_picked p
+        JOIN inst i ON i.instrument_id = p.instrument_id
+       WHERE p.market = $1
+         AND p.trade_date >= $6::date AND p.trade_date <= $3::date
     ),
     agg AS (
       SELECT p.instrument_id,
@@ -571,10 +576,17 @@ const EDGE_AGGREGATE_SCOPED_SQL = `
     edge_picked AS (
       SELECT p.instrument_id, p.trade_date, p.pb
         FROM inst i
-        JOIN analytics.stock_daily_pb_picked p ON p.instrument_id = i.instrument_id
+        JOIN analytics.stock_daily_pb_picked p
+          ON p.instrument_id = i.instrument_id
+         AND p.trade_date > $2::date AND p.trade_date <= $6::date
        WHERE p.market = $1
-         AND ((p.trade_date > $2::date AND p.trade_date <= $6::date)
-           OR (p.trade_date >= $7::date AND p.trade_date <= $3::date))
+      UNION ALL
+      SELECT p.instrument_id, p.trade_date, p.pb
+        FROM inst i
+        JOIN analytics.stock_daily_pb_picked p
+          ON p.instrument_id = i.instrument_id
+         AND p.trade_date >= $7::date AND p.trade_date <= $3::date
+       WHERE p.market = $1
     ),
     agg AS (
       SELECT p.instrument_id,

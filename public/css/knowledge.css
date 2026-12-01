@@ -609,6 +609,7 @@ body > svg[version="1.1"] {
   margin-bottom: 14px;
   padding: 12px;
   display: flex;
+  align-items: center;
   gap: 10px;
   background: var(--ks-surface);
   border: 1px solid var(--ks-border);
@@ -687,10 +688,25 @@ body > svg[version="1.1"] {
   min-width: 116px;
   height: 38px;
   padding: 7px 30px 7px 11px;
+  flex-shrink: 0;
+  white-space: nowrap;
   border-radius: 7px;
   color: #4b5563;
   font-size: 12px;
   cursor: pointer;
+}
+
+/* #158：知识库工具栏中关联代码框定宽弹性收缩、按钮不折行，避免「我的草稿」被挤成两行 */
+.ks-toolbar .ks-entity-filter {
+  width: auto;
+  flex: 0 1 240px;
+  min-width: 170px;
+}
+
+.ks-toolbar .ks-back-btn {
+  padding: 7px 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ks-article-list {
@@ -893,6 +909,8 @@ body > svg[version="1.1"] {
   background: transparent;
   color: #596174;
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ks-back-btn:hover {
@@ -990,10 +1008,19 @@ body > svg[version="1.1"] {
 
 .ks-meta {
   display: flex;
-  gap: 16px;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 8px;
   flex-wrap: wrap;
   color: #8b93a3;
   font-size: 12px;
+}
+
+/* #159：文章阅读页头的相关股票/套利标的胶囊独立另起一行，不与作者/时间/阅读数同行混排 */
+.ks-meta .ks-entity-badges {
+  flex: 0 0 100%;
+  width: 100%;
+  margin: 2px 0 0;
 }
 
 .ks-meta span + span::before {
@@ -1765,10 +1792,13 @@ body > svg:first-child[version="1.1"] {
 
   .ks-toolbar {
     flex-direction: column;
+    align-items: stretch;
   }
 
+  .ks-toolbar .ks-entity-filter,
   .ks-toolbar select {
     width: 100%;
+    flex: 1 1 auto;
   }
 
   .ks-article-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

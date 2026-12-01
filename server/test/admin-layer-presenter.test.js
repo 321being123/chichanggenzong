@@ -149,8 +149,7 @@ assert.deepStrictEqual(directTransportCalls('window.adminFetchMe()'), ['adminFet
   assert(w.document.getElementById('ks-ad-tbody').textContent.includes('测试文章'));
   w.document.querySelector('[data-tab="comments"]').click(); await tick();
   assert(w.document.getElementById('ks-cm-tbody').textContent.includes('测试评论'));
-  w.document.querySelector('[data-tab="permissions"]').click(); await tick();
-  assert(w.document.getElementById('ks-per-tbody').textContent.includes('writer'));
+  assert.strictEqual(w.document.querySelector('[data-tab="permissions"]'), null, '已 410 的写权限管理页签不应再渲染');
   w.renderArbitrage(); await tick();
   assert(w.document.getElementById('arb-admin-tbody').textContent.includes('测试事件'));
   await w.adminArbDetail(11);

@@ -919,7 +919,59 @@ async function run() {
       assert.strictEqual(dryPlan.readyIndustriesCount, 4);
       assert.strictEqual(dryPlan.pendingBackfillIndustriesCount, 2);
       assert.strictEqual(dryPlan.totalPlannedCodes, 8, '2 个待补齐行业各 4 只候选，共 8 只拟补');
-      console.log('  ✓ AC-06 通过（CLI 禁写库、预演 0 外采、A10 幂等重跑 0 新增调用）');
+
+      // AC-06b: 预演上限必须计入备选股与资料查询批次；设置 limitCodes 时同步约束预演上限与前置 readCnCompanyProfiles 范围
+      const pendingCodes = indMeta.slice(4, 6).map((m) => m.indCode);
+      const capPlan = await precheckService.planClassroomPrewarm({
+        startYear: 2011,
+        totalRounds: 15,
+        perIndustryTarget: 3,
+        targetIndustryCodes: pendingCodes,
+        now: new Date('2026-11-30T10:00:00+08:00'),
+      });
+      assert.strictEqual(capPlan.totalPlannedCodes, 6, '2 行业各目标 3 只，首选应为 6');
+      assert.strictEqual(capPlan.totalBackupCodes, 2, '2 行业各剩余 1 只备选，共 2 只备选');
+      assert.strictEqual(capPlan.maxAttemptableCodes, 8, '无 limitCodes 时最坏尝试上限必须包含备选股（6+2=8）');
+      assert.strictEqual(capPlan.profilePrefetchCodes, 8, '无 limitCodes 时前置资料查询应覆盖全部 8 只');
+      assert.strictEqual(capPlan.estimatedLixingerCalls, 8 * 6 + 1, '理杏仁调用上限必须按最坏 8 只 + 1 批资料查询计算');
+      assert.strictEqual(capPlan.estimatedTushareCalls, 8 * 7 + (capPlan.hasFullLookbackCalendar ? 0 : 1), 'Tushare 调用上限必须按最坏 8 只计算');
+
+      const limitedPlan = await precheckService.planClassroomPrewarm({
+        startYear: 2011,
+        totalRounds: 15,
+        perIndustryTarget: 3,
+        targetIndustryCodes: pendingCodes,
+        limitCodes: 4,
+        now: new Date('2026-11-30T10:00:00+08:00'),
+      });
+      assert.strictEqual(limitedPlan.maxAttemptableCodes, 4, 'limitCodes=4 时最坏尝试上限不得超过 4');
+      assert.strictEqual(limitedPlan.profilePrefetchCodes, 4, 'limitCodes=4 时前置资料查询范围不得超过 4');
+      assert.strictEqual(limitedPlan.estimatedLixingerCalls, 4 * 6 + 1, 'limitCodes=4 时理杏仁上限按 4 只 + 1 批资料计算');
+
+      let prefetchedProfileCodes = [];
+      const spyDs = {
+        ...marketDatasets,
+        readCnCompanyProfiles: async ({ codes }) => {
+          prefetchedProfileCodes = prefetchedProfileCodes.concat(codes || []);
+          return (codes || []).map((code) => ({ code, fsTableType: 'non_financial' }));
+        },
+        readStockDailySeries: async () => ({ rows: [] }),
+        readAdjustmentFactorSeries: async () => ({ rows: [] }),
+        readStockValuationHistory: async () => ({ rows: [] }),
+      };
+      const limitedRun = await precheckService.runClassroomWindowBackfill({
+        startYear: 2011,
+        totalRounds: 15,
+        perIndustryTarget: 3,
+        targetIndustryCodes: pendingCodes,
+        limitCodes: 4,
+        deps: { marketDatasets: spyDs },
+      });
+      assert.ok(prefetchedProfileCodes.length <= 4, `limitCodes=4 时前置资料查询不得超过 4 只，实际=${prefetchedProfileCodes.length}`);
+      assert.ok(limitedRun.attemptedCodes.length <= 4, `limitCodes=4 时实际尝试数不得超过 4 只，实际=${limitedRun.attemptedCodes.length}`);
+      // limitedRun 属于后台 A10 任务执行路径，不计入教师只读外采统计
+      teacherExternalCalls = 0;
+      console.log('  ✓ AC-06 通过（CLI 禁写库、预演含备选上限、limitCodes 同步约束资料查询范围与实际尝试数）');
 
       console.log('\n=== 性能与外采实测汇总 ===');
       console.log(`- 预热后热缓存 P95（20次抽样）：${hotP95Ms} ms（目标 < 300ms）`);

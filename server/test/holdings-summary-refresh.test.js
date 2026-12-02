@@ -96,6 +96,23 @@ assert.ok(incompleteValuationTip.includes('当前估值不完整') && incomplete
 assert.ok(!incompleteValuationTip.includes('休市行情校准'), '统一估值后不得再出现休市行情校准项');
 const completeValuationTip = context.buildChangeTipHtml(102, 1, 180, 22, 0, null, 0, null, false, [], null, { complete: true, missingCount: 0 });
 assert.ok(!completeValuationTip.includes('当前估值不完整'), '估值完整时不得提示缺失');
+// #176：显示仍按估算规则加 ≈，只有失败才报告收盘价未确认。
+const pendingValuation = {
+  complete: false, missingCount: 0, untrustedCodes: ['CN|600519', 'HK|00700'],
+  reasonCodes: ['price_not_confirmed', 'price_date_before_expected_close'],
+  prices: {
+    'CN|600519': { closeConfirmationStatus: 'close_updating' },
+    'HK|00700': { closeConfirmationStatus: 'intraday_quote_pending' },
+  },
+};
+const pendingTip = context.buildChangeTipHtml(100, 1, 0, 0, null, null, null, null, false, [], null, pendingValuation);
+assert.ok(pendingTip.includes('行情更新中，按最近收盘价估算'));
+assert.ok(!pendingTip.includes('u-badge-warn') && !pendingTip.includes('未确认'));
+pendingValuation.prices['HK|00700'].closeConfirmationStatus = 'close_update_failed';
+const marketFailure = context.valuationIncompleteText(pendingValuation);
+assert.ok(marketFailure.includes('更新失败，今日收盘价未确认 1 只：00700'));
+assert.ok(marketFailure.includes('今日收盘价更新中 1 只：600519'));
+
 // 2026-11-22（#42）：有价格但资格不可信时按类别和证券代码说明，逐只使用自己的价格日与预期收盘日。
 const mixedValuation = {
   complete: false, missingCount: 3, untrustedCount: 2,

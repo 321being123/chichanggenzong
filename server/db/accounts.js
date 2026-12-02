@@ -71,6 +71,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     username, accountName, asOf, query, mode: 'current',
     subjects: held.map(position => ({
       code: position.code,
+      name: position.name,
       subtype: position.subtype,
       quoteCurrency: position.quoteCurrency || position.quote_currency,
     })),

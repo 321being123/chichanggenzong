@@ -15,7 +15,7 @@ const CLOSE_DATE = '2026-09-24';
 const EARLIER_DATE = '2026-09-23';
 const WEEKEND = '2026-09-27';
 
-function fakeQuery({ daily = [], cache = [], positions = [] } = {}) {
+function fakeQuery({ daily = [], cache = [], positions = [], closeJobs = {} } = {}) {
   return async (sql, params = []) => {
     if (/FROM daily_prices/.test(sql)) {
       const [, codes, upperDate] = params;
@@ -47,6 +47,10 @@ function fakeQuery({ daily = [], cache = [], positions = [] } = {}) {
       }) };
     }
     if (/FROM market_quote_cache/.test(sql)) return { rows: cache };
+    if (/FROM ops\.job_schedule_slots/.test(sql)) {
+      assert.match(params[0], /^\d{4}-\d{2}-\d{2}$/);
+      return { rows: params[1].filter(code => closeJobs[code]).map(code => ({ job_code: code, status: closeJobs[code] })) };
+    }
     if (/FROM positions/.test(sql)) {
       const [username, accountName] = params;
       return { rows: positions.filter(row =>
@@ -75,12 +79,13 @@ async function run() {
       const previousClose = [
         { code: '600000', date: EARLIER_DATE, price: 10, quality: 'confirmed', isFinal: true },
         { code: '00001', date: EARLIER_DATE, price: 50, quality: 'confirmed', isFinal: true },
+        { code: '123001', date: EARLIER_DATE, price: 100, quality: 'confirmed', isFinal: true },
       ];
-      const resolveAt = (time, daily = previousClose, cache = []) => resolveEffectivePrices({
+      const resolveAt = (time, daily = previousClose, cache = [], closeJobs = {}) => resolveEffectivePrices({
         username: 'fixture-user', accountName: '账户甲', asOf: today, mode: 'current',
         at: today + 'T' + time + ':00+08:00',
-        subjects: [...subjects(['600000']), { code: '00001', subtype: '港股' }],
-        query: fakeQuery({ daily, cache }),
+        subjects: [...subjects(['600000']), { code: '00001', subtype: '港股' }, { code: '123001', subtype: '可转债' }],
+        query: fakeQuery({ daily, cache, closeJobs }),
       });
       const key = priceKey('CN', '600000');
       const intraday = await resolveAt('14:59', previousClose, [
@@ -88,21 +93,37 @@ async function run() {
       ]);
       assert.strictEqual(intraday.prices.get(key).quality, 'candidate');
       assert.strictEqual(intraday.prices.get(key).closeConfirmationStatus, null);
+      const hkKey = priceKey('HK', '00001');
+      const cbKey = priceKey('CN', '123001');
       const waiting = await resolveAt('15:06');
-      assert.strictEqual(waiting.prices.get(key).closeConfirmationStatus, 'awaiting_scheduled_close');
+      assert.strictEqual(waiting.prices.get(key).closeConfirmationStatus, 'close_updating');
       assert.strictEqual(waiting.prices.get(key).tradeDate, EARLIER_DATE);
       assert.strictEqual(waiting.prices.get(key).quality, 'stale_reference');
       assert.strictEqual(waiting.status.complete, false);
-      assert.strictEqual(waiting.prices.get(priceKey('HK', '00001')).closeConfirmationStatus, null);
-      const missing = await resolveAt('15:31');
-      assert.strictEqual(missing.prices.get(key).closeConfirmationStatus, 'scheduled_close_missing');
-      const confirmed = await resolveAt('15:31', [...previousClose,
+      assert.strictEqual(waiting.prices.get(hkKey).closeConfirmationStatus, 'intraday_quote_pending');
+      for (const status of ['pending', 'running', 'waiting_external', 'waiting_readiness']) {
+        const active = await resolveAt('15:45', previousClose, [], { 'market_close:A股': status });
+        assert.strictEqual(active.prices.get(key).closeConfirmationStatus, 'close_updating', status);
+      }
+      const mixed = await resolveAt('16:15', previousClose, [], {
+        'market_close:A股': 'failed', 'market_close:港股': 'running', 'market_close:可转债': 'pending',
+      });
+      assert.strictEqual(mixed.prices.get(key).closeConfirmationStatus, 'close_update_failed');
+      assert.strictEqual(mixed.prices.get(hkKey).closeConfirmationStatus, 'close_updating');
+      assert.strictEqual(mixed.prices.get(cbKey).closeConfirmationStatus, 'close_updating');
+      const hkFailed = await resolveAt('16:35', previousClose, [], {
+        'market_close:A股': 'succeeded', 'market_close:港股': 'degraded', 'market_close:可转债': 'failed',
+      });
+      assert.strictEqual(hkFailed.prices.get(key).closeConfirmationStatus, 'close_price_missing');
+      assert.strictEqual(hkFailed.prices.get(hkKey).closeConfirmationStatus, 'close_update_failed');
+      assert.strictEqual(hkFailed.prices.get(cbKey).closeConfirmationStatus, 'close_update_failed');
+      const confirmed = await resolveAt('16:40', [...previousClose,
         { code: '600000', date: today, price: 10.5, quality: 'confirmed', isFinal: true },
-      ]);
+        { code: '00001', date: today, price: 51, quality: 'confirmed', isFinal: true },
+      ], [], { 'market_close:A股': 'failed', 'market_close:港股': 'degraded' });
       assert.strictEqual(confirmed.prices.get(key).price, 10.5);
       assert.strictEqual(confirmed.prices.get(key).closeConfirmationStatus, null);
-      const hkWaiting = await resolveAt('16:15');
-      assert.strictEqual(hkWaiting.prices.get(priceKey('HK', '00001')).closeConfirmationStatus, 'awaiting_scheduled_close');
+      assert.strictEqual(confirmed.prices.get(hkKey).closeConfirmationStatus, null);
       const unconfirmed = await resolveAt('15:06', [{ ...previousClose[0], isFinal: false }]);
       assert.strictEqual(unconfirmed.prices.get(key).closeConfirmationStatus, null);
     } finally {

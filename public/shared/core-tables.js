@@ -40,6 +40,20 @@ function valuationGroupText(label, items, totalCount) {
   return label + ' ' + count + ' 只' + (shown.length ? '：' + shown.join('、') : '') +
     (remaining > 0 ? ' 等 ' + remaining + ' 只' : '');
 }
+function valuationOnlyCloseUpdates(valuation) {
+  var v = valuation || {};
+  var codes = Array.isArray(v.untrustedCodes) ? v.untrustedCodes : [];
+  var prices = v.prices || {};
+  if (!codes.length || Number(v.missingCount) > 0 || (v.missing || []).length || (v.conflicts || []).length) return false;
+  if ((v.reasonCodes || []).some(function (reason) {
+    return reason !== 'price_date_before_expected_close' && reason !== 'price_not_confirmed';
+  })) return false;
+  return codes.every(function (code) {
+    var status = prices[code] && prices[code].closeConfirmationStatus;
+    return status === 'intraday_quote_pending' || status === 'close_updating' || status === 'close_price_missing';
+  });
+}
+
 function valuationIncompleteText(valuation) {
   var v = valuation || {};
   if (v.complete !== false) return '';
@@ -80,6 +94,8 @@ function valuationIncompleteText(valuation) {
   var stale = [];
   var awaitingClose = [];
   var missingClose = [];
+  var failedClose = [];
+  var awaitingQuote = [];
   var unconfirmed = [];
   (Array.isArray(v.untrustedCodes) ? v.untrustedCodes : []).forEach(function (key) {
     var code = valuationCodeOf(key);
@@ -90,14 +106,22 @@ function valuationIncompleteText(valuation) {
     var expected = valuationSafeDate(row.expectedCloseDate);
     var isStale = row.quality === 'stale_reference' || row.priceKind === 'stale_close';
     var item = code + (date ? ' ' + date : '') + (expected ? '（应为 ' + expected + '）' : '');
-    if (row.closeConfirmationStatus === 'awaiting_scheduled_close') awaitingClose.push(item);
-    else if (row.closeConfirmationStatus === 'scheduled_close_missing') missingClose.push(item);
+    if (row.closeConfirmationStatus === 'intraday_quote_pending') awaitingQuote.push(item);
+    else if (row.closeConfirmationStatus === 'close_updating') awaitingClose.push(item);
+    else if (row.closeConfirmationStatus === 'close_price_missing') missingClose.push(item);
+    else if (row.closeConfirmationStatus === 'close_update_failed') failedClose.push(item);
     else (isStale ? stale : unconfirmed).push(item);
   });
   var unconfirmedCount = Array.isArray(v.untrustedCodes) ? unconfirmed.length : Number(v.untrustedCount) || 0;
   // 服务端只统计资格不可信的价格数；历史价之外的派生/未核实参考价必须单列，不能都叫“历史价”。
-  groups.push(valuationGroupText('今日收盘价待确认', awaitingClose));
-  groups.push(valuationGroupText('今日收盘价尚未入库', missingClose));
+  if (valuationOnlyCloseUpdates(v)) {
+    if (missingClose.length) return '今日收盘价暂缺，按最近收盘价估算';
+    return awaitingQuote.length ? '行情更新中，按最近收盘价估算' : '今日收盘价更新中，按最近收盘价估算';
+  }
+  groups.push(valuationGroupText('实时行情更新中', awaitingQuote));
+  groups.push(valuationGroupText('今日收盘价更新中', awaitingClose));
+  groups.push(valuationGroupText('今日收盘价暂缺', missingClose));
+  groups.push(valuationGroupText('更新失败，今日收盘价未确认', failedClose));
   groups.push(valuationGroupText('未确认历史价', stale, stale.length));
   groups.push(valuationGroupText('未确认参考价', unconfirmed, unconfirmedCount));
 
@@ -404,7 +428,7 @@ function renderStats() {
   }
   if (el('stat-total-sub')) {
     el('stat-total-sub').textContent = '持仓市值 ' + fmt(displayTotal - s.cash) + ' + 现金 ' + fmt(s.cash) +
-      (valuationIncomplete ? ' · ⚠ ' + valuationIncompleteText(data.valuation) : '');
+      (valuationIncomplete ? (valuationOnlyCloseUpdates(data.valuation) ? ' · ' : ' · ⚠ ') + valuationIncompleteText(data.valuation) : '');
   }
   if (el('stat-change')) {
     var scEl = el('stat-change');
@@ -528,8 +552,10 @@ function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherCh
       '<div class="u-badge-hint">导入当天使用券商持仓总值；从本日开始改用系统价格、数量和汇率计算。该差异通常来自汇率或收盘价更新时间不同，仅在首次切换时说明，后续不再保留。</div>';
   }
   if (valuationIncomplete) {
-    html += '<div class="u-badge-warn">当前' + valuationEsc(valuationIncompleteText(valuationStatus)) +
-      '；总资产为可用部分金额，不是完整精确值。</div>' +
+    var closeUpdateOnly = valuationOnlyCloseUpdates(valuationStatus);
+    html += '<div class="' + (closeUpdateOnly ? 'u-badge-hint' : 'u-badge-warn') + '">当前' +
+      valuationEsc(valuationIncompleteText(valuationStatus)) +
+      (closeUpdateOnly ? '。</div>' : '；总资产为可用部分金额，不是完整精确值。</div>') +
       '<div class="u-badge-hint">只有已确认收盘价，或所属市场交易时段内的实时价，才计入完整估值。</div>';
   }
   if (authorityMode) {
@@ -930,10 +956,14 @@ function renderPositionsTable(targetId, limit) {
     // 2026-11-22（#42）：价格能显示但资格不可信时标出日期和类型，解释估值为何不完整；
     // 撮合中的实时候选价（candidate）属于当日有效价，不在此列。
     var priceNoteDate = hasCachedPrice ? valuationSafeDate(p.priceTradeDate) : '';
-    var closeNote = p.closeConfirmationStatus === 'awaiting_scheduled_close' ? '昨收 · 今日收盘价待确认'
-      : (p.closeConfirmationStatus === 'scheduled_close_missing' ? '昨收 · 今日收盘价尚未入库' : '');
+    var closeStatus = p.closeConfirmationStatus;
+    var closeNote = closeStatus === 'intraday_quote_pending' ? '昨收 · 行情更新中'
+      : closeStatus === 'close_updating' ? '昨收 · 今日收盘价更新中'
+      : closeStatus === 'close_price_missing' ? '昨收 · 今日收盘价暂缺'
+      : closeStatus === 'close_update_failed' ? '昨收 · 今日收盘价未确认' : '';
+    var closeNoteClass = ['intraday_quote_pending', 'close_updating', 'close_price_missing'].includes(closeStatus) ? ' pos-price-note-neutral' : '';
     var priceNote = hasCachedPrice && p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate'
-      ? '<small class="pos-price-note">' + priceNoteDate +
+      ? '<small class="pos-price-note' + closeNoteClass + '">' + priceNoteDate +
         (priceNoteDate ? ' ' : '') +
         valuationEsc(closeNote || POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价') + '</small>'
       : '';

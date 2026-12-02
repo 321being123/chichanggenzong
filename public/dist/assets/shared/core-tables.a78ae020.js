@@ -78,6 +78,8 @@ function valuationIncompleteText(valuation) {
     : (reasonCodes.indexOf('cross_account_price_conflict') >= 0 ? '跨账户价格冲突' : ''));
 
   var stale = [];
+  var awaitingClose = [];
+  var missingClose = [];
   var unconfirmed = [];
   (Array.isArray(v.untrustedCodes) ? v.untrustedCodes : []).forEach(function (key) {
     var code = valuationCodeOf(key);
@@ -88,10 +90,14 @@ function valuationIncompleteText(valuation) {
     var expected = valuationSafeDate(row.expectedCloseDate);
     var isStale = row.quality === 'stale_reference' || row.priceKind === 'stale_close';
     var item = code + (date ? ' ' + date : '') + (expected ? '（应为 ' + expected + '）' : '');
-    (isStale ? stale : unconfirmed).push(item);
+    if (row.closeConfirmationStatus === 'awaiting_scheduled_close') awaitingClose.push(item);
+    else if (row.closeConfirmationStatus === 'scheduled_close_missing') missingClose.push(item);
+    else (isStale ? stale : unconfirmed).push(item);
   });
   var unconfirmedCount = Array.isArray(v.untrustedCodes) ? unconfirmed.length : Number(v.untrustedCount) || 0;
   // 服务端只统计资格不可信的价格数；历史价之外的派生/未核实参考价必须单列，不能都叫“历史价”。
+  groups.push(valuationGroupText('今日收盘价待确认', awaitingClose));
+  groups.push(valuationGroupText('今日收盘价尚未入库', missingClose));
   groups.push(valuationGroupText('未确认历史价', stale, stale.length));
   groups.push(valuationGroupText('未确认参考价', unconfirmed, unconfirmedCount));
 
@@ -924,10 +930,12 @@ function renderPositionsTable(targetId, limit) {
     // 2026-11-22（#42）：价格能显示但资格不可信时标出日期和类型，解释估值为何不完整；
     // 撮合中的实时候选价（candidate）属于当日有效价，不在此列。
     var priceNoteDate = hasCachedPrice ? valuationSafeDate(p.priceTradeDate) : '';
+    var closeNote = p.closeConfirmationStatus === 'awaiting_scheduled_close' ? '昨收 · 今日收盘价待确认'
+      : (p.closeConfirmationStatus === 'scheduled_close_missing' ? '昨收 · 今日收盘价尚未入库' : '');
     var priceNote = hasCachedPrice && p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate'
       ? '<small class="pos-price-note">' + priceNoteDate +
         (priceNoteDate ? ' ' : '') +
-        valuationEsc(POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价') + '</small>'
+        valuationEsc(closeNote || POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价') + '</small>'
       : '';
     var chgDisplay = hasRealTime
       ? chgText

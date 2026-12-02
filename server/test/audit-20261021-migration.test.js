@@ -4,6 +4,8 @@
 const assert = require('assert');
 const { pool } = require('../db');
 const { migration168CallEventKindSemantics, migration169InstrumentNameCleanup } = require('../db/migrations');
+const { migration244PreferIssuerBondCallNotice } = require('../db/migrations/era03ConvertibleBond');
+const redemptionRepository = require('../repositories/convertibleBondRedemptionSyncRepository');
 const { readSnapshot } = require('../services/datasetPartitionRegistry');
 
 const results = [];
@@ -105,6 +107,53 @@ async function cleanupFixtures() {
     assert.strictEqual(map['119991'], 'maturity_redeem', '到期公告不得再显示为已公告强赎');
     assert.strictEqual(map['119992'], 'announced', '真实提前强赎必须保留');
     assert.strictEqual(map['119993'], 'redemption_unconfirmed', '无法区分的必须是待确认');
+  });
+
+  await check('迁移244只用同债同日完整主公告覆盖附属意见，缺失时保留待确认', async () => {
+    await migration244PreferIssuerBondCallNotice();
+    await migration244PreferIssuerBondCallNotice();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const announcementTitle = '关于提前赎回“示例转债二”的公告';
+      const { rows: [fixture] } = await client.query(
+        `SELECT instrument_id,source_id FROM event.convertible_bond_call_events
+          WHERE source_key='audit-20261021-119992.SH'`);
+      await client.query(
+        `INSERT INTO event.convertible_bond_call_events
+           (instrument_id,event_type,announced_at,source_id,source_key,title,parse_status,
+            parser_version,details,decision_date,last_trade_date,last_conversion_date,redemption_record_date,redemption_price)
+         VALUES ($1,'exercise','2026-12-02',$2,'audit-issuer',$3,'complete','call-event-v4',
+                 '{"call_kind":"early"}','2026-12-01','2026-12-24','2026-12-29','2026-12-28',100.19),
+                ($1,'exercise','2026-12-02',$2,'audit-legal','关于提前赎回可转债之法律意见书','partial','call-event-v4',
+                 '{"call_kind":"early"}','2026-12-02',NULL,NULL,NULL,NULL)`,
+        [fixture.instrument_id, fixture.source_id, announcementTitle]);
+      const stats = async () => (await redemptionRepository.select_event_convertible_bond_call_events_1(
+        ['call-event-v4', ['call-event-v3'], fixture.source_id, ['audit-legal']], client)).rows[0];
+      const view = async () => (await client.query(
+        `SELECT business_status,announcement_title,announcement_parse_status
+           FROM analytics.convertible_bond_call_latest WHERE instrument_id=$1`, [fixture.instrument_id])).rows[0];
+      assert.strictEqual((await stats()).covered_partial_count, 1);
+      assert.deepStrictEqual(await view(), {
+        business_status: 'announced', announcement_title: announcementTitle, announcement_parse_status: 'complete',
+      });
+
+      await client.query("UPDATE event.convertible_bond_call_events SET announced_at='2026-12-01' WHERE source_key='audit-issuer'");
+      assert.strictEqual((await stats()).covered_partial_count, 0, '不能跨公告日覆盖');
+      assert.strictEqual((await view()).business_status, 'incomplete');
+
+      await client.query("UPDATE event.convertible_bond_call_events SET announced_at='2026-12-02',redemption_price=NULL WHERE source_key='audit-issuer'");
+      assert.strictEqual((await stats()).covered_partial_count, 0, '主公告缺少事实时仍应阻断');
+      assert.strictEqual((await view()).business_status, 'incomplete');
+
+      await client.query("UPDATE event.convertible_bond_call_events SET redemption_price=100.19 WHERE source_key='audit-issuer'");
+      await client.query("UPDATE event.convertible_bond_call_events SET redemption_price=101.5 WHERE source_key='audit-legal'");
+      assert.strictEqual((await stats()).covered_partial_count, 0, '不同赎回价格不得合并');
+      assert.strictEqual((await view()).business_status, 'incomplete');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   console.log('B. 迁移169真实执行：脏名沿官方简称纠正');

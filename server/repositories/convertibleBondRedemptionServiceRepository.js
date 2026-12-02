@@ -1,4 +1,5 @@
 const { pool } = require('../db/connection');
+const { hasCompleteIssuerCallNotice } = require('../db/bondCallPrimaryEvidence');
 
 // 自 server/services/convertibleBondRedemptionService.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
 
@@ -62,8 +63,9 @@ async function select_core_instruments(params, client = pool) {
        ) term ON true
        LEFT JOIN LATERAL (
          SELECT event_type,no_call_until,decision_date,lock_start_date,validity_basis,parse_status,details
-           FROM event.convertible_bond_call_events
-          WHERE instrument_id=i.instrument_id
+           FROM event.convertible_bond_call_events candidate
+          WHERE candidate.instrument_id=i.instrument_id
+            AND NOT (${hasCompleteIssuerCallNotice('candidate')})
             AND event_type IN ('waive','exercise','implementation','completion')
             AND announced_at <= $1::date
           ORDER BY announced_at DESC,event_id DESC LIMIT 1

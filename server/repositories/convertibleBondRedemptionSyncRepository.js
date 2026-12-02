@@ -1,4 +1,5 @@
 const { pool } = require('../db/connection');
+const { hasCompleteIssuerCallNotice } = require('../db/bondCallPrimaryEvidence');
 
 // 自 server/services/convertibleBondRedemptionSync.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
 
@@ -188,11 +189,19 @@ async function update_event_convertible_bond_call_events_1(params, client = pool
 }
 
 async function select_event_convertible_bond_call_events_1(params, client = pool) {
-  return client.query(`SELECT COUNT(*) FILTER (WHERE COALESCE(parser_version,'') <> $1
-                                AND COALESCE(parser_version,'') <> ALL($2::text[]))::int AS old_count,
-              COUNT(*) FILTER (WHERE COALESCE(parser_version,'') = ANY($2::text[]))::int AS compatible_count,
-              COUNT(*) FILTER (WHERE parser_version=$1 AND parse_status <> 'complete')::int AS partial_count
-         FROM event.convertible_bond_call_events`, params);
+  return client.query(`WITH candidates AS (
+           SELECT candidate.*, ${hasCompleteIssuerCallNotice('candidate')} AS covered_by_issuer
+             FROM event.convertible_bond_call_events candidate
+         )
+         SELECT COUNT(*) FILTER (WHERE COALESCE(parser_version,'') <> $1
+                                  AND COALESCE(parser_version,'') <> ALL($2::text[])
+                                  AND NOT covered_by_issuer)::int AS old_count,
+                COUNT(*) FILTER (WHERE COALESCE(parser_version,'') = ANY($2::text[]))::int AS compatible_count,
+                COUNT(*) FILTER (WHERE parser_version=$1 AND parse_status <> 'complete'
+                                  AND NOT covered_by_issuer)::int AS partial_count,
+                COUNT(*) FILTER (WHERE source_id=$3 AND source_key=ANY($4::text[])
+                                  AND covered_by_issuer)::int AS covered_partial_count
+           FROM candidates`, params);
 }
 
 async function select_ops_data_quality_issues(params, client = pool) {
@@ -205,7 +214,7 @@ async function select_ops_data_quality_issues(params, client = pool) {
 async function insert_ops_sync_cursors(params, client = pool) {
   return client.query(`INSERT INTO ops.sync_cursors(scope_key,dataset_code,last_success_date,last_source_update,last_attempt_at,last_error,retry_count,updated_at)
          VALUES($1,$2,$3::date,now(),now(),' ',0,now())
-         ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_success_date=EXCLUDED.last_success_date,
+         ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_success_date=GREATEST(ops.sync_cursors.last_success_date,EXCLUDED.last_success_date),
            last_source_update=now(),last_attempt_at=now(),last_error='',retry_count=0,updated_at=now()`, params);
 }
 

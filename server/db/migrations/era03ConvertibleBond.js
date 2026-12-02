@@ -1467,15 +1467,20 @@ async function migration168CallEventKindSemantics() {
   }
   // 基于迁移153 的完整视图定义重建，只把 exercise/implementation 的 complete 分支按 call_kind 拆分；
   // 不得回退 147/152/153 的公告优先级、锁定期与转股期前状态逻辑。
-  await pool.query(`
+  await pool.query(callLatestViewSql());
+}
+
+function callLatestViewSql(coveredNoticeFilter = '') {
+  return `
     CREATE OR REPLACE VIEW analytics.convertible_bond_call_latest AS
     WITH latest_decision_event AS (
       SELECT DISTINCT ON (instrument_id)
              instrument_id,event_id,event_type,announced_at,decision_date,lock_start_date,no_call_until,validity_basis,
              redemption_record_date,last_trade_date,last_conversion_date,redemption_price,document_id,source_url,title,
              parse_status,parser_version,details
-        FROM event.convertible_bond_call_events
+        FROM event.convertible_bond_call_events candidate
        WHERE event_type IN ('exercise','implementation','waive','completion')
+         ${coveredNoticeFilter}
        ORDER BY instrument_id,announced_at DESC,event_id DESC
     ), event_state AS (
       SELECT r.*,
@@ -1586,7 +1591,12 @@ async function migration168CallEventKindSemantics() {
              ELSE NULL
            END AS data_quality_reason
       FROM calendar_state s;
-  `);
+  `;
+}
+
+async function migration244PreferIssuerBondCallNotice() {
+  const { hasCompleteIssuerCallNotice } = require('../bondCallPrimaryEvidence');
+  await pool.query(callLatestViewSql(`AND NOT (${hasCompleteIssuerCallNotice('candidate')})`));
 }
 
 module.exports = {
@@ -1610,4 +1620,5 @@ module.exports = {
   migration152ConvertibleBondCallEvidenceAndLockState,
   migration153ConvertibleBondCallPreConversionStatus,
   migration168CallEventKindSemantics,
+  migration244PreferIssuerBondCallNotice,
 };

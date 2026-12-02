@@ -1,7 +1,39 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-01T09:09:00+08:00",
+  "lastReviewed": "2026-12-02T19:55:00+08:00",
   "rules": [
+    {
+      "id": "EXCHANGE-BOND-TARGET-DATE-001",
+      "title": "交易所公告核心转债子阶段扫描上限使用目标交易日并保持历史恢复后的游标不回退",
+      "implementation": {
+        "file": "server/services/jobConvergence.js",
+        "symbol": "runExchangeAnnouncementsSync"
+      },
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "core 必须向转债公告、分红与换股子阶段透传目标交易日"
+        }
+      ],
+      "owner": "后台任务",
+      "status": "implemented"
+    },
+    {
+      "id": "BOND-CALL-ISSUER-EVIDENCE-001",
+      "title": "同一来源、证券和公告日的完整强赎主公告在已知条款一致时优先于法律意见和核查意见",
+      "implementation": {
+        "file": "server/db/bondCallPrimaryEvidence.js",
+        "symbol": "hasCompleteIssuerCallNotice"
+      },
+      "tests": [
+        {
+          "file": "server/test/audit-20261021-migration.test.js",
+          "pattern": "迁移244只用同债同日完整主公告覆盖附属意见"
+        }
+      ],
+      "owner": "可转债公告",
+      "status": "implemented"
+    },
     {
       "id": "HK-DAILY-CLOSE-SNAPSHOT-001",
       "title": "港股每个交易日必须由 hk_stock_eod_sync 的 hk_close_snapshot 阶段按当日可评估目标池（在册、近60天有行情、当日有成交且未停牌）补当日缺失的 K 线与 PB；逐只串行复用既有数据层与写入入口，阶段不发布分区，失败只续跑本阶段且不阻断 PB 投影",

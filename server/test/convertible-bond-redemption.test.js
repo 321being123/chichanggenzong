@@ -144,7 +144,7 @@ assert.ok(/SELECT e\.instrument_id AS "instrumentId"/.test(redemptionSync), '缓
   assert.ok(/parser_version/.test(oldCountFilter) && !/parse_status/.test(oldCountFilter),
     '旧解析器积压统计不能把当前解析器的 partial 结果重复计入');
 }
-assert.ok(redemptionSync.includes("COUNT(*) FILTER (WHERE parser_version=$1 AND parse_status <> 'complete')")
+assert.ok(/COUNT\(\*\) FILTER \(WHERE parser_version=\$1 AND parse_status <> 'complete'\s+AND NOT covered_by_issuer\)::int AS partial_count/.test(redemptionSync)
   && redemptionSync.includes("issue_type='document_cache_miss'"),
   '强赎质量门禁必须统计全局部分解析和文档失败，不能只看本批结果');
 assert.ok(redemptionSync.includes('reconcileCallQuality') && redemptionSync.includes("q.issue_type='unmatched_security'"),

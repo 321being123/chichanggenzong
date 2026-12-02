@@ -322,6 +322,7 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
     await txControl.begin(client);
     const run = await repository.insert_ops_ingestion_runs([sourceId, DATASET_CODE, JSON.stringify({ fromDate: start, toDate: end, exchanges, cachedOnly, parserVersion: PARSER_VERSION })], client);
     runId = run.rows[0].run_id;
+    const partialSourceKeys = new Set();
     for (const item of classified) {
       const eventType = item.eventType;
       const titleDates = eventDates(item.title, eventType);
@@ -356,7 +357,10 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
       const parserErrors = Array.isArray(parsed.errors) ? parsed.errors : [];
       const parseStatus = eventParseComplete(eventType, dates) && parsed.parse_status !== 'failed' && !parserErrors.length ? 'complete' : 'partial';
       if (parseStatus === 'complete') stats.parse_complete++;
-      else stats.parse_partial++;
+      else {
+        stats.parse_partial++;
+        partialSourceKeys.add(item.sourceKey);
+      }
       const details = {
         exchange: item.exchange || null, parser: 'official-pdf', parser_version: PARSER_VERSION,
         call_kind: classifyCallKind(item.title, eventType),
@@ -419,12 +423,15 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
       }
     }
     await repository.update_event_convertible_bond_call_events_1(client);
-    const pendingOld = await repository.select_event_convertible_bond_call_events_1([PARSER_VERSION, PARSER_COMPATIBLE_VERSIONS], client);
+    const pendingOld = await repository.select_event_convertible_bond_call_events_1([
+      PARSER_VERSION, PARSER_COMPATIBLE_VERSIONS, sourceId, [...partialSourceKeys],
+    ], client);
     // pending_old_parser 只统计"必须回放"的旧版本；行为等价的兼容版本单独计数，不阻断当日任务。
     // 这样一次空版本号变更不会再让全库历史变成假缺口，而真正改了判定规则的升级仍然会被拦下。
     stats.pending_old_parser = pendingOld.rows[0].old_count;
     stats.compatible_parser_events = pendingOld.rows[0].compatible_count;
-    stats.parse_partial = Math.max(stats.parse_partial, pendingOld.rows[0].partial_count);
+    stats.supporting_partial_covered = pendingOld.rows[0].covered_partial_count;
+    stats.parse_partial = Math.max(stats.parse_partial - stats.supporting_partial_covered, pendingOld.rows[0].partial_count);
     await reconcileCallQuality(client);
     const openQuality = await repository.select_ops_data_quality_issues([DATASET_CODE], client);
     stats.unmatched = Math.max(stats.unmatched, openQuality.rows[0].unmatched);

@@ -1326,8 +1326,9 @@ async function syncConvertibleBondAnnouncementHistories({ tsCodes = [], fromDate
   const globalSync = !normalizedCodes.length && !fromDate && !cachedOnly;
   const cursorResult = globalSync ? await repository.select_ops_sync_cursors() : { rows: [] };
   const cursorDate = cursorResult.rows[0] && isoDate(cursorResult.rows[0].last_success_date);
-  const scanStart = fromDate ? isoDate(fromDate) : (cursorDate
-    ? isoDate(addDays(new Date(`${cursorDate}T00:00:00+08:00`), -ANNOUNCEMENT_OVERLAP_DAYS)) : null);
+  const cursorAnchor = cursorDate && (cursorDate < end ? cursorDate : end);
+  const scanStart = fromDate ? isoDate(fromDate) : (cursorAnchor
+    ? isoDate(addDays(new Date(`${cursorAnchor}T00:00:00+08:00`), -ANNOUNCEMENT_OVERLAP_DAYS)) : null);
   const { rows: profiles } = await repository.selectAnnouncementHistoryTargets({
     end, codes: normalizedCodes, cachedOnly, limit: configuredLimit,
   });
@@ -1521,22 +1522,28 @@ async function syncConvertibleBondAnnouncementHistories({ tsCodes = [], fromDate
   }
   const limited = configuredLimit !== null;
   const liquidityIncomplete = mode === 'calendar' && listingLiquidity && listingLiquidity.ok === false;
-  const publishDatasetCodes = ['bond_announcement_facts','bond_issuance_events','bond_redemption_events',
-    ...(mode==='calendar'?['bond_listing_liquidity']:[])];
+  const redemptionIncomplete = redemption && redemption.ok === false;
+  const failedDatasets = [
+    ...(liquidityIncomplete ? ['bond_listing_liquidity'] : []),
+    ...(redemptionIncomplete ? ['bond_redemption_events'] : []),
+  ];
+  const publishDatasetCodes = ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events',
+    ...(mode === 'calendar' ? ['bond_listing_liquidity'] : [])];
+  const stageComplete = !limited && failedDatasets.length === 0;
   return {
-    ok: !limited && !liquidityIncomplete,
-    stageComplete:!limited&&!liquidityIncomplete&&(!redemption||redemption.ok!==false),
-    status: limited ? 'partial' : liquidityIncomplete ? 'partial' : 'succeeded',
+    ok: stageComplete,
+    stageComplete,
+    status: stageComplete ? 'succeeded' : 'partial',
     limit: configuredLimit, continuationRequired: limited,
     publishDatasetCodes,
-    failedDatasets: liquidityIncomplete ? ['bond_listing_liquidity'] : [],
+    failedDatasets,
     error: liquidityIncomplete
       ? `目标上市日 ${listingLiquidity.targetListingDate || '未知'} 的流通规模事实尚未入库：${(listingLiquidity.missingCodes || []).join('、') || '检查失败'}`
-      : null,
-    errorCode: liquidityIncomplete ? (listingLiquidity.errorCode || 'DATASET_INCOMPLETE') : null,
-    errorType: liquidityIncomplete ? 'data_quality' : null,
+      : redemptionIncomplete ? '可转债强赎公告未通过解析质量检查' : null,
+    errorCode: failedDatasets.length ? (listingLiquidity?.errorCode || 'DATASET_INCOMPLETE') : null,
+    errorType: failedDatasets.length ? 'data_quality' : null,
     missingCodes: listingLiquidity && listingLiquidity.missingCodes || [],
-    missingDates: listingLiquidity && listingLiquidity.targetListingDate ? [listingLiquidity.targetListingDate] : [],
+    missingDates: failedDatasets.length ? [end] : [],
     mode, dataAsOf: end, fromDate: scanStart || null, toDate: end, count: results.length, changed_count: changedCount,
     cursorDate: cursorDate || null, lifecycle, listingLiquidity, redemption,
     datasetDiagnostics: {
@@ -1568,6 +1575,7 @@ async function syncConvertibleBondAnnouncementHistories({ tsCodes = [], fromDate
         documents_ready: Number(redemption && redemption.documents_ready || 0),
         parse_complete: Number(redemption && redemption.parse_complete || 0),
         parse_partial: Number(redemption && redemption.parse_partial || 0),
+        supporting_partial_covered: Number(redemption && redemption.supporting_partial_covered || 0),
         unmatched: Number(redemption && redemption.unmatched || 0),
         download_failed: Number(redemption && redemption.download_failed || 0),
         extract_failed: Number(redemption && redemption.extract_failed || 0),

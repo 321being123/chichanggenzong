@@ -316,7 +316,13 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
   const targetDate = targetTradeDateOf('exchange_announcements_sync', businessDate, context);
   if (!targetDate) return { ok: false, status: 'blocked', mode: 'core', error: '缺少目标交易日', failedDatasets: [], publishDatasetCodes: [] };
   const stages = [
-    { id: 'bond_announcements', jobCode: 'convertible_bond_announcement_history_sync', datasets: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'], context: { mode: 'core' } },
+    {
+      id: 'bond_announcements',
+      jobCode: 'convertible_bond_announcement_history_sync',
+      datasets: ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'],
+      // This Runner treats its business date as the announcement scan end.
+      run: () => runChild('convertible_bond_announcement_history_sync', reason, targetDate, { mode: 'core' }),
+    },
     { id: 'ipo_history', jobCode: 'ipo_history_sync', datasets: ['ipo_history'], context: { mode: 'core' } },
     { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core', targetDate } },
     // 现金分红与换股结算是同一任务的两个独立阶段：任一失败都不得阻断另一阶段；

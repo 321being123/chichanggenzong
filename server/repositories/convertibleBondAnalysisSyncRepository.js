@@ -171,7 +171,7 @@ async function insert_ops_sync_cursors_2(params, client = pool) {
 async function insert_ops_sync_cursors_3(params, client = pool) {
   return client.query(`INSERT INTO ops.sync_cursors(scope_key,dataset_code,last_success_date,last_attempt_at,last_error,retry_count,updated_at)
        VALUES('convertible_bond_announcement_history','official_announcements',$1,now(),''::text,0,now())
-       ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_success_date=EXCLUDED.last_success_date,
+       ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_success_date=GREATEST(ops.sync_cursors.last_success_date,EXCLUDED.last_success_date),
          last_attempt_at=now(),last_error='',retry_count=0,updated_at=now()`, params);
 }
 

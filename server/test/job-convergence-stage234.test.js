@@ -905,7 +905,7 @@ async function main() {
       await cleanup();
     }
   });
-  await checkAsync('后台告警根因回归：exchange_announcements_sync core 必须向分红与换股子阶段透传目标交易日而非执行日', async () => {
+  await checkAsync('后台告警根因回归：exchange_announcements_sync core 必须向转债公告、分红与换股子阶段透传目标交易日而非执行日', async () => {
     const execDate = '2027-01-16';
     const tradeDate = '2027-01-15';
     const { publishDatasetPartition } = require('../services/datasetPartitions');
@@ -925,7 +925,18 @@ async function main() {
       const seenArbitrageTargets = {};
       const res = await convergence.runExchangeAnnouncementsSync('scheduled', execDate, { targetTradeDate: tradeDate }, async (jobCode, reason, businessDate, stageContext) => {
         if (jobCode === 'convertible_bond_announcement_history_sync') {
-          return fakeSuccess('core', ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'], tradeDate);
+          assert.strictEqual(businessDate, tradeDate, '转债公告必须扫描目标交易日');
+          const analysis = require('../services/convertibleBondAnalysis');
+          const original = analysis.syncConvertibleBondAnnouncementHistories;
+          try {
+            analysis.syncConvertibleBondAnnouncementHistories = async ({ toDate }) => {
+              assert.strictEqual(toDate, tradeDate, '真实 Runner 必须用目标交易日作为公告扫描终点');
+              return fakeSuccess('core', ['bond_announcement_facts', 'bond_issuance_events', 'bond_redemption_events'], toDate);
+            };
+            return await require('../services/jobRunners').runJobByCode(jobCode, reason, businessDate, stageContext);
+          } finally {
+            analysis.syncConvertibleBondAnnouncementHistories = original;
+          }
         }
         if (jobCode === 'ipo_history_sync') return fakeSuccess('core', ['ipo_history'], tradeDate);
         seenArbitrageTargets[stageContext.mode] = stageContext.targetDate;

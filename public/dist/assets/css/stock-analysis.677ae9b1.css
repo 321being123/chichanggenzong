@@ -1,4 +1,6 @@
-.stock-analysis-shell{display:flex;flex-direction:column;gap:16px}
+.stock-analysis-shell{display:flex;flex-direction:column;gap:var(--section-gap)}
+/* #169：flex 容器内由 --section-gap 统一控制模块纵向间距，清零子项继承的重复 margin-bottom */
+.stock-analysis-shell>.stock-analysis-hero,.stock-analysis-shell>.table-wrap,.stock-analysis-shell>.hub-bar,.stock-analysis-shell>.stock-analysis-message{margin-top:0;margin-bottom:0}
 .stock-analysis-hero{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;padding:20px 22px;border-radius:var(--r-xl);background:var(--bg-surface);border:1px solid var(--border-default);box-shadow:var(--shadow-xs);color:var(--text-primary)}
 .stock-analysis-hero h2{margin:0 0 6px;font-size:20px;font-weight:700;color:var(--text-primary);letter-spacing:-0.015em}.stock-analysis-hero p{margin:0;color:var(--text-secondary);font-size:13px}
 #stock-analysis-updated{font-size:12px;color:var(--text-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -11,8 +13,8 @@
 .stock-analysis-summary{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;padding:18px;border-radius:12px;background:#fff;border:1px solid #e7e9ee}
 .stock-analysis-summary strong{font-size:23px}.stock-analysis-summary span{color:#666;font-size:13px}
 .stock-analysis-summary .stock-analysis-currency{padding:3px 9px;border:1px solid #dbe4f0;border-radius:999px;background:#f3f7fd;color:#31547e;font-size:12px;line-height:1.5}
-.stock-analysis-view-tabs{display:flex;gap:4px;margin-top:12px;padding:4px;border:1px solid var(--border-default);border-radius:var(--r-md);background:var(--bg-subtle);width:max-content;max-width:100%;overflow-x:auto}.stock-analysis-view-tabs button{padding:7px 16px;border:0;border-radius:calc(var(--r-md) - 2px);background:transparent;color:var(--text-secondary);cursor:pointer;white-space:nowrap;font-weight:500}.stock-analysis-view-tabs button.selected{background:var(--primary);color:#fff}
-.stock-analysis-section{margin-top:14px;padding:18px;border:1px solid var(--border-default);border-radius:var(--r-xl);background:var(--bg-surface);box-shadow:var(--shadow-xs)}
+.stock-analysis-view-tabs{display:flex;gap:4px;margin-top:var(--section-gap);padding:4px;border:1px solid var(--border-default);border-radius:var(--r-md);background:var(--bg-subtle);width:max-content;max-width:100%;overflow-x:auto}.stock-analysis-view-tabs button{padding:7px 16px;border:0;border-radius:calc(var(--r-md) - 2px);background:transparent;color:var(--text-secondary);cursor:pointer;white-space:nowrap;font-weight:500}.stock-analysis-view-tabs button.selected{background:var(--primary);color:#fff}
+.stock-analysis-section{margin-top:var(--section-gap);padding:18px;border:1px solid var(--border-default);border-radius:var(--r-xl);background:var(--bg-surface);box-shadow:var(--shadow-xs)}
 .stock-analysis-section h3{margin:0 0 14px;font-size:16px;color:#202636}
 .stock-analysis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .stock-analysis-grid>.stock-analysis-cashflow-note{grid-column:1/-1;font-size:12px;line-height:1.6}
@@ -60,10 +62,10 @@
 .stock-analysis-statements-table tbody th.statement-col-name .statement-label,
 .stock-analysis-statements-table tbody th.statement-col-name .statement-label-tip,
 .stock-analysis-statements-table tbody th.statement-col-name .statement-label-tip summary{text-align:left;text-align-last:left}
-/* #111/#149/#161：三表统一严格递增字号与异色层级：一级分组(14px 深蓝) > 二级子分组(13px 琥珀棕) / 总计(13px 青绿) / 小计(13px 绛红) >= 明细(13px 常规)，不加左竖杠。 */
+/* #111/#149/#161/#164：三表严格按会计层级配色与递减字号：一级分组(14px 深蓝) > 二级同级结构项(13px 深青绿，现金流入/流出与现金流量净额同级同色) > 三级小计(13px 绛红) >= 明细(13px 常规)，不加左竖杠。 */
 .stock-analysis-statements-table .statement-section-text{display:inline-block;white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
 .stock-analysis-statements-table tr.statement-section.statement-level-0 th{padding-left:10px;font-size:14px;font-weight:700;letter-spacing:.02em;color:#1e3a8a;background:rgba(30,58,138,0.08);box-shadow:none}
-.stock-analysis-statements-table tr.statement-section.statement-level-1 th{padding-left:22px;background:var(--bg-subtle);box-shadow:none;font-size:13px;font-weight:600;color:#b45309}
+.stock-analysis-statements-table tr.statement-section.statement-level-1 th{padding-left:22px;background:rgba(15,118,110,0.06);box-shadow:none;font-size:13px;font-weight:600;color:#0f766e}
 .stock-analysis-statements-table tr.statement-role-total.statement-level-0.statement-section-total>th.statement-col-name{font-size:14px;font-weight:700;color:#1e3a8a;background:rgba(30,58,138,0.08)}
 .stock-analysis-statements-table tr.statement-role-total.statement-level-0.statement-section-total>td{background:rgba(30,58,138,0.04)}
 .stock-analysis-statements-table .statement-period-help{display:inline-block;padding:1px 3px}
@@ -191,10 +193,13 @@
   border: 1px solid var(--border-default);
   border-radius: 10px;
   padding: 12px 14px;
-  margin-bottom: 14px;
+  margin-bottom: var(--section-gap);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.hub-bar[hidden] {
+  display: none;
 }
 .hub-bar-row {
   display: flex;

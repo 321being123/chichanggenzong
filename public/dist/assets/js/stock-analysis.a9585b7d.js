@@ -37,7 +37,7 @@ function analysisHelp(label, help) {
 }
 function stockAnalysisLabelHelp(label) {
   if (stockAnalysisHelpTexts[label]) return stockAnalysisHelpTexts[label];
-  if (/^(归母|扣非)净利润近(3|5|10)年$/.test(label)) return '起点和终点均为正数时按复合年增长率计算；存在负数时按带符号变化率计算。';
+  if (/^(归母|扣非)净利润近(3|5|10)年$/.test(label)) return '起止年度均为正数时按年化复合增速计算；存在亏损或扭亏时改用累计变动幅度（(期末 − 期初) ÷ |期初|，非年化）。';
   if (/^近(三|五)年平均经营现金流$/.test(label)) return '对应最近三个或五个完整年度经营现金流的算术平均值。';
   return '';
 }
@@ -273,7 +273,7 @@ function stockAnalysisRender(d) {
   }
   runSection('盈利与分红稳定性', function(){ stockAnalysisRenderStability(d.stability||{}); }, 'stock-analysis-stability');
   runSection('股价及估值分位', function(){ stockAnalysisRenderPercentiles(d.percentiles||{}); }, 'stock-analysis-percentiles');
-  runSection('盈利增长', function(){ stockAnalysisRenderGrowth(d.growth||{}); }, 'stock-analysis-growth');
+  runSection('盈利增长', function(){ stockAnalysisRenderGrowth(d.growth||{}, d); }, 'stock-analysis-growth');
   runSection('财务安全性', function(){ stockAnalysisRenderSafety(d.safety||{}); }, 'stock-analysis-safety');
   runSection('经营现金流与自由现金流', function(){ stockAnalysisRenderCashflow(d.cashflow||{}); }, 'stock-analysis-cashflow');
   runSection('公司公告', function(){ stockAnalysisRenderEvents(d.events||[]); }, 'stock-analysis-events');
@@ -285,7 +285,120 @@ function stockAnalysisRender(d) {
 
 function stockAnalysisRenderStability(s){var el=document.getElementById('stock-analysis-stability');if(!el)return;var reason=escapeHtml(s.reason||'');if(s.covered_years!=null)reason+='（已核验 ' + s.covered_years + '/10 个可比财年）';if(s.reason_url)reason+=' <a href="'+escapeHtml(s.reason_url)+'" target="_blank" rel="noopener noreferrer">查看公告</a>';function verdict(flag){if(s.status&&s.status!=='available')return '资料不足';return flag?'是':'否';}el.innerHTML='<table class="biz-table biz-table--compact stock-analysis-table"><thead><tr><th>项目</th><th>结论</th><th>异常年度</th><th>说明</th></tr></thead><tbody><tr><td>'+analysisHelp('最近十年持续盈利',stockAnalysisLabelHelp('最近十年持续盈利'))+'</td><td>'+verdict(s.profitable_each_year)+'</td><td>'+escapeHtml((s.no_profit_years||[]).join('、')||'无')+'</td><td>'+reason+'</td></tr><tr><td>'+analysisHelp('最近十年持续现金分红',stockAnalysisLabelHelp('最近十年持续现金分红'))+'</td><td>'+verdict(s.dividend_each_year)+'</td><td>'+escapeHtml((s.no_dividend_years||[]).join('、')||'无')+'</td><td>'+reason+'</td></tr></tbody></table>';if(window.BusinessTable)window.BusinessTable.attach(el,{page:'#main-stock-analysis',sticky:false})}
 function stockAnalysisRenderPercentiles(p){var note=document.getElementById('stock-analysis-percentile-note');if(note)note.textContent=p.note||'';if(window.stockAnalysisRenderValuationChart)window.stockAnalysisRenderValuationChart(p)}
-function stockAnalysisRenderGrowth(g){var el=document.getElementById('stock-analysis-growth');if(!el)return;var rows=[];var t=g.ten_year_average||{},early=Number(t.early_average),late=Number(t.late_average),hasAverages=Number.isFinite(early)&&Number.isFinite(late)&&early!==0,averageGrowth=hasAverages?(late-early)/early:t.value;rows.push(['十年三年均值增长',stockAnalysisPercent(averageGrowth),hasAverages?'（近期三年均值－十年前三年均值）÷十年前三年均值':(t.method||'')]);[3,5,10].forEach(function(n){var p=(g.periods||{})[n]||{};rows.push(['归母净利润近'+n+'年',stockAnalysisPercent(p.parent&&p.parent.value),p.parent&&p.parent.method||'']);rows.push(['扣非净利润近'+n+'年',stockAnalysisPercent(p.deducted&&p.deducted.value),p.deducted&&p.deducted.method||''])});var i=g.latest_interim_yoy;if(i){rows.push(['最新报告期归母同比',stockAnalysisPercent(i.parent),i.end_date||'']);rows.push(['最新报告期扣非同比',stockAnalysisPercent(i.deducted),i.end_date||''])}el.innerHTML='<table class="biz-table biz-table--compact stock-analysis-table"><thead><tr><th>项目</th><th>结果</th><th>口径</th></tr></thead><tbody>'+rows.map(function(r){return '<tr><td>'+analysisHelp(r[0],stockAnalysisLabelHelp(r[0]))+'</td><td>'+escapeHtml(r[1])+'</td><td>'+escapeHtml(r[2])+'</td></tr>'}).join('')+'</tbody></table>';if(window.BusinessTable)window.BusinessTable.attach(el,{page:'#main-stock-analysis',sticky:false})}
+function stockAnalysisFormatReportPeriodLabel(rawDate) {
+  var digits = String(rawDate || '').replace(/-/g, '').slice(0, 8);
+  if (!/^\d{8}$/.test(digits)) return String(rawDate || '');
+  var yr = digits.slice(0, 4), md = digits.slice(4);
+  if (md === '1231') return yr + '年报';
+  if (md === '0630') return yr + '中报';
+  if (md === '0930') return yr + '三季报';
+  if (md === '0331') return yr + '一季报';
+  return yr + '-' + digits.slice(4, 6) + '-' + digits.slice(6, 8);
+}
+function stockAnalysisPriorPeriodDate(rawDate) {
+  var digits = String(rawDate || '').replace(/-/g, '').slice(0, 8);
+  if (!/^\d{8}$/.test(digits)) return '';
+  return String(Number(digits.slice(0, 4)) - 1) + '-' + digits.slice(4, 6) + '-' + digits.slice(6, 8);
+}
+function stockAnalysisNormalizeGrowthMethod(entry, opts) {
+  opts = opts || {};
+  var rawMethod = String((entry && entry.method) || '').trim();
+  var rawDetail = String((entry && entry.detail) || '').trim();
+  var isHk = Boolean(opts.isHk);
+  var years = opts.years || null;
+  var subject = opts.subject || '净利润';
+  var availYears = Array.isArray(opts.availYears) ? opts.availYears : [];
+  var availCount = availYears.length;
+  var availRange = availCount ? (availYears[availCount - 1] + '–' + availYears[0]) : '';
+  var latestYear = availCount ? Number(availYears[0]) : null;
+  var hkNoDedDetail = '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；理杏仁港股数据接口亦不提供扣非净利润字段，因此留空。';
+
+  if (rawMethod === '港股财报未单独披露扣非净利润' || rawMethod === '港股财报未披露扣非（理杏仁亦无）' || (isHk && opts.isDeducted && (!entry || entry.value == null))) {
+    return { text: '港股财报未披露扣非（理杏仁亦无）', help: rawDetail || hkNoDedDetail };
+  }
+  if (rawMethod === 'CAGR' || rawMethod === '年化复合增速') {
+    var startYr = latestYear != null && years ? (latestYear - years) : null;
+    var rangeText = startYr != null ? (startYr + '年→' + latestYear + '年') : ('近' + (years || '') + '年');
+    return {
+      text: '年化复合增速',
+      help: rawDetail || (rangeText + subject + '均为正数，按 ' + (years || '') + ' 年期年化复合增速计算：(期末 ÷ 期初)^(1/' + (years || '') + ') − 1。'),
+    };
+  }
+  if (rawMethod === '带符号变化率，非CAGR' || rawMethod === '累计变动幅度（含亏损，非年化）') {
+    var sYr = latestYear != null && years ? (latestYear - years) : null;
+    var rText = sYr != null ? (sYr + '年→' + latestYear + '年') : ('近' + (years || '') + '年');
+    return {
+      text: '累计变动幅度（含亏损，非年化）',
+      help: rawDetail || (rText + subject + '存在亏损或扭亏，负数无法开方计算年化复合增速，因此改用累计变动幅度：(期末 − 期初) ÷ |期初|；正数表示改善或转盈，负数表示恶化或转亏。'),
+    };
+  }
+  if (rawMethod === '数据不足' || (!rawMethod && (!entry || entry.value == null))) {
+    if (opts.isTenYearAvg) {
+      var shortAvg = availCount ? ('缺少十年前年报（已入库' + availCount + '年）') : '缺少十年跨度年报数据';
+      var detailAvg = '需要近期连续 3 个完整年度与十年前 3 个完整年度的归母净利润均值对比（至少需跨越 11 年以上年报）。'
+        + (availRange ? ('当前已入库年报范围：' + availRange + '（共 ' + availCount + ' 年），缺少十年前对应年度数据。') : '当前已入库年报年限不足，无法计算。');
+      return { text: shortAvg, help: rawDetail || detailAvg };
+    }
+    if (years) {
+      var targetStart = latestYear != null ? (latestYear - years) : null;
+      var shortPeriod = targetStart != null
+        ? ('缺少' + targetStart + '年' + subject + '年报')
+        : (availCount ? ('年报不足（已入库' + availCount + '年）') : ('缺少近' + years + '年' + subject + '年报'));
+      var detailPeriod = '计算' + subject + '近' + years + '年增速需要完整起止年度年报'
+        + (targetStart != null ? ('（' + targetStart + '年与' + latestYear + '年）') : '') + '。'
+        + (availRange ? ('当前已入库年报范围：' + availRange + '（共 ' + availCount + ' 年），缺少对应起始年度数据。') : '当前缺少对应年度财报数据。');
+      return { text: shortPeriod, help: rawDetail || detailPeriod };
+    }
+    return { text: '缺少对应年度财报数据', help: rawDetail || '缺少计算所需的历史财报数据。' };
+  }
+  return { text: rawMethod, help: rawDetail };
+}
+function stockAnalysisRenderGrowth(g, fullData){
+  var el=document.getElementById('stock-analysis-growth');if(!el)return;
+  var d = fullData || (window.stockAnalysisState && window.stockAnalysisState.data) || {};
+  var isHk = String(d.market || '').toUpperCase() === 'HK' || /\.HK$/i.test(String(d.ts_code || ''));
+  var availYears = ((d.stability && Array.isArray(d.stability.years)) ? d.stability.years : [])
+    .map(function(row){ return Number(row && row.year); })
+    .filter(function(y){ return Number.isInteger(y); })
+    .sort(function(a,b){ return b - a; });
+  var rows=[];
+  var t=g.ten_year_average||{},early=Number(t.early_average),late=Number(t.late_average),hasAverages=Number.isFinite(early)&&Number.isFinite(late)&&early!==0,averageGrowth=hasAverages?(late-early)/early:t.value;
+  var avgInfo = hasAverages
+    ? { text: '近期三年均值较十年前三年均值增幅', help: t.detail || '（近期三年均值－十年前三年均值）÷十年前三年均值。' }
+    : stockAnalysisNormalizeGrowthMethod(t, { isHk: isHk, isTenYearAvg: true, availYears: availYears });
+  rows.push(['十年三年均值增长', stockAnalysisPercent(averageGrowth), avgInfo.text, avgInfo.help]);
+  [3,5,10].forEach(function(n){
+    var p=(g.periods||{})[n]||{};
+    var parentInfo = stockAnalysisNormalizeGrowthMethod(p.parent, { isHk: isHk, years: n, subject: '归母净利润', availYears: availYears });
+    var dedInfo = stockAnalysisNormalizeGrowthMethod(p.deducted, { isHk: isHk, isDeducted: true, years: n, subject: '扣非净利润', availYears: availYears });
+    rows.push(['归母净利润近'+n+'年', stockAnalysisPercent(p.parent&&p.parent.value), parentInfo.text, parentInfo.help]);
+    rows.push(['扣非净利润近'+n+'年', stockAnalysisPercent(p.deducted&&p.deducted.value), dedInfo.text, dedInfo.help]);
+  });
+  var i=g.latest_interim_yoy;
+  if(i){
+    var curLabel = i.period_label || stockAnalysisFormatReportPeriodLabel(i.end_date);
+    var priorDate = i.prior_end_date || stockAnalysisPriorPeriodDate(i.end_date);
+    var priorLabel = i.prior_period_label || stockAnalysisFormatReportPeriodLabel(priorDate);
+    var yoyShort = (curLabel && priorLabel) ? (curLabel + '较' + priorLabel + '同比') : (curLabel ? (curLabel + '同比') : '最新报告期同比');
+    var parentMethod = i.parent_method || (i.parent != null ? yoyShort : ('缺少' + (curLabel || '最新报告期') + '归母对比数据'));
+    var parentDetail = i.parent_detail || ('对比 ' + (i.end_date || '') + (curLabel ? '（' + curLabel + '）' : '') + ' 与上年同期 ' + priorDate + (priorLabel ? '（' + priorLabel + '）' : '') + ' 的归母净利润，公式：(本期 − 上年同期) ÷ |上年同期|。');
+    var dedMethod, dedDetail;
+    if (isHk && i.deducted == null) {
+      var hkDed = stockAnalysisNormalizeGrowthMethod({ method: i.deducted_method, detail: i.deducted_detail, value: null }, { isHk: true, isDeducted: true });
+      dedMethod = hkDed.text; dedDetail = hkDed.help;
+    } else if (i.deducted != null) {
+      dedMethod = i.deducted_method || yoyShort;
+      dedDetail = i.deducted_detail || ('对比 ' + (i.end_date || '') + (curLabel ? '（' + curLabel + '）' : '') + ' 与上年同期 ' + priorDate + (priorLabel ? '（' + priorLabel + '）' : '') + ' 的扣非净利润，公式：(本期 − 上年同期) ÷ |上年同期|。');
+    } else {
+      dedMethod = i.deducted_method || ('缺少' + (curLabel || '最新报告期') + '扣非数据');
+      dedDetail = i.deducted_detail || ('计算' + (curLabel || '最新报告期') + '扣非同比需要本期与上年同期扣非净利润，当前财报指标缺少对应期扣非数据。');
+    }
+    rows.push(['最新报告期归母同比', stockAnalysisPercent(i.parent), parentMethod, parentDetail]);
+    rows.push(['最新报告期扣非同比', stockAnalysisPercent(i.deducted), dedMethod, dedDetail]);
+  }
+  el.innerHTML='<table class="biz-table biz-table--compact stock-analysis-table"><thead><tr><th>项目</th><th>结果</th><th>口径</th></tr></thead><tbody>'+rows.map(function(r){return '<tr><td>'+analysisHelp(r[0],stockAnalysisLabelHelp(r[0]))+'</td><td>'+escapeHtml(r[1])+'</td><td>'+analysisHelp(r[2],r[3])+'</td></tr>'}).join('')+'</tbody></table>';
+  if(window.BusinessTable)window.BusinessTable.attach(el,{page:'#main-stock-analysis',sticky:false});
+}
 function stockAnalysisRenderSafety(s){var el=document.getElementById('stock-analysis-safety');if(el)el.innerHTML=stockAnalysisMetric('净现金安全额',stockAnalysisMoney(s.net_cash),s.report_end_date||'',false,s.net_cash_reason)+stockAnalysisMetric('利息保障倍数',stockAnalysisNumber(s.interest_coverage,2),'EBIT ÷ 利息费用',s.interest_coverage<0,s.interest_coverage_reason)+stockAnalysisMetric('市值 / 总负债',stockAnalysisNumber(s.market_cap_to_liability,2),s.industry_note||'',s.market_cap_to_liability<0)}
 function stockAnalysisRenderCashflow(c){var el=document.getElementById('stock-analysis-cashflow');if(!el)return;var y=c.latest_year||{},a3=c.average_3y||{},a5=c.average_5y||{};el.innerHTML=stockAnalysisMetric('最近一年经营现金流',stockAnalysisMoney(y.operating,y.currency),y.end_date||'')+stockAnalysisMetric('最近一年自由现金流',stockAnalysisMoney(y.free,y.currency),'经营现金流－资本开支',false,y.free_reason)+stockAnalysisMetric('近三年平均经营现金流',stockAnalysisMoney(a3.operating,a3.currency),'')+stockAnalysisMetric('近三年平均自由现金流',stockAnalysisMoney(a3.free,a3.currency),'',false,a3.free_reason)+stockAnalysisMetric('近五年平均经营现金流',stockAnalysisMoney(a5.operating,a5.currency),'')+stockAnalysisMetric('近五年平均自由现金流',stockAnalysisMoney(a5.free,a5.currency),'',false,a5.free_reason)+(c.note?'<div class="u-c-muted stock-analysis-cashflow-note">'+escapeHtml(c.note)+'</div>':'')}
 function stockAnalysisRenderEvents(events){var el=document.getElementById('stock-analysis-events');if(!el)return;if(!events.length){el.innerHTML='<div class="u-c-muted">尚未采集到公司公告，请点击“刷新数据”更新；不代表公司没有发布公告。</div>';return}el.innerHTML=events.map(function(e){var title=escapeHtml(e.title||'');var link=e.url?'<a href="'+escapeHtml(e.url)+'" target="_blank" rel="noopener noreferrer">'+title+'</a>':title;return '<div class="stock-analysis-event"><small>'+escapeHtml(e.event_date||'')+'</small><span class="stock-analysis-tag">'+escapeHtml(e.category||e.source||'')+'</span>'+link+'</div>'}).join('')}

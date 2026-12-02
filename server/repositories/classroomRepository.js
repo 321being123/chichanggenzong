@@ -76,7 +76,8 @@ async function fetchCnOpenTradeDates(startDate, endDate, client) {
 async function fetchInstrumentsByCodes(codes, client) {
   if (!codes || codes.length === 0) return [];
   const { rows } = await q(client).query(
-    `SELECT i.instrument_id, i.canonical_code, i.name, i.market, i.asset_class,
+    `SELECT DISTINCT ON (i.instrument_id)
+            i.instrument_id, i.canonical_code, i.name, i.market, i.asset_class,
             to_char(i.list_date, 'YYYY-MM-DD') AS list_date,
             to_char(i.delist_date, 'YYYY-MM-DD') AS delist_date,
             i.status,
@@ -100,7 +101,11 @@ async function fetchInstrumentsByCodes(codes, client) {
      ) sw ON TRUE
      WHERE i.canonical_code = ANY($1::text[])
        AND i.market = 'CN'
-       AND i.asset_class = 'stock'`,
+       AND i.asset_class = 'stock'
+     ORDER BY i.instrument_id ASC,
+              (sw.taxonomy_code = 'SW2021') DESC,
+              (sw.industry_node_id IS NOT NULL) DESC,
+              ci.company_id ASC NULLS LAST`,
     [codes]
   );
   return rows;

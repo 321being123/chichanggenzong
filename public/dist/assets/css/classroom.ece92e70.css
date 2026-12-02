@@ -10,7 +10,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: var(--section-gap, 16px);
 }
 
 .classroom-topbar-left {
@@ -95,14 +95,14 @@
   border: 1px solid var(--border-default);
   border-radius: 12px;
   padding: 16px;
-  margin-bottom: 14px;
+  margin-bottom: var(--section-gap, 16px);
 }
 
 .classroom-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: var(--section-gap, 16px);
 }
 
 .stat-box {
@@ -485,11 +485,43 @@
   gap: 8px;
 }
 
+/* #170：桌面端每行 6 项（行业下拉、行业名、3只股票代码、重抽本组）紧凑单行排布，消除格子多余留白与换行 */
 .teacher-industry-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   align-items: center;
+}
+
+.teacher-industry-row .cr-input {
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 14px;
+  padding: 6px 10px;
+}
+
+.teacher-industry-row .teacher-ind-select {
+  flex: 1.4 1 175px;
+  min-width: 150px;
+}
+
+.teacher-industry-row .teacher-ind-name {
+  flex: 0.9 1 100px;
+  min-width: 84px;
+}
+
+.teacher-industry-row .teacher-ind-code {
+  flex: 1 1 112px;
+  min-width: 98px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.teacher-industry-row .teacher-ind-resample,
+.teacher-industry-row > .cr-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 0 12px;
 }
 
 .precheck-badge {
@@ -592,5 +624,21 @@
   }
   .classroom-page {
     padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  .teacher-industry-row {
+    flex-wrap: wrap;
+  }
+  .teacher-industry-row .cr-input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .teacher-industry-row .teacher-ind-select,
+  .teacher-industry-row .teacher-ind-name {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 140px;
+  }
+  .teacher-industry-row .teacher-ind-code {
+    flex: 1 1 calc(33.333% - 6px);
+    min-width: 100px;
   }
 }

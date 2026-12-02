@@ -52,17 +52,105 @@ function signedRatio(numerator, denominator) {
   return a == null || b == null || b === 0 ? null : a / b;
 }
 
-function growthMetric(start, end, years) {
-  const a = finite(start), b = finite(end);
-  if (a == null || b == null || a === 0) return { value: null, method: a === 0 ? '起点为0，无法计算' : '数据不足' };
-  if (a > 0 && b > 0) return { value: Math.pow(b / a, 1 / years) - 1, method: 'CAGR' };
-  return { value: (b - a) / Math.abs(a), method: '带符号变化率，非CAGR' };
+function formatReportPeriodName(endDate) {
+  const digits = dateText(endDate);
+  if (!/^\d{8}$/.test(digits)) return '';
+  const yr = digits.slice(0, 4);
+  const md = digits.slice(4);
+  if (md === '1231') return `${yr}年报`;
+  if (md === '0630') return `${yr}中报`;
+  if (md === '0930') return `${yr}三季报`;
+  if (md === '0331') return `${yr}一季报`;
+  return `${yr}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
 }
 
-function threeYearAverageGrowth(start, end) {
+// 线上反馈 #167：传入上下文对象时输出通俗中文口径、缺数明细与浮框详述；
+// 无上下文 3 参调用保持原模型基线契约（model-baseline.json 逐字段等价），前端亦会统一做大白话展示。
+function growthMetric(start, end, years, context = null) {
   const a = finite(start), b = finite(end);
-  if (a == null || b == null || a === 0) return { value: null, method: a === 0 ? '早期三年均值为0，无法计算' : '数据不足' };
-  return { value: (b - a) / a, method: '（近期三年均值－十年前三年均值）÷十年前三年均值' };
+  if (!context || typeof context !== 'object') {
+    if (a == null || b == null || a === 0) return { value: null, method: a === 0 ? '起点为0，无法计算' : '数据不足' };
+    if (a > 0 && b > 0) return { value: Math.pow(b / a, 1 / years) - 1, method: 'CAGR' };
+    return { value: (b - a) / Math.abs(a), method: '带符号变化率，非CAGR' };
+  }
+  const ctx = context;
+  const subject = ctx.subject || '净利润';
+  const startYear = ctx.startYear != null ? String(ctx.startYear) : '';
+  const endYear = ctx.endYear != null ? String(ctx.endYear) : '';
+  const availRange = ctx.availableRange || '';
+  const availCount = ctx.availableCount != null ? Number(ctx.availableCount) : null;
+  const rangeText = startYear && endYear ? `${startYear}年→${endYear}年` : `近${years}年`;
+
+  if (a == null || b == null) {
+    const missingParts = [];
+    if (a == null && startYear) missingParts.push(`${startYear}年`);
+    if (b == null && endYear && endYear !== startYear) missingParts.push(`${endYear}年`);
+    const shortReason = missingParts.length
+      ? `缺少${missingParts.join('、')}${subject}年报`
+      : (availCount != null && availCount <= years
+        ? `年报不足（已入库${availCount}年）`
+        : `缺少近${years}年${subject}年报`);
+    const detailParts = [
+      `计算${subject}近${years}年增速需要完整起止年度年报${startYear && endYear ? `（${startYear}年与${endYear}年）` : ''}。`,
+    ];
+    if (missingParts.length) detailParts.push(`当前缺少 ${missingParts.join('、')} 的${subject}数据。`);
+    if (availRange && availCount != null) detailParts.push(`已入库年报范围：${availRange}（共 ${availCount} 年）。`);
+    return { value: null, method: shortReason, detail: detailParts.join('') };
+  }
+  if (a === 0) {
+    return {
+      value: null,
+      method: '起点利润为 0，无法计算',
+      detail: `${startYear ? `${startYear}年` : '起始年度'}${subject}为 0，作为分母无法计算增长率。`,
+    };
+  }
+  if (a > 0 && b > 0) {
+    return {
+      value: Math.pow(b / a, 1 / years) - 1,
+      method: '年化复合增速',
+      detail: `${rangeText}${subject}均为正数，按 ${years} 年期年化复合增速计算：(期末 ÷ 期初)^(1/${years}) − 1。`,
+    };
+  }
+  return {
+    value: (b - a) / Math.abs(a),
+    method: '累计变动幅度（含亏损，非年化）',
+    detail: `${rangeText}${subject}存在亏损或扭亏，负数无法开方计算年化复合增速，因此改用累计变动幅度：(期末 − 期初) ÷ |期初|；正数表示改善或转盈，负数表示恶化或转亏。`,
+  };
+}
+
+function threeYearAverageGrowth(start, end, context = null) {
+  const a = finite(start), b = finite(end);
+  if (!context || typeof context !== 'object') {
+    if (a == null || b == null || a === 0) return { value: null, method: a === 0 ? '早期三年均值为0，无法计算' : '数据不足' };
+    return { value: (b - a) / a, method: '（近期三年均值－十年前三年均值）÷十年前三年均值' };
+  }
+  const ctx = context;
+  const availRange = ctx.availableRange || '';
+  const availCount = ctx.availableCount != null ? Number(ctx.availableCount) : null;
+  if (a == null || b == null) {
+    const shortReason = a == null && b != null
+      ? `缺少十年前年报${availCount != null ? `（已入库${availCount}年）` : ''}`
+      : (b == null && availCount != null && availCount < 3
+        ? `近期年报不足3年（已入库${availCount}年）`
+        : `年报年限不足${availCount != null ? `（已入库${availCount}年）` : ''}`);
+    const detail = `需要近期连续 3 个完整年度与十年前 3 个完整年度的归母净利润均值对比（至少需跨越 11 年以上年报）。`
+      + (availRange && availCount != null ? `当前已入库年报范围：${availRange}（共 ${availCount} 年），缺少十年前对应年度数据。` : '当前已入库年报年限不足，无法计算。');
+    return { value: null, method: shortReason, detail };
+  }
+  if (a === 0) {
+    return {
+      value: null,
+      method: '十年前三年均值为 0，无法计算',
+      detail: '十年前三个年度归母净利润均值为 0，作为分母无法计算增幅。',
+    };
+  }
+  const lateLabel = ctx.lateRange ? `近期三年（${ctx.lateRange}）` : '近期三年';
+  const earlyLabel = ctx.earlyRange ? `十年前三年（${ctx.earlyRange}）` : '十年前三年';
+  return {
+    value: (b - a) / a,
+    method: '近期三年均值较十年前三年均值增幅',
+    detail: `对比${lateLabel}与${earlyLabel}归母净利润均值，计算公式：（近期三年均值－十年前三年均值）÷十年前三年均值。`,
+  };
 }
 
 function valuationComparator(mode) {
@@ -263,16 +351,28 @@ function buildAnalysis(data, options = {}) {
   const reasonYear = noProfitYears.length === 1 ? noProfitYears[0] : (noDividendYears.length === 1 ? noDividendYears[0] : '');
   const reasonEvent = reasonYear ? data.events.find(row => row.is_official &&
     (String(row.title || '').includes(`${reasonYear}年`) || String(row.title || '').includes('年度报告') || String(row.title || '').includes('利润分配'))) : null;
+  const annualYearNums = annualIncome.map(row => Number(String(row.end_date || '').slice(0, 4))).filter(Number.isInteger);
+  const availRange = annualYearNums.length ? `${annualYearNums[annualYearNums.length - 1]}–${annualYearNums[0]}` : '';
   const growths = {};
   [3, 5, 10].forEach(n => {
     const end = annualIncome[0], start = annualIncome[n];
+    const endYr = end ? Number(String(end.end_date || '').slice(0, 4)) : null;
+    const startYr = start ? Number(String(start.end_date || '').slice(0, 4)) : (endYr != null ? endYr - n : null);
     growths[n] = {
-      parent: growthMetric(start && start.n_income_attr_p, end && end.n_income_attr_p, n),
-      deducted: growthMetric(start && indicatorMap.get(start.end_date)?.profit_dedt, end && indicatorMap.get(end.end_date)?.profit_dedt, n),
+      parent: growthMetric(start && start.n_income_attr_p, end && end.n_income_attr_p, n, {
+        subject: '归母净利润', startYear: startYr, endYear: endYr, availableRange: availRange, availableCount: annualYearNums.length,
+      }),
+      deducted: growthMetric(start && indicatorMap.get(start.end_date)?.profit_dedt, end && indicatorMap.get(end.end_date)?.profit_dedt, n, {
+        subject: '扣非净利润', startYear: startYr, endYear: endYr, availableRange: availRange, availableCount: annualYearNums.length,
+      }),
     };
   });
-  const lateAvg = average(annualIncome.slice(0, 3).map(row => row.n_income_attr_p));
-  const earlyAvg = average(annualIncome.slice(10, 13).map(row => row.n_income_attr_p));
+  const lateSliceRows = annualIncome.slice(0, 3);
+  const earlySliceRows = annualIncome.slice(10, 13);
+  const lateAvg = average(lateSliceRows.map(row => row.n_income_attr_p));
+  const earlyAvg = average(earlySliceRows.map(row => row.n_income_attr_p));
+  const lateRangeText = lateSliceRows.length ? `${lateSliceRows[lateSliceRows.length - 1].end_date.slice(0, 4)}–${lateSliceRows[0].end_date.slice(0, 4)}` : '';
+  const earlyRangeText = earlySliceRows.length ? `${earlySliceRows[earlySliceRows.length - 1].end_date.slice(0, 4)}–${earlySliceRows[0].end_date.slice(0, 4)}` : '';
   const interim = latestIncome && !latestIncome.end_date.endsWith('1231') ? latestIncome : null;
   const priorInterim = interim ? incomeMap.get(`${Number(interim.end_date.slice(0, 4)) - 1}${interim.end_date.slice(4)}`) : null;
   const latestCash = annualCash[0] || {};
@@ -319,10 +419,34 @@ function buildAnalysis(data, options = {}) {
       history: valuationHistory, bands: percentileBands, current: { price: currentPrice, pe: peTtm, pb },
       note: '分位点曲线从所选起始日开始累计计算，每个日期只使用该日及之前的有效样本。当前分位＝（当前排名－1）÷（有效样本数－1），最低为0%，最高为100%。股价使用前复权价格；PE正数从小到大排在前，负数按-100、-80……-5的顺序排在后。',
     },
-    growth: { ten_year_average: Object.assign(threeYearAverageGrowth(earlyAvg, lateAvg), { early_average: earlyAvg, late_average: lateAvg }), periods: growths,
-      latest_interim_yoy: interim && priorInterim ? { end_date: interim.end_date,
-        parent: signedRatio(finite(interim.n_income_attr_p) - finite(priorInterim.n_income_attr_p), Math.abs(finite(priorInterim.n_income_attr_p))),
-        deducted: signedRatio(finite(indicatorMap.get(interim.end_date)?.profit_dedt) - finite(indicatorMap.get(priorInterim.end_date)?.profit_dedt), Math.abs(finite(indicatorMap.get(priorInterim.end_date)?.profit_dedt)))} : null },
+    growth: {
+      ten_year_average: Object.assign(threeYearAverageGrowth(earlyAvg, lateAvg, {
+        availableRange: availRange, availableCount: annualYearNums.length, lateRange: lateRangeText, earlyRange: earlyRangeText,
+      }), { early_average: earlyAvg, late_average: lateAvg }),
+      periods: growths,
+      latest_interim_yoy: interim && priorInterim ? (() => {
+        const curName = formatReportPeriodName(interim.end_date);
+        const priorName = formatReportPeriodName(priorInterim.end_date);
+        const curDed = finite(indicatorMap.get(interim.end_date)?.profit_dedt);
+        const priorDed = finite(indicatorMap.get(priorInterim.end_date)?.profit_dedt);
+        const parentVal = signedRatio(finite(interim.n_income_attr_p) - finite(priorInterim.n_income_attr_p), Math.abs(finite(priorInterim.n_income_attr_p)));
+        const dedVal = signedRatio(curDed - priorDed, Math.abs(priorDed));
+        return {
+          end_date: interim.end_date,
+          prior_end_date: priorInterim.end_date,
+          period_label: curName,
+          prior_period_label: priorName,
+          parent: parentVal,
+          parent_method: `${curName}较${priorName}同比`,
+          parent_detail: `对比 ${isoDate(interim.end_date) || interim.end_date}（${curName}）与上年同期 ${isoDate(priorInterim.end_date) || priorInterim.end_date}（${priorName}）的归母净利润，公式：(本期 − 上年同期) ÷ |上年同期|。`,
+          deducted: dedVal,
+          deducted_method: dedVal != null ? `${curName}较${priorName}同比` : `缺少${curDed == null ? curName : priorName}扣非数据`,
+          deducted_detail: dedVal != null
+            ? `对比 ${isoDate(interim.end_date) || interim.end_date}（${curName}）与上年同期 ${isoDate(priorInterim.end_date) || priorInterim.end_date}（${priorName}）的扣非净利润，公式：(本期 − 上年同期) ÷ |上年同期|。`
+            : `计算${curName}扣非同比需要本期与上年同期（${priorName}）扣非净利润，当前财报指标缺少对应期扣非数据。`,
+        };
+      })() : null,
+    },
     safety: { net_cash: (finite(latestBalance.money_cap) || 0) + (finite(latestBalance.trad_asset) || 0) - interestDebt,
       interest_coverage: interestCoverage, market_cap_to_liability: signedRatio(marketCap, finite(latestBalance.total_liab)),
       report_end_date: latestBalance.end_date, industry_note: financialIndustry ? '金融企业负债结构与普通企业不可直接比较' : '' },

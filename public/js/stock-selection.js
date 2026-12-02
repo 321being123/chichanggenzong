@@ -115,13 +115,26 @@ function ssRenderRealtimeHeader(state) {
   var computedAt = meta.computedAt ? String(meta.computedAt).replace('T', ' ').slice(0, 19) : '';
   var durationMs = meta.durationMs != null ? Number(meta.durationMs) : NaN;
   var durationText = isFinite(durationMs) && durationMs >= 0 ? '本次用时 ' + (durationMs / 1000).toFixed(1) + ' 秒。' : '';
+  var summary = meta.summary || {};
+  var quality = meta.quality || {};
+  var universeCount = summary.universeCount != null ? Number(summary.universeCount)
+    : (quality.universeCount != null ? Number(quality.universeCount) : Number(state.realtimeTotal || 0));
+  var passedCount = summary.passedCount != null ? Number(summary.passedCount)
+    : (quality.passed != null ? Number(quality.passed) : (quality.poolSize != null ? Number(quality.poolSize) : null));
+  var selectedCount = summary.selectedCount != null ? Number(summary.selectedCount)
+    : (state.portfolio && Array.isArray(state.portfolio.members) ? state.portfolio.members.length : 0);
+  var funnelSummary = '筛选原始股票 ' + ssEsc(universeCount) + ' 只'
+    + (passedCount !== null && isFinite(passedCount) ? '，符合要求 ' + ssEsc(passedCount) + ' 只' : '')
+    + '，入选 ' + ssEsc(selectedCount) + ' 只。';
   root.innerHTML = '<div class="ss-run-meta"><span class="ss-tag ss-tag-ok">实时按日筛选</span>'
     + '<span>目标日 ' + ssEsc(meta.asOfDate || state.asOfDate) + '</span>'
     + '<span>策略 ' + ssEsc(strategy) + '</span>'
-    + '<span>结果 ' + ssEsc(state.realtimeTotal) + ' 只</span>'
+    + '<span>原始股票 ' + ssEsc(universeCount) + ' 只</span>'
+    + (passedCount !== null && isFinite(passedCount) ? '<span>符合要求 ' + ssEsc(passedCount) + ' 只</span>' : '')
+    + '<span>入选 ' + ssEsc(selectedCount) + ' 只</span>'
     + (gate ? '<span>' + ssEsc(gate) + '</span>' : '')
     + (computedAt ? '<span>计算于 ' + ssEsc(computedAt) + '</span>' : '')
-    + '</div><div class="ss-run-note">按目标日实时计算全市场结果，只读数据库、不写入归档；组合与候选随日期、市场、策略和个人排除实时变化。'
+    + '</div><div class="ss-run-note">' + funnelSummary + '按目标日实时计算全市场结果，只读数据库、不写入归档；组合与候选随日期、市场、策略和个人排除实时变化。'
     + durationText + '</div>';
 }
 
@@ -407,8 +420,13 @@ function ssRenderRunHeader(state) {
   if (!run) { root.innerHTML = ''; return; }
   var quality = SS_STATUS_TEXT.quality[run.qualityStatus] || run.qualityStatus; var business = SS_STATUS_TEXT.business[run.businessStatus] || run.businessStatus; var execution = SS_STATUS_TEXT.execution[run.executionStatus] || run.executionStatus;
   var personal = run.runKind === 'personal' ? '<span class="ss-tag ss-tag-ok">个人组合</span> 来源 #' + ssEsc(run.sourceRunId || state.sourceRunId) + ' · 设置版本 ' + ssEsc(run.settingsRevision || '--') : '<span class="ss-tag">公共来源</span>';
+  var runQuality = (run.inputManifest && run.inputManifest.quality) || (run.quality) || {};
+  var runPassed = run.passedCount != null ? Number(run.passedCount)
+    : (runQuality.passed != null ? Number(runQuality.passed) : (runQuality.poolSize != null ? Number(runQuality.poolSize) : null));
   root.innerHTML = '<div class="ss-run-meta">' + personal + '<span>批次 #' + ssEsc(run.runId) + '</span><span>周期 ' + ssEsc(run.periodKey || run.quarter || '--') + '</span><span>目标日 ' + ssEsc(run.asOfDate) + '</span><span>策略 ' + ssEsc(run.strategyVersion) + '</span><span>执行：' + ssEsc(execution) + '</span><span>质量：' + ssEsc(quality) + '</span><span>业务：' + ssEsc(business) + '</span></div>'
-    + '<div class="ss-run-note">排名池 ' + ssEsc(run.universeCount) + ' 只，待补 ' + ssEsc(run.pendingCount) + ' 只；入选 ' + ssEsc(run.selectedCount) + ' 只。来源、周期和设置版本均绑定当前页面上下文。</div>'
+    + '<div class="ss-run-note">筛选原始股票 ' + ssEsc(run.universeCount) + ' 只'
+    + (runPassed !== null && isFinite(runPassed) ? '，符合要求 ' + ssEsc(runPassed) + ' 只' : '')
+    + '，入选 ' + ssEsc(run.selectedCount) + ' 只（待补 ' + ssEsc(run.pendingCount) + ' 只）。来源、周期和设置版本均绑定当前页面上下文。</div>'
     + (state.pendingSimulation && !state.simulationError ? '<div class="ss-run-note" role="status" aria-live="polite">个人组合更新中（设置版本 ' + ssEsc(state.pendingSimulation.settingsRevision) + '）；当前展示结果尚未更新，请等待组合与候选状态读取完成。</div>' : '')
     + (state.simulationError && state.pendingSimulation ? '<div class="ss-run-error">'
       + (state.simulationError.code === 'STOCK_SELECTION_POSITION_REQUIRED'

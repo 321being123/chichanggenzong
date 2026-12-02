@@ -40,7 +40,8 @@ async function test(name, fn) {
       css.includes('.form-group input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):disabled'),
       '必须以同级或更高特异性覆盖 .form-group input:not(...) 通用规则'
     );
-    assert.ok(css.includes('box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.16)'), '禁用/只读态必须提供灰色禁用蒙版');
+    assert.ok(css.includes('--bg-disabled: rgba(226, 232, 240, 0.5)'), '禁用背景应使用 50% 透明度灰度令牌（#163）');
+    assert.ok(css.includes('box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.08)'), '禁用/只读态必须提供 50% 柔和灰色禁用蒙版（#163）');
     assert.ok(css.includes('.share-manual-text[readonly]'), '只读分享链接输入框仍需保持可复制视觉');
   });
 

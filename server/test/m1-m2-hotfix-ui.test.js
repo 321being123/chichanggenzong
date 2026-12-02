@@ -141,7 +141,7 @@ async function check(name, fn) {
     assert.ok(/async function homeOpenArticleById[\s\S]*await switchMain\('knowledge'\)/.test(homeDash), 'homeOpenArticleById 必须 await switchMain');
 
     const indexHtml = read('public/index.html');
-    assert.ok(indexHtml.includes('href="/classroom.html"'), 'index.html 主导航需暴露模拟股市入口');
+    assert.ok(!indexHtml.includes('<a class="main-tab" href="/classroom.html">'), 'index.html 主导航不应擅自暴露模拟股市入口（#172）');
     assert.ok(indexHtml.includes('id="ks-edit-kind-tip"'), 'index.html 需包含 #ks-edit-kind-tip');
 
     const shareHtml = read('server/views/share.html');

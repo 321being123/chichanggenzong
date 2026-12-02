@@ -9,7 +9,7 @@
 .motive-summary-card { padding:16px; }
 .motive-summary-card span { display:block; color:var(--text-muted); font-size:13px; }
 .motive-summary-card strong { display:block; margin-top:8px; font-size:24px; color:var(--text-primary); font-variant-numeric:tabular-nums; }
-.motive-section { margin-top:18px; padding:20px; background:var(--bg-surface); border:1px solid var(--border-default); border-radius:var(--r-xl); box-shadow:var(--shadow-xs); }
+.motive-section { margin-top:var(--section-gap); padding:20px; background:var(--bg-surface); border:1px solid var(--border-default); border-radius:var(--r-xl); box-shadow:var(--shadow-xs); }
 .motive-dimensions { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .motive-core { grid-column:1/-1; padding:14px; background:var(--warning-soft); border:1px solid rgba(217,119,6,.28); border-radius:var(--r-lg); }
 .motive-core strong + .motive-list { margin-bottom:12px; }

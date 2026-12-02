@@ -2,7 +2,7 @@
    复用 public/shared/style.css 的按钮、卡片、弹层与设计令牌；本文件只放反馈专属布局。
    移动端规范：760px 正文分界、操作区 ≥44px、输入字号 16px。 */
 
-.fb-page { display: flex; flex-direction: column; gap: 14px; }
+.fb-page { display: flex; flex-direction: column; gap: var(--section-gap); }
 
 /* 子栏目沿用全站二级标题导航（bond-header / bond-sub-nav / bond-sub-tab），不再另写尺寸与对齐，
    否则会覆盖 .bond-sub-nav 的 align-items:stretch，导致激活下划线不贴导航条底边。

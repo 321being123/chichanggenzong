@@ -957,13 +957,38 @@ body > svg[version="1.1"] {
 }
 
 #ks-read-outline li > span {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   overflow: hidden;
   padding: 6px 10px;
   color: #596174;
   font-size: 13px;
+}
+
+#ks-read-outline li > span > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* #166：文章目录展开箭头缩小为原尺寸 1/2（8px）并加粗描边，提升目录层级精致度 */
+#ks-read-outline li > span > svg {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+}
+
+#ks-read-outline li > span > svg.vditor-outline__action {
+  width: 8px;
+  height: 8px;
+  margin-right: 2px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 #ks-read-outline li > span:hover {

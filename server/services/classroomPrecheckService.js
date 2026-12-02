@@ -1096,8 +1096,10 @@ async function runRealPrecheck({ industries, startYear = 2011, totalRounds = 15,
     buckets,
   };
 
-  const resolvedInstrumentIds = new Set(instruments.map((i) => String(i.instrument_id)));
-  if (instruments.length > 0 && resolvedInstrumentIds.size !== instruments.length) {
+  // #171：按已归并的 canonical_code -> instrument 映射校验唯一证券身份，避免 company_instruments 多条关系行误报重复。
+  const resolvedInstruments = Array.from(instByCode.values());
+  const resolvedInstrumentIds = new Set(resolvedInstruments.map((i) => String(i.instrument_id)));
+  if (resolvedInstruments.length > 0 && resolvedInstrumentIds.size !== resolvedInstruments.length) {
     universeErrors.push('解析到重复的证券身份，请检查 12 只股票代码是否互不重复');
   }
 

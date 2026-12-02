@@ -395,6 +395,12 @@ function ksPaintArticle(a) {
       outline.querySelectorAll('li > span').forEach(function (item) {
         item.dataset.overflowTitle = item.textContent.trim();
       });
+      // #166：原地替换目录展开箭头图形为小巧加粗折线，保留 Vditor 原生节点与折叠事件监听
+      outline.querySelectorAll('svg.vditor-outline__action').forEach(function (icon) {
+        icon.setAttribute('viewBox', '0 0 12 12');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = '<path d="M2 3.8L6 8L10 3.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>';
+      });
       outlineWrap.classList.toggle('hidden', !outlineHtml || !outline.textContent.trim());
     } catch (e) {
       outlineWrap.classList.add('hidden');

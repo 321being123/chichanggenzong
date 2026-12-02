@@ -17,7 +17,7 @@ async function main() {
   // #69 选股中心间距与空状态不占高
   {
     const ssCss = read('public', 'css', 'stock-selection.css');
-    assert.ok(ssCss.includes('.ss-scheme-bar { display: flex; align-items: center; margin-bottom: 18px; }'), '方案切换栏下边距应与其他区块一致(18px)');
+    assert.ok(ssCss.includes('.ss-scheme-bar { display: flex; align-items: center; margin-bottom: var(--section-gap); }'), '方案切换栏下边距应统一使用全站间距令牌 --section-gap（#169）');
     assert.ok(ssCss.includes('.ss-status:empty { display: none; }'), '空状态提示栏不应占位');
     console.log('  [PASS] #69 选股中心间距与空状态不占高');
   }

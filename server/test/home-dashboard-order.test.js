@@ -26,7 +26,8 @@ for (const width of [320, 360, 390, 430, 760, 768, 900, 1024, 1440]) {
     window.applyHomeOrder(doc, loggedIn);
     assert.deepStrictEqual(sectionOrder(), EXPECT_ORDER, '首页剩余区块顺序应一致');
     assert.strictEqual(doc.getElementById('home-section-modules'), null, '首页不应保留常用工具区域');
-    assert.strictEqual(doc.querySelectorAll('.main-nav .main-tab').length, 11, '原有十个入口＋模拟股市共十一个导航入口');
+    assert.strictEqual(doc.querySelectorAll('.main-nav .main-tab').length, 10, '恢复原有十个主导航入口（#172 移除顶栏模拟股市入口）');
+    assert.strictEqual(doc.querySelector('.main-nav a[href="/classroom.html"]'), null, '主导航不得私自增加模拟股市入口（#172）');
   }
 }
 console.log('home-dashboard-order: 通过（9档宽度、游客/登录/切回游客、原导航保留）');

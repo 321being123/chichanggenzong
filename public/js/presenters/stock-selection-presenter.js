@@ -471,6 +471,7 @@ function ssApplyRealtimeScreen(screen, append) {
     coverage: screen.coverage || null,
     valuation: screen.valuation || null,
     gate: screen.gate || null,
+    summary: screen.summary || null,
     computedAt: screen.computedAt || null,
     cache: screen.cache || null,
   };

@@ -36,11 +36,12 @@
   --bg-surface: #ffffff;
   --bg-subtle: var(--slate-50);
   --bg-muted: var(--slate-100);
-  --bg-disabled: var(--slate-200);
+  /* 线上反馈 #163：禁用灰色蒙版透明度减半（50%），保持不可编辑识别度同时降低沉重感 */
+  --bg-disabled: rgba(226, 232, 240, 0.5);
   --border-subtle: #eef1f5;
   --border-default: #e5e7eb;
   --border-strong: var(--slate-300);
-  --border-disabled: var(--slate-300);
+  --border-disabled: rgba(203, 213, 225, 0.65);
   --border-hover: var(--slate-400);
 
   --text-primary: var(--slate-900);
@@ -152,7 +153,7 @@
   --fs-2xl: 24px;
   --fs-3xl: 30px;
 
-  /* 间距、圆角、阴影、动效、层级 */
+  /* 间距、圆角、阴影、动效、层级（#169：全站统一模块纵向间距令牌） */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -160,6 +161,8 @@
   --sp-5: 20px;
   --sp-6: 24px;
   --sp-8: 32px;
+  --section-gap: var(--sp-4);
+  --section-gap-sm: var(--sp-3);
   --r-xs: 4px;
   --r-sm: 6px;
   --r-md: 8px;
@@ -505,7 +508,7 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
   transform: translateY(-1px);
 }
 
-.table-wrap { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); overflow: hidden; margin-bottom: 18px; }
+.table-wrap { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); overflow: hidden; margin-bottom: var(--section-gap); }
 .table-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; gap: 8px; }
 .table-header h3 { font-size: var(--fs-base); font-weight: 600; color: var(--text-primary); }
 .biz-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; overflow-y: clip; background: var(--bg-surface); }
@@ -561,7 +564,7 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
   justify-content: space-between;
   gap: 18px;
   align-items: flex-start;
-  margin-bottom: 16px;
+  margin-bottom: var(--section-gap);
   padding: 20px 24px;
   border-radius: var(--r-lg);
   background: var(--bg-surface);
@@ -1026,7 +1029,7 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   caret-color: transparent;
   user-select: none;
   -webkit-user-select: none;
-  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.14);
+  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.07);
 }
 .ui-input:disabled,
 .ui-select:disabled,
@@ -1054,12 +1057,12 @@ button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   background-color: var(--bg-disabled);
   border-color: var(--border-disabled);
   color: var(--text-disabled);
-  opacity: 0.9;
+  opacity: 1;
   cursor: not-allowed;
   caret-color: transparent;
   user-select: none;
   -webkit-user-select: none;
-  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.16);
+  box-shadow: inset 0 0 0 999px rgba(148, 163, 184, 0.08);
 }
 .share-manual-text[readonly] {
   background-color: var(--bg-subtle);
@@ -2297,6 +2300,7 @@ input[type="search"] {
   .mobile-nav-panel .admin-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (max-width: 760px) {
+  :root { --section-gap: var(--section-gap-sm); }
   .filter-bar .btn, .filter-bar .filter-bar-btn { min-height: 44px; }
   /* 手机端筛选栏控件：触控区 ≥44px、字号 16px 防 iOS 缩放 */
   .filter-bar input:not([type=checkbox]):not([type=radio]),

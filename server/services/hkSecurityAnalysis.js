@@ -183,14 +183,27 @@ function computeHkGrowthFromSeries(annualSeries, { convertToMarketCurrency = nul
     }
     return { start: null, end: null };
   };
-  const HK_NO_DEDUCTED = Object.freeze({ value: null, method: '港股财报未单独披露扣非净利润' });
+  const HK_NO_DEDUCTED = Object.freeze({
+    value: null,
+    method: '港股财报未披露扣非（理杏仁亦无）',
+    detail: '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；理杏仁港股数据接口亦不提供扣非净利润字段，因此留空。',
+  });
   const latest = ordered[0] || null;
+  const availCount = ordered.length;
+  const availRange = availCount ? `${ordered[availCount - 1].year}–${ordered[0].year}` : '';
   const periods = {};
   [3, 5, 10].forEach(n => {
-    const startItem = latest ? byYear.get(latest.year - n) || null : null;
+    const startYearTarget = latest ? latest.year - n : null;
+    const startItem = startYearTarget != null ? byYear.get(startYearTarget) || null : null;
     const { start, end } = comparablePair(startItem, latest);
     periods[n] = {
-      parent: growthMetric(start, end, n),
+      parent: growthMetric(start, end, n, {
+        subject: '归母净利润',
+        startYear: startYearTarget,
+        endYear: latest ? latest.year : null,
+        availableRange: availRange,
+        availableCount: availCount,
+      }),
       deducted: { ...HK_NO_DEDUCTED },
     };
   });
@@ -221,11 +234,29 @@ function computeHkGrowthFromSeries(annualSeries, { convertToMarketCurrency = nul
       }
     }
   }
-  const tenYearAvg = Object.assign(threeYearAverageGrowth(earlyAvg, lateAvg), {
+  const lateRange = lateSlice.length ? `${lateSlice[lateSlice.length - 1].year}–${lateSlice[0].year}` : '';
+  const earlyRange = earlySlice.length ? `${earlySlice[earlySlice.length - 1].year}–${earlySlice[0].year}` : '';
+  const tenYearAvg = Object.assign(threeYearAverageGrowth(earlyAvg, lateAvg, {
+    availableRange: availRange,
+    availableCount: availCount,
+    lateRange,
+    earlyRange,
+  }), {
     early_average: earlyAvg,
     late_average: lateAvg,
   });
 
+  const formatPeriodName = (d) => {
+    const s = String(d || '').replace(/-/g, '').slice(0, 8);
+    if (!/^\d{8}$/.test(s)) return String(d || '');
+    const yr = s.slice(0, 4);
+    const md = s.slice(4);
+    if (md === '0630') return `${yr}中报`;
+    if (md === '0930') return `${yr}三季报`;
+    if (md === '0331') return `${yr}一季报`;
+    if (md === '1231') return `${yr}年报`;
+    return `${yr}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  };
   let latestInterimYoy = null;
   if (latestInterim && priorInterim && !latestInterim.currency_unverified && !priorInterim.currency_unverified) {
     const curProfit = contract.finite(latestInterim.profit);
@@ -236,10 +267,19 @@ function computeHkGrowthFromSeries(annualSeries, { convertToMarketCurrency = nul
         { profit: curProfit, currency: latestInterim.currency },
       );
       if (start !== null && end !== null && start !== 0) {
+        const curName = formatPeriodName(latestInterim.period_end);
+        const priorName = formatPeriodName(priorInterim.period_end);
         latestInterimYoy = {
           end_date: latestInterim.period_end || '',
+          prior_end_date: priorInterim.period_end || '',
+          period_label: curName,
+          prior_period_label: priorName,
           parent: (end - start) / Math.abs(start),
+          parent_method: `${curName}较${priorName}同比`,
+          parent_detail: `对比 ${latestInterim.period_end || ''}（${curName}）与上年同期 ${priorInterim.period_end || ''}（${priorName}）的归母净利润，公式：(本期 − 上年同期) ÷ |上年同期|。`,
           deducted: null,
+          deducted_method: HK_NO_DEDUCTED.method,
+          deducted_detail: HK_NO_DEDUCTED.detail,
         };
       }
     }

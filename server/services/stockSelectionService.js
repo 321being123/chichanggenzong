@@ -945,6 +945,7 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
     reasons,
     universeCount: universe.length,
     poolSize: ranked.length,
+    passed: evaluated.filter(item => item.filterStatus === RULES.STATUS.PASS).length,
     pendingCount,
     anomalyPendingCount: 0,
     rankBlockedCount: 0,
@@ -3395,6 +3396,24 @@ async function screenStocksRealtime(input = {}, options = {}) {
     };
     rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
   }
+  const summaryUniverseCount = Number(
+    entry.quality && entry.quality.universeCount != null
+      ? entry.quality.universeCount
+      : (entry.coverage && entry.coverage.universeCount != null ? entry.coverage.universeCount : (entry.rows ? entry.rows.length : 0))
+  );
+  const summaryPassedCount = Number(
+    entry.quality && entry.quality.passed != null
+      ? entry.quality.passed
+      : (entry.quality && entry.quality.poolSize != null
+        ? entry.quality.poolSize
+        : (entry.rows ? entry.rows.filter(item => item.filter_status === RULES.STATUS.PASS).length : 0))
+  );
+  const summarySelectedCount = Array.isArray(portfolio.members) ? portfolio.members.length : 0;
+  const summaryPendingCount = Number(
+    entry.quality && entry.quality.pendingCount != null
+      ? entry.quality.pendingCount
+      : (entry.rows ? entry.rows.filter(item => item.filter_status === RULES.STATUS.PENDING).length : 0)
+  );
   return {
     market: entry.market,
     asOfDate: entry.asOfDate,
@@ -3404,6 +3423,12 @@ async function screenStocksRealtime(input = {}, options = {}) {
     coverage: entry.coverage,
     valuation: entry.valuation,
     gate: entry.gate,
+    summary: {
+      universeCount: summaryUniverseCount,
+      passedCount: summaryPassedCount,
+      selectedCount: summarySelectedCount,
+      pendingCount: summaryPendingCount,
+    },
     industryIdentityCounts: entry.industryIdentityCounts,
     portfolio: portfolioSummaryOf(portfolio),
     total: page.total,

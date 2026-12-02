@@ -99,7 +99,7 @@ async function test(name, fn) {
     assert.ok(Math.abs(analysis.growth.periods[5].parent.value - 0.1) < 1e-4, '5年归母年化增速应约 10%');
     assert.ok(Math.abs(analysis.growth.periods[10].parent.value - 0.1) < 1e-4, '10年归母年化增速应约 10%');
     assert.strictEqual(analysis.growth.periods[3].deducted.value, null);
-    assert.match(analysis.growth.periods[3].deducted.method, /港股财报未单独披露扣非净利润/);
+    assert.match(analysis.growth.periods[3].deducted.method, /港股财报未披露扣非/);
     // threeYearAverageGrowth 返回（近期三年均值 - 十年前三年均值）÷ 十年前三年均值，10% 年化下 10 年总增幅为 1.1^10 - 1 ≈ 159.37%
     assert.ok(analysis.growth.ten_year_average.value !== null && Math.abs(analysis.growth.ten_year_average.value - (Math.pow(1.1, 10) - 1)) < 1e-3, '十年三年均值总增幅应约 159.37%');
     assert.ok(Math.abs(analysis.growth.latest_interim_yoy.parent - 0.25) < 1e-6, '中报同比应为 (150-120)/120 = 25%');
@@ -167,8 +167,9 @@ async function test(name, fn) {
     assert.match(total[1], /font-size:\s*13px/, '子项总计字号不得大于一级标题');
     const colorOf = (block) => (block.match(/color:\s*([^;}]+)/) || [])[1];
     assert.notStrictEqual(colorOf(l0[1]), colorOf(l1[1]), '一级标题与二级标题颜色不得相同');
-    assert.notStrictEqual(colorOf(l0[1]), colorOf(total[1]), '一级标题与子项合计行颜色应有区分');
-    assert.notStrictEqual(colorOf(l1[1]), colorOf(total[1]), '二级标题与总计行颜色应有区分');
+    assert.notStrictEqual(colorOf(l0[1]), colorOf(total[1]), '一级标题与二级总计行颜色应有区分');
+    assert.strictEqual(colorOf(l1[1]), colorOf(total[1]), '二级分组（现金流入/流出）与同级总计行（现金流量净额）应保持同级同色（#164）');
+    assert.notStrictEqual(colorOf(l1[1]), colorOf(subtotal[1]), '二级同级标题与三级小计行颜色应有区分');
   });
 
   await test('#162 全站禁用与非可复制只读输入框禁止显示文本光标且无法点击落焦', () => {

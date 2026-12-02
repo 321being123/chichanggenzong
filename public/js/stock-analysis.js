@@ -362,7 +362,10 @@ function stockAnalysisRenderGrowth(g, fullData){
     .filter(function(y){ return Number.isInteger(y); })
     .sort(function(a,b){ return b - a; });
   var rows=[];
-  var t=g.ten_year_average||{},early=Number(t.early_average),late=Number(t.late_average),hasAverages=Number.isFinite(early)&&Number.isFinite(late)&&early!==0,averageGrowth=hasAverages?(late-early)/early:t.value;
+  var t=g.ten_year_average||{};
+  var early=t.early_average,late=t.late_average;
+  var hasAverages=early!=null&&late!=null&&Number.isFinite(Number(early))&&Number.isFinite(Number(late))&&Number(early)!==0;
+  var averageGrowth=hasAverages?(late-early)/early:t.value;
   var avgInfo = hasAverages
     ? { text: '近期三年均值较十年前三年均值增幅', help: t.detail || '（近期三年均值－十年前三年均值）÷十年前三年均值。' }
     : stockAnalysisNormalizeGrowthMethod(t, { isHk: isHk, isTenYearAvg: true, availYears: availYears });

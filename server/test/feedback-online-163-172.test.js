@@ -181,7 +181,7 @@ async function test(name, fn) {
     sandbox.window.AppTooltip = {};
     vm.runInNewContext(js, sandbox);
     sandbox.stockAnalysisRenderGrowth({
-      ten_year_average: { value: null, method: '数据不足' },
+      ten_year_average: { value: null, early_average: 100, late_average: null, method: '数据不足' },
       periods: {
         3: { parent: { value: -1.4476, method: '带符号变化率，非CAGR' }, deducted: { value: null, method: '港股财报未披露扣非（理杏仁亦无）', detail: '理杏仁港股数据接口未提供' } },
         5: { parent: { value: 0.12, method: 'CAGR' }, deducted: { value: null, method: '港股财报未单独披露扣非净利润' } },
@@ -198,6 +198,7 @@ async function test(name, fn) {
     assert.ok(!text.includes('带符号变化率，非CAGR'), '旧快照不得再出现“带符号变化率，非CAGR”黑话');
     assert.ok(text.includes('累计变动幅度（含亏损，非年化）'), '旧快照应转为大白话口径');
     assert.ok(text.includes('缺少十年前年报（已入库7年）'), '旧快照十年三年均值应标明已入库年数与缺失项');
+    assert.strictEqual(el.querySelector('tbody tr td:nth-child(2)').textContent, '--', '缺少均值不能当零计算');
     assert.ok(text.includes('缺少2015年归母净利润年报'), '旧快照近10年缺失应标明具体缺哪一年');
     assert.ok(text.includes('2026中报较2025中报同比'), '最新报告期同比口径不得直接裸显 2026-06-30');
     assert.ok(!/>\s*2026-06-30\s*</.test(el.innerHTML), '口径列单元格不得直接显示裸日期');

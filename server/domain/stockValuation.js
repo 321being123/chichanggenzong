@@ -64,8 +64,30 @@ function formatReportPeriodName(endDate) {
   return `${yr}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
 }
 
-// 线上反馈 #167：传入上下文对象时输出通俗中文口径、缺数明细与浮框详述；
-// 无上下文 3 参调用保持原模型基线契约（model-baseline.json 逐字段等价），前端亦会统一做大白话展示。
+function interimProfitGrowth(current, previous, currentDate, previousDate, subject) {
+  const currentName = formatReportPeriodName(currentDate);
+  const previousName = formatReportPeriodName(previousDate);
+  const currentProfit = finite(current);
+  const previousProfit = finite(previous);
+  const missing = [currentProfit == null && currentName, previousProfit == null && previousName].filter(Boolean);
+  if (missing.length) {
+    return {
+      value: null,
+      method: `缺少${missing.join('、')}${subject}数据`,
+      detail: `计算同比需要${currentName}和${previousName}的${subject}，当前缺少${missing.join('、')}的数据。`,
+    };
+  }
+  if (previousProfit === 0) {
+    return { value: null, method: '上年同期利润为 0，无法计算', detail: `${previousName}${subject}为 0，无法作为同比的分母。` };
+  }
+  return {
+    value: (currentProfit - previousProfit) / Math.abs(previousProfit),
+    method: `${currentName}较${previousName}同比`,
+    detail: `对比 ${isoDate(currentDate)}（${currentName}）与上年同期 ${isoDate(previousDate)}（${previousName}）的${subject}，公式：(本期 − 上年同期) ÷ |上年同期|。`,
+  };
+}
+
+// 反馈 #167：上下文用于生成口径与缺数说明；三参调用保留原模型契约。
 function growthMetric(start, end, years, context = null) {
   const a = finite(start), b = finite(end);
   if (!context || typeof context !== 'object') {
@@ -353,11 +375,12 @@ function buildAnalysis(data, options = {}) {
     (String(row.title || '').includes(`${reasonYear}年`) || String(row.title || '').includes('年度报告') || String(row.title || '').includes('利润分配'))) : null;
   const annualYearNums = annualIncome.map(row => Number(String(row.end_date || '').slice(0, 4))).filter(Number.isInteger);
   const availRange = annualYearNums.length ? `${annualYearNums[annualYearNums.length - 1]}–${annualYearNums[0]}` : '';
+  const end = annualIncome[0];
+  const endYr = annualYearNums[0] ?? null;
   const growths = {};
   [3, 5, 10].forEach(n => {
-    const end = annualIncome[0], start = annualIncome[n];
-    const endYr = end ? Number(String(end.end_date || '').slice(0, 4)) : null;
-    const startYr = start ? Number(String(start.end_date || '').slice(0, 4)) : (endYr != null ? endYr - n : null);
+    const startYr = endYr == null ? null : endYr - n;
+    const start = startYr == null ? null : incomeMap.get(`${startYr}1231`);
     growths[n] = {
       parent: growthMetric(start && start.n_income_attr_p, end && end.n_income_attr_p, n, {
         subject: '归母净利润', startYear: startYr, endYear: endYr, availableRange: availRange, availableCount: annualYearNums.length,
@@ -374,7 +397,8 @@ function buildAnalysis(data, options = {}) {
   const lateRangeText = lateSliceRows.length ? `${lateSliceRows[lateSliceRows.length - 1].end_date.slice(0, 4)}–${lateSliceRows[0].end_date.slice(0, 4)}` : '';
   const earlyRangeText = earlySliceRows.length ? `${earlySliceRows[earlySliceRows.length - 1].end_date.slice(0, 4)}–${earlySliceRows[0].end_date.slice(0, 4)}` : '';
   const interim = latestIncome && !latestIncome.end_date.endsWith('1231') ? latestIncome : null;
-  const priorInterim = interim ? incomeMap.get(`${Number(interim.end_date.slice(0, 4)) - 1}${interim.end_date.slice(4)}`) : null;
+  const priorInterimDate = interim ? `${Number(interim.end_date.slice(0, 4)) - 1}${interim.end_date.slice(4)}` : null;
+  const priorInterim = incomeMap.get(priorInterimDate);
   const latestCash = annualCash[0] || {};
   const freeCash = row => {
     const operating = finite(row.n_cashflow_act), capex = finite(row.c_pay_acq_const_fiolta);
@@ -424,26 +448,20 @@ function buildAnalysis(data, options = {}) {
         availableRange: availRange, availableCount: annualYearNums.length, lateRange: lateRangeText, earlyRange: earlyRangeText,
       }), { early_average: earlyAvg, late_average: lateAvg }),
       periods: growths,
-      latest_interim_yoy: interim && priorInterim ? (() => {
-        const curName = formatReportPeriodName(interim.end_date);
-        const priorName = formatReportPeriodName(priorInterim.end_date);
-        const curDed = finite(indicatorMap.get(interim.end_date)?.profit_dedt);
-        const priorDed = finite(indicatorMap.get(priorInterim.end_date)?.profit_dedt);
-        const parentVal = signedRatio(finite(interim.n_income_attr_p) - finite(priorInterim.n_income_attr_p), Math.abs(finite(priorInterim.n_income_attr_p)));
-        const dedVal = signedRatio(curDed - priorDed, Math.abs(priorDed));
+      latest_interim_yoy: interim ? (() => {
+        const parent = interimProfitGrowth(interim.n_income_attr_p, priorInterim?.n_income_attr_p, interim.end_date, priorInterimDate, '归母净利润');
+        const deducted = interimProfitGrowth(indicatorMap.get(interim.end_date)?.profit_dedt, indicatorMap.get(priorInterimDate)?.profit_dedt, interim.end_date, priorInterimDate, '扣非净利润');
         return {
           end_date: interim.end_date,
-          prior_end_date: priorInterim.end_date,
-          period_label: curName,
-          prior_period_label: priorName,
-          parent: parentVal,
-          parent_method: `${curName}较${priorName}同比`,
-          parent_detail: `对比 ${isoDate(interim.end_date) || interim.end_date}（${curName}）与上年同期 ${isoDate(priorInterim.end_date) || priorInterim.end_date}（${priorName}）的归母净利润，公式：(本期 − 上年同期) ÷ |上年同期|。`,
-          deducted: dedVal,
-          deducted_method: dedVal != null ? `${curName}较${priorName}同比` : `缺少${curDed == null ? curName : priorName}扣非数据`,
-          deducted_detail: dedVal != null
-            ? `对比 ${isoDate(interim.end_date) || interim.end_date}（${curName}）与上年同期 ${isoDate(priorInterim.end_date) || priorInterim.end_date}（${priorName}）的扣非净利润，公式：(本期 − 上年同期) ÷ |上年同期|。`
-            : `计算${curName}扣非同比需要本期与上年同期（${priorName}）扣非净利润，当前财报指标缺少对应期扣非数据。`,
+          prior_end_date: priorInterimDate,
+          period_label: formatReportPeriodName(interim.end_date),
+          prior_period_label: formatReportPeriodName(priorInterimDate),
+          parent: parent.value,
+          parent_method: parent.method,
+          parent_detail: parent.detail,
+          deducted: deducted.value,
+          deducted_method: deducted.method,
+          deducted_detail: deducted.detail,
         };
       })() : null,
     },

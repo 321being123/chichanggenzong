@@ -8,12 +8,11 @@ const {
 } = require('../dataAccess/adapters/announcementSourceAdapter');
 const { persistCollectedData, saveCollectedEvents, saveAnalysisResults } = require('./financialDataArchitecture');
 const { statementApiFields } = require('./stockStatements');
-const { evaluateStockFreshness, isoDateSafe } = require('./analysisFreshness');
+const { evaluateStockFreshness, isoDateSafe, STOCK_FORMULA_VERSION } = require('./analysisFreshness');
 const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess } = require('./datasetCursors');
 const { resolveProviderCode } = require('./securityIdentity');
 const CoreDate = require('../../public/shared/core-date.js');
 
-const FORMULA_VERSION = '1';
 // 允许按 TTL 跳过上游的低频数据组。行情、三表、财务指标不在此列：
 // 行情已有 14 天重叠增量，财务有 120 天更正窗口，跳过会改变分析结论。
 const GATED_STOCK_DATASETS = ['stock_basic', 'stock_dividend', 'stock_forecast', 'stock_industry', 'stock_controller'];
@@ -370,7 +369,7 @@ async function getSnapshot(rawCode) {
   const freshness = evaluateStockFreshness({
     watermark: r.source_watermark,
     formula_bundle_version: r.formula_bundle_version,
-    expected_formula_version: FORMULA_VERSION,
+    expected_formula_version: STOCK_FORMULA_VERSION,
     latestTradeDate: latestRow.trade_date,
     current: {
       financialEnd: latestRow.financial_end,
@@ -384,7 +383,23 @@ async function getSnapshot(rawCode) {
       eventDate: latestRow.event_date,
     },
   });
+  let growth = r.payload.growth;
+  if (growth && r.formula_bundle_version !== STOCK_FORMULA_VERSION) {
+    // 公开读取优先用库内财报现算。现算失败或刷新排队时，旧快照中这两项没有足够事实供复算。
+    const unavailable = { value: null, method: '更新后可查看', detail: '需用对应报告期的财报重新计算盈利增长。' };
+    const interim = growth.latest_interim_yoy;
+    growth = {
+      ...growth,
+      periods: Object.fromEntries([3, 5, 10].map(years => [years, { parent: unavailable, deducted: unavailable }])),
+      latest_interim_yoy: interim && {
+        ...interim,
+        parent: null, parent_method: unavailable.method, parent_detail: unavailable.detail,
+        deducted: null, deducted_method: unavailable.method, deducted_detail: unavailable.detail,
+      },
+    };
+  }
   return Object.assign({}, r.payload, {
+    growth,
     refreshed_at: r.created_at,
     source_updated_at: r.created_at,
     diagnostics: { source: 'analytics.analysis_snapshots' },

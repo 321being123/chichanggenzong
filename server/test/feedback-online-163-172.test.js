@@ -106,12 +106,35 @@ async function test(name, fn) {
     assert.ok(v2Text.includes('入选 30 只'), '投资要义提示应显示入选股票数量');
   });
 
-  await test('#166 知识分享文章目录展开箭头缩小为 1/2（8px）并加粗描边', () => {
+  await test('#166/#178 目录保留紧凑箭头，子目录由按钮与 hidden 同步控制', () => {
     const css = read('public/css/knowledge.css');
-    const js = read('public/js/knowledge.js');
-    assert.match(css, /#ks-read-outline\s+li\s*>\s*span\s*>\s*svg\.vditor-outline__action\s*\{[^}]*width:\s*8px;[^}]*height:\s*8px;[^}]*stroke-width:\s*2\.4;/, '目录展开箭头应为 8px 加粗描边');
-    assert.ok(js.includes("outline.querySelectorAll('svg.vditor-outline__action')"), 'knowledge.js 应原地替换目录展开箭头图形并保留折叠交互节点');
-    assert.ok(js.includes('stroke-width="2.4"'), '目录展开箭头 SVG 路径应使用加粗 stroke-width');
+    assert.match(css, /#ks-read-outline \.ks-outline-toggle::before[\s\S]*border-right: 2px solid/);
+    assert.match(css, /#ks-read-outline ul\[hidden\]\s*\{\s*display: none/);
+    const dom = new JSDOM('<div id="outline"><ul><li><span><svg class="vditor-outline__action"></svg><span>父标题</span></span><ul><li><span><svg class="vditor-outline__action"></svg><span>子标题</span></span><ul><li>末级</li></ul></li></ul></li></ul></div>');
+    const source = read('public/js/knowledge.js');
+    const handler = source.slice(source.indexOf('function ksBindOutlineToggles('), source.indexOf('function ksPaintArticle('));
+    const { document } = dom.window;
+    const outline = document.getElementById('outline');
+    vm.runInNewContext(handler + '\nksBindOutlineToggles(outline);', { document, outline });
+    const [outer, inner] = outline.querySelectorAll('button');
+    const children = outer.parentElement.nextElementSibling;
+    const grandchildren = inner.parentElement.nextElementSibling;
+    let bubbled = 0;
+    outline.addEventListener('click', () => { bubbled++; });
+    inner.click();
+    assert.strictEqual(grandchildren.hidden, true);
+    outer.click();
+    assert.strictEqual(outer.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(children.hidden, true);
+    assert.strictEqual(children.hasAttribute('style'), false);
+    outer.click();
+    assert.strictEqual(outer.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(children.hidden, false);
+    assert.strictEqual(grandchildren.hidden, true, '父目录重开保留子级折叠状态');
+    assert.strictEqual(bubbled, 0, '折叠不触发标题跳转');
+    outer.nextElementSibling.click();
+    assert.strictEqual(bubbled, 1, '标题继续交给原跳转处理');
+    dom.window.close();
   });
 
   await test('#167 盈利增长口径说人话、明确缺少哪项数据、支持悬停浮框且最新报告期不再裸显日期', () => {
@@ -130,7 +153,7 @@ async function test(name, fn) {
     const avgMissing = threeYearAverageGrowth(null, 50, { availableRange: '2019–2025', availableCount: 7 });
     assert.ok(avgMissing.method.includes('缺少十年前年报'), '十年三年均值数据不足须说明缺十年前年报');
 
-    // 2. 港股分析：扣非明确标注理杏仁亦无，最新报告期同比口径清晰
+    // 2. 港股分析：扣非缺口使用通用文案，最新报告期同比口径清晰
     const hkAnnual = [];
     for (let y = 2019; y <= 2025; y += 1) {
       hkAnnual.push({ period_end: `${y}-12-31`, period_type: 'annual', currency: 'CNY', profit: y === 2025 ? -20 : 100, equity: 1000, operating: 80, report_ids: [{ kind: 'income', report_id: y }] });
@@ -140,9 +163,9 @@ async function test(name, fn) {
       { period_end: '2025-06-30', period_type: 'semiannual', currency: 'CNY', profit: 50, report_ids: [{ kind: 'income', report_id: 202506 }] },
     ];
     const hkAnalysis = hk.buildHkAnalysis({ reportFacts: [...hkInterim, ...hkAnnual] }, { tsCode: '00598.HK' });
-    assert.strictEqual(hkAnalysis.growth.periods[3].deducted.method, '港股财报未披露扣非（理杏仁亦无）');
+    assert.strictEqual(hkAnalysis.growth.periods[3].deducted.method, '港股财报未单独披露，现有数据接口未提供该指标');
     assert.strictEqual(hkAnalysis.growth.latest_interim_yoy.parent_method, '2026中报较2025中报同比');
-    assert.strictEqual(hkAnalysis.growth.latest_interim_yoy.deducted_method, '港股财报未披露扣非（理杏仁亦无）');
+    assert.strictEqual(hkAnalysis.growth.latest_interim_yoy.deducted_method, '港股财报未单独披露，现有数据接口未提供该指标');
 
     // 3. 前端渲染兼容旧缓存快照（带符号变化率/数据不足/裸日期）并生成 .analysis-help 悬停浮框
     const dom = new JSDOM('<!doctype html><html><body><div id="stock-analysis-growth"></div></body></html>');
@@ -160,7 +183,7 @@ async function test(name, fn) {
     sandbox.stockAnalysisRenderGrowth({
       ten_year_average: { value: null, method: '数据不足' },
       periods: {
-        3: { parent: { value: -1.4476, method: '带符号变化率，非CAGR' }, deducted: { value: null, method: '港股财报未单独披露扣非净利润' } },
+        3: { parent: { value: -1.4476, method: '带符号变化率，非CAGR' }, deducted: { value: null, method: '港股财报未披露扣非（理杏仁亦无）', detail: '理杏仁港股数据接口未提供' } },
         5: { parent: { value: 0.12, method: 'CAGR' }, deducted: { value: null, method: '港股财报未单独披露扣非净利润' } },
         10: { parent: { value: null, method: '数据不足' }, deducted: { value: null, method: '港股财报未单独披露扣非净利润' } },
       },
@@ -178,7 +201,8 @@ async function test(name, fn) {
     assert.ok(text.includes('缺少2015年归母净利润年报'), '旧快照近10年缺失应标明具体缺哪一年');
     assert.ok(text.includes('2026中报较2025中报同比'), '最新报告期同比口径不得直接裸显 2026-06-30');
     assert.ok(!/>\s*2026-06-30\s*</.test(el.innerHTML), '口径列单元格不得直接显示裸日期');
-    assert.ok(text.includes('港股财报未披露扣非（理杏仁亦无）'), '港股扣非同比行应说明未披露而非显示日期');
+    assert.ok(text.includes('港股财报未单独披露，现有数据接口未提供该指标'), '港股扣非同比行应说明未披露而非显示日期');
+    assert.ok(!el.innerHTML.includes('理杏仁'), '旧缓存的标题和浮框均使用通用文案');
     const helpSpans = el.querySelectorAll('tbody td:nth-child(3) .analysis-help[data-help]');
     assert.ok(helpSpans.length >= 6, '口径列须挂载 .analysis-help[data-help] 支持鼠标悬停浮框说明');
   });
@@ -304,6 +328,68 @@ async function test(name, fn) {
       classroomRepo.fetchSuspensions = origSusp;
       classroomRepo.fetchSw2021IndustryTree = origTree;
       classroomRepo.fetchSw2021MembershipsByInstrumentIds = origMem;
+    }
+  });
+
+  await test('#174/#175 预览和直接创建有阶段反馈并复用确认标识', async () => {
+    const dom = new JSDOM(read('public/classroom.html'), {
+      url: 'https://example.test/classroom.html?view=teacher',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    const d = w.document;
+    const byId = (id) => d.getElementById(id);
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    let finishPreview;
+    const confirmations = [];
+    let previews = 0;
+    w.classroomApi = {
+      getMe: async () => ({ username: 'teacher', permissions: ['classroom.teach'] }),
+      adminList: async () => ({ items: [] }),
+      adminPreview: () => {
+        previews++;
+        return new Promise((resolve) => { finishPreview = resolve; });
+      },
+      adminConfirm: async (payload) => {
+        confirmations.push(payload);
+        throw new Error('网络中断');
+      },
+    };
+    try {
+      w.eval(read('public/js/presenters/classroom-presenter.js'));
+      w.eval(read('public/shared/classroom-company-name.js'));
+      w.eval(read('public/js/classroom.js'));
+      await flush();
+      assert.strictEqual(byId('cr-banner').textContent, '');
+      const previewButton = byId('btn-teacher-preview');
+      const createButton = byId('btn-teacher-create');
+      const progress = byId('teacher-create-progress');
+      const status = byId('teacher-create-status');
+      previewButton.click();
+      assert.match(status.textContent, /正在核验/);
+      assert.strictEqual(progress.hidden, false);
+      createButton.click();
+      assert.strictEqual(previews, 1);
+      const title = byId('teacher-new-title');
+      title.value = '新配置';
+      title.dispatchEvent(new w.Event('input', { bubbles: true }));
+      const preview = { pass: true, previewId: 'preview1', mode: 'demo', startYear: 2011, endYear: 2025, expiresAt: Date.now() + 60000 };
+      finishPreview(preview);
+      await flush();
+      assert.strictEqual(byId('btn-teacher-confirm').hidden, true, '迟到的旧配置预览不得生效');
+      createButton.click();
+      assert.strictEqual(previews, 2);
+      finishPreview(preview);
+      await flush();
+      assert.match(byId('teacher-create-error').textContent, /网络中断/);
+      assert.strictEqual(progress.hidden, true);
+      createButton.click();
+      await flush();
+      assert.strictEqual(previews, 2, '重试确认须复用准备好的预览');
+      assert.strictEqual(confirmations.length, 2);
+      assert.deepStrictEqual(confirmations[0], confirmations[1]);
+    } finally {
+      w.close();
     }
   });
 

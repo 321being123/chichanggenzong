@@ -91,6 +91,7 @@
     adminConfirm: function (payload) {
       return getClient().fetchResponse('/api/classroom/admin/confirm', {
         method: 'POST',
+        timeoutMs: 120000,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {}),
       }).then(async function (res) {

@@ -311,10 +311,10 @@ function stockAnalysisNormalizeGrowthMethod(entry, opts) {
   var availCount = availYears.length;
   var availRange = availCount ? (availYears[availCount - 1] + '–' + availYears[0]) : '';
   var latestYear = availCount ? Number(availYears[0]) : null;
-  var hkNoDedDetail = '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；理杏仁港股数据接口亦不提供扣非净利润字段，因此留空。';
+  var hkNoDedDetail = '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；现有数据接口也未提供扣非净利润字段，因此留空。';
 
-  if (rawMethod === '港股财报未单独披露扣非净利润' || rawMethod === '港股财报未披露扣非（理杏仁亦无）' || (isHk && opts.isDeducted && (!entry || entry.value == null))) {
-    return { text: '港股财报未披露扣非（理杏仁亦无）', help: rawDetail || hkNoDedDetail };
+  if (rawMethod === '港股财报未单独披露扣非净利润' || rawMethod === '港股财报未披露扣非（理杏仁亦无）' || rawMethod === '港股财报未单独披露，现有数据接口未提供该指标' || (isHk && opts.isDeducted && (!entry || entry.value == null))) {
+    return { text: '港股财报未单独披露，现有数据接口未提供该指标', help: hkNoDedDetail };
   }
   if (rawMethod === 'CAGR' || rawMethod === '年化复合增速') {
     var startYr = latestYear != null && years ? (latestYear - years) : null;

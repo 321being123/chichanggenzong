@@ -185,8 +185,8 @@ function computeHkGrowthFromSeries(annualSeries, { convertToMarketCurrency = nul
   };
   const HK_NO_DEDUCTED = Object.freeze({
     value: null,
-    method: '港股财报未披露扣非（理杏仁亦无）',
-    detail: '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；理杏仁港股数据接口亦不提供扣非净利润字段，因此留空。',
+    method: '港股财报未单独披露，现有数据接口未提供该指标',
+    detail: '港股采用香港/国际财务报告准则（HKFRS/IFRS），法定财报不要求单独列报 A 股口径的“扣除非经常性损益后的净利润”；现有数据接口也未提供扣非净利润字段，因此留空。',
   });
   const latest = ordered[0] || null;
   const availCount = ordered.length;

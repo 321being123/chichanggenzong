@@ -65,7 +65,7 @@ router.use((req, res, next) => {
 router.get('/admin/creation-options', requireLogin, requirePermission('classroom.teach'), withSubjectComputeGuard, asyncHandler(async (req, res, next) => {
   try {
     const startYear = req.query.startYear ? Number(req.query.startYear) : null;
-    const out = await precheckService.getCreationOptions({ startYear, currentWindowTimeoutMs: 60000 });
+    const out = await precheckService.readPublishedCreationOptions({ startYear });
     res.json(out);
   } catch (err) {
     handleServiceError(err, res, next);
@@ -74,13 +74,15 @@ router.get('/admin/creation-options', requireLogin, requirePermission('classroom
 
 router.post('/admin/sample', requireLogin, requirePermission('classroom.teach'), withSubjectComputeGuard, asyncHandler(async (req, res, next) => {
   try {
-    const { startYear = 2011, lockedGroups = [], targetGroupIndex = null, excludeComboKey = null, seed = null } = req.body || {};
+    const { startYear = 2011, lockedGroups = [], targetGroupIndex = null, excludeComboKey = null, seed = null, expectedDataVersion = null } = req.body || {};
     const out = await precheckService.sampleRealClassroomSelection({
       startYear: Number(startYear),
       lockedGroups,
       targetGroupIndex,
       excludeComboKey,
       seed,
+      publishedOnly: true,
+      expectedDataVersion,
     });
     res.json(out);
   } catch (err) {
@@ -94,6 +96,7 @@ router.post('/admin/preview', requireLogin, requirePermission('classroom.teach')
       title,
       mode = 'demo',
       blindMode = true,
+      blindAliasSeed = null,
       startYear = 2011,
       industries = null,
       demoVariant = 'fixed',
@@ -104,6 +107,7 @@ router.post('/admin/preview', requireLogin, requirePermission('classroom.teach')
       title,
       mode,
       blindMode,
+      blindAliasSeed,
       startYear,
       industries,
       demoVariant,
@@ -157,6 +161,7 @@ router.post('/admin/create', requireLogin, requirePermission('classroom.teach'),
       title,
       mode = 'demo',
       blindMode = true,
+      blindAliasSeed = null,
       startYear = 2011,
       industries = null,
       demoVariant = 'fixed',
@@ -169,6 +174,7 @@ router.post('/admin/create', requireLogin, requirePermission('classroom.teach'),
       title,
       mode,
       blindMode,
+      blindAliasSeed,
       startYear,
       industries,
       demoVariant,

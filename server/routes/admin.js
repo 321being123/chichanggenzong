@@ -402,6 +402,7 @@ router.post('/jobs/classroom-window-backfill', requirePermission('jobs.backfill'
   const targetIndustryCodes = Array.isArray(body.targetIndustryCodes)
     ? body.targetIndustryCodes.map((c) => String(c || '').trim()).filter(Boolean)
     : [];
+  const candidatePoolOnly = body.candidatePoolOnly === true;
   const rawPerIndustry = body.perIndustryTarget != null ? Number.parseInt(body.perIndustryTarget, 10) : 6;
   const perIndustryTarget = Number.isInteger(rawPerIndustry) ? rawPerIndustry : 6;
   const rawLimitCodes = body.limitCodes != null ? Number.parseInt(body.limitCodes, 10) : null;
@@ -424,11 +425,12 @@ router.post('/jobs/classroom-window-backfill', requirePermission('jobs.backfill'
     targetIndustryCodes,
     perIndustryTarget,
     limitCodes,
+    candidatePoolOnly,
     requestedBy: req.authUser ? req.authUser.username : req.session.user,
   });
   if (!slot) return res.status(400).json({ error: '沙盘历史窗口补齐任务不可用' });
   await audit(req, 'classroom_window_backfill_queue', String(startYear), {
-    detail: `手动排队沙盘历史窗口补齐（${startYear}-${startYear + totalRounds - 1}）`,
+    detail: `手动排队沙盘${candidatePoolOnly ? '候选池生成' : '历史窗口补齐'}（${startYear}-${startYear + totalRounds - 1}）`,
     metadata: {
       slotId: slot.slot_id,
       startYear,
@@ -437,6 +439,7 @@ router.post('/jobs/classroom-window-backfill', requirePermission('jobs.backfill'
       industryCount: industries.length,
       targetCodeCount: targetCodes.length,
       targetIndustryCodeCount: targetIndustryCodes.length,
+      candidatePoolOnly,
       limitCodes,
     },
   });

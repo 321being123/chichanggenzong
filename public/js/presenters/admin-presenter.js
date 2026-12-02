@@ -447,23 +447,25 @@ async function adminOpsRefresh(kind) {
 }
 function opsRefreshBondSafety() { return adminOpsRefresh('safety'); }
 function opsRefreshBondValuation() { return adminOpsRefresh('valuation'); }
-async function adminOpsQueueClassroomBackfill(startYear) {
+async function adminOpsQueueClassroomBackfill(startYear, candidatePoolOnly) {
   var current = adminIdentityCurrent();
-  window.adminSetOpsBusy('ops-classroom-backfill', true);
+  var buttonId = candidatePoolOnly ? 'ops-classroom-candidate-pool' : 'ops-classroom-backfill';
+  var action = candidatePoolOnly ? '沙盘候选池生成' : '沙盘历史窗口补齐';
+  window.adminSetOpsBusy(buttonId, true);
   try {
-    var response = await adminPostClassroomWindowBackfill(startYear);
+    var response = await adminPostClassroomWindowBackfill(startYear, candidatePoolOnly);
     if (!current()) return;
     if (!response.ok) {
-      window.showToast((response.payload && response.payload.error) || '沙盘历史窗口补齐排队失败');
+      window.showToast((response.payload && response.payload.error) || action + '排队失败');
       return;
     }
     var y = Number(startYear || 2011);
-    window.showToast('已排队沙盘历史窗口补齐（' + y + '-' + (y + 14) + '），请在定时任务查看进度');
+    window.showToast('已排队' + action + '（' + y + '-' + (y + 14) + '），请在定时任务查看进度');
     opsLoadJobs();
   } catch (error) {
     if (current()) window.showToast('网络错误');
   } finally {
-    if (current()) window.adminSetOpsBusy('ops-classroom-backfill', false);
+    if (current()) window.adminSetOpsBusy(buttonId, false);
   }
 }
 async function adminOpsImportFederalFunds(form) {
@@ -685,10 +687,11 @@ async function adminPutHolidays(year, dates) {
 async function adminFetchAudit(qs) { return window.siteApi.get('/api/admin/audit?' + qs); }
 async function adminPostBondSafetyRefresh() { return window.siteApi.post('/api/bond-safety/refresh', {}); }
 async function adminPostBondValuationRefresh() { return window.siteApi.post('/api/bond-valuation/refresh', {}); }
-async function adminPostClassroomWindowBackfill(startYear) {
+async function adminPostClassroomWindowBackfill(startYear, candidatePoolOnly) {
   return window.siteApi.post('/api/admin/jobs/classroom-window-backfill', {
     startYear: Number(startYear || 2011),
     totalRounds: 15,
+    candidatePoolOnly,
   });
 }
 function adminFetchModels() { return window.siteApi.get('/api/admin/models'); }

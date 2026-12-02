@@ -1719,6 +1719,7 @@ async function verifyIndustryPool({
   targetIndustryNodeId = null,
   initialBatchSize = DEFAULT_POOL_BATCH_SIZE,
   requireFullIndustry = false,
+  qualifiedStocksPerIndustry = null,
   timeoutMs = 15000,
   now = new Date(),
   sharedBase = null,
@@ -1890,10 +1891,13 @@ async function verifyIndustryPool({
       ? cached.industries.filter((ind) => ind.industryNodeId === String(targetIndustryNodeId))
       : cached.industries;
     const wantFull = requireFullIndustry || Boolean(targetIndustryNodeId);
+    const enough = (industry) => qualifiedStocksPerIndustry == null
+      ? industry.qualified.length >= 3
+      : industry.clean.length >= qualifiedStocksPerIndustry;
 
     for (const ind of targetList) {
       while (ind.nextCursor < ind.candidates.length) {
-        if (!wantFull && ind.qualified.length >= 3 && ind.nextCursor >= Math.min(batchSize, ind.candidates.length)) {
+        if (!wantFull && enough(ind) && ind.nextCursor >= Math.min(batchSize, ind.candidates.length)) {
           break;
         }
         if (Date.now() >= deadline) {
@@ -1922,7 +1926,7 @@ async function verifyIndustryPool({
             ind.rejected.push(r);
           }
         }
-        if (!wantFull && ind.qualified.length >= 3) {
+        if (!wantFull && enough(ind)) {
           break;
         }
       }
@@ -2004,6 +2008,110 @@ async function verifyIndustryPool({
     industries,
     excluded: cached.excluded,
     timedOut,
+  };
+}
+
+const CANDIDATE_TAXONOMY = 'SW2021';
+
+function candidatePoolScope(totalRounds, startYear = null) {
+  return { totalRounds, startYear, taxonomy: CANDIDATE_TAXONOMY, ruleVersion: PRECHECK_RULE_VERSION };
+}
+
+async function readPublishedCreationOptions({ startYear = null, totalRounds = 15 } = {}) {
+  const rows = await repo.listPublishedCandidatePools(candidatePoolScope(totalRounds));
+  const availableWindows = rows.filter((r) => r.payload.windowStatus.pass).map((r) => ({
+    startYear: r.start_year,
+    endYear: r.start_year + totalRounds - 1,
+    qualifiedIndustriesCount: r.payload.windowStatus.qualifiedIndustriesCount,
+    dataVersion: r.data_version,
+  }));
+  const selectedStartYear = startYear == null
+    ? (availableWindows.at(-1)?.startYear || 2011)
+    : Number(startYear);
+  const row = rows.find((r) => r.start_year === selectedStartYear);
+  return {
+    availableWindows,
+    selectedStartYear,
+    onlyOneWindowNote: null,
+    windowDiagnostics: rows.filter((r) => !r.payload.windowStatus.pass).map((r) => ({
+      startYear: r.start_year,
+      endYear: r.start_year + totalRounds - 1,
+      blockers: r.payload.windowStatus.blockers,
+    })),
+    windowStatus: row ? row.payload.windowStatus : {
+      pass: false,
+      blockers: ['此历史窗口尚未生成候选池。请选择已就绪窗口，或请运维在 A10 生成候选池。'],
+    },
+    dataVersion: row ? row.data_version : '',
+    verification: row ? row.payload.verification : emptyVerification(),
+    industries: row ? row.payload.industries.map(({ qualifiedStocks, cleanStocks, longSuspensionStocks, ...industry }) => industry) : [],
+  };
+}
+
+// 既有 A10 是唯一发布入口。失败或超时不覆盖上一次完整结果。
+async function refreshPublishedCandidatePool({ startYear = 2011, totalRounds = 15, perIndustryTarget = 6 } = {}) {
+  const buildStartedAt = new Date();
+  const pool = await verifyIndustryPool({
+    startYear,
+    totalRounds,
+    qualifiedStocksPerIndustry: perIndustryTarget,
+    timeoutMs: 180000,
+    skipIndustriesWhenWindowBlocked: true,
+  });
+  if (pool.timedOut || !pool.dataVersion) {
+    return { published: false, reason: pool.timedOut ? 'verification_timeout' : 'window_unavailable', blockers: pool.windowStatus.blockers };
+  }
+
+  const currentVersion = await repo.withReadOnlySnapshot(async (client) => {
+    const endYear = Number(startYear) + totalRounds - 1;
+    const endDate = `${endYear}-12-31`;
+    const tradeDates = await repo.fetchCnOpenTradeDates(`${Number(startYear) - PRE_WINDOW_CALENDAR_BUFFER_YEARS}-12-01`, endDate, client);
+    const lookback = resolveClassroomLookbackWindow({ startYear: Number(startYear), totalRounds, sseOpenDates: tradeDates });
+    return repo.fetchWindowPoolVersion({
+      lookbackStartDate: lookback.lookbackStartDate,
+      startDate: `${startYear}-01-01`,
+      endDate,
+      anchorDates: collectWindowAnchorDates(lookback.tradeDatesByYear, Number(startYear), totalRounds),
+    }, client);
+  });
+  if (currentVersion !== pool.dataVersion) {
+    return { published: false, reason: 'data_changed_during_verification' };
+  }
+
+  const stockRef = ({ canonicalCode, instrumentId, status }) => ({ canonicalCode, instrumentId, status });
+  const industries = pool.industries.map((industry) => {
+    const cleanStocks = industry.cleanStocks.slice(0, perIndustryTarget).map(stockRef);
+    const longSuspensionStocks = industry.longSuspensionStocks.slice(0, Math.max(0, perIndustryTarget - cleanStocks.length)).map(stockRef);
+    const qualifiedStocks = [...cleanStocks, ...longSuspensionStocks];
+    return {
+      industryNodeId: industry.industryNodeId,
+      industryCode: industry.industryCode,
+      industryName: industry.industryName,
+      status: industry.status,
+      enabled: industry.enabled,
+      coarseCount: industry.coarseCount,
+      verifiedCount: industry.verifiedCount,
+      rejectionSummary: industry.rejectionSummary,
+      cleanCount: cleanStocks.length,
+      longSuspensionCount: longSuspensionStocks.length,
+      qualifiedCount: qualifiedStocks.length,
+      cleanStocks,
+      longSuspensionStocks,
+      qualifiedStocks,
+    };
+  });
+  const published = await repo.publishCandidatePool({
+    ...candidatePoolScope(totalRounds, Number(startYear)),
+    dataVersion: pool.dataVersion,
+    buildStartedAt,
+    payload: { windowStatus: pool.windowStatus, verification: pool.verification, industries },
+  });
+  return {
+    published,
+    ready: pool.windowStatus.pass,
+    dataVersion: pool.dataVersion,
+    qualifiedIndustriesCount: pool.windowStatus.qualifiedIndustriesCount,
+    blockers: pool.windowStatus.blockers,
   };
 }
 
@@ -2245,11 +2353,36 @@ async function sampleRealClassroomSelection({
   seed = null,
   timeoutMs = 60000,
   now = new Date(),
+  publishedOnly = false,
+  expectedDataVersion = null,
 }) {
   const targetIndId = (targetGroupIndex != null && lockedGroups[targetGroupIndex])
     ? lockedGroups[targetGroupIndex].industryNodeId
     : null;
-  const poolRes = await verifyIndustryPool({
+  let publishedPool;
+  if (publishedOnly) {
+    const bounds = validateWindowBounds(Number(startYear), totalRounds, now);
+    if (!bounds.valid) {
+      const err = new Error(bounds.reason);
+      err.status = 400;
+      throw err;
+    }
+    const [row] = await repo.listPublishedCandidatePools(candidatePoolScope(totalRounds, Number(startYear)));
+    if (!row) {
+      const err = new Error('此历史窗口尚未生成候选池。请选择已就绪窗口，或请运维在 A10 生成候选池。');
+      err.status = 409;
+      err.extra = { code: 'CANDIDATE_POOL_NOT_READY' };
+      throw err;
+    }
+    if (targetIndId && expectedDataVersion && expectedDataVersion !== row.data_version) {
+      const err = new Error('候选池已更新，请换一批后再重抽单组。');
+      err.status = 409;
+      err.extra = { code: 'CANDIDATE_POOL_CHANGED' };
+      throw err;
+    }
+    publishedPool = { ...row.payload, dataVersion: row.data_version };
+  }
+  const poolRes = publishedPool || await verifyIndustryPool({
     startYear,
     totalRounds,
     targetIndustryNodeId: targetIndId,
@@ -2267,7 +2400,7 @@ async function sampleRealClassroomSelection({
     throw err;
   }
 
-  if (targetIndId) {
+  if (targetIndId && !publishedOnly) {
     const targetInd = poolRes.industries.find((i) => i.industryNodeId === String(targetIndId));
     if (targetInd && !targetInd.completed && !targetInd.enabled) {
       const err = new Error(`行业「${targetInd.industryName}」候选尚未核验完成，请重试后再抽样`);
@@ -2764,6 +2897,8 @@ module.exports = {
   verifyIndustryPool,
   getCreationOptions,
   sampleRealClassroomSelection,
+  readPublishedCreationOptions,
+  refreshPublishedCandidatePool,
   planClassroomPrewarm,
   runClassroomWindowBackfill,
 };

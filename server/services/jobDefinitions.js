@@ -172,7 +172,7 @@ const JOB_DEFINITION_SOURCE = [
   // 缺口清空前不宣告完成；行情来源复用既有回放路径，不新增第二套采集。
   { jobCode: 'account_price_backfill', label: '账户持仓基准与缺失行情补齐', manualOnly: true, dataDatePolicy: 'none', requiresDataWatermark: false, strictDatasetPublication: false, timeoutMinutes: 60, deadlineMinutes: 120, category: 'data_sync', importance: 'normal', sourceDescription: '导入账户后按固定业务日补齐持仓基准快照与缺失收盘价，行情走既有 Tushare/腾讯回放路径', mayConsumeQuota: true, externalSources: ['tushare', 'tencent'], retryPolicy: 'external', retryDelaysMinutes: [5, 15, 45], maxAttempts: 4 },
   // 2026-11-30 权限二期 A10 & 选股候选预热：模拟沙盘历史窗口补齐（统一承载每行业预热默认 6 只与定向补齐，教师端严格只读）
-  { jobCode: 'classroom_window_backfill', label: '沙盘历史窗口补齐', manualOnly: true, dataDatePolicy: 'none', requiresDataWatermark: false, strictDatasetPublication: false, timeoutMinutes: 60, deadlineMinutes: 120, category: 'data_sync', importance: 'normal', sourceDescription: '按目标起始年份前置补齐 250 交易日日历并按行业预热或定向补齐历史日线、复权因子、估值与停牌日历，统一经数据层批量落库', mayConsumeQuota: true, externalSources: ['lixinger_official', 'tushare'], retryPolicy: 'external', retryDelaysMinutes: [5, 15, 45], maxAttempts: 3 },
+  { jobCode: 'classroom_window_backfill', label: '沙盘历史窗口补齐', manualOnly: true, manualTargetScope: '历史窗口；可仅生成候选池（0 外采）', dataDatePolicy: 'none', requiresDataWatermark: false, strictDatasetPublication: false, timeoutMinutes: 60, deadlineMinutes: 120, category: 'data_sync', importance: 'normal', sourceDescription: '按历史窗口发布候选池。补齐模式可经统一数据层补入历史日历、日线、复权、估值与停牌证据。仅生成模式复用已入库事实、零外采', mayConsumeQuota: true, externalSources: ['lixinger_official', 'tushare'], retryPolicy: 'external', retryDelaysMinutes: [5, 15, 45], maxAttempts: 3 },
 ];
 
 // 任务→接口→数据集契约是生成矩阵和预算门禁的唯一输入；没有外部接口的计算任务必须显式保持空数组。

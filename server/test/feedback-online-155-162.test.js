@@ -99,7 +99,7 @@ async function test(name, fn) {
     assert.ok(Math.abs(analysis.growth.periods[5].parent.value - 0.1) < 1e-4, '5年归母年化增速应约 10%');
     assert.ok(Math.abs(analysis.growth.periods[10].parent.value - 0.1) < 1e-4, '10年归母年化增速应约 10%');
     assert.strictEqual(analysis.growth.periods[3].deducted.value, null);
-    assert.match(analysis.growth.periods[3].deducted.method, /港股财报未披露扣非/);
+    assert.match(analysis.growth.periods[3].deducted.method, /港股财报未单独披露，现有数据接口未提供该指标/);
     // threeYearAverageGrowth 返回（近期三年均值 - 十年前三年均值）÷ 十年前三年均值，10% 年化下 10 年总增幅为 1.1^10 - 1 ≈ 159.37%
     assert.ok(analysis.growth.ten_year_average.value !== null && Math.abs(analysis.growth.ten_year_average.value - (Math.pow(1.1, 10) - 1)) < 1e-3, '十年三年均值总增幅应约 159.37%');
     assert.ok(Math.abs(analysis.growth.latest_interim_yoy.parent - 0.25) < 1e-6, '中报同比应为 (150-120)/120 = 25%');

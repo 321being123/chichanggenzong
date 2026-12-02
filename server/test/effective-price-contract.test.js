@@ -64,6 +64,53 @@ async function run() {
   assert.ok(isCnTradingDate(CLOSE_DATE), `夹具日期 ${CLOSE_DATE} 必须是 A 股交易日`);
   invalidateMarketStateCache();
 
+  // #176：收盘任务执行前后区分原因，昨收仍是参考价。
+  {
+    const ActualDate = global.Date;
+    try {
+      global.Date = class extends ActualDate {
+        constructor(...args) { super(...(args.length ? args : ['2026-09-24T15:06:00+08:00'])); }
+      };
+      const today = '2026-09-24';
+      const previousClose = [
+        { code: '600000', date: EARLIER_DATE, price: 10, quality: 'confirmed', isFinal: true },
+        { code: '00001', date: EARLIER_DATE, price: 50, quality: 'confirmed', isFinal: true },
+      ];
+      const resolveAt = (time, daily = previousClose, cache = []) => resolveEffectivePrices({
+        username: 'fixture-user', accountName: '账户甲', asOf: today, mode: 'current',
+        at: today + 'T' + time + ':00+08:00',
+        subjects: [...subjects(['600000']), { code: '00001', subtype: '港股' }],
+        query: fakeQuery({ daily, cache }),
+      });
+      const key = priceKey('CN', '600000');
+      const intraday = await resolveAt('14:59', previousClose, [
+        { code: '600000', market: 'CN', price: 10.4, quote_time: today + 'T14:58:00+08:00' },
+      ]);
+      assert.strictEqual(intraday.prices.get(key).quality, 'candidate');
+      assert.strictEqual(intraday.prices.get(key).closeConfirmationStatus, null);
+      const waiting = await resolveAt('15:06');
+      assert.strictEqual(waiting.prices.get(key).closeConfirmationStatus, 'awaiting_scheduled_close');
+      assert.strictEqual(waiting.prices.get(key).tradeDate, EARLIER_DATE);
+      assert.strictEqual(waiting.prices.get(key).quality, 'stale_reference');
+      assert.strictEqual(waiting.status.complete, false);
+      assert.strictEqual(waiting.prices.get(priceKey('HK', '00001')).closeConfirmationStatus, null);
+      const missing = await resolveAt('15:31');
+      assert.strictEqual(missing.prices.get(key).closeConfirmationStatus, 'scheduled_close_missing');
+      const confirmed = await resolveAt('15:31', [...previousClose,
+        { code: '600000', date: today, price: 10.5, quality: 'confirmed', isFinal: true },
+      ]);
+      assert.strictEqual(confirmed.prices.get(key).price, 10.5);
+      assert.strictEqual(confirmed.prices.get(key).closeConfirmationStatus, null);
+      const hkWaiting = await resolveAt('16:15');
+      assert.strictEqual(hkWaiting.prices.get(priceKey('HK', '00001')).closeConfirmationStatus, 'awaiting_scheduled_close');
+      const unconfirmed = await resolveAt('15:06', [{ ...previousClose[0], isFinal: false }]);
+      assert.strictEqual(unconfirmed.prices.get(key).closeConfirmationStatus, null);
+    } finally {
+      global.Date = ActualDate;
+      invalidateMarketStateCache();
+    }
+  }
+
   // 1. 周末同批价格：已确认收盘价优先于兼容持仓价，当前估值必须完整。
   {
     const resolved = await resolveEffectivePrices({

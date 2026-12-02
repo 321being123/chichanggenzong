@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const repository = require('../repositories/effectivePriceRepository');
 const { getMarketState } = require('./marketState');
+const { getRegisteredJobDefinition } = require('./jobDefinitions');
 const classifyCode = require('../../public/js/code-classify');
 const { canonicalizeSecurityCode } = require('./securityIdentity');
 const { isDelistedBond } = require('../domain/delistedBond');
@@ -224,6 +225,7 @@ async function resolveEffectivePrices(options = {}) {
   const stateCache = new Map();
   const expectedByMarket = new Map();
   const phaseByMarket = new Map();
+  const closePendingByMarket = new Map();
   const isToday = asOf === dateKey(new Date());
   const nowClock = shanghaiClock(nowAt);
   for (const subject of subjects) {
@@ -236,6 +238,13 @@ async function resolveEffectivePrices(options = {}) {
       const phase = live ? sessionPhase(live, nowClock) : 'historical';
       phaseByMarket.set(market, phase);
       expectedByMarket.set(market, await expectedCloseDateFor(market, asOf, query, stateCache, phase));
+      if (phase === 'after_close') {
+        const cnClose = getRegisteredJobDefinition('market_close:A股');
+        const scheduledTime = market === 'HK' ? live.closeQuoteTime : cnClose
+          && `${String(cnClose.hour).padStart(2, '0')}:${String(cnClose.minute).padStart(2, '0')}`;
+        const previousDate = await expectedCloseDateFor(market, asOf, query, stateCache, 'pre_open');
+        closePendingByMarket.set(market, { scheduledTime, previousDate });
+      }
     }
   }
 
@@ -289,6 +298,7 @@ async function resolveEffectivePrices(options = {}) {
       code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
       sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants,
       phase: phaseByMarket.get(market) || 'historical',
+      closePending: closePendingByMarket.get(market),
     });
     if (resolved.conflict) conflicts.push(resolved.conflict);
     if (resolved.price) {
@@ -397,7 +407,7 @@ function buildRevision({ username, accountName, mode, asOf, prices, policy }) {
 // 单只证券的取价判定：按合同 8.3 的时段表给出价格类型，缺证据时明确缺失原因。
 function resolveOne(context) {
   const { code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
-    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, phase } = context;
+    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, phase, closePending } = context;
   const currency = isHk ? 'HKD' : 'CNY';
   const empty = reason => ({ missing: { code, market, currency, expectedCloseDate, reason }, conflict: null });
 
@@ -422,6 +432,7 @@ function resolveOne(context) {
   let selected = null;
   let priceKind = null;
   let fromDaily = false;
+  let previousCloseConfirmed = false;
   let marketState = null;
 
   // 退市固定价优先于遗留/过期日价：后者不能冒充当前收盘价，也不能把旧交易日套到最近应有收盘日。
@@ -483,6 +494,8 @@ function resolveOne(context) {
           priceKind: 'stale_close',
         };
         priceKind = 'stale_close';
+        previousCloseConfirmed = Boolean(closePending && closePending.previousDate === selected.tradeDate
+          && fallback.quality === 'confirmed' && fallback.is_final === true);
       }
     }
     fromDaily = Boolean(selected);
@@ -530,6 +543,10 @@ function resolveOne(context) {
     ? detectConflictOnDate(code, market, shared, selected.tradeDate, selected.quality)
     : null;
 
+  const closeConfirmationStatus = previousCloseConfirmed && !conflict && closePending.scheduledTime
+    && !detectConflictOnDate(code, market, shared, selected.tradeDate, 'confirmed')
+    ? (shanghaiClock(nowAt) < closePending.scheduledTime ? 'awaiting_scheduled_close' : 'scheduled_close_missing')
+    : null;
   const reasonCodes = [];
   if (selected.priceKind === 'stale_close') reasonCodes.push('price_date_before_expected_close');
   if (selected.priceKind === 'derived_close') reasonCodes.push('price_derived_from_import_anchor');
@@ -554,6 +571,7 @@ function resolveOne(context) {
       quality: selected.quality,
       revision: selected.revision,
       expectedCloseDate: resolvedExpectedCloseDate,
+      closeConfirmationStatus,
       market,
       reasonCodes,
     },

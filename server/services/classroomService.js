@@ -8,6 +8,7 @@ const accessControlRepo = require('../repositories/accessControlRepository');
 const precheckService = require('./classroomPrecheckService');
 const sseHub = require('./classroomSseHub');
 const { buildDemoScenario } = require('../domain/classroomDemoScenario');
+const classroomCompanyName = require('../../public/shared/classroom-company-name');
 const {
   INITIAL_CASH_CENTS,
   bucketPe,
@@ -225,6 +226,38 @@ async function prepareScenarioAndSummary({
   };
 }
 
+function applyBlindCompanyNames(scenarioSnapshot, aliasSeed) {
+  for (const round of scenarioSnapshot.rounds) {
+    const stockAliases = new Map();
+    round.stocks.forEach((stock, index) => {
+      stock.alias = classroomCompanyName(aliasSeed, stock.industryName, index);
+      stockAliases.set(stock.assetId, stock.alias);
+    });
+    for (const bond of round.convertibleBonds || []) {
+      const underlyingAlias = stockAliases.get(bond.underlyingAssetId);
+      if (underlyingAlias) bond.alias = underlyingAlias + '转债';
+    }
+  }
+}
+
+function projectBlindPrecheck(precheck) {
+  return {
+    pass: precheck.pass,
+    blockers: precheck.pass ? [] : ['所选组合未通过历史数据核验，请执行数据预检查看详情。'],
+    stockReports: (precheck.stockReports || []).map((stock, index) => ({
+      industryName: stock.industryName,
+      aliasIndex: index,
+      years: (stock.years || []).slice(0, 1).map(({ returnBasis, startAdopted, valAdopted }) => ({
+        returnBasis, startAdopted, valAdopted,
+      })),
+    })),
+  };
+}
+
+function normalizeBlindAliasSeed(seed) {
+  return typeof seed === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(seed) ? seed : crypto.randomUUID();
+}
+
 async function persistClassroomWithRound1(client, {
   adminUser,
   cleanTitle,
@@ -291,12 +324,14 @@ async function createCreationPreview({
   title,
   mode = 'demo',
   blindMode = true,
+  blindAliasSeed = null,
   startYear = 2011,
   industries = null,
   demoVariant = 'fixed',
   demoSeed = null,
 }) {
   const isBlind = Boolean(blindMode);
+  const aliasSeed = isBlind ? normalizeBlindAliasSeed(blindAliasSeed) : null;
   const cleanMode = mode === 'real' ? 'real' : 'demo';
   const startYearNum = Number(startYear);
   const cleanTitle = String(title || '').trim()
@@ -315,14 +350,15 @@ async function createCreationPreview({
       deps: { runRealPrecheck: precheckService.runRealPrecheck },
     });
     if (!precheck.pass) {
+      const report = isBlind ? projectBlindPrecheck(precheck) : precheck;
       return {
         previewId: null,
         pass: false,
         mode: 'real',
         startYear: startYearNum,
         endYear: startYearNum + 14,
-        blockers: precheck.blockers,
-        precheck,
+        blockers: report.blockers,
+        precheck: report,
       };
     }
     const endYear = startYearNum + 14;
@@ -365,12 +401,14 @@ async function createCreationPreview({
     });
   }
 
+  if (aliasSeed) applyBlindCompanyNames(prepared.scenarioSnapshot, aliasSeed);
   const previewId = `prv_${crypto.randomBytes(12).toString('hex')}`;
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
   const payload = {
     title: cleanTitle,
     mode: prepared.cleanMode,
     blindMode: isBlind,
+    blindAliasSeed: aliasSeed,
     startYear: prepared.startYearNum,
     endYear: prepared.endYear,
     totalRounds: prepared.totalRounds,
@@ -409,8 +447,8 @@ async function createCreationPreview({
     demoVariant: payload.demoVariant,
     demoSeed: payload.demoSeed,
     demoGeneratorVersion: payload.demoGeneratorVersion,
-    precheck: prepared.precheck,
-    industriesPreview: prepared.scenarioSnapshot.industries || null,
+    precheck: isBlind && prepared.precheck ? projectBlindPrecheck(prepared.precheck) : prepared.precheck,
+    industriesPreview: isBlind ? null : (prepared.scenarioSnapshot.industries || null),
   };
 }
 
@@ -509,6 +547,7 @@ async function confirmCreationPreview({ adminUser, previewId, confirmRequestId =
       title: p.title,
       mode: p.mode,
       blindMode: p.blindMode,
+      blindAliasSeed: p.blindAliasSeed,
       startYear: p.startYear,
       industries: p.industries,
       demoVariant: p.demoVariant || 'fixed',
@@ -530,6 +569,7 @@ async function createClassroom({
   title,
   mode = 'demo',
   blindMode = true,
+  blindAliasSeed = null,
   startYear = 2011,
   industries = null,
   demoVariant = 'fixed',
@@ -552,6 +592,8 @@ async function createClassroom({
     demoVariant,
     demoSeed,
   });
+
+  if (isBlind) applyBlindCompanyNames(prepared.scenarioSnapshot, normalizeBlindAliasSeed(blindAliasSeed));
 
   const created = await repo.withTransaction(async (client) => {
     await assertTeacherPermissionInTx(client, adminUser);
@@ -1347,11 +1389,11 @@ async function getTeacherState({ classroomId, origin = '', adminUser = null }) {
   const submittedCount = participantRows.filter((p) => p.submitStatus === 'submitted').length;
   const unsubmittedCount = eligibleCount - submittedCount;
 
-  // 教师管理端可看真实信息（blindActive: false）
+  const blindActive = Boolean(classroom.blind_mode) && !Boolean(classroom.identity_revealed);
   const assets = projectAssetsForViewer({
     openSnapshot: currentRound.open_market_snapshot,
     settledMarket: currentRound.status === 'revealed' ? currentRound.settled_market_snapshot : null,
-    blindActive: false,
+    blindActive,
     isRevealed: currentRound.status === 'revealed',
   });
 

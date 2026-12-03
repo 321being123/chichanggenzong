@@ -2652,6 +2652,14 @@ def _fetch_exchange_ipo_issuance_detail(stock_code, security_name='', required_f
             extracted = _parse_ipo_issuance_detail(text, security_name, code)
             _IPO_ISSUANCE_DOCUMENT_PARSE_CACHE[parse_cache_key] = copy.deepcopy(extracted)
         extracted = copy.deepcopy(extracted)
+        if not announced_at and source == 'cninfo':
+            # 已登记的巨潮缓存原文可能没有日期；官方 finalpage 路径含披露日期。
+            finalpage = re.fullmatch(r'https://static\.cninfo\.com\.cn/finalpage/(\d{4}-\d{2}-\d{2})/\d+\.PDF', url, re.I)
+            if finalpage:
+                try:
+                    announced_at = datetime.strptime(finalpage.group(1), '%Y-%m-%d').date().isoformat()
+                except ValueError:
+                    pass
         document = {
             'source': source,
             'url': url,

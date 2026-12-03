@@ -354,6 +354,19 @@ try:
         check('候选下载失败先回退已登记缓存原文再判缺失',
               fallback['ipo_issuance_diagnostics']['industry_pe']['status']=='not_disclosed'
               and fallback['ipo_issuance_candidate_scan']['downloaded_count']==1)
+        for url, metadata_date, expected in [
+            ('https://static.cninfo.com.cn/finalpage/2026-10-21/1225700119.PDF', None, '2026-10-21'),
+            ('https://static.cninfo.com.cn/finalpage/2026-10-21/1225700119.PDF', '2026-10-22', '2026-10-22'),
+            ('https://static.cninfo.com.cn/finalpage/2026-02-30/1225700119.PDF', None, None),
+            ('https://mirror.example.test/finalpage/2026-10-21/1225700119.PDF', None, None),
+        ]:
+            fetch._registered_ipo_document = lambda code: {'url': url, 'source': 'cninfo', 'date': metadata_date}
+            fetch._download_exchange_pdf_text = lambda session, candidate, source: scheduled_text if candidate == url else None
+            fetch._IPO_ISSUANCE_DETAIL_CACHE.clear()
+            diagnosis = fetch._fetch_exchange_ipo_issuance_detail('688827', '钶锐锶', required_fields={'industry_pe'})
+            proof = diagnosis['ipo_issuance_diagnostics']['industry_pe']
+            check('已登记巨潮原文日期缺失仅由正式链接补足', proof['as_of'] == expected
+                  and proof['disclosure_due'] == '2026-10-28' and proof['status'] == 'not_disclosed', repr(proof))
     finally:
         fetch._exchange_ipo_document_candidates,fetch._cninfo_ipo_issuance_candidates,fetch._download_exchange_pdf_text=saved_candidates,saved_cninfo,saved_download
         fetch._registered_ipo_document,fetch._cached_pdf_text=saved_registered,saved_cached_text

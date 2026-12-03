@@ -353,6 +353,10 @@
         {
           "file": "ipo-report/test_ipo_history_sync.py",
           "pattern": "官方待披露到期复查不进入七天冷却"
+        },
+        {
+          "file": "ipo-report/test_ipo_unit.py",
+          "pattern": "已登记巨潮原文日期缺失仅由正式链接补足"
         }
       ],
       "owner": "Codex",

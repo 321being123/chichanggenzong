@@ -229,7 +229,11 @@ def _industry_pe_state(code, value, diagnostic, prior_state, today):
             return dict(prior)
     if prior.get("status") in ("not_disclosed", "not_required"):
         prior = {**prior, "status": "retryable", "reason": "disclosure_due_recheck"}
-    return _detail_field_state(None, proof or prior, "retryable", today)
+    state = _detail_field_state(None, proof or prior, "retryable", today)
+    if state.get("reason") == "disclosure_due_recheck":
+        # 到期复查不能被普通资料缺失的七天冷却推迟。
+        state["retry_after"] = today.isoformat()
+    return state
 
 
 def _industry_pe_non_alerting(code, state, today):
@@ -820,7 +824,9 @@ def enrich_stock_missing_details(cur, today, target_date=None, retry_same_day=Fa
               + KNOWN_INDUSTRY_FALLBACK_SQL + """ OR (
               industry_pe IS NULL
               AND COALESCE(market_type,'') <> '北交所'
-              AND COALESCE(data_quality_status->'field_states'->'industry_pe'->>'retry_after','') <= %s
+              AND (COALESCE(data_quality_status#>>'{field_states,industry_pe,retry_after}','') <= %s
+                   OR (data_quality_status#>>'{field_states,industry_pe,reason}' = 'disclosure_due_recheck'
+                       AND COALESCE(data_quality_status#>>'{field_states,industry_pe,as_of}','') <= %s))
          ))
          AND (COALESCE(data_quality_status->'enrichment'->>'attempted_on','') <> %s
               OR (%s::boolean AND security_code=ANY(%s::text[])))
@@ -833,7 +839,7 @@ def enrich_stock_missing_details(cur, today, target_date=None, retry_same_day=Fa
                 CASE WHEN listing_date >= %s THEN listing_date END ASC NULLS LAST,
                 ipo_date DESC,security_code
     """, (not bool(only_codes), only_codes, not bool(skip_codes), skip_codes,
-          bool(only_codes), only_codes, today_text, today_text, retry_same_day, priority_codes,
+          bool(only_codes), only_codes, today_text, today_text, today_text, retry_same_day, priority_codes,
           priority_codes,
           target_text, target_text, target_text, target_text,
           target_text, target_text))

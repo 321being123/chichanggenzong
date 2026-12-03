@@ -280,4 +280,81 @@ console.log('OK ipo-history-sync: 增量窗口、失败保留、18:00核心事�
   assert.strictEqual(capturedEnv.IPO_CHAIN_EVIDENCE_CORRECTION,JSON.stringify(correction.chainEvidenceRecords),'实际Runner必须只传递已校验定向原文证据');
   console.log('IPO chain correction retains exact scope and original document evidence');
 
+  const { pool } = require('../db/connection');
+  const { listMissingListedIpoIndustries } = require('../repositories/ipoHistorySyncRepository');
+  const { upsertIndustryPath } = require('../repositories/industryRepository');
+  const { refreshListedIpoIndustries } = require('../jobs/ipoHistorySync');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const fixtures = [
+      ['989841', '2026-12-02', true], ['989842', '2026-12-03', true],
+      ['989843', '2026-12-02', false], ['989844', '2026-12-02', true],
+    ];
+    const companyIds = new Map();
+    for (const [code, listingDate, pending] of fixtures) {
+      const [{ instrument_id: instrumentId }] = (await client.query(
+        "INSERT INTO core.instruments(canonical_code, asset_class, market, list_date) VALUES($1, 'stock', 'CN', $2) RETURNING instrument_id",
+        [code + '.SH', listingDate])).rows;
+      for (const [label, validFrom] of [
+        ['current', listingDate], ['legacy', code === '989844' ? listingDate : null],
+      ]) {
+        const [{ company_id: companyId }] = (await client.query(
+          'INSERT INTO core.companies(legal_name) VALUES($1) RETURNING company_id', [code + label])).rows;
+        await client.query('INSERT INTO core.company_instruments(company_id,instrument_id,valid_from) VALUES($1,$2,$3)',
+          [companyId, instrumentId, validFrom]);
+        if (label === 'current') companyIds.set(code, companyId);
+      }
+      const payload = pending ? { industry_taxonomies: { SW2021: { status: 'pending_not_due' } } } : {};
+      await client.query(`INSERT INTO ipo_history(security_code,security_name,market_code,ipo_status,instrument_id,ipo_date,listing_date,industry,industry_pe,source_payload)
+        VALUES($1,'IPO测试','CN','listed',$2,'2026-11-25',$3,'仪器仪表制造业',52.24,$4::jsonb)`, [code, instrumentId, listingDate, payload]);
+    }
+    const list = async (date, codes) => (await listMissingListedIpoIndustries(date, codes, client))
+      .filter(row => companyIds.has(row.security_code));
+    const date = '2026-12-03';
+    const context = { businessDate: date, mode: 'prediction_ready', targetCodes: [], targetFields: [] };
+    const calls = [];
+    const deps = {
+      now: new Date('2026-12-03T10:00:00Z'), list,
+      read: async options => {
+        calls.push(options);
+        if (options.tsCode === '989843.SH') {
+          return { sourceCode: 'lixinger_official', industry_nodes: [{ code: '990100', name: '测试二级行业', level: 2 }] };
+        }
+        if (options.tsCode !== '989841.SH') return null;
+        return { sourceCode: 'lixinger_official', industry_nodes: [
+          { code: '990000', name: '测试一级行业', level: 1 },
+          { code: '990100', name: '测试二级行业', level: 2 },
+        ] };
+      },
+      persist: input => upsertIndustryPath(input, client),
+    };
+    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, mode: 'core' }, deps), []);
+    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, businessDate: '2026-12-02' }, deps), []);
+    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, targetFields: ['industry_pe'] }, deps), []);
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(await refreshListedIpoIndustries(context, deps), [
+      { code: '989841', status: 'collected' }, { code: '989844', status: 'issuer_unresolved' },
+    ]);
+    assert.deepStrictEqual(calls, [{ tsCode: '989841.SH', asOfDate: date, officialOnly: true }]);
+    assert.deepStrictEqual((await list(date, [])).map(row => row.security_code), ['989844']);
+    const [{ industry, industry_pe: pe, company_id: companyId }] = (await client.query(`
+      SELECT h.industry,h.industry_pe,m.company_id
+        FROM ipo_history h JOIN core.company_instruments i USING(instrument_id)
+        JOIN core.company_industry_memberships m USING(company_id)
+        JOIN core.industry_nodes n USING(industry_node_id)
+       WHERE h.security_code='989841' AND n.industry_code='990100'`)).rows;
+    assert.strictEqual(industry, '仪器仪表制造业');
+    assert.strictEqual(Number(pe), 52.24);
+    assert.strictEqual(companyId, companyIds.get('989841'));
+    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, mode: 'enrichment', targetCodes: ['989843'] }, deps),
+      [{ code: '989843', status: 'industry_path_unavailable' }]);
+    assert.deepStrictEqual((await list(date, ['989843'])).map(row => row.security_code), ['989843']);
+    console.log('IPO listed industry refresh covers issuer selection, date and field scope, shared write and missing source');
+  } finally {
+    await client.query('ROLLBACK').catch(() => {});
+    client.release();
+    await pool.end();
+  }
+
 })().catch(error => { console.error(error); process.exitCode = 1; });

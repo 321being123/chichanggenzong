@@ -349,6 +349,10 @@
         {
           "file": "ipo-report/test_ipo_history_sync.py",
           "pattern": "正式发行公告未披露时按官方原文等待次日复查且不告警"
+        },
+        {
+          "file": "ipo-report/test_ipo_history_sync.py",
+          "pattern": "官方待披露到期复查不进入七天冷却"
         }
       ],
       "owner": "Codex",
@@ -1474,12 +1478,17 @@
         {
           "file": "ipo-report/test_ipo_history_sync.py",
           "pattern": "申万待收录记录不依赖申购上市日期继续进入原任务"
+        },
+        {
+          "file": "server/test/ipo-history-sync.test.js",
+          "pattern": "IPO listed industry refresh covers issuer selection, date and field scope, shared write and missing source"
         }
       ],
       "owner": "A股 IPO",
       "status": "verified",
       "listingDayGraceProductionEvidence": "docs/incidents/INC-0033-A股IPO行业漏解析与持续补全研发方案.md#2026-12-03-生产复核傲拓科技上市次日仍缺共享申万路径",
       "listingDayGraceUpstreamEndpoint": "cn/company/industries",
+      "listedGapRunner": "server/jobs/ipoHistorySync.js#refreshListedIpoIndustries",
       "sharedLayerProductionEvidence": {
         "codeCommit": "cc2a8902",
         "job": "ipo_history_sync",

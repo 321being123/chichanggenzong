@@ -268,11 +268,11 @@ async function readHkDailyByTencent({ canonicalCode, startDate, endDate } = {}) 
 
 // 行业分类：A 股用官方申万 2021（Tushare 申万成分表备源），港股用官方恒生行业分类（hsi）；
 // 都取不到返回 null（调用方保留上一轮结论，不猜）。
-async function readIndustryClassification({ tsCode, cacheMs } = {}) {
+async function readIndustryClassification({ tsCode, cacheMs, asOfDate, officialOnly = false } = {}) {
   const { selectIndustryPath } = require('../domain/lixingerIndustry');
   const isHk = /\.HK$/i.test(String(tsCode || '').trim());
   const primary = await safeOfficial(async () => {
-    const rows = await official.resolveIndustryRows({ tsCode, cacheMs });
+    const rows = await official.resolveIndustryRows({ tsCode, cacheMs, asOfDate });
     if (!rows || !rows.length) return null;
     // 港股要求路径从一级起连续：选股按一级行业控上限，缺一级等于没有分类。
     return isHk
@@ -286,6 +286,7 @@ async function readIndustryClassification({ tsCode, cacheMs } = {}) {
   }
   // Tushare 申万成分表只有 A 股，不能拿来给港股兜底。
   if (isHk) return null;
+  if (officialOnly) return null;
 
   try {
     const rows = tsRows(await tushareQuery('index_member_all', { ts_code: tsCode, is_new: 'Y' },

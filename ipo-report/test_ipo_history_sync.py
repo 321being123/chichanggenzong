@@ -735,6 +735,13 @@ try:
           unpub_state['status']=='not_disclosed' and unpub_state['retry_after']=='2026-10-25'
           and sync._industry_pe_non_alerting('301661',unpub_state,date(2026,10,24))
           and not sync._industry_pe_non_alerting('301661',unpub_state,date(2026,10,25)))
+    check("官方待披露到期复查不进入七天冷却",
+          sync._industry_pe_state('301639', None, {}, unpub_state, date(2026, 10, 25))['retry_after'] == '2026-10-25')
+    legacy_pe_state = {"status": "retryable", "reason": "disclosure_due_recheck", "retry_after": "2026-12-10"}
+    normalized_pe_state = sync._industry_pe_state('301639', None, {}, legacy_pe_state, date(2026, 12, 3))
+    check("存量延期复查状态当天到期且没有被伪标未披露",
+          normalized_pe_state['retry_after'] == '2026-12-03'
+          and not sync._industry_pe_non_alerting('301639', normalized_pe_state, date(2026, 12, 3)))
     check("北交所行业PE仅记录不告警",
           sync._industry_pe_non_alerting("920186", {"status": "parse_miss"}, date(2026, 10, 1)))
     check("有官方证据的尚未披露行业PE不告警",

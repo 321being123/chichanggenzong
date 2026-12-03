@@ -1194,12 +1194,12 @@ function industryEndpointOf(tsCode) {
   return isHkCode(tsCode) ? 'hk/company/industries' : 'cn/company/industries';
 }
 
-async function resolveIndustryRows({ tsCode, cacheMs } = {}) {
+async function resolveIndustryRows({ tsCode, cacheMs, asOfDate } = {}) {
   const resolved = await officialStockCode(tsCode).catch(() => null);
   const code = (typeof resolved === 'string' && resolved) || stockCodeOf(tsCode);
   if (!code) return null;
   const endpoint = industryEndpointOf(tsCode);
-  const result = await callEndpoint(endpoint, { stockCode: code },
+  const result = await callEndpoint(endpoint, { stockCode: code, ...(asOfDate ? { date: asOfDate } : {}) },
     { dataset: 'stock_analysis_industry', ...(cacheMs ? { maxAgeMs: cacheMs } : {}) });
   return result.rows;
 }

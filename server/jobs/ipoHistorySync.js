@@ -4,6 +4,10 @@ const path = require('path');
 const { pool, tryClaimJob, releaseJob, startJobRun, finishJobRun } = require('../db');
 const { getProviderRuntime, notifyTushareFailover } = require('../services/externalApiConfig');
 const repository = require('../repositories/ipoHistorySyncRepository.js');
+const { readIndustryClassification } = require('../dataAccess/marketDatasets');
+const { upsertIndustryPath } = require('../repositories/industryRepository');
+const { withTransaction } = require('../db/transaction');
+const { normalizeBusinessDate, todayInZone } = require('../../public/shared/core-date.js');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(PROJECT_ROOT, 'ipo-report', 'ipo_history_sync.py');
@@ -186,6 +190,40 @@ function runWith(executable, runtime, businessDate, mode, externalCallCount = 0,
   });
 }
 
+async function refreshListedIpoIndustries({ businessDate, mode, targetCodes, targetFields }, deps = {}) {
+  const today = todayInZone('Asia/Shanghai', deps.now);
+  const targetDate = businessDate == null ? today : normalizeBusinessDate(businessDate);
+  if (!['prediction_ready', 'enrichment'].includes(mode) || targetFields.length || targetDate !== today) {
+    return [];
+  }
+  const list = deps.list || repository.listMissingListedIpoIndustries;
+  const read = deps.read || readIndustryClassification;
+  const persist = deps.persist || (input => withTransaction(tx => upsertIndustryPath(input, tx)));
+  const results = [];
+  for (const { security_code: code, canonical_code: tsCode, company_id: companyId } of await list(targetDate, targetCodes)) {
+    if (!companyId) {
+      results.push({ code, status: 'issuer_unresolved' });
+      continue;
+    }
+    try {
+      const industry = await read({ tsCode, asOfDate: targetDate, officialOnly: true });
+      const nodes = industry?.industry_nodes;
+      if (!nodes?.some(node => node.level === 1) || !nodes.some(node => node.level === 2)) {
+        results.push({ code, status: 'industry_path_unavailable' });
+        continue;
+      }
+      const saved = await persist({
+        companyId, taxonomyCode: 'SW2021', taxonomyName: '申万行业', taxonomyVersion: '2021',
+        nodes, sourceCode: industry.sourceCode, announcedAt: targetDate,
+      });
+      results.push({ code, status: saved ? 'collected' : 'industry_write_unavailable' });
+    } catch (error) {
+      results.push({ code, status: 'failed', errorCode: error.code || 'INDUSTRY_REFRESH_FAILED' });
+    }
+  }
+  return results;
+}
+
 async function runIpoHistorySync(reason = 'scheduled', businessDate, context = {}) {
   const mode = context.mode === 'targeted' ? 'enrichment'
     : ['prediction_ready', 'enrichment'].includes(context.mode) ? context.mode : 'core';
@@ -227,9 +265,11 @@ async function runIpoHistorySync(reason = 'scheduled', businessDate, context = {
     } else {
       runId = await startJobRun(JOB);
     }
+    const industryRefresh = await refreshListedIpoIndustries({ businessDate, mode, targetCodes, targetFields });
     for (const executable of pythonCandidates()) {
       try {
         const result = normalizeIpoDiagnostics(await runWith(executable, runtime, businessDate, mode, context.externalCallCount, targetCodes, targetFields, context.manualCorrection), businessDate);
+        if (industryRefresh.length) result.industryRefresh = industryRefresh;
         await notifyTushareFailovers(result.failovers);
         const detail = JSON.stringify({ reason, mode, scheduleMarker, slotId: context.slotId || null, targetCodes, targetFields, executable, retryOf, ...result });
         await finishJobRun(runId, result.ok !== false, detail);
@@ -304,6 +344,6 @@ function scheduleIpoHistorySync() {
 }
 
 module.exports = {
-  reviewedChainCorrection, SCRIPT, nextIpoHistorySyncDelay, runIpoHistorySync, normalizeIpoDiagnostics,
+  refreshListedIpoIndustries, reviewedChainCorrection, SCRIPT, nextIpoHistorySyncDelay, runIpoHistorySync, normalizeIpoDiagnostics,
   runIpoHistoryStartupCatchup, scheduleIpoHistorySync, pythonCandidates, nextIpoHistorySchedule,
 };

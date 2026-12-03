@@ -615,8 +615,8 @@ function renderCharts() {
   var typeValues = typeLabels.map(k => typeMap[k]);
   var th = (typeof window !== 'undefined' && window.SiteChartTheme) ? window.SiteChartTheme.get() : null;
   var typeColors = th
-    ? [th.chart5, th.chart1, th.chart3, th.chart2, th.chart4, th.chart6]
-    : ['#ef4444', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
+    ? [th.chart5, th.chart1, th.down, th.chart2, th.chart4, th.chart6]
+    : ['#ef4444', '#2563eb', '#059669', '#f59e0b', '#8b5cf6', '#06b6d4'];
 
   chartCategory = new Chart(ctx1, {
     type: 'doughnut',
@@ -672,8 +672,8 @@ function renderCharts() {
   const subtypeLabels = Object.keys(subtypeMap);
   const subtypeValues = subtypeLabels.map(k => subtypeMap[k]);
   const subtypeColors = th
-    ? [th.chart5, th.chart1, th.chart3, th.chart2, th.chart4, th.chart6, th.up, th.primary]
-    : ['#ef4444', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#dc2626', '#1d4ed8'];
+    ? [th.chart5, th.chart1, th.down, th.chart2, th.chart4, th.chart6, th.up, th.primary]
+    : ['#ef4444', '#2563eb', '#059669', '#f59e0b', '#8b5cf6', '#06b6d4', '#dc2626', '#1d4ed8'];
 
   const ctx2 = document.getElementById('chart-subtype').getContext('2d');
   if (chartSubtype) chartSubtype.destroy();

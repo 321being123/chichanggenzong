@@ -56,6 +56,11 @@ function bondRevisionCell(row, key) {
   if (key === 'net_asset_floor_applicable') return row[key] == null ? '—' : (row[key] ? '不得低于' : '可低于');
   if (BOND_REVISION_PERCENT_POINTS[key]) return escapeHtml(bondRevisionPercentPoints(row[key]));
   if (BOND_REVISION_RATIO_PERCENT[key]) return escapeHtml(bondRevisionRatioPercent(row[key]));
+  if (key === 'bond_close' && row.market_quote) {
+    var quote = row.market_quote;
+    return escapeHtml(bondRevisionNumber(quote.price, 2))
+      + (quote.change == null ? '' : ' (' + escapeHtml(bondRevisionNumber(quote.change, 2)) + '%)');
+  }
   if (BOND_REVISION_NUMBER[key]) return escapeHtml(bondRevisionNumber(row[key], key === 'current_conv_price' ? 3 : 2));
   if (key.indexOf('date') >= 0) return escapeHtml(bondRevisionDate(row[key]));
   return escapeHtml(bondRevisionText(row[key]));

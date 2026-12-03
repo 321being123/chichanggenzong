@@ -4,9 +4,9 @@
 //       需要改界面时只调用 View 暴露的入口；View 不取数，只渲染并上报用户操作。
 var bondListState = { rows: [], filtered: [], sortKey: 'double_low', sortDir: 1, loaded: false, loading: false, lastRefreshAt: 0, refreshTimer: null, seq: 0, exportSeq: 0, tradeDate: null };
 
-async function loadBondList(forceRefresh) {
+async function loadBondList(forceRefresh, scheduledRead = false) {
   forceRefresh = Boolean(forceRefresh);
-  if (!forceRefresh && bondListState.loaded && Date.now() - bondListState.lastRefreshAt < BOND_LIST_REFRESH_MS) {
+  if (!forceRefresh && !scheduledRead && bondListState.loaded && Date.now() - bondListState.lastRefreshAt < BOND_LIST_REFRESH_MS) {
     bondListApplyFilters();
     return;
   }

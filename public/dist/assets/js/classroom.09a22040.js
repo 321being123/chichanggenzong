@@ -185,6 +185,14 @@
       window.accountIdentity = state.accountIdentity;
       refreshUserBadge();
 
+      const params = new URLSearchParams(window.location.search);
+      const previewId = params.get('preview');
+      if (previewId) {
+        $('cr-main-tabs').hidden = true;
+        await renderTeacherPreviewPlan(previewId);
+        return;
+      }
+
       window.addEventListener('site:permission-refreshed', function () {
         const nextTeacher = hasTeacherAction();
         const prevTeacher = state.isAdmin;
@@ -210,7 +218,6 @@
 
       bindEvents();
 
-      const params = new URLSearchParams(window.location.search);
       const code = params.get('code');
       const cid = params.get('classroomId');
       const view = params.get('view');
@@ -1581,6 +1588,8 @@
   function syncTeacherCreationButtons() {
     const canCreate = $('teacher-new-mode').value !== 'real'
       || (teacherOptionsState.realReady && !teacherOptionsState.sampling);
+    $('btn-teacher-create').hidden = Boolean(teacherOptionsState.activePreview);
+    $('btn-teacher-confirm').hidden = !teacherOptionsState.activePreview;
     for (const id of ['btn-teacher-preview', 'btn-teacher-create', 'btn-teacher-confirm']) {
       $(id).disabled = Boolean(teacherOptionsState.action) || !canCreate;
     }
@@ -1624,7 +1633,7 @@
     teacherOptionsState.previewReqSeq++;
     teacherOptionsState.activePreview = null;
     teacherOptionsState.confirmRequestId = null;
-    if ($('btn-teacher-confirm')) $('btn-teacher-confirm').hidden = true;
+    syncTeacherCreationButtons();
     if ($('teacher-preview-result')) $('teacher-preview-result').textContent = '';
     showTeacherCreationStatus('');
   }
@@ -1938,6 +1947,28 @@
     }
   }
 
+  async function renderTeacherPreviewPlan(previewId) {
+    $('view-preview-plan').hidden = false;
+    const status = $('teacher-plan-status');
+    try {
+      const plan = await api.adminPreviewPlan(previewId);
+      const points = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+      const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+      $('teacher-plan-title').textContent = plan.title + ' · 建场预览';
+      $('teacher-plan-rows').innerHTML = plan.rounds.map(function (round) {
+        const label = '第 ' + round.roundNo + ' 轮' + (round.year ? '（' + round.year + ' 年）' : '');
+        const assets = round.assets.join('、') + (round.indexAvailable ? '' : '；模拟综指用于跟踪');
+        return '<tr><th scope="row">' + escapeText(label) + '</th><td>' + points.format(round.indexOpenLevel) +
+          '</td><td>' + percent.format(round.indexReturn) + '</td><td>' + points.format(round.indexEndLevel) +
+          '</td><td class="teacher-plan-assets">' + escapeText(assets) + '</td></tr>';
+      }).join('');
+      $('teacher-plan-table').hidden = false;
+      status.hidden = true;
+    } catch (error) {
+      status.textContent = '无法读取建场预览：' + error.message;
+    }
+  }
+
   function renderPreviewBox(res) {
     const box = $('teacher-preview-result');
     if (!box) return;
@@ -1965,6 +1996,12 @@
     banner.textContent = '预览就绪（有效期至 ' + new Date(res.expiresAt).toLocaleTimeString() + '）：' +
       res.startYear + '–' + res.endYear + extra + resumptionText;
     box.appendChild(banner);
+    const link = document.createElement('a');
+    link.href = '/classroom.html?preview=' + encodeURIComponent(res.previewId);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = '在新标签页查看 15 轮规划';
+    box.appendChild(link);
   }
 
   async function loadTeacherPreview() {
@@ -1983,7 +2020,7 @@
     if (mode === 'real') payload.industries = inputs.industries;
     teacherOptionsState.activePreview = null;
     teacherOptionsState.confirmRequestId = null;
-    $('btn-teacher-confirm').hidden = true;
+    syncTeacherCreationButtons();
     $('teacher-preview-result').textContent = '';
     showTeacherCreationStatus('正在核验建场配置…', true);
 
@@ -2002,7 +2039,7 @@
     }
     teacherOptionsState.activePreview = preview;
     teacherOptionsState.confirmRequestId = makeConfirmRequestId();
-    $('btn-teacher-confirm').hidden = false;
+    syncTeacherCreationButtons();
     showTeacherCreationStatus('预览就绪，可以确认创建场次。');
     return preview;
   }
@@ -2018,7 +2055,7 @@
         const refreshed = res.data.newPreview;
         teacherOptionsState.activePreview = refreshed.pass ? refreshed : null;
         teacherOptionsState.confirmRequestId = refreshed.pass ? makeConfirmRequestId() : null;
-        $('btn-teacher-confirm').hidden = !refreshed.pass;
+        syncTeacherCreationButtons();
         renderPreviewBox(refreshed);
         showTeacherCreationStatus(refreshed.pass ? '数据已更新，请确认新预览。' : '更新后的数据未通过预览。');
         return;

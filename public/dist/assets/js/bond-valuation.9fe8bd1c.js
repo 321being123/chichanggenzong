@@ -247,7 +247,8 @@ function renderBondValDetail(d, hist, alerts) {
   // 顶部摘要
   html += '<div class="bond-val-summary">';
   var sums = [
-    ['当前价格', num(cur.close, 2)], ['中性公允价', num(cur.fair_price, 2)],
+    ...(d.market_quote ? [['最新行情', num(d.market_quote.price, 2)], ['行情涨跌', d.market_quote.change == null ? '—' : num(d.market_quote.change, 2) + '%']] : []),
+    ['估值用价格', num(cur.close, 2)], ['中性公允价', num(cur.fair_price, 2)],
     ['公允区间', (cur.fair_price_low != null ? num(cur.fair_price_low, 1) + '～' + num(cur.fair_price_high, 1) : '—')],
     ['绝对估值偏离', pctv(cur.absolute_deviation_pct)], ['历史估值分位', pctv(cur.valuation_percentile, 1)],
     ['安全性', cur.safety_level || '—'], ['当前预警', cur.alert_level || '无'], ['行情日期', cur.quote_date || '—']

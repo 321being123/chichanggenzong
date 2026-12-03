@@ -678,6 +678,7 @@ table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .position-list-table .pos-code-cell { font-weight: 600; font-family: var(--font-mono); }
 /* 2026-11-22（#42）：价格可显示但资格不可信时，在价格下方标出日期和类型。 */
 .position-list-table .pos-price-note { display: block; margin-top: 2px; font-size: 11px; font-weight: 400; line-height: 1.4; color: var(--warning); }
+.position-list-table .pos-price-note-neutral { color: var(--text-secondary); }
 .position-list-table .pos-name-cell .pos-link { font-weight: 600; }
 .position-list-table .pos-subtype-sh .pos-link { color: var(--sec-a-fg); }
 .position-list-table .pos-subtype-sz .pos-link { color: var(--sec-sz-fg); }

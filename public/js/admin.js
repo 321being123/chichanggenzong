@@ -1659,9 +1659,10 @@ function renderOps() {
       opsCard('美国十年期国债收益率', '由 Tushare us_tycr.y10 自动同步，并用于港股格雷厄姆指数计算。',
         '<span data-style="color:#55705d;">定时任务自动更新，无需手工导入</span>') +
       (adminCanPermission('jobs.backfill')
-        ? opsCard('沙盘历史窗口补齐', '按目标起始年份排队补齐模拟沙盘真实场次 15 年历史行情与停牌日历（复用既有补数任务队列）。',
+        ? opsCard('沙盘历史窗口补齐', '可仅用已入库数据生成候选池，也可先补齐历史行情与停牌日历。',
             '<div class="filter-bar"><input id="ops-classroom-start-year" type="number" min="1995" max="2020" value="2011" data-style="width:92px;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px;font-size:16px;">' +
-            '<button class="btn btn-primary" id="ops-classroom-backfill" data-act="opsQueueClassroomBackfill">排队补齐</button></div>')
+            '<button class="btn btn-primary" id="ops-classroom-backfill" data-act="opsQueueClassroomBackfill">排队补齐</button>' +
+            '<button class="btn btn-outline" id="ops-classroom-candidate-pool" data-act="opsQueueClassroomBackfill" data-args="[true]">仅生成候选池</button></div>')
         : '') +
     '</div>' +
     '<div class="ops-jobs"><div class="ops-jobs-head"><span>最近任务状态</span><button class="btn btn-outline btn-sm" data-act="opsLoadJobs">刷新</button></div>' +
@@ -1684,10 +1685,10 @@ function opsImportFederalFunds() {
   if (form) form.append('file', file);
   return window.adminOpsImportFederalFunds(form);
 }
-function opsQueueClassroomBackfill() {
+function opsQueueClassroomBackfill(candidatePoolOnly) {
   const input = document.getElementById('ops-classroom-start-year');
   const startYear = Number(input && input.value ? input.value : 2011);
-  return window.adminOpsQueueClassroomBackfill(startYear);
+  return window.adminOpsQueueClassroomBackfill(startYear, candidatePoolOnly === true);
 }
 function adminPaintOpsJobs(payload) {
   const tb = document.getElementById('ops-jobs-tbody'); if (!tb) return;

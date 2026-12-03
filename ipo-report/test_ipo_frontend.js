@@ -89,6 +89,13 @@ const adviceMd = "## 📋 结论\n\n**上市**\n- 测试转债-深市（150元�
 const currentCalendar = [{ date: "2026-08-18", apply_stocks: [], apply_bonds: [], list_stocks: [], list_bonds: [{ code: "123456", name: "测试转债" }] }];
 check("日报日期与日历一致时显示建议", sandbox.ipoRenderAdvice(adviceMd, { reportDate: "20260818", calendar: currentCalendar }).indexOf("测试转债") >= 0);
 check("日报落后日历时隐藏旧建议", sandbox.ipoRenderAdvice(adviceMd, { reportDate: "20260817", calendar: currentCalendar }).indexOf("旧建议已隐藏") >= 0);
+const bondAdviceSummary = { list_bonds: [{ code: '113123', name: '测试转债' }], list_stocks: [{ code: '600123', name: '测试新股' }] };
+const bondAdviceContext = { reportDate: '20260818', summary: bondAdviceSummary };
+const bondAdviceLabel = (line, group = '上市') => sandbox.ipoRenderAdvice('## 📋 结论\n\n**' + group + '**\n- ' + line, bondAdviceContext);
+check('转债上市建议补齐已生成日报的预计上市价格文案', bondAdviceLabel('测试转债-沪市主板（140元左右）').includes('（预计上市价格140元左右）'));
+check('预计价格文案保留风险和妖债标记', bondAdviceLabel('测试转债-沪市主板（🔥 妖债，105元左右，注意破发风险）').includes('妖债，预计上市价格105元左右，注意破发风险'));
+check('完整预计价格及无法估算的文案保持原状', bondAdviceLabel('测试转债-沪市主板（预计上市价格140元左右）').includes('（预计上市价格140元左右）') && bondAdviceLabel('测试转债-沪市主板（数据不足）').includes('（数据不足）'));
+check('新股金额与申购建议不补转债预计价格文案', !bondAdviceLabel('测试新股-沪市主板（140元左右）').includes('预计上市价格') && !bondAdviceLabel('测试转债-沪市主板（140元左右）', '打新').includes('预计上市价格'));
 const legacyAdviceMd = "## 📋 结论\n\n**打新**\n- 中塑股份-创业板（顶格申购）\n- 科创测试-科创板（可以申购）";
 const legacySummary = {
   apply_stocks: [

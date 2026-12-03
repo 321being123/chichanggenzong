@@ -264,7 +264,8 @@
         invalidateTeacherPreview();
         syncTeacherModeUi();
         if ($('teacher-new-mode').value === 'real') {
-          sampleTeacherSelection(null, false);
+          setTeacherRealCreateEnabled(false);
+          loadTeacherCreationOptions(false, true);
         } else {
           setTeacherRealCreateEnabled(true);
         }
@@ -276,6 +277,12 @@
         syncTeacherModeUi();
       });
     }
+    $('teacher-new-title').addEventListener('input', invalidateTeacherPreview);
+    $('teacher-new-blind').addEventListener('change', function () {
+      renderTeacherCompanyNames();
+      $('teacher-precheck-result').textContent = '';
+      invalidateTeacherPreview();
+    });
     if ($('teacher-demo-seed')) {
       $('teacher-demo-seed').addEventListener('input', invalidateTeacherPreview);
     }
@@ -286,7 +293,8 @@
       });
       $('teacher-start-year').addEventListener('change', function () {
         if ($('teacher-new-mode') && $('teacher-new-mode').value === 'real') {
-          sampleTeacherSelection(null, false);
+          setTeacherRealCreateEnabled(false);
+          loadTeacherCreationOptions(false, true);
         }
       });
     }
@@ -1561,12 +1569,46 @@
     previewReqSeq: 0,
     activePreview: null,
     confirmRequestId: null,
-    confirming: false,
+    action: null,
+    realReady: false,
+    sampledDataVersion: null,
+    blindAliasSeed: makeConfirmRequestId(),
     sampling: false,
+    samplingYear: null,
+    samplingRequest: null,
   };
 
+  function syncTeacherCreationButtons() {
+    const canCreate = $('teacher-new-mode').value !== 'real'
+      || (teacherOptionsState.realReady && !teacherOptionsState.sampling);
+    for (const id of ['btn-teacher-preview', 'btn-teacher-create', 'btn-teacher-confirm']) {
+      $(id).disabled = Boolean(teacherOptionsState.action) || !canCreate;
+    }
+  }
+
   function setTeacherRealCreateEnabled(enabled) {
-    if ($('btn-teacher-create')) $('btn-teacher-create').disabled = !enabled;
+    teacherOptionsState.realReady = enabled;
+    syncTeacherCreationButtons();
+  }
+
+  function showTeacherCreationStatus(text, busy = false) {
+    $('teacher-create-status').textContent = text;
+    $('teacher-create-progress').hidden = !busy;
+  }
+
+  function renderTeacherCompanyNames() {
+    const blind = $('teacher-new-blind').checked;
+    Array.from($('teacher-industry-rows').children).forEach(function (row, groupIndex) {
+      const industry = row.querySelector('.teacher-ind-name').value;
+      row.querySelectorAll('.teacher-ind-code').forEach(function (input, stockIndex) {
+        const code = input.dataset.stockCode || '';
+        input.readOnly = blind;
+        input.placeholder = blind ? '虚构公司' + (stockIndex + 1) : '股票代码' + (stockIndex + 1);
+        input.value = blind && code
+          ? window.classroomCompanyName(teacherOptionsState.blindAliasSeed, industry, groupIndex * 3 + stockIndex)
+          : code;
+      });
+    });
   }
 
   function makeConfirmRequestId() {
@@ -1584,6 +1626,7 @@
     teacherOptionsState.confirmRequestId = null;
     if ($('btn-teacher-confirm')) $('btn-teacher-confirm').hidden = true;
     if ($('teacher-preview-result')) $('teacher-preview-result').textContent = '';
+    showTeacherCreationStatus('');
   }
 
   function initTeacherIndustryRows() {
@@ -1602,6 +1645,7 @@
         const nameEl = row.querySelector('.teacher-ind-name');
         if (nameEl && opt && opt.dataset.name) nameEl.value = opt.dataset.name;
         row.dataset.industryNodeId = sel.value || '';
+        renderTeacherCompanyNames();
         invalidateTeacherPreview();
       });
       row.appendChild(sel);
@@ -1612,7 +1656,7 @@
       nameInput.value = '';
       nameInput.placeholder = '行业' + (idx + 1);
       nameInput.maxLength = 16;
-      nameInput.addEventListener('input', invalidateTeacherPreview);
+      nameInput.addEventListener('input', function () { renderTeacherCompanyNames(); invalidateTeacherPreview(); });
       row.appendChild(nameInput);
 
       for (let j = 0; j < 3; j++) {
@@ -1622,7 +1666,10 @@
         codeInput.value = '';
         codeInput.placeholder = '股票代码' + (j + 1);
         codeInput.maxLength = 16;
-        codeInput.addEventListener('input', invalidateTeacherPreview);
+        codeInput.addEventListener('input', function () {
+          codeInput.dataset.stockCode = codeInput.value;
+          invalidateTeacherPreview();
+        });
         row.appendChild(codeInput);
       }
 
@@ -1637,6 +1684,7 @@
 
       wrap.appendChild(row);
     }
+    renderTeacherCompanyNames();
   }
 
   function syncTeacherModeUi() {
@@ -1667,7 +1715,7 @@
         const nameEl = row.querySelector('.teacher-ind-name');
         const codeEls = row.querySelectorAll('.teacher-ind-code');
         const industryName = nameEl ? nameEl.value.trim() : '';
-        const codes = Array.from(codeEls).map(function (el) { return el.value.trim().toUpperCase(); }).filter(Boolean);
+        const codes = Array.from(codeEls).map(function (el) { return (el.dataset.stockCode || '').trim().toUpperCase(); }).filter(Boolean);
         industries.push({
           industryNodeId: row.dataset.industryNodeId || null,
           industryName: industryName,
@@ -1692,10 +1740,9 @@
       const nameEl = row.querySelector('.teacher-ind-name');
       if (nameEl) nameEl.value = g.industryName || '';
       const codeEls = row.querySelectorAll('.teacher-ind-code');
-      (g.codes || []).forEach(function (code, j) {
-        if (codeEls[j]) codeEls[j].value = code;
-      });
+      codeEls.forEach(function (input, j) { input.dataset.stockCode = (g.codes || [])[j] || ''; });
     });
+    renderTeacherCompanyNames();
     invalidateTeacherPreview();
   }
 
@@ -1770,7 +1817,7 @@
   async function loadTeacherCreationOptions(pickRandomYear, autoSample) {
     const statusEl = $('teacher-window-status');
     $('teacher-create-error').textContent = '';
-    if (statusEl) statusEl.textContent = '正在核验可建场历史窗口与 SW2021 一级行业...';
+    if (statusEl) statusEl.textContent = '正在读取已就绪的历史窗口…';
     const reqSeq = ++teacherOptionsState.optionsReqSeq;
     try {
       const sy = pickRandomYear ? null : Math.trunc(Number(($('teacher-start-year') && $('teacher-start-year').value) || 2011));
@@ -1802,7 +1849,7 @@
       renderIndustryDropdowns(teacherOptionsState.industries);
       const enabledCount = teacherOptionsState.industries.filter(function (i) { return i.enabled; }).length;
       const sufficient = enabledCount >= 4 && (!res.windowStatus || res.windowStatus.pass !== false);
-      setTeacherRealCreateEnabled(sufficient);
+      setTeacherRealCreateEnabled(sufficient && !autoSample);
 
       if (statusEl) {
         if (!sufficient) {
@@ -1833,11 +1880,11 @@
   }
 
   async function sampleTeacherSelection(targetGroupIndex, excludeCurrent) {
-    if (teacherOptionsState.sampling) return;
+    const inputs = readTeacherCreateInputs();
+    if (teacherOptionsState.sampling && teacherOptionsState.samplingYear === inputs.startYear) return;
     $('teacher-create-error').textContent = '';
     const statusEl = $('teacher-window-status');
     const nextBtn = $('btn-teacher-sample-next');
-    const inputs = readTeacherCreateInputs();
     const reqSeq = ++teacherOptionsState.sampleReqSeq;
     const reqYear = inputs.startYear;
     const hasExisting = inputs.industries.some(function (g) { return g.codes && g.codes.length > 0; });
@@ -1847,6 +1894,9 @@
       }).sort().join('|')
       : null;
     teacherOptionsState.sampling = true;
+    teacherOptionsState.samplingYear = reqYear;
+    teacherOptionsState.samplingRequest = reqSeq;
+    syncTeacherCreationButtons();
     if (nextBtn) { nextBtn.disabled = true; nextBtn.textContent = '正在生成…'; }
     if (statusEl) statusEl.textContent = '正在随机生成 4 个一级行业及 12 只股票...';
     try {
@@ -1855,6 +1905,7 @@
         lockedGroups: inputs.industries,
         targetGroupIndex: targetGroupIndex,
         excludeComboKey: excludeComboKey,
+        expectedDataVersion: teacherOptionsState.sampledDataVersion,
       });
       const currentYear = Math.trunc(Number(($('teacher-start-year') && $('teacher-start-year').value) || 2011));
       if (reqSeq !== teacherOptionsState.sampleReqSeq || currentYear !== reqYear) return; // 忽略过期或切年份后的迟到响应
@@ -1862,11 +1913,12 @@
         teacherOptionsState.industries = res.industries;
         renderIndustryDropdowns(teacherOptionsState.industries);
       }
+      teacherOptionsState.sampledDataVersion = res.dataVersion;
       applySampledGroupsToRows(res.groups);
       setTeacherRealCreateEnabled(true);
       if (statusEl) {
         const enabledCount = (teacherOptionsState.industries || []).filter(function (i) { return i.enabled; }).length;
-        const baseText = '已随机生成 4 个一级行业 × 12 只可用股票' + (enabledCount ? '（当前窗口合格一级行业 ' + enabledCount + ' 个）' : '');
+        const baseText = '已抽取 4 个一级行业、共 12 只可用股票' + (enabledCount ? '（当前窗口合格一级行业 ' + enabledCount + ' 个）' : '');
         statusEl.textContent = (res.notes && res.notes.length) ? (baseText + ' ｜ ' + res.notes.join('；')) : baseText;
       }
     } catch (e) {
@@ -1876,8 +1928,13 @@
       setTeacherRealCreateEnabled(false);
       $('teacher-create-error').textContent = '抽样失败：' + e.message;
     } finally {
-      teacherOptionsState.sampling = false;
-      if (nextBtn) { nextBtn.disabled = false; nextBtn.textContent = '换一批'; }
+      if (teacherOptionsState.samplingRequest === reqSeq) {
+        teacherOptionsState.sampling = false;
+        teacherOptionsState.samplingYear = null;
+        teacherOptionsState.samplingRequest = null;
+        syncTeacherCreationButtons();
+        if (nextBtn) { nextBtn.disabled = false; nextBtn.textContent = '换一批'; }
+      }
     }
   }
 
@@ -1900,7 +1957,7 @@
       res.precheck.stockReports.forEach(function (sr) {
         const r1 = (sr.years || [])[0];
         if (r1 && r1.returnBasis === 'from_resumption_date') {
-          resumptionHints.push((sr.stockName || sr.canonicalCode) + '首轮从复牌日起算（取价日 ' + r1.startAdopted + '，估值日 ' + r1.valAdopted + '）');
+          resumptionHints.push((res.blindMode ? window.classroomCompanyName(teacherOptionsState.blindAliasSeed, sr.industryName, sr.aliasIndex) : (sr.stockName || sr.canonicalCode)) + '首轮从复牌日起算（取价日 ' + r1.startAdopted + '，估值日 ' + r1.valAdopted + '）');
         }
       });
     }
@@ -1910,91 +1967,104 @@
     box.appendChild(banner);
   }
 
-  async function previewClassroomFromTeacher() {
-    $('teacher-create-error').textContent = '';
+  async function loadTeacherPreview() {
     const reqSeq = ++teacherOptionsState.previewReqSeq;
-    const title = $('teacher-new-title').value.trim();
-    const mode = $('teacher-new-mode').value;
-    const blindMode = $('teacher-new-blind').checked;
-    const demoVariant = $('teacher-demo-variant') ? $('teacher-demo-variant').value : 'fixed';
-    const demoSeed = $('teacher-demo-seed') ? $('teacher-demo-seed').value.trim() : '';
     const inputs = readTeacherCreateInputs();
-
+    const mode = $('teacher-new-mode').value;
     const payload = {
-      title: title,
+      title: $('teacher-new-title').value.trim(),
       mode: mode,
-      blindMode: blindMode,
+      blindMode: $('teacher-new-blind').checked,
+      blindAliasSeed: teacherOptionsState.blindAliasSeed,
       startYear: inputs.startYear,
-      demoVariant: demoVariant,
-      demoSeed: demoSeed || null,
+      demoVariant: $('teacher-demo-variant').value,
+      demoSeed: $('teacher-demo-seed').value.trim() || null,
     };
     if (mode === 'real') payload.industries = inputs.industries;
+    teacherOptionsState.activePreview = null;
+    teacherOptionsState.confirmRequestId = null;
+    $('btn-teacher-confirm').hidden = true;
+    $('teacher-preview-result').textContent = '';
+    showTeacherCreationStatus('正在核验建场配置…', true);
 
+    let preview;
     try {
-      const res = await api.adminPreview(payload);
-      const currentInputs = readTeacherCreateInputs();
-      const currentMode = $('teacher-new-mode') ? $('teacher-new-mode').value : mode;
-      if (reqSeq !== teacherOptionsState.previewReqSeq || currentInputs.startYear !== payload.startYear || currentMode !== payload.mode) {
-        return; // 忽略切年份/改配置后的迟到预览响应
+      preview = await api.adminPreview(payload);
+    } catch (error) {
+      if (reqSeq !== teacherOptionsState.previewReqSeq) return null;
+      throw error;
+    }
+    if (reqSeq !== teacherOptionsState.previewReqSeq) return null;
+    renderPreviewBox(preview);
+    if (!preview.pass || !preview.previewId) {
+      showTeacherCreationStatus('预览未通过，请查看下方原因。');
+      return null;
+    }
+    teacherOptionsState.activePreview = preview;
+    teacherOptionsState.confirmRequestId = makeConfirmRequestId();
+    $('btn-teacher-confirm').hidden = false;
+    showTeacherCreationStatus('预览就绪，可以确认创建场次。');
+    return preview;
+  }
+
+  async function submitTeacherPreview(preview) {
+    showTeacherCreationStatus('核验完成，正在创建场次…', true);
+    const res = await api.adminConfirm({
+      previewId: preview.previewId,
+      confirmRequestId: teacherOptionsState.confirmRequestId,
+    });
+    if (!res.ok) {
+      if (res.status === 409 && res.data && res.data.newPreview) {
+        const refreshed = res.data.newPreview;
+        teacherOptionsState.activePreview = refreshed.pass ? refreshed : null;
+        teacherOptionsState.confirmRequestId = refreshed.pass ? makeConfirmRequestId() : null;
+        $('btn-teacher-confirm').hidden = !refreshed.pass;
+        renderPreviewBox(refreshed);
+        showTeacherCreationStatus(refreshed.pass ? '数据已更新，请确认新预览。' : '更新后的数据未通过预览。');
+        return;
       }
-      renderPreviewBox(res);
-      if (res.pass && res.previewId) {
-        teacherOptionsState.activePreview = res;
-        teacherOptionsState.confirmRequestId = makeConfirmRequestId();
-        if ($('btn-teacher-confirm')) $('btn-teacher-confirm').hidden = false;
-      } else {
-        invalidateTeacherPreview();
-        renderPreviewBox(res);
-      }
-    } catch (e) {
-      if (reqSeq !== teacherOptionsState.previewReqSeq) return;
-      $('teacher-create-error').textContent = '预览失败：' + e.message;
+      throw new Error((res.data && res.data.error) || '确认建场失败');
+    }
+    invalidateTeacherPreview();
+    teacherOptionsState.blindAliasSeed = makeConfirmRequestId();
+    renderTeacherCompanyNames();
+    state.teacherClassroomId = res.data.classroom.classroomId;
+    showTeacherCreationStatus('场次已创建。');
+    await loadTeacherConsole();
+    renderTabs();
+  }
+
+  async function runTeacherCreation(action) {
+    if (teacherOptionsState.action || teacherOptionsState.sampling) return;
+    teacherOptionsState.action = action;
+    syncTeacherCreationButtons();
+    $('teacher-create-error').textContent = '';
+    const controls = action === 'preview' ? [] : Array.from(
+      $('teacher-new-title').closest('.classroom-card')
+        .querySelectorAll('input:not(:disabled), select:not(:disabled), #btn-teacher-sample-next:not(:disabled), #btn-teacher-precheck:not(:disabled), .teacher-industry-row button:not(:disabled)')
+    );
+    controls.forEach(function (control) { control.disabled = true; });
+    try {
+      const preview = action === 'preview' || (action === 'create' && !teacherOptionsState.activePreview)
+        ? await loadTeacherPreview()
+        : teacherOptionsState.activePreview;
+      if (action !== 'preview' && preview) await submitTeacherPreview(preview);
+    } catch (error) {
+      showTeacherCreationStatus('');
+      $('teacher-create-error').textContent = (action === 'preview' ? '预览失败：' : '创建失败：') + error.message;
+    } finally {
+      controls.forEach(function (control) { control.disabled = false; });
+      teacherOptionsState.action = null;
+      syncTeacherCreationButtons();
     }
   }
 
-  async function confirmClassroomFromPreview() {
-    if (teacherOptionsState.confirming) return;
-    const preview = teacherOptionsState.activePreview;
-    if (!preview || !preview.previewId) {
-      $('teacher-create-error').textContent = '请先执行预览建场';
-      return;
-    }
-    const btn = $('btn-teacher-confirm');
-    const expectedPreviewId = preview.previewId;
-    const expectedPreviewSeq = teacherOptionsState.previewReqSeq;
-    teacherOptionsState.confirming = true;
-    if (btn) btn.disabled = true;
-    $('teacher-create-error').textContent = '';
+  function previewClassroomFromTeacher() {
+    return runTeacherCreation('preview');
+  }
 
-    try {
-      const res = await api.adminConfirm({
-        previewId: expectedPreviewId,
-        confirmRequestId: teacherOptionsState.confirmRequestId,
-      });
-      const stale = !teacherOptionsState.activePreview
-        || teacherOptionsState.activePreview.previewId !== expectedPreviewId
-        || teacherOptionsState.previewReqSeq !== expectedPreviewSeq;
-      if (stale) return;
-      if (!res.ok) {
-        if (res.status === 409 && res.data && res.data.newPreview) {
-          teacherOptionsState.activePreview = res.data.newPreview;
-          teacherOptionsState.confirmRequestId = makeConfirmRequestId();
-          renderPreviewBox(res.data.newPreview);
-          $('teacher-create-error').textContent = res.data.error || '数据已变化，请确认新预览';
-          return;
-        }
-        throw new Error((res.data && res.data.error) || '确认建场失败');
-      }
-      invalidateTeacherPreview();
-      state.teacherClassroomId = res.data.classroom.classroomId;
-      await loadTeacherConsole();
-      renderTabs();
-    } catch (e) {
-      $('teacher-create-error').textContent = e.message;
-    } finally {
-      teacherOptionsState.confirming = false;
-      if (btn) btn.disabled = false;
-    }
+  function confirmClassroomFromPreview() {
+    return runTeacherCreation('confirm');
   }
 
   async function runTeacherPrecheck() {
@@ -2003,12 +2073,32 @@
     resBox.textContent = '正在执行 15 年数据只读预检...';
     try {
       const inputs = readTeacherCreateInputs();
+      const seq = teacherOptionsState.previewReqSeq;
       const res = await api.adminPrecheck({ startYear: inputs.startYear, industries: inputs.industries });
+      if (seq !== teacherOptionsState.previewReqSeq) return;
+      const blind = $('teacher-new-blind').checked;
+      const names = new Map();
+      if (blind) {
+        inputs.industries.forEach(function (group, groupIndex) {
+          group.codes.forEach(function (code, stockIndex) {
+            names.set(code, window.classroomCompanyName(teacherOptionsState.blindAliasSeed, group.industryName, groupIndex * 3 + stockIndex));
+          });
+        });
+      }
+      function displayPrecheckText(text) {
+        let display = String(text || '');
+        if (blind) (res.stockReports || []).forEach(function (stock) {
+          const name = names.get(stock.canonicalCode) || '虚构公司';
+          if (stock.stockName) display = display.replaceAll(stock.stockName, name);
+          if (stock.canonicalCode) display = display.replaceAll(stock.canonicalCode, name);
+        });
+        return display;
+      }
       resBox.textContent = '';
 
       const summary = document.createElement('div');
       summary.className = 'notice-banner';
-      summary.textContent = (res.pass ? '预检通过：可用于创建真实场次。' : ('预检未通过：' + (res.blockers || []).join('；'))) +
+      summary.textContent = (res.pass ? '预检通过：可用于创建真实场次。' : ('预检未通过：' + displayPrecheckText((res.blockers || []).join('；')))) +
         ' ｜ 国债财富净值：' + (res.bondCheck && res.bondCheck.wealthCovered ? '已覆盖' : '未覆盖') +
         ' ｜ 转债校准样本：' + (res.cbCalibration ? res.cbCalibration.sampleCount : 0) + ' 条';
       resBox.appendChild(summary);
@@ -2022,8 +2112,8 @@
       (res.stockReports || []).forEach(function (sr) {
         const tr = document.createElement('tr');
         const td1 = document.createElement('td'); td1.textContent = sr.industryName;
-        const td2 = document.createElement('td'); td2.textContent = sr.canonicalCode;
-        const td3 = document.createElement('td'); td3.textContent = sr.stockName || '—';
+        const td2 = document.createElement('td'); td2.textContent = blind ? '—' : sr.canonicalCode;
+        const td3 = document.createElement('td'); td3.textContent = blind ? (names.get(sr.canonicalCode) || '虚构公司') : (sr.stockName || '—');
         const td4 = document.createElement('td');
         const badge = document.createElement('span');
         const badgeCls = sr.status === 'yellow_long_suspension' ? 'yellow' : sr.status;
@@ -2047,7 +2137,7 @@
         if (shortSuspYears.length) {
           detailParts.push('含 ' + shortSuspYears.length + ' 年短停牌顺延');
         }
-        td5.textContent = sr.reason || (firstBad ? firstBad.reason : (detailParts.length ? detailParts.join('；') : '15 年完整覆盖'));
+        td5.textContent = displayPrecheckText(sr.reason || (firstBad ? firstBad.reason : (detailParts.length ? detailParts.join('；') : '15 年完整覆盖')));
         tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4); tr.appendChild(td5);
         tb.appendChild(tr);
       });
@@ -2060,33 +2150,8 @@
     }
   }
 
-  async function createClassroomFromTeacher() {
-    $('teacher-create-error').textContent = '';
-    try {
-      const title = $('teacher-new-title').value.trim();
-      const mode = $('teacher-new-mode').value;
-      const blindMode = $('teacher-new-blind').checked;
-      const demoVariant = $('teacher-demo-variant') ? $('teacher-demo-variant').value : 'fixed';
-      const demoSeed = $('teacher-demo-seed') ? $('teacher-demo-seed').value.trim() : '';
-      const inputs = readTeacherCreateInputs();
-      const payload = {
-        title: title,
-        mode: mode,
-        blindMode: blindMode,
-        startYear: inputs.startYear,
-        demoVariant: demoVariant,
-        demoSeed: demoSeed || null,
-      };
-      if (mode === 'real') {
-        payload.industries = inputs.industries;
-      }
-      const res = await api.adminCreate(payload);
-      state.teacherClassroomId = res.classroom.classroomId;
-      await loadTeacherConsole();
-      renderTabs();
-    } catch (e) {
-      $('teacher-create-error').textContent = e.message;
-    }
+  function createClassroomFromTeacher() {
+    return runTeacherCreation('create');
   }
 
   async function loadTeacherDetail(opts) {

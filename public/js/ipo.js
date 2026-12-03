@@ -477,6 +477,10 @@ function ipoAdviceItemLabel(item, groupHead, summary) {
   var code = row && (row.code || row.security_code || row.secu_code);
   var isBond = ipoIsBondCode(code);
   var displayName = isBond ? ipoBondDisplayName(name, code) : name;
+  if (groupHead === '上市' && isBond) {
+    // 已生成的日报也经过这里。只给转债预计价格补充提示文字。
+    detail = detail.replace(/^（((?:🔥\s*)?妖债，)?(\d+(?:\.\d+)?元左右)(?=[，）])/, '（$1预计上市价格$2');
+  }
   var label = ipoAdviceMarketBoard(code);
   if (!label) {
     label = {

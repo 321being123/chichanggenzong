@@ -7719,7 +7719,7 @@
     },
     {
       "id": "CLASSROOM-REAL-SELECTION-PREWARM-001",
-      "title": "模拟股市真实选股全路径只读零外采、A10 classroom_window_backfill 统一预热/补数（含金融五端点分流与≤8年切片）、连续S停牌证据与250日统一回溯、防NULL确定性SQL择优及一致快照采用事实预览确认",
+      "title": "模拟股市真实选股全路径只读零外采、A10 classroom_window_backfill 统一预热/补数并发布候选池（含金融五端点分流与≤8年切片）、连续S停牌证据与250日统一回溯、防NULL确定性SQL择优及一致快照采用事实预览确认",
       "implementation": {
         "file": "server/services/classroomPrecheckService.js",
         "symbol": "runClassroomWindowBackfill"
@@ -7736,9 +7736,29 @@
         {
           "file": "server/test/stock-classroom-selection-prewarm.test.js",
           "pattern": "AC-05: NULL 市值排序反例 + 一致快照采用事实确认对比与耗时实测"
+        },
+        {
+          "file": "server/test/stock-classroom-selection-prewarm.test.js",
+          "pattern": "仅生成候选池不得外采"
         }
       ],
       "owner": "股市模拟沙盘",
+      "status": "local_verified"
+    },
+    {
+      "id": "STOCK-GROWTH-REPORT-PERIOD-001",
+      "title": "A 股盈利增长按目标年末和上年同报告期取数，区分真实零与利润缺值",
+      "implementation": {
+        "file": "server/domain/stockValuation.js",
+        "symbol": "interimProfitGrowth"
+      },
+      "tests": [
+        {
+          "file": "server/test/stock-analysis.test.js",
+          "pattern": "buildGrowth(100, 50, '20250630')"
+        }
+      ],
+      "owner": "证券分析",
       "status": "local_verified"
     },
     {

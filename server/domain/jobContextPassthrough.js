@@ -36,6 +36,16 @@ const PASSTHROUGH_FIELDS = new Map([
   ['convertible_bond_universe_refresh:*', { windowDays: positiveInt }],
   ['convertible_bond_analysis_inputs_sync:*', { bondCodes: codeList, tsCodes: codeList, limit: positiveInt }],
   ['hk_ipo_postclose:*', { market: scalarText }],
+  ['classroom_window_backfill:*', {
+    startYear: z.int().min(1990).max(2030),
+    totalRounds: z.literal(15),
+    perIndustryTarget: z.int().min(3).max(10),
+    industries: z.array(z.object({ codes: codeList.optional() })).max(2000),
+    targetCodes: codeList,
+    targetIndustryCodes: codeList,
+    limitCodes: positiveInt,
+    candidatePoolOnly: z.boolean(),
+  }],
 ]);
 
 function fieldSpecsFor(jobCode, mode) {

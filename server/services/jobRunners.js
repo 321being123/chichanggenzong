@@ -190,16 +190,30 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
         retryFailed: true,
         limit: context.limit,
       });
-    case 'classroom_window_backfill':
-      return require('../services/classroomPrecheckService').runClassroomWindowBackfill({
+    case 'classroom_window_backfill': {
+      const classroom = require('./classroomPrecheckService');
+      const window = {
+        startYear: Number(context.startYear || 2011),
+        totalRounds: Number(context.totalRounds || 15),
+        perIndustryTarget: Number(context.perIndustryTarget || 6),
+      };
+      const backfill = context.candidatePoolOnly === true ? null : await classroom.runClassroomWindowBackfill({
+        ...window,
         industries: Array.isArray(context.industries) ? context.industries : [],
         targetCodes: Array.isArray(context.targetCodes) ? context.targetCodes : [],
         targetIndustryCodes: Array.isArray(context.targetIndustryCodes) ? context.targetIndustryCodes : [],
-        perIndustryTarget: Number(context.perIndustryTarget || 6),
         limitCodes: context.limitCodes != null ? Number(context.limitCodes) : null,
-        startYear: Number(context.startYear || 2011),
-        totalRounds: Number(context.totalRounds || 15),
       });
+      const candidatePool = await classroom.refreshPublishedCandidatePool(window);
+      const result = backfill || { mode: 'candidate_pool_only' };
+      const ok = candidatePool.published && candidatePool.ready;
+      return {
+        ...result,
+        candidatePool,
+        ok,
+        ...(ok ? {} : { error: '候选池未就绪：' + (candidatePool.blockers?.join('；') || candidatePool.reason || '有更新的候选池发布') }),
+      };
+    }
     case 'convertible_bond_valuation_refresh':
       return require('../jobs/convertibleBondRefresh').runRefreshChain(reason, businessDate);
     case 'ipo_calendar_refresh': {

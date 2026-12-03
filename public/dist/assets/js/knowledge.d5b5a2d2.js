@@ -360,6 +360,26 @@ function ksBindArticleDrag(box) {
 }
 
 // ---------- 阅读视图渲染（ksOpenArticle 的 DOM 段，取数在 Presenter） ----------
+function ksBindOutlineToggles(outline) {
+  outline.querySelectorAll('svg.vditor-outline__action').forEach(function (icon) {
+    const children = icon.parentElement.nextElementSibling;
+    if (!children || children.tagName !== 'UL') return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ks-outline-toggle';
+    button.setAttribute('aria-expanded', 'true');
+    button.setAttribute('aria-label', '收起子目录');
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      const expanded = button.getAttribute('aria-expanded') !== 'true';
+      button.setAttribute('aria-expanded', String(expanded));
+      button.setAttribute('aria-label', expanded ? '收起子目录' : '展开子目录');
+      children.hidden = !expanded;
+    });
+    icon.replaceWith(button);
+  });
+}
+
 function ksPaintArticle(a) {
   ksEl('ks-read-title').textContent = a.title || '无标题';
   const date = (a.published_at || a.updated_at || '').toString().slice(0, 19).replace('T', ' ');
@@ -395,12 +415,7 @@ function ksPaintArticle(a) {
       outline.querySelectorAll('li > span').forEach(function (item) {
         item.dataset.overflowTitle = item.textContent.trim();
       });
-      // #166：原地替换目录展开箭头图形为小巧加粗折线，保留 Vditor 原生节点与折叠事件监听
-      outline.querySelectorAll('svg.vditor-outline__action').forEach(function (icon) {
-        icon.setAttribute('viewBox', '0 0 12 12');
-        icon.setAttribute('aria-hidden', 'true');
-        icon.innerHTML = '<path d="M2 3.8L6 8L10 3.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>';
-      });
+      ksBindOutlineToggles(outline);
       outlineWrap.classList.toggle('hidden', !outlineHtml || !outline.textContent.trim());
     } catch (e) {
       outlineWrap.classList.add('hidden');

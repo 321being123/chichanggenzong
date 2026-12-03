@@ -1205,7 +1205,35 @@ async function fetchSw2021MembershipsByInstrumentIds(instrumentIds, client) {
   return rows;
 }
 
+async function listPublishedCandidatePools({ totalRounds, taxonomy, ruleVersion, startYear = null }) {
+  const { rows } = await pool.query(
+    `SELECT start_year, data_version, payload
+       FROM public.classroom_candidate_pools
+      WHERE total_rounds = $1 AND taxonomy = $2 AND rule_version = $3
+        AND ($4::int IS NULL OR start_year = $4)
+      ORDER BY start_year`,
+    [totalRounds, taxonomy, ruleVersion, startYear],
+  );
+  return rows;
+}
+
+async function publishCandidatePool({ startYear, totalRounds, taxonomy, ruleVersion, dataVersion, buildStartedAt, payload }) {
+  const result = await pool.query(
+    `INSERT INTO public.classroom_candidate_pools
+       (start_year,total_rounds,taxonomy,rule_version,data_version,build_started_at,payload)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT (start_year,total_rounds,taxonomy) DO UPDATE SET
+       rule_version = EXCLUDED.rule_version, data_version = EXCLUDED.data_version,
+       build_started_at = EXCLUDED.build_started_at, published_at = now(), payload = EXCLUDED.payload
+     WHERE classroom_candidate_pools.build_started_at <= EXCLUDED.build_started_at`,
+    [startYear, totalRounds, taxonomy, ruleVersion, dataVersion, buildStartedAt, JSON.stringify(payload)],
+  );
+  return result.rowCount === 1;
+}
+
 module.exports = {
+  listPublishedCandidatePools,
+  publishCandidatePool,
   withTransaction,
   withReadOnlySnapshot,
   fetchCnOpenTradeDates,

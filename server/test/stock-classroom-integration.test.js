@@ -97,6 +97,12 @@ async function run() {
     const teacherR1 = await classroomService.getTeacherState({ classroomId: cid });
     assert.strictEqual(teacherR1.classroom.startYear, 2011, '教师管理端可看真实年份');
     assert.strictEqual(teacherR1.classroom.endYear, 2025);
+    const studentStock = st1R1.round.assets[0];
+    assert.match(studentStock.alias, /（虚构）$/);
+    assert.strictEqual(teacherR1.round.assets[0].alias, studentStock.alias);
+    assert.strictEqual(projR1.round.assets[0].alias, studentStock.alias);
+    assert.strictEqual(teacherR1.round.assets[0].stockName, undefined);
+    assert.strictEqual(teacherR1.round.assets[0].canonicalCode, undefined);
 
     // 5. 草稿版本冲突（409）与超额提交拦截
     const d1 = await classroomService.saveDraft({

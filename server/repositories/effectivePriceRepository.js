@@ -27,6 +27,17 @@ async function listRecentDailyPriceCandidates(params, client = pool) {
   );
 }
 
+// 读同一业务日的最新计划或重试槽位，避免把旧失败误用于正在恢复的更新。
+async function listCloseJobStatuses([businessDate, jobCodes], client = pool) {
+  return client.query(
+    `SELECT DISTINCT ON (job_code) job_code, status
+       FROM ops.job_schedule_slots
+      WHERE business_date = $1::date AND job_code = ANY($2::text[])
+      ORDER BY job_code, scheduled_for DESC, slot_id DESC`,
+    [businessDate, jobCodes],
+  );
+}
+
 // 共享行情缓存只含公开市场事实，不按账户隔离，也不写入账户专属人工估值。
 async function listQuoteCacheCandidates(params, client = pool) {
   const [codes, sources] = params;
@@ -233,6 +244,7 @@ module.exports = {
   dailyPriceMarket,
   dailyPriceMarketBasis,
   listRecentDailyPriceCandidates,
+  listCloseJobStatuses,
   listQuoteCacheCandidates,
   listPositionPriceCache,
   selectAccountId,

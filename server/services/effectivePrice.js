@@ -132,6 +132,16 @@ function marketOf(code, subtype, quoteCurrency) {
 
 const MARKET_OPEN_CLOCK = '09:30';
 
+function closeJobCodeFor(subject) {
+  if (subject.market === 'HK') return 'market_close:港股';
+  if (subject.market !== 'CN') return null;
+  const code = String(subject.code).split('.')[0];
+  if (/^(11|12)/.test(code)) return 'market_close:可转债';
+  if (classifyCode.isFundEtfCode(code)) return 'market_close:LOF/ETF';
+  if (code.length >= 6 && /^(00|30|60|68|[48])/.test(code) && !/债/.test(subject.name || '')) return 'market_close:A股';
+  return null;
+}
+
 // 交易时段阶段：盘前、连续竞价中、盘中休息（午休/港股午后未开）、已收盘、非交易日、未知。
 // 盘前当日还没有收盘价，最近“应有收盘日”是上一交易日；午休仍属当日，只是最新行情停在上午。
 function sessionPhase(live, nowClock) {
@@ -224,6 +234,7 @@ async function resolveEffectivePrices(options = {}) {
   const stateCache = new Map();
   const expectedByMarket = new Map();
   const phaseByMarket = new Map();
+  const previousCloseByMarket = new Map();
   const isToday = asOf === dateKey(new Date());
   const nowClock = shanghaiClock(nowAt);
   for (const subject of subjects) {
@@ -236,6 +247,9 @@ async function resolveEffectivePrices(options = {}) {
       const phase = live ? sessionPhase(live, nowClock) : 'historical';
       phaseByMarket.set(market, phase);
       expectedByMarket.set(market, await expectedCloseDateFor(market, asOf, query, stateCache, phase));
+      if (phase === 'after_close' || phase === 'in_session' || phase === 'break') {
+        previousCloseByMarket.set(market, await expectedCloseDateFor(market, asOf, query, stateCache, 'pre_open'));
+      }
     }
   }
 
@@ -247,7 +261,10 @@ async function resolveEffectivePrices(options = {}) {
 
   // 仓储层接受外层事务连接；调用方传入的是 SQL 执行器，这里包一层保持同一事务快照。
   const clientLike = query ? { query } : undefined;
-  const [dailyRes, cacheRes, positionRes] = await Promise.all([
+  const closeJobCodes = [...new Set(subjects
+    .filter(subject => phaseByMarket.get(subject.market) === 'after_close' && previousCloseByMarket.get(subject.market))
+    .map(closeJobCodeFor).filter(Boolean))];
+  const [dailyRes, cacheRes, positionRes, closeJobRes] = await Promise.all([
     query
       ? repository.listRecentDailyPriceCandidates(
           [username, lookupList, asOf, PRIVATE_SOURCES, RECENT_DATE_WINDOW], clientLike)
@@ -258,7 +275,9 @@ async function resolveEffectivePrices(options = {}) {
     mode === 'current' && accountName
       ? repository.listPositionPriceCache([username, accountName, lookupList], clientLike)
       : { rows: [] },
+    closeJobCodes.length ? repository.listCloseJobStatuses([asOf, closeJobCodes], clientLike) : { rows: [] },
   ]);
+  const closeJobStatuses = new Map(closeJobRes.rows.map(row => [row.job_code, row.status]));
 
   const dailyRows = dailyRes.rows || [];
   const cacheRows = cacheRes.rows || [];
@@ -285,10 +304,13 @@ async function resolveEffectivePrices(options = {}) {
     const ownPrivateRows = rowsForCode.filter(row => PRIVATE_SOURCES.includes(String(row.source || ''))
       && String(row.username || '') === String(username || '')
       && String(row.account_name || '') === String(accountName || ''));
+    const closeJobCode = closeJobCodeFor(subject);
     const resolved = resolveOne({
       code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
       sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants,
       phase: phaseByMarket.get(market) || 'historical',
+      previousCloseDate: closeJobCode ? previousCloseByMarket.get(market) : null,
+      closeJobStatus: closeJobStatuses.get(closeJobCode),
     });
     if (resolved.conflict) conflicts.push(resolved.conflict);
     if (resolved.price) {
@@ -397,7 +419,7 @@ function buildRevision({ username, accountName, mode, asOf, prices, policy }) {
 // 单只证券的取价判定：按合同 8.3 的时段表给出价格类型，缺证据时明确缺失原因。
 function resolveOne(context) {
   const { code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
-    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, phase } = context;
+    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, phase, previousCloseDate, closeJobStatus } = context;
   const currency = isHk ? 'HKD' : 'CNY';
   const empty = reason => ({ missing: { code, market, currency, expectedCloseDate, reason }, conflict: null });
 
@@ -422,6 +444,7 @@ function resolveOne(context) {
   let selected = null;
   let priceKind = null;
   let fromDaily = false;
+  let previousCloseConfirmed = false;
   let marketState = null;
 
   // 退市固定价优先于遗留/过期日价：后者不能冒充当前收盘价，也不能把旧交易日套到最近应有收盘日。
@@ -483,6 +506,8 @@ function resolveOne(context) {
           priceKind: 'stale_close',
         };
         priceKind = 'stale_close';
+        previousCloseConfirmed = Boolean(previousCloseDate && previousCloseDate === selected.tradeDate
+          && fallback.quality === 'confirmed' && fallback.is_final === true);
       }
     }
     fromDaily = Boolean(selected);
@@ -530,6 +555,15 @@ function resolveOne(context) {
     ? detectConflictOnDate(code, market, shared, selected.tradeDate, selected.quality)
     : null;
 
+  const hasConfirmedPreviousClose = previousCloseConfirmed && !conflict
+    && !detectConflictOnDate(code, market, shared, selected.tradeDate, 'confirmed');
+  let closeConfirmationStatus = null;
+  if (hasConfirmedPreviousClose) {
+    if (phase !== 'after_close') closeConfirmationStatus = 'intraday_quote_pending';
+    else if (closeJobStatus === 'failed' || closeJobStatus === 'degraded') closeConfirmationStatus = 'close_update_failed';
+    else if (closeJobStatus === 'succeeded') closeConfirmationStatus = 'close_price_missing';
+    else closeConfirmationStatus = 'close_updating';
+  }
   const reasonCodes = [];
   if (selected.priceKind === 'stale_close') reasonCodes.push('price_date_before_expected_close');
   if (selected.priceKind === 'derived_close') reasonCodes.push('price_derived_from_import_anchor');
@@ -554,6 +588,7 @@ function resolveOne(context) {
       quality: selected.quality,
       revision: selected.revision,
       expectedCloseDate: resolvedExpectedCloseDate,
+      closeConfirmationStatus,
       market,
       reasonCodes,
     },

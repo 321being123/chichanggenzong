@@ -155,7 +155,24 @@ async function migration211StockClassroomPreview(pool) {
   `);
 }
 
+async function migration243ClassroomCandidatePool(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.classroom_candidate_pools (
+      start_year INTEGER NOT NULL,
+      total_rounds INTEGER NOT NULL,
+      taxonomy TEXT NOT NULL,
+      rule_version TEXT NOT NULL,
+      data_version TEXT NOT NULL,
+      build_started_at TIMESTAMPTZ NOT NULL,
+      published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      payload JSONB NOT NULL,
+      PRIMARY KEY (start_year, total_rounds, taxonomy)
+    );
+  `);
+}
+
 module.exports = {
   migration210StockClassroom,
   migration211StockClassroomPreview,
+  migration243ClassroomCandidatePool,
 };

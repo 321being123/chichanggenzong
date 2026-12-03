@@ -657,11 +657,24 @@ async function run() {
       assert.strictEqual(bfIdempotent.attemptedCodes.length, 0, '已达每行业 6 只后重跑 A10 不得再外采个股');
       assert.strictEqual(a10ExternalCalls, 0, '幂等重跑外部调用应为 0');
 
-      // 扩至每行业 6 只后：模拟进程重启冷缓存首读 + 20 次热缓存 P95 实测
+      // #173：沿现有 A10 仅使用入库事实发布池，清空进程缓存后教师仍能读取。
+      const { applyContextPassthrough } = require('../domain/jobContextPassthrough');
+      const requestedWindow = { startYear: 2011, totalRounds: 15, perIndustryTarget: 6, candidatePoolOnly: true };
+      const { context, dropped } = applyContextPassthrough({ mode: 'core' }, {
+        job_code: 'classroom_window_backfill', request_payload: requestedWindow,
+      });
+      assert.deepStrictEqual(dropped, []);
+      assert.deepStrictEqual(context, { mode: 'core', ...requestedWindow });
+      const published = await require('../services/jobRunners').runJobByCode(
+        'classroom_window_backfill', 'manual', null, context,
+      );
+      assert.strictEqual(published.mode, 'candidate_pool_only');
+      assert.strictEqual(published.candidatePool.published, true, JSON.stringify(published));
+      assert.strictEqual(a10ExternalCalls, 0, '仅生成候选池不得外采');
       precheckService.clearWindowPoolCache();
       teacherExternalCalls = 0;
       const tColdStart = Date.now();
-      const opts6 = await precheckService.getCreationOptions({
+      const opts6 = await precheckService.readPublishedCreationOptions({
         startYear: 2011,
         now: new Date('2026-11-30T10:00:00+08:00'),
       });
@@ -677,6 +690,12 @@ async function run() {
 
       // 连续 20 次热缓存抽样（含换一批与单组重抽）统计 P95 耗时
       const hotLatencies = [];
+      await assert.rejects(
+        precheckService.sampleRealClassroomSelection({ startYear: 1990, publishedOnly: true }),
+        (error) => error.status === 409 && error.extra.code === 'CANDIDATE_POOL_NOT_READY',
+      );
+      const originalFetchCandidates = classroomRepo.fetchCnStockCandidatesForWindow;
+      classroomRepo.fetchCnStockCandidatesForWindow = async () => assert.fail('教师读取已发布池不得扫描候选');
       let prevComboKey = null;
       let prevGroups = null;
       for (let i = 0; i < 20; i++) {
@@ -685,6 +704,7 @@ async function run() {
           startYear: 2011,
           excludeComboKey: prevComboKey,
           seed: `hot-run-${i}`,
+          publishedOnly: true,
           now: new Date('2026-11-30T10:00:00+08:00'),
         });
         hotLatencies.push(Date.now() - t0);
@@ -703,11 +723,22 @@ async function run() {
         lockedGroups: prevGroups,
         targetGroupIndex: 2,
         seed: 'single-6-resample',
+        expectedDataVersion: published.candidatePool.dataVersion,
+        publishedOnly: true,
         now: new Date('2026-11-30T10:00:00+08:00'),
       });
       assert.deepStrictEqual(single6.groups[0].codes, prevGroups[0].codes);
       assert.deepStrictEqual(single6.groups[1].codes, prevGroups[1].codes);
       assert.deepStrictEqual(single6.groups[3].codes, prevGroups[3].codes);
+      await assert.rejects(
+        precheckService.sampleRealClassroomSelection({
+          startYear: 2011, lockedGroups: prevGroups, targetGroupIndex: 2,
+          publishedOnly: true, expectedDataVersion: 'previous-version',
+        }),
+        (error) => error.status === 409 && error.extra.code === 'CANDIDATE_POOL_CHANGED',
+      );
+      classroomRepo.fetchCnStockCandidatesForWindow = originalFetchCandidates;
+      await pool.query('DELETE FROM public.classroom_candidate_pools WHERE start_year = 2011 AND total_rounds = 15');
       assert.strictEqual(teacherExternalCalls, 0);
       console.log(`  ✓ AC-02 通过（冷重启首读=${coldRestartReadMs}ms，热缓存 P95=${hotP95Ms}ms < 300ms，教师外采=0）`);
 

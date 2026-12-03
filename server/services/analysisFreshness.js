@@ -216,7 +216,7 @@ function evaluateStockFreshness(ctx = {}) {
   };
 }
 
-const STOCK_FORMULA_VERSION = '1';
+const STOCK_FORMULA_VERSION = '2';
 
 module.exports = {
   evaluateConvertibleBondFreshness,

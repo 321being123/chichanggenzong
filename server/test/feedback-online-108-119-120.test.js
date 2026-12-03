@@ -254,7 +254,7 @@ function seedClassroomRepo(overrides = {}) {
     }
   });
 
-  await test('#119 建场提示说明进度/原因/可替代窗口，并给当前窗口更长核验时间', () => {
+  await test('#119/#173 建场提示保留原因和可替代窗口，教师端读取 A10 已发布候选池', () => {
     const src = read('public/js/classroom.js');
     const start = src.indexOf('  function creationIndustryDetails');
     const end = src.indexOf('  async function loadTeacherCreationOptions');
@@ -276,8 +276,8 @@ function seedClassroomRepo(overrides = {}) {
     assert.ok(text.includes('2015–2029'), '必须提示已有可用窗口');
     assert.ok(text.includes('传媒（合格 0 / 已核验 10 / 候选 30）'), '行业明细必须给出通过/核验/候选数');
     const route = read('server/routes/classroom.js');
-    assert.ok(/currentWindowTimeoutMs:\s*60000/.test(route), '当前选中窗口必须使用长任务核验时间');
-    assert.ok(/currentWindowTimeoutMs/.test(read('server/services/classroomPrecheckService.js')), '服务层必须接收当前窗口独立超时');
+    assert.ok(route.includes('readPublishedCreationOptions({ startYear })'), '当前窗口选项须读取已发布候选池');
+    assert.ok(!route.includes('currentWindowTimeoutMs: 60000'), '教师请求不再现场扫描候选池');
   });
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

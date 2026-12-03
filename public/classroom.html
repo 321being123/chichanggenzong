@@ -152,13 +152,16 @@
         <button class="cr-btn cr-btn-primary" id="btn-teacher-confirm" type="button" hidden>确认创建场次</button>
         <button class="cr-btn cr-btn-primary" id="btn-teacher-create" type="button">直接创建场次</button>
       </div>
+      <p id="teacher-create-status" class="stat-sub" role="status"></p>
+      <progress id="teacher-create-progress" aria-label="建场进度" hidden></progress>
+      <div class="sheet-error" id="teacher-create-error" role="alert"></div>
 
       <div id="teacher-real-config" class="teacher-real-config" hidden>
         <div class="classroom-btn-group cr-mt-10">
           <button class="cr-btn" id="btn-teacher-sample-next" type="button">换一批</button>
         </div>
         <div id="teacher-window-status" class="cr-mt-10"></div>
-        <h3>真实场次股票池（4 个一级行业 × 每行业 3 只 A 股代码）</h3>
+        <h3>真实场次股票池（4 个一级行业 × 每行业 3 只 A 股）</h3>
         <div id="teacher-industry-rows" class="teacher-industry-rows"></div>
         <div class="classroom-btn-group cr-mt-10">
           <button class="cr-btn" id="btn-teacher-precheck" type="button">执行 15 年数据预检</button>
@@ -168,7 +171,6 @@
 
       <div id="teacher-preview-result" class="cr-mt-10"></div>
 
-      <div class="sheet-error" id="teacher-create-error"></div>
     </div>
 
     <div class="classroom-card">
@@ -232,6 +234,7 @@
 <script src="js/site-auth.js?v=__APP_VERSION__"></script>
 <script src="js/api/classroom-api.js?v=__APP_VERSION__"></script>
 <script src="js/presenters/classroom-presenter.js?v=__APP_VERSION__"></script>
+<script src="shared/classroom-company-name.js?v=__APP_VERSION__"></script>
 <script src="js/classroom.js?v=__APP_VERSION__"></script>
 <script src="js/presenters/feedback-presenter.js?v=__APP_VERSION__" defer></script>
 <script src="js/feedback.js?v=__APP_VERSION__" defer></script>

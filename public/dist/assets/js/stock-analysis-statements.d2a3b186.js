@@ -190,7 +190,7 @@ function stockAnalysisStatementFormatChange(rawChange, unit, source) {
   if (rawChange == null) return { text: '—', cls: '', title: '' };
   var num = Number(rawChange);
   if (!Number.isFinite(num)) return { text: '—', cls: '', title: '' };
-  var title = source === 'local_derived' ? '本地推算' : (source === 'lixinger_native' ? '理杏仁原生' : '');
+  var title = source === 'local_derived' ? '本地推算' : (source === 'lixinger_native' ? '数据接口原值' : '');
   if (unit === 'pct_pt') {
     // 比率/占比变动统一用百分号展示（例：+1.01%），不再暴露英文 pct。
     var ptCls = Math.abs(num) < 0.005 ? 'statement-change flat' : (num > 0 ? 'statement-change up' : 'statement-change down negative');

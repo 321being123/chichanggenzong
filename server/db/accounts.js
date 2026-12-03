@@ -71,6 +71,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     username, accountName, asOf, query, mode: 'current',
     subjects: held.map(position => ({
       code: position.code,
+      name: position.name,
       subtype: position.subtype,
       quoteCurrency: position.quoteCurrency || position.quote_currency,
     })),
@@ -93,6 +94,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.priceKind = 'missing';
       position.priceQuality = null;
       position.priceTradeDate = null;
+      position.closeConfirmationStatus = null;
       position.priceQuoteAt = null;
       position.priceSource = null;
     }
@@ -102,6 +104,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.priceKind = priceRow.priceKind;
       position.priceQuality = priceRow.quality;
       position.priceTradeDate = priceRow.tradeDate;
+      position.closeConfirmationStatus = priceRow.closeConfirmationStatus;
       position.priceQuoteAt = priceRow.quoteAt;
       position.priceSource = priceRow.sourceRef;
     }
@@ -153,6 +156,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
         quoteAt: row.quoteAt, quality: row.quality, sourceRef: row.sourceRef, revision: row.revision,
         // 单只证券自己的市场与预期收盘日：说明逐只缺口时不能拿其它市场的日期代替。
         market: row.market, expectedCloseDate: row.expectedCloseDate,
+        closeConfirmationStatus: row.closeConfirmationStatus,
       }])),
     },
   };

@@ -111,7 +111,7 @@ check('前端含上市转债子页、脚本和只读接口', () => {
     assert.ok(!js.includes("'" + title + "'"), '列表仍展示已取消列：' + title);
   });
   assert.ok(js.includes('BOND_LIST_REFRESH_MS') && js.includes('setInterval') && presenter.includes('refresh=1'), '列表缺少15分钟快照重读和手动行情刷新');
-  assert.ok(js.includes('loadBondList(false)'), '列表定时器必须只重读数据库快照');
+  assert.ok(js.includes('loadBondList(false, true)'), '列表定时器必须只重读数据库快照');
   assert.ok(!js.includes('if (!bondListState.loaded) forceRefresh = true'), '列表首开不得强制刷新外部行情');
   assert.ok(js.includes('bondListRefresh'), '列表缺少手动刷新函数');
   assert.ok(js.includes('bond-list-up') && js.includes('bond-list-down'), '涨跌幅缺少红涨绿跌样式');
@@ -263,6 +263,89 @@ check('#95 评级下拉复选框不得被筛选输入框样式撑大', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'css', 'bond-safety.css'), 'utf8');
   assert.ok(css.includes('.bond-filter-field input:not([type="checkbox"])'), '筛选框样式必须排除 checkbox');
   assert.ok(css.includes('.bond-filter-rating-item input[type="checkbox"]') && css.includes('width:16px'), '评级下拉复选框必须固定 16px 尺寸');
+});
+
+require('node:test')('自动读取最新本地行情，手动刷新不以旧报价覆盖，收盘后使用更新的日价', async () => {
+  const { createRequire } = require('module');
+  const { runInNewContext } = require('vm');
+  const servicePath = path.join(__dirname, '..', 'services', 'convertibleBondListService.js');
+  const realRequire = createRequire(servicePath);
+  const repositoryPath = '../repositories/convertibleBondListServiceRepository.js';
+  let externalCalls = 0;
+  const row = {
+    instrument_id: 1, canonical_code: '113070.SH', trade_date: '2026-12-02',
+    close: 118, stock_instrument_id: 2, stock_code: '600001.SH',
+    stock_trade_date: '2026-12-02', stock_close: 11, current_conv_price: 10,
+  };
+  const cache = new Map();
+  const fresh = new Map();
+  const quote = (time, price) => ({ price, quote_time: '2026-12-03T' + time + ':00+08:00' });
+  const module = { exports: {} };
+  runInNewContext(fs.readFileSync(servicePath, 'utf8') + '\nmodule.exports.loadIntradayContext = loadIntradayContext;', {
+    module,
+    require(id) {
+      if (id === '../dataAccess/marketDatasets') return {
+        readCachedRealtimeQuotes: async () => cache,
+        readRealtimeQuotes: async () => { externalCalls++; return fresh; },
+      };
+      if (id === repositoryPath) return {
+        fetchStockHistory: async () => new Map(), fetchCoupons: async () => new Map(),
+      };
+      return realRequire(id);
+    },
+  });
+  const getRow = async (force) => (await module.exports.loadIntradayContext([row], force)).rows[0];
+  fresh.set('113070.SH', quote('14:15', 123));
+  cache.set('600001.SH', quote('14:15', 12));
+  assert.strictEqual((await getRow(true)).row.close, 123);
+  assert.strictEqual(externalCalls, 1);
+
+  cache.set('113070.SH', quote('14:15', 123));
+  assert.strictEqual((await getRow()).row.close, 123);
+  cache.set('113070.SH', quote('14:19', 125));
+  cache.set('600001.SH', quote('14:19', 12.5));
+  const auto = (await getRow()).row;
+  assert.strictEqual(auto.close, 125);
+  assert.strictEqual(auto.stock_close, 12.5);
+  assert.strictEqual(auto.conversion_value, 125);
+  assert.strictEqual(externalCalls, 1, '自动刷新只读本地');
+  assert.strictEqual((await getRow(true)).row.close, 125, '上游旧报价不能覆盖缓存新报价');
+
+  row.trade_date = row.stock_trade_date = '2026-12-03';
+  row.close = 126;
+  row.stock_close = 12.6;
+  const closing = await getRow();
+  assert.strictEqual(closing.row.close, 126);
+  assert.strictEqual(closing.live, false);
+});
+
+require('node:test')('手动刷新后仍按原定时点读取更新的本地行情', async () => {
+  const { runInNewContext } = require('vm');
+  const presenterPath = path.join(__dirname, '..', '..', 'public', 'js', 'presenters', 'bond-list-presenter.js');
+  const urls = [];
+  let now = 1_000_000;
+  const sandbox = {
+    Date: { now: () => now },
+    BOND_LIST_REFRESH_MS: 15 * 60 * 1000,
+    bondListApplyFilters() {},
+    bondListSetRefreshButton() {},
+    bondListShowUpdated() {},
+    bondListShowError(error) { throw error; },
+    bondListStartAutoRefresh() {},
+    window: { siteApi: { async get(url) {
+      urls.push(url);
+      return { ok: true, payload: { data: [{ price: url.includes('refresh=1') ? 123 : 125 }] } };
+    } } },
+  };
+  runInNewContext(fs.readFileSync(presenterPath, 'utf8'), sandbox);
+  await sandbox.loadBondList(true);
+  now += 4 * 60 * 1000;
+  await sandbox.loadBondList(false);
+  assert.strictEqual(urls.length, 1, '普通页面重入仍复用已有展示');
+  await sandbox.loadBondList(false, true);
+  assert.strictEqual(urls.length, 2);
+  assert.ok(!urls[1].includes('refresh=1'));
+  assert.strictEqual(sandbox.bondListState.rows[0].price, 125);
 });
 
 const pass = tests.filter(item => item[0] === 'PASS').length;

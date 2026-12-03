@@ -215,6 +215,13 @@ async function readConvertibleBondQuotes({ tradeDate, codes = null, fields } = {
 // 实时/t+0 报价（收盘时点、盘中兜底、港股 IPO 定价共用）：腾讯行情，返回 Map<code, quote>。
 // 官方 candlestick 是日终数据，无法保证收盘瞬间已有当日行，因此这里保留实时来源，
 // 但"用谁"的判断不再散落在各服务/任务里。
+async function readCachedRealtimeQuotes(codes) {
+  const bareCodes = [...new Set(codes.map(code => String(code).split('.')[0]))];
+  const { rows } = await require('../repositories/effectivePriceRepository')
+    .listQuoteCacheCandidates([bareCodes, ['tencent']]);
+  return new Map(rows.map(row => [`${row.code}.${String(row.market).toUpperCase()}`, row]));
+}
+
 async function readRealtimeQuotes({ codes = [], businessDate = null, force = false, ttlMs = null, options = {} } = {}) {
   const list = [...new Set((codes || []).map(code => String(code || '').trim()).filter(Boolean))];
   if (!list.length) return new Map();
@@ -1100,6 +1107,7 @@ module.exports = {
   readIndustryClassification,
   readMinuteQuotes,
   readMoneySupplySeries,
+  readCachedRealtimeQuotes,
   readRealtimeQuotes,
   readSecurityMaster,
   readSovereignYieldSeries,

@@ -42,7 +42,7 @@ async function listCloseJobStatuses([businessDate, jobCodes], client = pool) {
 async function listQuoteCacheCandidates(params, client = pool) {
   const [codes, sources] = params;
   return client.query(
-    `SELECT code, symbol, source, market, name, price::float8 AS price, quote_time, fetched_at
+    `SELECT code, symbol, source, market, name, price::float8 AS price, change_pct::float8 AS change, quote_time, fetched_at
        FROM market_quote_cache
       WHERE code = ANY($1::text[])
         AND ($2::text[] IS NULL OR source = ANY($2::text[]))

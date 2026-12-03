@@ -264,8 +264,8 @@ function bondListStartAutoRefresh() {
   if (bondListState.refreshTimer) return;
   bondListState.refreshTimer = setInterval(function() {
     var page = document.getElementById('sub-bond-list');
-    // 定时器只重新读取数据库快照；腾讯实时行情仅由用户点击“刷新行情”主动触发。
-    if (page && !page.hidden) loadBondList(false);
+    // 定时器读取本地日线和报价缓存；外部采集由用户点击“刷新行情”触发。
+    if (page && !page.hidden && !bondListState.loading) loadBondList(false, true);
   }, BOND_LIST_REFRESH_MS);
 }
 function bondListRefresh() { loadBondList(true); }
@@ -275,8 +275,9 @@ function bondListShowUpdated(data, forceRefresh) {
   var status = document.getElementById('bond-list-updated');
   var stale = document.getElementById('bond-list-stale');
   if (stale) { stale.classList.remove('js-hidden'); stale.style.display = data.stale ? '' : 'none'; }
-  var quoteTime = data.quote_time ? String(data.quote_time).slice(0, 16).replace('T', ' ') : null;
-  var quoteText = forceRefresh && data.quote_status === 'partial' ? '行情部分更新' : quoteTime ? '行情：' + quoteTime : '收盘数据';
+  var quoteTime = data.quote_time ? new Date(data.quote_time).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) : null;
+  var quoteText = quoteTime ? '最新行情：' + quoteTime : '收盘数据';
+  if (forceRefresh && data.quote_status === 'partial') quoteText += ' · 行情部分更新';
   if (status) status.textContent = data.trade_date ? '数据日期：' + data.trade_date + ' · ' + quoteText + '（' + bondListState.rows.length + ' 条）' : '暂无数据';
 }
 

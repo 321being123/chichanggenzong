@@ -49,7 +49,9 @@ async function saveCache(quotes) {
          ON CONFLICT (symbol, source) DO UPDATE SET
            code=EXCLUDED.code, market=EXCLUDED.market, name=EXCLUDED.name,
            price=EXCLUDED.price, change_pct=EXCLUDED.change_pct,
-           quote_time=EXCLUDED.quote_time, fetched_at=now()`,
+           quote_time=EXCLUDED.quote_time, fetched_at=now()
+         WHERE market_quote_cache.quote_time IS NULL
+            OR EXCLUDED.quote_time >= market_quote_cache.quote_time`,
         params
       );
     }

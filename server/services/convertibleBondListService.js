@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
-const { readRealtimeQuotes } = require('../dataAccess/marketDatasets');
+const { readCachedRealtimeQuotes, readRealtimeQuotes } = require('../dataAccess/marketDatasets');
 const { getLatestReadablePartition } = require('./datasetPartitions');
 const { getLatestCallStateMap } = require('./convertibleBondRedemptionService');
 const txControl = require('../repositories/transactionControl');
@@ -19,7 +19,6 @@ const {
 } = require('./convertibleBondAnalysis');
 
 const FORMULA_VERSION = '2';
-const LIST_QUOTE_TTL_MS = 15 * 60 * 1000;
 const LIST_IGNORED_MISSING_FIELDS = new Set([
   'expected_put_payment_date', 'put_yield_pre_tax', 'put_yield_after_tax',
 ]);
@@ -43,7 +42,7 @@ function quoteLookupKey(value) {
   if (!raw) return [];
   const normalized = normalizeBondCode(raw) || raw.replace(/^(SH|SZ|BJ|HK)/, '').replace(/\.(SH|SZ|BJ|HK)$/, '');
   const bare = normalized.split('.')[0];
-  return [...new Set([normalized, bare])];
+  return [...new Set([raw, normalized, bare])];
 }
 
 function findQuote(quotes, code) {
@@ -54,9 +53,24 @@ function findQuote(quotes, code) {
   return null;
 }
 
-function withIntradayQuotes(row, quotes) {
-  const bondQuote = findQuote(quotes, row.canonical_code);
-  const stockQuote = findQuote(quotes, row.stock_code);
+function newestIntradayQuote(code, dailyDate, cached, fresh) {
+  const closeTime = Date.parse(`${dateText(dailyDate)}T15:00:00+08:00`);
+  let newest = null;
+  let newestTime = Number.isFinite(closeTime) ? closeTime : -Infinity;
+  for (const source of [cached, fresh]) {
+    const quote = findQuote(source, code);
+    const time = quote && Date.parse(quote.quote_time);
+    if (Number.isFinite(time) && time > newestTime) {
+      newest = quote;
+      newestTime = time;
+    }
+  }
+  return newest;
+}
+
+function withIntradayQuotes(row, cached, fresh) {
+  const bondQuote = newestIntradayQuote(row.canonical_code, row.trade_date, cached, fresh);
+  const stockQuote = newestIntradayQuote(row.stock_code, row.stock_trade_date || row.trade_date, cached, fresh);
   const bondPrice = bondQuote ? numberOrNull(bondQuote.price) : numberOrNull(row.close);
   const stockPrice = stockQuote ? numberOrNull(stockQuote.price) : numberOrNull(row.stock_close);
   const convPrice = numberOrNull(row.current_conv_price);
@@ -82,22 +96,26 @@ function withIntradayQuotes(row, quotes) {
 
 async function loadIntradayContext(universe, force = false) {
   const codes = universe.flatMap(row => [row.canonical_code, row.stock_code]).filter(Boolean);
-  let quotes = new Map();
+  const cached = await readCachedRealtimeQuotes(codes).catch(() => new Map());
+  let fresh = new Map();
   let error = null;
-  try {
-    quotes = await readRealtimeQuotes({ codes: [...new Set(codes)], ttlMs: LIST_QUOTE_TTL_MS, force });
-  } catch (cause) {
-    error = cause;
+  if (force) {
+    try {
+      fresh = await readRealtimeQuotes({ codes: [...new Set(codes)], force: true });
+    } catch (cause) {
+      error = cause;
+    }
   }
-  const liveRows = universe.map(row => withIntradayQuotes(row, quotes));
-  const liveCount = liveRows.filter(row => row.live).length;
-  if (!liveCount) return { rows: liveRows, quotes, liveCount, error, stockHistory: new Map(), couponMap: new Map() };
-  const stockIds = [...new Set(universe.map(row => row.stock_instrument_id).filter(Boolean))];
+  const liveRows = universe.map(row => withIntradayQuotes(row, cached, fresh));
+  const pricedRows = liveRows.filter(item => item.live).map(item => item.row);
+  const liveCount = pricedRows.length;
+  if (!liveCount) return { rows: liveRows, liveCount, error, stockHistory: new Map(), couponMap: new Map() };
+  const stockIds = [...new Set(pricedRows.map(row => row.stock_instrument_id).filter(Boolean))];
   const [stockHistory, couponMap] = await Promise.all([
     fetchStockHistory(stockIds, universe[0].trade_date),
-    fetchCoupons(universe.map(row => row.instrument_id)),
+    fetchCoupons(pricedRows.map(row => row.instrument_id)),
   ]);
-  return { rows: liveRows, quotes, liveCount, error, stockHistory, couponMap };
+  return { rows: liveRows, liveCount, error, stockHistory, couponMap };
 }
 
 function safeDate(value) {
@@ -414,9 +432,9 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   const metrics = new Map(metricRows.map(row => [String(row.instrument_id), row]));
   const histMinMap = await resolveHistoricalMinMap(universe, metrics, date);
   const shouldRefreshQuotes = refreshQuotes && !tradeDate;
-  const intraday = shouldRefreshQuotes
-    ? await loadIntradayContext(universe, true)
-    : { rows: universe.map(row => ({ row, bondQuote: null, stockQuote: null, live: false })), liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() };
+  const intraday = tradeDate
+    ? { rows: [], liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() }
+    : await loadIntradayContext(universe, shouldRefreshQuotes);
   const intradayRows = new Map(intraday.rows.map(item => [String(item.row.instrument_id), item]));
   const q = String(query || '').trim().toLowerCase();
   const max = Math.max(1, Math.min(1000, Number(limit) || 500));
@@ -512,18 +530,20 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
       data_status: dataStatus, diagnostics,
     };
   });
-  const latest = shouldRefreshQuotes && intraday.liveCount ? new Date().toISOString()
+  const latest = intraday.liveCount ? new Date().toISOString()
     : metricRows.reduce((maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate, null);
   const quoteTimes = intraday.rows.flatMap(item => [item.bondQuote, item.stockQuote])
-    .map(quote => quote && quote.quote_time).filter(Boolean).sort();
+    .filter(Boolean).map(quote => new Date(quote.quote_time).toISOString()).sort();
   return {
     trade_date: date, requested_trade_date: requestedDate, stale,
     partition_status: readablePartition && readablePartition.status || null,
     partition_diagnostics: readablePartition && readablePartition.diagnostics || {},
     updated_at: latest,
     count: data.length, total: universe.length, data, formula_version: FORMULA_VERSION,
-    quote_source: shouldRefreshQuotes ? 'tencent' : null,
-    quote_status: shouldRefreshQuotes ? (intraday.error || intraday.liveCount < universe.length ? 'partial' : 'fresh') : 'daily',
+    quote_source: intraday.liveCount ? 'tencent' : null,
+    quote_status: intraday.liveCount || intraday.error
+      ? (intraday.error || intraday.liveCount < universe.length ? 'partial' : 'fresh')
+      : 'daily',
     quote_count: intraday.liveCount,
     quote_time: quoteTimes.length ? quoteTimes[quoteTimes.length - 1] : null,
   };

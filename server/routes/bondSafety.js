@@ -1,4 +1,5 @@
 const express = require('express');
+const { createHash } = require('crypto');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
@@ -20,7 +21,7 @@ router.get('/bonds', asyncHandler(async (req, res) => {
   if (requestedRating && !RATINGS.includes(requestedRating)) {
     return res.status(400).json({ error: '未知的安全性评级' });
   }
-  const snapshot = await getLatestSnapshot({ includeChangePct: !summaryView });
+  const snapshot = await getLatestSnapshot({ includeChangePct: !summaryView, includeMarketQuotes: !summaryView });
   const partition = await getDatasetMetadata('bond_safety_snapshot', 'CN');
   // 完整列表还会附加强赎状态；把其最新计算/公告更新时间和行情水位纳入版本，
   // 避免安全性快照未变但 call_status 已变化时错误返回 304。
@@ -37,9 +38,12 @@ router.get('/bonds', asyncHandler(async (req, res) => {
     }
   }
   const currentDateCN = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const quoteVersion = snapshot && !summaryView
+    ? createHash('sha256').update(JSON.stringify((snapshot.data || []).map(row => [row.market_quote, row.stock_market_quote]))).digest('hex')
+    : '';
   const cacheVersion = [snapshot && snapshot.refreshed_at, snapshot && snapshot.source_updated_at,
     partition.data_as_of, partition.published_at, requestedRating || 'all', summaryView ? 'summary' : 'full',
-    currentDateCN, callStateVersion, 'safety-change-pct-v1', 'safety-maturity-v1'].join('|');
+    currentDateCN, callStateVersion, quoteVersion, 'safety-change-pct-v1', 'safety-maturity-v1'].join('|');
   if (applyPublicCache(req, res, cacheVersion)) return;
   if (!snapshot) {
     return res.json({
@@ -114,7 +118,7 @@ router.get('/export', rateLimit({
   max: 12,
   message: '导出过于频繁，请 1 分钟后再试',
 }), asyncHandler(async (req, res) => {
-  const snapshot = await getLatestSnapshot({ includeChangePct: true });
+  const snapshot = await getLatestSnapshot({ includeChangePct: true, includeMarketQuotes: true });
   if (!snapshot) return res.status(404).json({ error: '尚无可导出的安全性快照' });
   const rows = filterAndSortRows(Array.isArray(snapshot.data) ? snapshot.data : [], req.query);
   const workbook = await buildBondSafetyWorkbook(rows);

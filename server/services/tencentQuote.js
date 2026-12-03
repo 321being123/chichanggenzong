@@ -190,7 +190,11 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
         () => requestText('https://qt.gtimg.cn/q=' + batch.join(','))
       );
       const received = parseTencentQuoteText(text);
-      received.forEach((quote, symbol) => fresh.set(symbol, quote));
+      received.forEach((quote, symbol) => {
+        const previous = fresh.get(symbol);
+        const previousTime = previous && Date.parse(previous.quote_time);
+        if (!Number.isFinite(previousTime) || Date.parse(quote.quote_time) >= previousTime) fresh.set(symbol, quote);
+      });
       await saveCache(received);
     } catch (error) {
       if (error && ['RATE_LIMIT', 'QUOTA_EXHAUSTED', 'CIRCUIT_OPEN', 'DATASET_LOCKED'].includes(error.code)) throw error;

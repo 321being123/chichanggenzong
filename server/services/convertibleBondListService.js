@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
-const { readCachedRealtimeQuotes, readRealtimeQuotes } = require('../dataAccess/marketDatasets');
+const { readBondQuoteSnapshot, selectBondMarketQuote, stockMarketCode } = require('./convertibleBondQuotes');
 const { getLatestReadablePartition } = require('./datasetPartitions');
 const { getLatestCallStateMap } = require('./convertibleBondRedemptionService');
 const txControl = require('../repositories/transactionControl');
@@ -37,40 +37,9 @@ function numberOrNull(value) {
   return number == null ? null : number;
 }
 
-function quoteLookupKey(value) {
-  const raw = String(value || '').trim().toUpperCase();
-  if (!raw) return [];
-  const normalized = normalizeBondCode(raw) || raw.replace(/^(SH|SZ|BJ|HK)/, '').replace(/\.(SH|SZ|BJ|HK)$/, '');
-  const bare = normalized.split('.')[0];
-  return [...new Set([raw, normalized, bare])];
-}
-
-function findQuote(quotes, code) {
-  for (const key of quoteLookupKey(code)) {
-    const quote = quotes.get(key);
-    if (quote && numberOrNull(quote.price) > 0) return quote;
-  }
-  return null;
-}
-
-function newestIntradayQuote(code, dailyDate, cached, fresh) {
-  const closeTime = Date.parse(`${dateText(dailyDate)}T15:00:00+08:00`);
-  let newest = null;
-  let newestTime = Number.isFinite(closeTime) ? closeTime : -Infinity;
-  for (const source of [cached, fresh]) {
-    const quote = findQuote(source, code);
-    const time = quote && Date.parse(quote.quote_time);
-    if (Number.isFinite(time) && time > newestTime) {
-      newest = quote;
-      newestTime = time;
-    }
-  }
-  return newest;
-}
-
-function withIntradayQuotes(row, cached, fresh) {
-  const bondQuote = newestIntradayQuote(row.canonical_code, row.trade_date, cached, fresh);
-  const stockQuote = newestIntradayQuote(row.stock_code, row.stock_trade_date || row.trade_date, cached, fresh);
+function withIntradayQuotes(row, quotes) {
+  const bondQuote = selectBondMarketQuote(quotes, normalizeBondCode(row.canonical_code), row.trade_date);
+  const stockQuote = selectBondMarketQuote(quotes, stockMarketCode(row.stock_code), row.stock_trade_date || row.trade_date);
   const bondPrice = bondQuote ? numberOrNull(bondQuote.price) : numberOrNull(row.close);
   const stockPrice = stockQuote ? numberOrNull(stockQuote.price) : numberOrNull(row.stock_close);
   const convPrice = numberOrNull(row.current_conv_price);
@@ -96,17 +65,9 @@ function withIntradayQuotes(row, cached, fresh) {
 
 async function loadIntradayContext(universe, force = false) {
   const codes = universe.flatMap(row => [row.canonical_code, row.stock_code]).filter(Boolean);
-  const cached = await readCachedRealtimeQuotes(codes).catch(() => new Map());
-  let fresh = new Map();
-  let error = null;
-  if (force) {
-    try {
-      fresh = await readRealtimeQuotes({ codes: [...new Set(codes)], force: true });
-    } catch (cause) {
-      error = cause;
-    }
-  }
-  const liveRows = universe.map(row => withIntradayQuotes(row, cached, fresh));
+  const quotes = await readBondQuoteSnapshot(codes, { refresh: force });
+  const { error } = quotes;
+  const liveRows = universe.map(row => withIntradayQuotes(row, quotes));
   const pricedRows = liveRows.filter(item => item.live).map(item => item.row);
   const liveCount = pricedRows.length;
   if (!liveCount) return { rows: liveRows, liveCount, error, stockHistory: new Map(), couponMap: new Map() };
@@ -473,6 +434,8 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
       ? numberOrNull(sourceRow.close) / numberOrNull(sourceRow.conversion_value) - 1
       : numberOrNull(sourceRow.conversion_premium_pct) == null ? null : numberOrNull(sourceRow.conversion_premium_pct) / 100;
     return {
+      market_quote: live?.bondQuote || null,
+      stock_market_quote: live?.stockQuote || null,
       instrument_id: row.instrument_id, bond_code: bondCode && bondCode.split('.')[0], ts_code: bondCode,
       bond_name: row.bond_short_name || row.instrument_name || bondCode,
       price: numberOrNull(sourceRow.close), change_pct: live && live.bondQuote && numberOrNull(live.bondQuote.change) != null

@@ -1,4 +1,5 @@
 const { pool, tryClaimJob, releaseJob, startJobRun, finishJobRun } = require('../db');
+const { attachBondMarketQuotes } = require('./convertibleBondQuotes');
 const { evaluateBondSafety } = require('./bondSafety');
 const { fetchBondSafetySource, isConfigured } = require('./bondSafetyFetcher');
 const bondSafetyServiceRepository = require('../repositories/bondSafetyServiceRepository.js');
@@ -62,7 +63,23 @@ async function filterInactiveBonds(snapshot) {
    在市口径过滤属业务判定，由本服务包装编排（2026-10-29 修复迁移遗留断裂）。 */
 async function getLatestSnapshot(options = {}) {
   const snapshot = await getLatestSnapshotBase(options);
-  return snapshot ? filterInactiveBonds(snapshot) : null;
+  if (!snapshot) return null;
+  const active = await filterInactiveBonds(snapshot);
+  if (!options.includeMarketQuotes) return active;
+  const rows = await attachBondMarketQuotes(active.data || [], active.source_trade_date, { includeStock: true });
+  return { ...active, data: rows.map(row => {
+    const quote = row.market_quote;
+    const stockQuote = row.stock_market_quote;
+    if (!quote && !stockQuote) return row;
+    const price = quote ? quote.price : Number(row.bond_price);
+    const conversionValue = stockQuote && Number(row.convert_price) > 0
+      ? stockQuote.price / Number(row.convert_price) * 100 : Number(row.convert_value);
+    const premium = price > 0 && conversionValue > 0 ? (price / conversionValue - 1) * 100 : null;
+    return { ...row, bond_price: price > 0 ? price : null,
+      change_pct: quote ? quote.change : row.change_pct,
+      convert_value: conversionValue > 0 ? conversionValue : null,
+      convert_premium: premium, double_low: premium == null ? null : price + premium };
+  }) };
 }
 
 /* getPreviousPublishedSnapshot 已迁入 server/repositories/bondSafetyServiceRepository.js */

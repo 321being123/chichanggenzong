@@ -14,6 +14,11 @@ function fetchQuotes(codes, options = {}) {
   return require('../dataAccess/marketDatasets').readRealtimeQuotes({ codes, options });
 }
 const { canonicalizeSecurityCode } = require('./securityIdentity');
+
+function readCachedBondQuotes(codes) {
+  const canonical = codes.map(code => canonicalizeSecurityCode(code, 'convertible_bond'));
+  return require('../dataAccess/marketDatasets').readCachedRealtimeQuotes(canonical);
+}
 const classifyCode = require('../../public/js/code-classify');
 
 // 通用 HTTPS GET（支持 gbk 解码）：网络请求统一走 marketHttpSource 适配器。
@@ -209,7 +214,7 @@ async function fetchQuoteByCode(code) {
   const tsCode = toTsCode(c);
   if (tsCode.endsWith('.HK') || isConvertibleBondCode(c) || classifyCode.isFundEtfCode(c)) {
     try {
-      const quotes = await fetchQuotes([c]);
+      const quotes = await (isConvertibleBondCode(c) ? readCachedBondQuotes([c]) : fetchQuotes([c]));
       const quote = pickMatchedQuote(quotes, c, tsCode);
       return quote ? { price: quote.price, name: quote.name || normalizeCode(c), code: normalizeCode(c), change: quote.change, quote_time: quote.quote_time, source: quote.source } : null;
     } catch (_) {
@@ -271,10 +276,12 @@ async function fetchQuotesByCodes(codes, options = {}) {
     else if (classifyCode.isFundEtfCode(c)) fundCodes.push(c);
     else stockCodes.push(c);
   });
-  const [names, daily, tencent] = await Promise.all([
+  const liveBondCodes = options.force === true ? bondCodes : [];
+  const [names, daily, tencent, cachedBonds] = await Promise.all([
     stockCodes.length ? ensureTsNames().catch(() => new Map()) : Promise.resolve(new Map()),
     stockCodes.length ? ensureTsDaily().catch(() => new Map()) : Promise.resolve(new Map()),
-    fetchQuotes(stockCodes.concat(fundCodes, bondCodes, hkCodes), options).catch(() => new Map()),
+    fetchQuotes(stockCodes.concat(fundCodes, liveBondCodes, hkCodes), options).catch(() => new Map()),
+    readCachedBondQuotes(bondCodes).catch(() => new Map()),
   ]);
   stockCodes.forEach(c => {
     const ts = toTsCode(c);
@@ -292,9 +299,10 @@ async function fetchQuotesByCodes(codes, options = {}) {
   });
   fundCodes.concat(bondCodes, hkCodes).forEach(c => {
     const ts = toTsCode(c);
-    const quote = pickMatchedQuote(tencent, c, ts);
+    const quote = pickMatchedQuote(tencent, c, ts) || cachedBonds.get(ts);
+    const staleCachedBond = !!(quote && options.force !== true && cachedBonds.has(ts) && quoteDateCN(quote.quote_time) !== todayCN());
     result[c] = quote ? {
-      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: quote.change,
+      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: staleCachedBond ? null : quote.change,
       quote_time: quote.quote_time, source: quote.source,
     } : { price: null, name: '', code: c, change: null };
   });

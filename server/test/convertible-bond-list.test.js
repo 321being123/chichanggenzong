@@ -149,7 +149,7 @@ check('列表发布失败时使用事务回滚并保留上一份快照', () => {
   assert.ok(source.includes('latestPublishedTradeDate'));
   // 2026-10-31 直连清零：报价取数改经数据层 readRealtimeQuotes（供应商适配在数据层之后）；
   // 断言仍是"列表行情会刷新且可强制刷新"。
-  assert.ok(source.includes('readRealtimeQuotes') && source.includes('refreshQuotes'));
+  assert.ok(source.includes('readBondQuoteSnapshot') && source.includes('refreshQuotes'));
   assert.ok(source.includes('stale'));
 });
 
@@ -284,9 +284,12 @@ require('node:test')('自动读取最新本地行情，手动刷新不以旧报�
   runInNewContext(fs.readFileSync(servicePath, 'utf8') + '\nmodule.exports.loadIntradayContext = loadIntradayContext;', {
     module,
     require(id) {
-      if (id === '../dataAccess/marketDatasets') return {
-        readCachedRealtimeQuotes: async () => cache,
-        readRealtimeQuotes: async () => { externalCalls++; return fresh; },
+      if (id === './convertibleBondQuotes') return {
+        ...realRequire(id),
+        readBondQuoteSnapshot: async (codes, { refresh }) => {
+          if (refresh) externalCalls++;
+          return { cached: cache, fresh: refresh ? fresh : new Map(), error: null };
+        },
       };
       if (id === repositoryPath) return {
         fetchStockHistory: async () => new Map(), fetchCoupons: async () => new Map(),
@@ -346,6 +349,48 @@ require('node:test')('手动刷新后仍按原定时点读取更新的本地行�
   assert.strictEqual(urls.length, 2);
   assert.ok(!urls[1].includes('refresh=1'));
   assert.strictEqual(sandbox.bondListState.rows[0].price, 125);
+});
+
+require('node:test')('手动采集后的同一份报价由不同页面读出，市场与日线时点保持一致', async () => {
+  const { createRequire } = require('module');
+  const { runInNewContext } = require('vm');
+  const servicePath = path.join(__dirname, '..', 'services', 'convertibleBondQuotes.js');
+  const realRequire = createRequire(servicePath);
+  const cache = new Map();
+  const code = '113070.SH';
+  let providerCalls = 0;
+  const result = { price: 125, change: 1.6, quote_time: '2026-12-03T14:19:00+08:00' };
+  const module = { exports: {} };
+  runInNewContext(fs.readFileSync(servicePath, 'utf8'), {
+    module,
+    require(id) {
+      if (id === '../dataAccess/marketDatasets') return {
+        readCachedRealtimeQuotes: async () => new Map(cache),
+        readRealtimeQuotes: async ({ codes, force }) => {
+          assert.strictEqual(force, true);
+          assert.strictEqual(codes.length, 1);
+          assert.strictEqual(codes[0], code);
+          providerCalls++;
+          cache.set(code, result);
+          return new Map(cache);
+        },
+      };
+      return realRequire(id);
+    },
+  });
+  const { attachBondMarketQuotes, readBondQuoteSnapshot, selectBondMarketQuote } = module.exports;
+  const closeDate = '2026-12-02';
+  const listed = selectBondMarketQuote(await readBondQuoteSnapshot([code, code], { refresh: true }), code, closeDate);
+  const [details] = await attachBondMarketQuotes([{ ts_code: code }], closeDate);
+  const [safety] = await attachBondMarketQuotes([{ bond_code: '113070' }], closeDate, { includeStock: true });
+  const [monitor] = await attachBondMarketQuotes([{ ts_code: code, market_trade_date: closeDate }], '2026-12-03');
+  for (const view of [details, safety, monitor]) assert.deepStrictEqual(view.market_quote, listed);
+  assert.strictEqual(listed.price, 125);
+  assert.strictEqual(listed.change, 1.6);
+  assert.strictEqual(listed.quote_time, '2026-12-03T06:19:00.000Z');
+  const [close] = await attachBondMarketQuotes([{ ts_code: code, market_trade_date: '2026-12-03' }], closeDate);
+  assert.strictEqual(close.market_quote, undefined, '盘中行情不可盖过晚于它的日线收盘');
+  assert.strictEqual(providerCalls, 1);
 });
 
 const pass = tests.filter(item => item[0] === 'PASS').length;

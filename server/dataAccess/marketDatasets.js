@@ -216,7 +216,8 @@ async function readConvertibleBondQuotes({ tradeDate, codes = null, fields } = {
 // 官方 candlestick 是日终数据，无法保证收盘瞬间已有当日行，因此这里保留实时来源，
 // 但"用谁"的判断不再散落在各服务/任务里。
 async function readCachedRealtimeQuotes(codes) {
-  const bareCodes = [...new Set(codes.map(code => String(code).split('.')[0]))];
+  const bareCodes = [...new Set(codes.filter(Boolean).map(code => String(code).split('.')[0]))];
+  if (!bareCodes.length) return new Map();
   const { rows } = await require('../repositories/effectivePriceRepository')
     .listQuoteCacheCandidates([bareCodes, ['tencent']]);
   return new Map(rows.map(row => [`${row.code}.${String(row.market).toUpperCase()}`, row]));
@@ -235,6 +236,27 @@ async function readRealtimeQuotes({ codes = [], businessDate = null, force = fal
     if (value && !value.source_code) quotes.set(key, { ...value, source_code: value.source || 'tencent' });
   }
   return quotes;
+}
+
+// 当前页面复用已采集的沪深转债报价，其他品种沿用原行情入口。
+async function readDisplayRealtimeQuotes(codes) {
+  const { isConvertibleBondCode } = require('../services/tencentQuote');
+  const { canonicalizeSecurityCode } = require('../services/securityIdentity');
+  const bondCodes = codes.filter(isConvertibleBondCode);
+  const otherCodes = codes.filter(code => !isConvertibleBondCode(code));
+  const canonical = bondCodes.map(code => canonicalizeSecurityCode(code, 'convertible_bond'));
+  const [otherQuotes, bondQuotes] = await Promise.all([
+    readRealtimeQuotes({ codes: otherCodes }).catch(() => new Map()),
+    readCachedRealtimeQuotes(canonical).catch(() => new Map()),
+  ]);
+  canonical.forEach((code, index) => {
+    const quote = bondQuotes.get(code);
+    if (!quote) return;
+    otherQuotes.set(code, quote);
+    otherQuotes.set(bondCodes[index], quote);
+    otherQuotes.set(code.split('.')[0], quote);
+  });
+  return otherQuotes;
 }
 
 // 港股日线（腾讯备源）：官方 hk_daily 需要高积分时的历史日 K，同样只表达"要哪只标的哪段收盘"。
@@ -1108,6 +1130,7 @@ module.exports = {
   readMinuteQuotes,
   readMoneySupplySeries,
   readCachedRealtimeQuotes,
+  readDisplayRealtimeQuotes,
   readRealtimeQuotes,
   readSecurityMaster,
   readSovereignYieldSeries,

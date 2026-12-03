@@ -5,6 +5,8 @@ const {
   getLatestCallState,
 } = require('../services/convertibleBondRedemptionService');
 
+const { attachBondMarketQuotes } = require('../services/convertibleBondQuotes');
+
 const router = express.Router();
 
 function validDate(value) {
@@ -21,7 +23,8 @@ router.get('/', asyncHandler(async (req, res) => {
     date,
     limit: req.query.limit,
   });
-  res.json(result);
+  const data = date ? result.data : await attachBondMarketQuotes(result.data, result.market_trade_date);
+  res.json({ ...result, data });
 }));
 
 router.get('/:instrumentId', asyncHandler(async (req, res) => {

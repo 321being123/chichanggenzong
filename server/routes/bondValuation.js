@@ -4,6 +4,7 @@ const asyncHandler = require('../middleware/async');
 const { requirePermission } = require('../middleware/auth');
 const svc = require('../services/convertibleBondValuationService');
 const { runDailyValuation } = require('../jobs/convertibleBondRefresh');
+const { attachBondMarketQuotes } = require('../services/convertibleBondQuotes');
 const { auditEvent } = require('../db');
 
 const VALID_RANGES = ['1y', '3y', '5y', 'all'];
@@ -32,7 +33,8 @@ router.get('/bonds', asyncHandler(async (req, res) => {
 router.get('/bonds/:code', asyncHandler(async (req, res) => {
   const detail = await svc.getBondDetail(resolveCode(req));
   if (!detail) return res.status(404).json({ error: '未找到该可转债的估值数据（代码不存在或非可转债）' });
-  res.json(detail);
+  const [current] = await attachBondMarketQuotes([detail], detail.quote_date || detail.trade_date);
+  res.json(current);
 }));
 
 // 单券历史估值

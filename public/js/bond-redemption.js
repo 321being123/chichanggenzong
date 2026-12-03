@@ -56,6 +56,11 @@ function bondRedemptionCell(row, key) {
   }
   if (key === 'business_status') return bondRedemptionStatus(row[key], row);
   if (key === 'distance_to_trigger_pct') return escapeHtml(bondRedemptionPct(row[key]));
+  if (key === 'bond_close' && row.market_quote) {
+    var quote = row.market_quote;
+    return escapeHtml(bondRedemptionNum(quote.price, 2))
+      + (quote.change == null ? '' : ' (' + escapeHtml(bondRedemptionNum(quote.change, 2)) + '%)');
+  }
   if (key === 'bond_close' || key === 'stock_close' || key === 'current_conv_price' || key === 'trigger_price') return escapeHtml(bondRedemptionNum(row[key], 2));
   if (key === 'remain_size') return escapeHtml(bondRedemptionNum(row[key], 3));
   if (key.indexOf('date') >= 0 || key === 'trade_date') return escapeHtml(bondRedemptionDate(row[key]));

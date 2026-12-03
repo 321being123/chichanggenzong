@@ -7,6 +7,7 @@ const {
   normalizeBondCode, refreshConvertibleBondAnalysis, getConvertibleBondSnapshot,
   buildConvertibleBondAnalysisFromDatabase,
 } = require('../services/convertibleBondAnalysis');
+const { attachBondMarketQuotes } = require('../services/convertibleBondQuotes');
 const { getBondList } = require('../services/convertibleBondListService');
 const { validateBondListExportPayload, buildBondListWorkbook } = require('../services/bondListExport');
 
@@ -73,7 +74,8 @@ router.get('/:code', validBond, asyncHandler(async (req, res) => {
     catch(error) { if(!snapshot)return res.status(404).json({error:error.message}); }
   }
   if (!snapshot) return res.status(404).json({ error: '尚未建档，请刷新该可转债' });
-  res.json(snapshot);
+  const [analysis] = snapshot.is_delisted ? [snapshot] : await attachBondMarketQuotes([snapshot], snapshot.as_of);
+  res.json(analysis);
 }));
 
 router.post('/:code/refresh', requireLogin, rateLimit({
@@ -86,7 +88,8 @@ router.post('/:code/refresh', requireLogin, rateLimit({
       mode:'analysis_inputs_targeted',targetCodes:[req.bondTsCode],force:true,
     });
     const analysis = await refreshConvertibleBondAnalysis(req.bondTsCode, `manual:${req.session.user}`, {readOnly:true});
-    res.json({ ok: true, analysis, queued:true,slotId:slot?.slot_id });
+    const [current] = analysis.is_delisted ? [analysis] : await attachBondMarketQuotes([analysis], analysis.as_of);
+    res.json({ ok: true, analysis: current, queued:true,slotId:slot?.slot_id });
   } catch (error) {
     const snapshot = await getConvertibleBondSnapshot(req.bondTsCode);
     if (snapshot) return res.status(502).json({ error: error.message, stale: true, analysis: snapshot });

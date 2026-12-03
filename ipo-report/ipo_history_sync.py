@@ -325,7 +325,7 @@ def read_shared_sw_industry(cur, code, today):
                 ts_code=ts_code)
 
 
-def sync_sw_industry_taxonomies(cur, codes, today, raise_on_guard=False):
+def sync_sw_industry_taxonomies(cur, codes, today, raise_on_guard=False, require_shared=False):
     """同步共享层的申万路径，不改发行披露行业和行业 PE。"""
     codes = sorted({str(code or "").split(".")[0] for code in (codes or []) if code})
     result = {"attempted": 0, "updated": 0, "cached": 0, "pending_not_due": 0,
@@ -357,7 +357,7 @@ def sync_sw_industry_taxonomies(cur, codes, today, raise_on_guard=False):
             if item and stored.get("shared_membership_id") == item["shared_membership_id"] and fresh:
                 result["cached"] += 1
                 continue
-            if not item and fresh:
+            if not item and fresh and not require_shared:
                 result["cached"] += 1
                 continue
             if (not item and pending_reason and stored.get("l2_code") and stored.get("l2_name")
@@ -1742,16 +1742,17 @@ def main():
     parser.add_argument("--today", help="测试用业务日期 YYYY-MM-DD")
     parser.add_argument("--mode", choices=("core", "prediction_ready", "enrichment"), default="core")
     parser.add_argument("--target-codes", default="", help="仅预览指定代码的资料缺口，逗号分隔")
-    parser.add_argument("--target-fields", default="", help="定向字段，支持 business_exposure、industry、industry_pe、ld_close_change（首日涨幅独立阶段）")
+    parser.add_argument("--target-fields", default="", help="定向字段，支持 business_exposure、industry、industry_pe、ld_close_change、sw2021（共享行业）")
     parser.add_argument("--apply-targeted", action="store_true", help="对 --target-codes 执行定向补齐；生产使用前必须备份并取得授权")
     parser.add_argument("--confirm-production", action="store_true", help="生产定向补齐确认；必须同时取得用户授权")
     args = parser.parse_args()
     target_codes = [item.strip().split('.')[0] for item in args.target_codes.split(',') if item.strip()]
     target_fields = [item.strip() for item in args.target_fields.split(',') if item.strip()]
-    if set(target_fields) - {"business_exposure", "industry", "industry_pe", "ld_close_change"}:
-        parser.error("--target-fields 仅支持 business_exposure、industry、industry_pe、ld_close_change")
-    if "ld_close_change" in target_fields and target_fields != ["ld_close_change"]:
-        parser.error("ld_close_change 是独立首日表现阶段，不可混合资料字段")
+    if set(target_fields) - {"business_exposure", "industry", "industry_pe", "ld_close_change", "sw2021"}:
+        parser.error("--target-fields 仅支持 business_exposure、industry、industry_pe、ld_close_change、sw2021")
+    for independent_field in ("ld_close_change", "sw2021"):
+        if independent_field in target_fields and target_fields != [independent_field]:
+            parser.error(f"{independent_field} 是独立阶段，不可混合资料字段")
     if target_fields and not target_codes:
         parser.error("--target-fields 必须同时传入 --target-codes")
     if target_fields and not args.apply_targeted:
@@ -1776,6 +1777,24 @@ def main():
                 } for row in rows]
                 if not args.apply_targeted:
                     print(json.dumps({"ok": True, "mode": "preview", "targets": preview}, ensure_ascii=False, default=str))
+                    return
+                if target_fields == ["sw2021"]:
+                    today = date.fromisoformat(args.today) if args.today else _today_shanghai()
+                    cur.execute("""SELECT security_code FROM ipo_history WHERE market_code='CN'
+                                   AND security_code=ANY(%s::text[])""", (target_codes,))
+                    codes = [row[0] for row in cur.fetchall()]
+                    taxonomy = sync_sw_industry_taxonomies(cur, codes, today, require_shared=True)
+                    stage_complete = (taxonomy["updated"] + taxonomy["cached"] == len(set(target_codes)))
+                    connection.commit()
+                    print(json.dumps({
+                        "ok": stage_complete, "mode": "targeted", "stageComplete": stage_complete,
+                        "status": "succeeded" if stage_complete else "partial",
+                        "error": None if stage_complete else "定向申万分类未取得全部目标的共享路径",
+                        "codes": target_codes, "targetFields": target_fields, "industry_taxonomy": taxonomy,
+                        "publishDatasets": False, "publishDatasetCodes": [],
+                        "externalCalls": get_external_call_stats()["total"],
+                        "externalSources": get_external_call_stats()["sources"],
+                    }, ensure_ascii=False, default=str))
                     return
                 if target_fields == ["ld_close_change"]:
                     today = date.fromisoformat(args.today) if args.today else _today_shanghai()

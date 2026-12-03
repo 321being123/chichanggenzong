@@ -153,6 +153,14 @@ try:
         failed = sync.sync_sw_industry_taxonomies(
             IndustryTaxonomyCursorSpy(ipo_status="active"), ["999999"], today)
         check("共享查询失败不能记作正常待收录", failed["failed"] == 1 and failed["pending_not_due"] == 0)
+        stored_industry = {"classification_date": "2026-12-02", "l2_code": "640700", "l2_name": "自动化设备"}
+        sync.read_shared_sw_industry = lambda *_: None
+        missing_shared = sync.sync_sw_industry_taxonomies(
+            IndustryTaxonomyCursorSpy(stored_industry, "2026-12-02"), ["688845"],
+            date(2026, 12, 3), require_shared=True,
+        )
+        check("定向申万必须有共享真实路径，单独 IPO 缓存不能当成功",
+              missing_shared["missing"] == 1 and missing_shared["cached"] == 0)
         check("定向资料完整且仅未上市申万待收录允许完成",
               sync._targeted_stage_complete({"attempted": 1, "remaining": 0,
                                              "industry_taxonomy": pending_result}, ["999999"]))

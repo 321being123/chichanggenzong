@@ -193,7 +193,8 @@ function runWith(executable, runtime, businessDate, mode, externalCallCount = 0,
 async function refreshListedIpoIndustries({ businessDate, mode, targetCodes, targetFields }, deps = {}) {
   const today = todayInZone('Asia/Shanghai', deps.now);
   const targetDate = businessDate == null ? today : normalizeBusinessDate(businessDate);
-  if (!['prediction_ready', 'enrichment'].includes(mode) || targetFields.length || targetDate !== today) {
+  const taxonomyOnly = targetCodes.length && targetFields.length === 1 && targetFields[0] === 'sw2021';
+  if (!['prediction_ready', 'enrichment'].includes(mode) || (targetFields.length && !taxonomyOnly) || targetDate !== today) {
     return [];
   }
   const list = deps.list || repository.listMissingListedIpoIndustries;

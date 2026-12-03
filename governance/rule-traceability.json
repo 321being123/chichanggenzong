@@ -1489,6 +1489,7 @@
       "listingDayGraceProductionEvidence": "docs/incidents/INC-0033-A股IPO行业漏解析与持续补全研发方案.md#2026-12-03-生产复核傲拓科技上市次日仍缺共享申万路径",
       "listingDayGraceUpstreamEndpoint": "cn/company/industries",
       "listedGapRunner": "server/jobs/ipoHistorySync.js#refreshListedIpoIndustries",
+      "targetedSharedTaxonomyField": "sw2021",
       "sharedLayerProductionEvidence": {
         "codeCommit": "cc2a8902",
         "job": "ipo_history_sync",

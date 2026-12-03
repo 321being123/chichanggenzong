@@ -269,6 +269,11 @@ console.log('OK ipo-history-sync: 增量窗口、失败保留、18:00核心事�
     mode: 'targeted', targetCodes: ['001246', '301716'], targetFields: ['ld_close_change'],
   }), true, '首日涨幅须满足原定向范围和阶段完成契约');
   console.log('IPO first-day Runner retains exact target codes, date and field scope');
+  const taxonomyRequest = { mode: 'targeted', targetCodes: ['688845'], targetFields: ['sw2021'] };
+  const taxonomyResult = await sandbox.module.exports.runIpoHistorySync('manual-sw2021', '2026-12-03', taxonomyRequest);
+  assert.strictEqual(valueOf('--target-fields'), 'sw2021');
+  assert.strictEqual(valueOf('--target-codes'), '688845');
+  assert.strictEqual(stageCompletionEvidence(getJobDefinition('ipo_history_sync'), taxonomyResult, taxonomyRequest), true);
   const correction={type:'ipo_chain_evidence',chainEvidenceRecords:[{code:'301569',url:'https://www.szse.cn/issuer.pdf',content_hash:'a'.repeat(64)}]};
   const encode=sandbox.module.exports.reviewedChainCorrection;
   assert.throws(()=>encode(correction,['301569'],['industry']),/只能用于/);
@@ -347,7 +352,7 @@ console.log('OK ipo-history-sync: 增量窗口、失败保留、18:00核心事�
     assert.strictEqual(industry, '仪器仪表制造业');
     assert.strictEqual(Number(pe), 52.24);
     assert.strictEqual(companyId, companyIds.get('989841'));
-    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, mode: 'enrichment', targetCodes: ['989843'] }, deps),
+    assert.deepStrictEqual(await refreshListedIpoIndustries({ ...context, mode: 'enrichment', targetCodes: ['989843'], targetFields: ['sw2021'] }, deps),
       [{ code: '989843', status: 'industry_path_unavailable' }]);
     assert.deepStrictEqual((await list(date, ['989843'])).map(row => row.security_code), ['989843']);
     console.log('IPO listed industry refresh covers issuer selection, date and field scope, shared write and missing source');

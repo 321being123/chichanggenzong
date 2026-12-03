@@ -417,7 +417,7 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 
 /* ===== 页面容器 ===== */
 .feature-page-shell, .page { width: 100%; max-width: 1240px; margin: 0 auto; }
-.feature-page-shell { padding: 20px; }
+.feature-page-shell { padding: var(--section-gap) var(--sp-5); }
 .page { display: none; padding: 20px; }
 .page.active { display: block; }
 
@@ -2310,7 +2310,8 @@ input[type="search"] {
   body { font-size: 15px; }
   .main-page, .page, .feature-page-shell, .home-dashboard-shell, .table-wrap,
   .stock-analysis-section, .stock-analysis-chart, .admin-view, .ks-shell, .ks-read-layout { min-width: 0; max-width: 100%; }
-  .feature-page-shell, .page, #main-home, #main-profile, .pc-page { padding: 14px 12px; }
+  .page, #main-home, #main-profile, .pc-page { padding: 14px 12px; }
+  .feature-page-shell { padding-inline: var(--sp-3); }
   .page > *, .feature-page-shell > *, .home-section > *, .chart-grid > *, .stats > * { min-width: 0; }
   #page-positions, #page-earnings, #main-ipo > .feature-page-shell, #main-arbitrage > .feature-page-shell { padding-left: 12px; padding-right: 12px; }
   #page-earnings #earnings-table { margin-left: 0; margin-right: 0; }
@@ -2479,7 +2480,8 @@ input[type="search"] {
 .u-changelog-li { margin-bottom:4px; color:var(--text-secondary); }
 
 .u-pad-b18 { padding:0 18px 18px; }
-.u-arb-status { padding:0 4px 8px; color:var(--text-secondary); font-size:13px; }
+.u-arb-status { margin-bottom:var(--section-gap); color:var(--text-secondary); font-size:var(--fs-sm); }
+.u-arb-status:empty { display:none; }
 .u-changelog-body { padding:20px; font-size:13px; line-height:1.8; }
 .u-muted-center { color:var(--text-muted); text-align:center; }
 .u-clickable { cursor:pointer; }

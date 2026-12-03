@@ -642,3 +642,8 @@
     min-width: 100px;
   }
 }
+#teacher-plan-table .teacher-plan-assets {
+  min-width: 16rem;
+  text-align: left;
+  white-space: normal;
+}

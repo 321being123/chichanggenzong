@@ -420,6 +420,21 @@ async function run() {
     assert.strictEqual(preview.pass, true);
     assert.ok(preview.previewId);
 
+    const plan = await classroomService.getCreationPreviewPlan({ adminUser: teacherUser, previewId: preview.previewId });
+    assert.strictEqual(plan.rounds.length, 15);
+    assert.strictEqual(plan.rounds[0].indexOpenLevel, 1000);
+    assert.strictEqual(plan.rounds[6].indexAvailable, false);
+    assert.strictEqual(plan.rounds[7].indexAvailable, true);
+    assert.ok(plan.rounds.every((round) => round.year === null && round.assets.length > 0));
+    for (let i = 1; i < plan.rounds.length; i++) {
+      assert.strictEqual(plan.rounds[i].indexOpenLevel, plan.rounds[i - 1].indexEndLevel);
+    }
+    assert.ok(sampled.groups.flatMap((group) => group.codes).every((code) => !JSON.stringify(plan).includes(code)));
+    await assert.rejects(
+      classroomService.getCreationPreviewPlan({ adminUser: { subject_identity: -1 }, previewId: preview.previewId }),
+      { status: 404 }
+    );
+
     const reqId = 'cfm_idem_001';
     const [c1, c2] = await Promise.all([
       classroomService.confirmCreationPreview({ adminUser: teacherUser, previewId: preview.previewId, confirmRequestId: reqId }),

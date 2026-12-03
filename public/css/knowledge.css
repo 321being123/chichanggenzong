@@ -1044,8 +1044,8 @@ body > svg[version="1.1"] {
 .ks-article h1 {
   max-width: 780px;
   margin: 0 0 16px;
-  color: #111827;
-  font-size: 30px;
+  color: var(--text-primary);
+  font-size: var(--fs-2xl);
   line-height: 1.35;
   letter-spacing: -.025em;
 }
@@ -1865,7 +1865,7 @@ body > svg:first-child[version="1.1"] {
   }
 
   .ks-article h1 {
-    font-size: 24px;
+    font-size: var(--fs-xl);
   }
 
   .ks-meta {

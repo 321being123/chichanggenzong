@@ -452,6 +452,35 @@ async function createCreationPreview({
   };
 }
 
+async function getCreationPreviewPlan({ adminUser, previewId }) {
+  const preview = await repo.findCreationPreviewById(previewId);
+  if (!preview || preview.admin_subject_id !== adminUser.subject_identity) {
+    throw createHttpError(404, '建场预览不存在，请重新预览');
+  }
+  if (new Date(preview.expires_at).getTime() <= Date.now()) {
+    throw createHttpError(410, '建场预览已过期，请返回教师控制台重新预览');
+  }
+
+  const { title, blindMode, scenarioSnapshot } = preview.payload;
+  let previous = null;
+  const rounds = scenarioSnapshot.rounds.map((round) => {
+    const opening = buildRoundOpenCatalog(round, previous, previous?.cbResults);
+    previous = computeRoundMarketSettlement(opening, round);
+    return {
+      roundNo: opening.roundNo,
+      year: blindMode ? null : opening.calendarYear,
+      assets: opening.assets.filter((asset) => !asset.paused).map((asset) => (
+        blindMode ? asset.alias : (asset.stockName || asset.alias)
+      )),
+      indexOpenLevel: previous.indexOpenLevel,
+      indexEndLevel: previous.indexEndLevel,
+      indexReturn: previous.indexReturn,
+      indexAvailable: opening.showIndexLevel,
+    };
+  });
+  return { title, rounds };
+}
+
 async function confirmCreationPreview({ adminUser, previewId, confirmRequestId = null, origin = '' }) {
   if (!previewId) {
     throw createHttpError(400, '缺少建场预览标识 previewId');
@@ -1736,6 +1765,7 @@ function createErrorCompat(status, msg) {
 module.exports = {
   createClassroom,
   createCreationPreview,
+  getCreationPreviewPlan,
   confirmCreationPreview,
   closeClassroom,
   deleteClassroom,

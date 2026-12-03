@@ -27,6 +27,18 @@
 
   <div id="cr-banner" class="notice-banner" hidden></div>
 
+  <section id="view-preview-plan" class="classroom-card" hidden>
+    <h2 id="teacher-plan-title">建场预览</h2>
+    <p>模拟综指以 1,000 点起算。每轮用期初市值给 12 只股票加权，汇总当轮收益率。总市值为零时等权。轮末点位等于期初点位乘以（1＋当轮收益率），并成为下一轮期初点位。第 8 轮起，学员可以买入跟踪模拟综指的指数基金。</p>
+    <p id="teacher-plan-status" role="status">正在加载轮次规划…</p>
+    <div class="biz-table-scroll" tabindex="0" aria-label="15 轮规划">
+      <table class="biz-table" id="teacher-plan-table" hidden>
+        <thead><tr><th scope="col">轮次</th><th scope="col">期初点位</th><th scope="col">综指涨跌</th><th scope="col">期末点位</th><th scope="col">可配置资产</th></tr></thead>
+        <tbody id="teacher-plan-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- 视图：我的历史与加入课堂 -->
   <section id="view-lobby" hidden>
     <div class="classroom-card">
@@ -148,10 +160,11 @@
           <input type="checkbox" id="teacher-new-blind" checked>
           <span>盲玩模式</span>
         </label>
-        <button class="cr-btn" id="btn-teacher-preview" type="button">预览建场</button>
+        <button class="cr-btn" id="btn-teacher-preview" type="button">预览 15 轮</button>
         <button class="cr-btn cr-btn-primary" id="btn-teacher-confirm" type="button" hidden>确认创建场次</button>
         <button class="cr-btn cr-btn-primary" id="btn-teacher-create" type="button">直接创建场次</button>
       </div>
+      <p class="stat-sub">预览可先核对轮次规划，再确认创建。直接创建会核验当前配置，核验通过后立即创建。</p>
       <p id="teacher-create-status" class="stat-sub" role="status"></p>
       <progress id="teacher-create-progress" aria-label="建场进度" hidden></progress>
       <div class="sheet-error" id="teacher-create-error" role="alert"></div>

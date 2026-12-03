@@ -119,6 +119,17 @@ router.post('/admin/preview', requireLogin, requirePermission('classroom.teach')
   }
 }));
 
+router.get('/admin/preview/:previewId', requireLogin, requirePermission('classroom.teach'), asyncHandler(async (req, res, next) => {
+  try {
+    res.json(await classroomService.getCreationPreviewPlan({
+      adminUser: req.authUser,
+      previewId: req.params.previewId,
+    }));
+  } catch (err) {
+    handleServiceError(err, res, next);
+  }
+}));
+
 router.post('/admin/confirm', requireLogin, requirePermission('classroom.teach'), asyncHandler(async (req, res, next) => {
   try {
     const { previewId, confirmRequestId = null } = req.body || {};

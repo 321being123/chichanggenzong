@@ -230,10 +230,10 @@ function bondListRender() {
 }
 function bondListJump(code) { if (typeof openSecurityAnalysis === 'function') openSecurityAnalysis(code); else if (typeof switchMain === 'function') switchMain('stock-analysis'); }
 function bondListSetRefreshButton(refreshing) {
-  var button = document.getElementById('bond-list-refresh');
-  if (!button) return;
-  button.disabled = Boolean(refreshing);
-  button.textContent = refreshing ? '刷新中...' : '刷新行情';
+  document.querySelectorAll('#bond-list-refresh, #bond-list-filter-refresh').forEach(function(button) {
+    button.disabled = Boolean(refreshing);
+    button.textContent = refreshing ? '刷新中...' : '刷新行情';
+  });
 }
 function bondListSetExportButton(busy, text) {
   var button = document.getElementById('bond-list-export');

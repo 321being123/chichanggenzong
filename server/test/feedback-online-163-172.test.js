@@ -384,7 +384,9 @@ async function test(name, fn) {
       await flush();
       assert.match(byId('teacher-create-error').textContent, /网络中断/);
       assert.strictEqual(progress.hidden, true);
-      createButton.click();
+      assert.strictEqual(createButton.hidden, true);
+      assert.strictEqual(byId('teacher-preview-result').querySelector('a[target="_blank"]').getAttribute('href'), '/classroom.html?preview=preview1');
+      byId('btn-teacher-confirm').click();
       await flush();
       assert.strictEqual(previews, 2, '重试确认须复用准备好的预览');
       assert.strictEqual(confirmations.length, 2);

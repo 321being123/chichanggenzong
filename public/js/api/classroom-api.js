@@ -88,6 +88,9 @@
         timeoutMs: 120000,
       });
     },
+    adminPreviewPlan: function (previewId) {
+      return requestJson('/api/classroom/admin/preview/' + encodeURIComponent(previewId));
+    },
     adminConfirm: function (payload) {
       return getClient().fetchResponse('/api/classroom/admin/confirm', {
         method: 'POST',

@@ -223,12 +223,13 @@ async function readCachedRealtimeQuotes(codes) {
   return new Map(rows.map(row => [`${row.code}.${String(row.market).toUpperCase()}`, row]));
 }
 
-async function readRealtimeQuotes({ codes = [], businessDate = null, force = false, ttlMs = null, options = {} } = {}) {
+async function readRealtimeQuotes({ codes = [], businessDate = null, force = false, ttlMs = null, cacheOnly = false, options = {} } = {}) {
   const list = [...new Set((codes || []).map(code => String(code || '').trim()).filter(Boolean))];
   if (!list.length) return new Map();
   const merged = { ...options };
   if (businessDate) merged.businessDate = businessDate;
   if (force) merged.force = true;
+  if (cacheOnly) merged.cacheOnly = true;
   if (ttlMs) merged.ttlMs = ttlMs;
   const quotes = await require('../services/tencentQuote').fetchTencentQuotes(list, merged);
   // 统一给每个报价打来源标记：上层按来源落库时用它查来源 id，不再自己写死来源名。

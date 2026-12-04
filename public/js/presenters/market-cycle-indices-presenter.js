@@ -91,8 +91,8 @@ async function mviRefreshRealtime() {
       mviState.overview = payload.overview;
       if (typeof mviRender === 'function') mviRender();
     }
-    if (typeof mviSetStatus === 'function' && payload.message) {
-      mviSetStatus(payload.message);
+    if (typeof mviSetStatus === 'function') {
+      mviSetStatus(payload.message || '');
     }
   } catch (e) {
     if (typeof mviSetStatus === 'function') {

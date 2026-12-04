@@ -219,9 +219,9 @@ function bindMembershipAdminEvents(el) {
       } else if (act === 'qr') {
         openMembershipQrModal(btn.getAttribute('data-id'), btn.getAttribute('data-title') || '');
       } else if (act === 'toggle-batch') {
-        var r = await window.siteApi.request('/api/admin/access/membership/batches/' + encodeURIComponent(btn.getAttribute('data-id')), {
-          method: 'PATCH',
-          body: { isActive: btn.getAttribute('data-next') === '1', expectedVersion: btn.getAttribute('data-ver') },
+        var r = await window.siteApi.patch('/api/admin/access/membership/batches/' + encodeURIComponent(btn.getAttribute('data-id')), {
+          isActive: btn.getAttribute('data-next') === '1',
+          expectedVersion: btn.getAttribute('data-ver'),
         });
         if (!r.ok) return showToast((r.payload && r.payload.error) || '操作失败');
         showToast('批次状态已更新');

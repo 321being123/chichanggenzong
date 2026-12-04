@@ -73,7 +73,10 @@
 
   window.mviSetStatus = function (text) {
     var el = document.getElementById('mvi-status');
-    if (el) el.textContent = text || '';
+    if (el) {
+      el.textContent = text || '';
+      el.hidden = !text;
+    }
   };
 
   window.mviSetLoadError = function (error) {
@@ -149,6 +152,8 @@
     }
     if (!asOfDate) {
       window.mviSetStatus('常见指数尚未完成首次数据回填，请先运行同步或回填脚本。');
+    } else {
+      window.mviSetStatus('');
     }
     window.mviRenderCards();
   };

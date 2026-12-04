@@ -31,6 +31,38 @@
     return (Number(v) * 100).toFixed(2) + '%';
   }
 
+  function fmtMoney(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtQty(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    var n = Number(v);
+    return Number.isInteger(n) ? n.toLocaleString('zh-CN') : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+  }
+
+  function fmtPrice(v, currency) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    var prefix = currency === 'HKD' ? 'HK$' : (currency === 'USD' ? 'US$' : (currency === 'EUR' ? '€' : (currency === 'JPY' ? 'JP¥' : '¥')));
+    return prefix + Number(v).toFixed(3);
+  }
+
+  function accountsLabel(h) {
+    if (h && Array.isArray(h.accounts) && h.accounts.length) return h.accounts.join('、');
+    if (h && Array.isArray(h.anonymousAccounts) && h.anonymousAccounts.length) return h.anonymousAccounts.join('、');
+    return '—';
+  }
+
+  function pricingTip(h) {
+    if (!h || h.valuationStatus !== 'ok') return '';
+    var tip = '已按' + (h.quoteTime ? (' ' + h.quoteTime + ' ') : '最新') + '落库价格折算人民币市值';
+    if (h.currency && h.currency !== 'CNY' && h.fxRate) {
+      tip += '（' + h.currency + '/CNY 汇率 ' + h.fxRate + (h.fxDate ? (' · ' + h.fxDate) : '') + '）';
+    }
+    return tip;
+  }
+
   function fmtTime(iso) {
     if (!iso) return '—';
     if (window.CoreDate && typeof window.CoreDate.dateTimeInZone === 'function') {
@@ -248,8 +280,9 @@
     var stockDraftMap = new Map();
     (draft.stockAnalyses || []).forEach(function (s) { stockDraftMap.set(s.secKey, s.commentary || ''); });
 
+    var memberDisplay = esc(req.member_label) + (req.username && req.username !== req.member_label ? (' (' + esc(req.username) + ')') : '');
     var html = '<div class="hr-card"><div class="hr-card-title">'
-      + '<span>处理申请 #' + esc(req.id) + '（' + esc(req.member_label) + ' · ' + esc(req.coverage_year) + '年度）</span>'
+      + '<span>处理持仓分析 #' + esc(req.id) + '（' + memberDisplay + ' · ' + esc(req.coverage_year) + '年度）</span>'
       + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="back">返回列表</button></div>';
 
     if (req.paused_by_revocation) {
@@ -259,31 +292,52 @@
       html += '<div class="hr-banner hr-banner-warn"><strong>财报变更提醒：</strong>' + esc(fin.bannerText) + '</div>';
     }
 
+    var acctListText = (Array.isArray(snap.selectedAccounts) && snap.selectedAccounts.length)
+      ? snap.selectedAccounts.join('、')
+      : (String(snap.selectedAccountsCount || 0) + ' 个账户');
+    var assetSummary = snap.totalNetAssetCny != null
+      ? (' · 组合净资产：<strong>' + esc(fmtMoney(snap.totalNetAssetCny)) + '</strong>（证券 ' + esc(fmtMoney(snap.totalSecuritiesMvCny)) + ' · 现金 ' + esc(fmtMoney(snap.totalCashCny)) + '）')
+      : '';
     html += '<div class="hr-banner hr-banner-info">'
       + '状态：<strong>' + esc(STATUS_LABELS[req.status] || req.status) + '</strong> · '
-      + '纳入账户数：' + esc(snap.selectedAccountsCount) + (snap.excludedAccountsCount > 0 ? ('（排除 ' + esc(snap.excludedAccountsCount) + '）') : '') + ' · '
+      + '纳入账户：' + esc(acctListText) + (snap.excludedAccountsCount > 0 ? ('（排除 ' + esc(snap.excludedAccountsCount) + ' 个）') : '')
+      + assetSummary + ' · '
       + 'Top1/Top3/Top5 集中度：' + esc(fmtPct(snap.concentration && snap.concentration.top1)) + ' / '
       + esc(fmtPct(snap.concentration && snap.concentration.top3)) + ' / ' + esc(fmtPct(snap.concentration && snap.concentration.top5)) + ' · '
       + '现金占比：' + esc(fmtPct(snap.cashRatio)) + ' · 草稿修订号：#' + esc(req.draft_revision)
       + '</div>';
 
     if (req.member_note) {
-      html += '<div class="hr-field"><label>会员申请说明</label><div class="hr-report-block">' + esc(req.member_note) + '</div></div>';
+      html += '<div class="hr-field"><label>会员整体说明</label><div class="hr-report-block">' + esc(req.member_note) + '</div></div>';
     }
     if (req.supplement_note) {
       html += '<div class="hr-field"><label>会员文字补充（' + esc(fmtTime(req.supplement_updated_at)) + '）</label><div class="hr-report-block">' + esc(req.supplement_note) + '</div></div>';
     }
 
-    // 匿名持仓表
+    // 真实持仓表（#202 展示真实账户/现价/数量/市值/占比；#203 最右侧展示单股备注；#204 改用直白「计价正常」文案）
     html += '<div class="hr-table-scroll hr-table-scroll-mb"><table class="hr-table"><thead><tr>'
-      + '<th>代码</th><th>名称</th><th>分类</th><th>' + esc(snap.ratioBaseLabel || '占比') + '</th><th>匿名账户</th><th>估值/财报</th>'
+      + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价 / 财报核对</th><th>备注说明</th>'
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
       var fi = finMap.get(h.secKey);
+      var priceState = h.valuationStatus === 'ok'
+        ? '<span title="' + esc(pricingTip(h)) + '">计价正常</span>'
+        : '<span class="hr-badge hr-badge-warn">' + esc(h.missingReason || '缺价或缺汇率') + '</span>';
       html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
-        + '<td>' + esc(fmtPct(h.ratio)) + '</td><td>' + esc((h.anonymousAccounts || []).join('、')) + '</td>'
-        + '<td>' + esc(h.valuationStatus === 'ok' ? '已估值' : h.missingReason) + (fi ? (' · ' + esc(fi.label)) : '') + '</td></tr>';
+        + '<td>' + esc(accountsLabel(h)) + '</td>'
+        + '<td>' + esc(fmtPrice(h.price, h.currency)) + '</td>'
+        + '<td>' + esc(fmtQty(h.quantity)) + '</td>'
+        + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
+        + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
+        + '<td>' + priceState + (fi ? (' · ' + esc(fi.label)) : '') + '</td>'
+        + '<td class="hr-stock-note-text">' + esc(h.memberNote || '—') + '</td></tr>';
     });
+    if (snap.totalCashCny != null || snap.cashRatio != null) {
+      html += '<tr><td colspan="6"><strong>现金</strong></td><td><strong>' + esc(fmtMoney(snap.totalCashCny)) + '</strong></td>'
+        + '<td><strong>' + esc(fmtPct(snap.cashRatio)) + '</strong></td>'
+        + '<td>' + (snap.isLeveraged ? '融资负现金' : '正常') + '</td><td class="hr-muted">—</td></tr>';
+    }
     html += '</tbody></table></div>';
 
     // 报告编写区
@@ -296,8 +350,13 @@
 
     html += '<div class="hr-field"><label>逐股分析 / 资料不足说明</label>';
     (snap.holdings || []).forEach(function (h) {
-      html += '<div class="hr-stock-card"><div class="hr-stock-card-head"><strong>' + esc(h.code) + ' ' + esc(h.name) + '（' + esc(fmtPct(h.ratio)) + '）</strong></div>'
-        + '<textarea data-hr-stock="' + esc(h.secKey) + '" placeholder="填写该标的客观结构与财报事实说明…">' + esc(stockDraftMap.get(h.secKey) || '') + '</textarea></div>';
+      var noteHtml = h.memberNote
+        ? '<div class="hr-stock-member-note">会员备注：' + esc(h.memberNote) + '</div>'
+        : '';
+      html += '<div class="hr-stock-card"><div class="hr-stock-card-head"><strong>' + esc(h.code) + ' ' + esc(h.name)
+        + '（' + esc(fmtPct(h.ratio)) + (h.marketValueCny != null ? (' · ' + esc(fmtMoney(h.marketValueCny))) : '') + '）</strong></div>'
+        + noteHtml
+        + '<textarea data-hr-stock="' + esc(h.secKey) + '" placeholder="填写该标的分析与说明…">' + esc(stockDraftMap.get(h.secKey) || '') + '</textarea></div>';
     });
     html += '</div>';
 

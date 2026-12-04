@@ -190,7 +190,7 @@
       }
       return;
     }
-    var targetId = Number(benchmarkAccountId || state.selectedHoldingsBenchmark || (state.benchmarks[0] && state.benchmarks[0].accountId) || 0);
+    var targetId = String(benchmarkAccountId || state.selectedHoldingsBenchmark || (state.benchmarks[0] && state.benchmarks[0].accountId) || '').trim();
     if (!targetId) {
       showToast('暂无可查看的标杆账户');
       return;
@@ -201,7 +201,7 @@
   }
 
   async function loadBenchmarkHoldings(benchmarkAccountId) {
-    var targetId = Number(benchmarkAccountId || state.selectedHoldingsBenchmark || 0);
+    var targetId = String(benchmarkAccountId || state.selectedHoldingsBenchmark || '').trim();
     if (!targetId) return;
     if (!hasComparePermission()) { clearState(); return; }
     var identityCurrent = begin();

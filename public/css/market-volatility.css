@@ -43,3 +43,4 @@
 .mvi-chart-box text{fill:var(--chart-axis);font-size:11px}
 @media (max-width: 1024px) { .mvi-cards-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mvi-summary-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media(max-width:760px){.mvi-cards-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.mvi-card{padding:10px 12px}.mvi-sparkline{width:64px;height:28px;flex:0 0 64px}.mvi-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#mvi-status:empty,#mvi-status[hidden]{display:none}

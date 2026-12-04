@@ -574,12 +574,15 @@
     var params = new URLSearchParams(window.location.search);
     var keep = pathname === '/'
       ? ['main', 'sub', 'case', 'code', 'metric', 'kind']
-      : ['code', 'id', 'classroomId', 'tab'];
+      : ['view', 'code', 'id', 'classroomId', 'tab'];
     var out = new URLSearchParams();
     keep.forEach(function (k) {
       var v = params.get(k);
       if (v) out.set(k, v);
     });
+    if (pathname === '/admin.html' && !out.get('view') && window.__adminCurrentView) {
+      out.set('view', String(window.__adminCurrentView));
+    }
     var qs = out.toString();
     return pathname + (qs ? '?' + qs : '');
   }

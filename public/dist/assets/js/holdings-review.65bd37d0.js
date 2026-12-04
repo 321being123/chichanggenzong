@@ -23,6 +23,7 @@
     clientRequestId: '',
     consentConfirmed: false,
     memberNote: '',
+    stockNotes: {},
     detail: null,
     detailRequestId: null,
     pendingNotificationId: null,
@@ -43,6 +44,41 @@
   function fmtPct(v) {
     if (v == null || !Number.isFinite(Number(v))) return '—';
     return (Number(v) * 100).toFixed(2) + '%';
+  }
+
+  function fmtMoney(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtQty(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    var n = Number(v);
+    return Number.isInteger(n) ? n.toLocaleString('zh-CN') : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+  }
+
+  function fmtPrice(v, currency) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    var prefix = currency === 'HKD' ? 'HK$' : (currency === 'USD' ? 'US$' : (currency === 'EUR' ? '€' : (currency === 'JPY' ? 'JP¥' : '¥')));
+    return prefix + Number(v).toFixed(3);
+  }
+
+  function accountsLabel(h) {
+    if (h && Array.isArray(h.accounts) && h.accounts.length) return h.accounts.join('、');
+    if (h && Array.isArray(h.anonymousAccounts) && h.anonymousAccounts.length) return h.anonymousAccounts.join('、');
+    return '—';
+  }
+
+  function pricingStatusHtml(h) {
+    if (!h) return '—';
+    if (h.valuationStatus === 'ok') {
+      var tip = '已按' + (h.quoteTime ? (' ' + h.quoteTime + ' ') : '最新') + '落库价格折算人民币市值';
+      if (h.currency && h.currency !== 'CNY' && h.fxRate) {
+        tip += '（' + h.currency + '/CNY 汇率 ' + h.fxRate + (h.fxDate ? (' · ' + h.fxDate) : '') + '）';
+      }
+      return '<span title="' + esc(tip) + '">计价正常</span>';
+    }
+    return '<span class="hr-badge hr-badge-warn">' + esc(h.missingReason || '缺价或缺汇率') + '</span>';
   }
 
   function fmtTime(iso) {
@@ -129,6 +165,16 @@
       var res = await reqJson('POST', '/api/holdings-review/preview', payload);
       state.preview = res;
       state.selectedAccounts = (res.memberScope && res.memberScope.selectedAccounts) || [];
+      var nextNotes = {};
+      var holdings = (res.snapshot && res.snapshot.holdings) || [];
+      holdings.forEach(function (h) {
+        if (Object.prototype.hasOwnProperty.call(state.stockNotes, h.secKey)) {
+          nextNotes[h.secKey] = state.stockNotes[h.secKey];
+        } else {
+          nextNotes[h.secKey] = h.memberNote || '';
+        }
+      });
+      state.stockNotes = nextNotes;
       state.clientRequestId = newClientRequestId();
       state.consentConfirmed = false;
     } catch (e) {
@@ -163,6 +209,18 @@
     }
   }
 
+  function collectStockNotes() {
+    var out = {};
+    var holdings = (state.preview && state.preview.snapshot && state.preview.snapshot.holdings) || [];
+    holdings.forEach(function (h) {
+      var val = Object.prototype.hasOwnProperty.call(state.stockNotes, h.secKey)
+        ? state.stockNotes[h.secKey]
+        : (h.memberNote || '');
+      out[h.secKey] = String(val || '').trim().slice(0, 500);
+    });
+    return out;
+  }
+
   async function submitApplication() {
     if (!state.preview) return;
     if (!state.consentConfirmed) {
@@ -179,10 +237,12 @@
         consentVersion: state.preview.consentVersion,
         consentConfirmed: true,
         memberNote: state.memberNote,
+        stockNotes: collectStockNotes(),
       });
-      toast(res.idempotentReplay ? '该申请已提交，已为您打开记录' : '持仓分析申请已提交');
+      toast(res.idempotentReplay ? '该持仓分析已提交，已为您打开记录' : '持仓分析已提交');
       state.preview = null;
       state.memberNote = '';
+      state.stockNotes = {};
       await loadOverview();
       if (res.request && res.request.id) {
         await openDetail(res.request.id);
@@ -191,7 +251,7 @@
         render();
       }
     } catch (e) {
-      toast(e.message || '提交申请失败');
+      toast(e.message || '提交失败');
       if (e.data && e.data.code === 'SNAPSHOT_STALE') {
         await loadPreview(state.selectedAccounts);
       }
@@ -256,7 +316,7 @@
     var html = '<div class="hr-card">';
     html += '<div class="hr-card-title"><span>我的会员权益与额度</span>';
     if (ov.canSubmit) {
-      html += '<button type="button" class="btn btn-primary btn-sm" data-hr-act="start-new">发起持仓分析申请</button>';
+      html += '<button type="button" class="btn btn-primary btn-sm" data-hr-act="start-new">发起持仓分析</button>';
     }
     html += '</div>';
 
@@ -289,12 +349,12 @@
     html += '<div class="hr-muted">' + esc(ov.disclaimer || '') + '</div>';
     html += '</div>';
 
-    // 我的申请列表
-    html += '<div class="hr-card"><div class="hr-card-title"><span>我的申请与报告</span>'
+    // 我的分析记录列表
+    html += '<div class="hr-card"><div class="hr-card-title"><span>我的持仓分析与报告</span>'
       + '<button type="button" class="btn btn-outline btn-sm" data-hr-act="refresh">刷新</button></div>';
     var list = ov.requests || [];
     if (!list.length) {
-      html += '<div class="hr-muted">暂无持仓分析申请记录。</div>';
+      html += '<div class="hr-muted">暂无持仓分析记录。</div>';
     } else {
       html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
         + '<th>编号</th><th>权益年度</th><th>状态</th><th>纳入账户</th><th>提交时间</th><th>报告版本</th><th>操作</th>'
@@ -322,7 +382,7 @@
 
   function renderNewHtml() {
     var p = state.preview;
-    var html = '<div class="hr-card"><div class="hr-card-title"><span>发起整体持仓分析申请</span>'
+    var html = '<div class="hr-card"><div class="hr-card-title"><span>发起整体持仓分析</span>'
       + '<button type="button" class="btn btn-outline btn-sm" data-hr-act="back-list">返回列表</button></div>';
     if (!p) {
       html += '<div class="hr-muted">正在生成持仓预览…</div></div>';
@@ -341,7 +401,10 @@
 
     var snap = p.snapshot || {};
     html += '<div class="hr-banner ' + (snap.hasExcludedAccounts ? 'hr-banner-warn' : 'hr-banner-info') + '">'
-      + esc(snap.scopeNotice || '') + ' 快照估值时点：' + esc(fmtTime(snap.valuationAt)) + '。处理人仅能查看合并后的匿名占比与分类，隐藏账户原名、股数、金额、成本与备注。</div>';
+      + esc(snap.scopeNotice || '') + ' 快照计价时点：' + esc(fmtTime(snap.valuationAt))
+      + ' · 组合净资产：<strong>' + esc(fmtMoney(snap.totalNetAssetCny)) + '</strong>'
+      + '（证券市值 ' + esc(fmtMoney(snap.totalSecuritiesMvCny)) + ' · 现金 ' + esc(fmtMoney(snap.totalCashCny)) + '）。'
+      + '处理人将查看所选账户的真实持仓明细（含账户名、股数、现价、市值、现金与单股备注），不含成本与浮盈亏。</div>';
     if (snap.valuationIncomplete) {
       html += '<div class="hr-banner hr-banner-warn">部分证券缺少已落库价格或对应币种汇率，以下占比口径为「' + esc(snap.ratioBaseLabel) + '」。</div>';
     }
@@ -353,24 +416,36 @@
     }
 
     html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
-      + '<th>代码</th><th>名称</th><th>分类</th><th>市场/币种</th><th>' + esc(snap.ratioBaseLabel || '占比') + '</th><th>估值说明</th>'
+      + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价状态</th><th>备注说明（选填）</th>'
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
+      var noteVal = Object.prototype.hasOwnProperty.call(state.stockNotes, h.secKey)
+        ? state.stockNotes[h.secKey]
+        : (h.memberNote || '');
       html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
-        + '<td>' + esc(h.market) + '/' + esc(h.currency) + '</td><td>' + esc(fmtPct(h.ratio)) + '</td>'
-        + '<td>' + esc(h.valuationStatus === 'ok' ? '已估值' : (h.missingReason || '估值不完整')) + '</td></tr>';
+        + '<td>' + esc(accountsLabel(h)) + '</td>'
+        + '<td>' + esc(fmtPrice(h.price, h.currency)) + '</td>'
+        + '<td>' + esc(fmtQty(h.quantity)) + '</td>'
+        + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
+        + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
+        + '<td>' + pricingStatusHtml(h) + '</td>'
+        + '<td class="hr-stock-note-cell"><input type="text" class="hr-stock-note-input" data-hr-stock-note="' + esc(h.secKey)
+        + '" maxlength="500" placeholder="可说明买入逻辑或关注点" value="' + esc(noteVal) + '"></td></tr>';
     });
-    html += '<tr><td colspan="4"><strong>现金占比</strong></td><td><strong>' + esc(fmtPct(snap.cashRatio)) + '</strong></td><td>' + (snap.isLeveraged ? '融资负现金' : '正常') + '</td></tr>';
+    html += '<tr><td colspan="6"><strong>现金</strong></td><td><strong>' + esc(fmtMoney(snap.totalCashCny)) + '</strong></td>'
+      + '<td><strong>' + esc(fmtPct(snap.cashRatio)) + '</strong></td>'
+      + '<td>' + (snap.isLeveraged ? '融资负现金' : '正常') + '</td><td class="hr-muted">—</td></tr>';
     html += '</tbody></table></div>';
 
     html += '<div class="hr-field hr-mt-14"><label for="hr-member-note">2. 补充背景说明（选填，例如投资目标、风险偏好）</label>'
       + '<textarea id="hr-member-note" placeholder="可简要说明本次重点关注的问题（勿填写账户密码或敏感隐私）">' + esc(state.memberNote) + '</textarea></div>';
 
     html += '<label class="hr-consent"><input type="checkbox" id="hr-consent-check"' + (state.consentConfirmed ? ' checked' : '') + '>'
-      + '<span>我已核对上述纳入范围与持仓快照，同意仅就本次申请授权平台处理人查看匿名持仓结构，并知悉：' + esc(p.disclaimer || '') + '</span></label>';
+      + '<span>我已核对上述纳入范围与真实持仓快照，同意仅就本次分析授权平台处理人查看所选账户的真实持仓明细与单股备注，并知悉：' + esc(p.disclaimer || '') + '</span></label>';
 
     html += '<div class="hr-actions">'
-      + '<button type="button" class="btn btn-primary" data-hr-act="submit"' + (p.canSubmit ? '' : ' disabled') + '>确认提交申请（占用当前期 1 次额度）</button>'
+      + '<button type="button" class="btn btn-primary" data-hr-act="submit"' + (p.canSubmit ? '' : ' disabled') + '>确认提交（占用当前期 1 次额度）</button>'
       + '<button type="button" class="btn btn-outline" data-hr-act="back-list">取消</button>'
       + '</div></div>';
     return html;
@@ -442,13 +517,22 @@
     }
 
     // 快照持仓明细
-    html += '<div class="hr-card-title hr-mt-16"><span>冻结持仓快照</span><span class="hr-muted">' + esc(snap.scopeNotice || '') + '</span></div>';
+    html += '<div class="hr-card-title hr-mt-16"><span>冻结持仓快照</span><span class="hr-muted">' + esc(snap.scopeNotice || '')
+      + (snap.totalNetAssetCny != null ? (' · 组合净资产 ' + esc(fmtMoney(snap.totalNetAssetCny)) + ' · 现金 ' + esc(fmtMoney(snap.totalCashCny))) : '')
+      + '</span></div>';
     html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
-      + '<th>代码</th><th>名称</th><th>分类</th><th>' + esc(snap.ratioBaseLabel || '占比') + '</th><th>财报复核</th>'
+      + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>财报复核</th><th>备注说明</th>'
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
       html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
-        + '<td>' + esc(fmtPct(h.ratio)) + '</td><td>' + renderFinancialBadge(finMap.get(h.secKey)) + '</td></tr>';
+        + '<td>' + esc(accountsLabel(h)) + '</td>'
+        + '<td>' + esc(fmtPrice(h.price, h.currency)) + '</td>'
+        + '<td>' + esc(fmtQty(h.quantity)) + '</td>'
+        + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
+        + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
+        + '<td>' + renderFinancialBadge(finMap.get(h.secKey)) + '</td>'
+        + '<td class="hr-stock-note-text">' + esc(h.memberNote || '—') + '</td></tr>';
     });
     html += '</tbody></table></div></div>';
     return html;
@@ -482,7 +566,7 @@
       var act = btn.getAttribute('data-hr-act');
       var id = btn.getAttribute('data-id');
       if (act === 'refresh') loadOverview();
-      else if (act === 'start-new') { state.view = 'new'; state.preview = null; loadPreview(null); }
+      else if (act === 'start-new') { state.view = 'new'; state.preview = null; state.stockNotes = {}; loadPreview(null); }
       else if (act === 'back-list') { state.view = 'list'; loadOverview(); }
       else if (act === 'repreview') {
         var checked = Array.prototype.slice.call(root.querySelectorAll('input[data-hr-acct]:checked'))
@@ -491,6 +575,10 @@
       } else if (act === 'submit') {
         var noteEl = document.getElementById('hr-member-note');
         if (noteEl) state.memberNote = noteEl.value;
+        root.querySelectorAll('input[data-hr-stock-note]').forEach(function (el) {
+          var k = el.getAttribute('data-hr-stock-note');
+          if (k) state.stockNotes[k] = el.value;
+        });
         var cEl = document.getElementById('hr-consent-check');
         if (cEl) state.consentConfirmed = !!cEl.checked;
         submitApplication();
@@ -500,6 +588,14 @@
         withdrawRequest(id);
       } else if (act === 'submit-supplement' && id) {
         submitSupplement(id);
+      }
+    });
+    root.addEventListener('input', function (e) {
+      if (e.target && e.target.hasAttribute('data-hr-stock-note')) {
+        var key = e.target.getAttribute('data-hr-stock-note');
+        if (key) state.stockNotes[key] = e.target.value;
+      } else if (e.target && e.target.id === 'hr-member-note') {
+        state.memberNote = e.target.value;
       }
     });
     root.addEventListener('change', function (e) {

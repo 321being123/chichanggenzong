@@ -49,11 +49,29 @@ window.UiActions = (function () {
     }
     return typeof fn === 'function' ? fn : null;
   }
+  function eventMatchesElement(el, eventType) {
+    var tag = (el.tagName || '').toUpperCase();
+    if (tag === 'SELECT') return eventType === 'change';
+    if (tag === 'TEXTAREA') return eventType === 'input' || eventType === 'change';
+    if (tag === 'FORM') return eventType === 'submit';
+    if (tag === 'INPUT') {
+      var inputType = String(el.type || 'text').toLowerCase();
+      if (inputType === 'file' || inputType === 'checkbox' || inputType === 'radio') {
+        return eventType === 'change';
+      }
+      if (inputType === 'button' || inputType === 'submit' || inputType === 'reset') {
+        return eventType === 'click';
+      }
+      return eventType === 'input' || eventType === 'change';
+    }
+    return eventType === 'click';
+  }
   function handleAction(e) {
     var t = e.target;
     if (!t || !t.closest) return;
     var el = t.closest('[data-act]');
     if (!el) return;
+    if (!eventMatchesElement(el, e.type)) return;
     var act = el.getAttribute('data-act');
     if (!act) return;
     // 隐藏控件代理点击（file input 等）

@@ -111,8 +111,8 @@ router.get('/position-comparisons/benchmarks', requireLogin, requirePermission('
 // ========== 持仓页只读查看单个标杆持仓（#190；需 benchmark.view；脱敏标杆物理删金额/数量字段） ==========
 router.get('/position-comparisons/benchmarks/:accountId/positions', requireLogin, requirePermission('benchmark.view'), asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
-  const benchmarkAccountId = Number(req.params.accountId);
-  if (!Number.isInteger(benchmarkAccountId) || benchmarkAccountId <= 0) {
+  const benchmarkAccountId = String(req.params.accountId || '').trim();
+  if (!benchmarkAccountId || benchmarkAccountId.length > 128) {
     return res.status(400).json({ error: '无效的标杆账户编号' });
   }
   const benchRow = await requireBenchmarkOpen(benchmarkAccountId);

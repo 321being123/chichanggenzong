@@ -86,6 +86,10 @@ function closeAdminModal() {
 
 // ====== 鉴权 ======
 function adminShowIdentity(profile) {
+  if (profile && profile.username) {
+    window.username = profile.username;
+    window.myProfile = profile;
+  }
   const user = document.getElementById('admin-user');
   if (user) user.textContent = '当前账号：' + (profile.nickname || profile.username);
 }
@@ -133,6 +137,14 @@ function switchView(view) {
   if (sec) sec.classList.add('active');
   const title = document.getElementById('admin-title');
   if (title) title.textContent = VIEW_TITLES[view] || '管理后台';
+  window.__adminCurrentView = view;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('view') !== view) {
+      url.searchParams.set('view', view);
+      window.history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
+    }
+  } catch (_) {}
   if (view === 'overview') renderOverview();
   else if (view === 'analytics') renderAnalytics();
   else if (view === 'users') renderUsers();

@@ -304,8 +304,8 @@ async function run() {
       assert.strictEqual(upd.json.handler.username, uHandler1);
     });
 
-    // 5. 空仓拦截、多账户合并/排除、美股缺汇率不借用港股汇率、融资负现金、匿名快照脱敏
-    await check('空仓拦截、排除账户、美股缺汇率不借用港股汇率、融资负现金与快照脱敏', async () => {
+    // 5. 空仓拦截、多账户合并/排除、美股缺汇率不借用港股汇率、融资负现金、真实持仓快照（不含成本/浮盈亏）与单股备注
+    await check('空仓拦截、排除账户、美股缺汇率不借用港股汇率、融资负现金与真实持仓快照（不含成本）', async () => {
       // 空仓预览
       const emptyPv = await cMember('POST', '/api/holdings-review/preview', {});
       assert.strictEqual(emptyPv.status, 200);
@@ -313,34 +313,44 @@ async function run() {
 
       // 写入持仓：主账户（600519 茅台 + AAPL 美股缺汇率 + 负现金融资），测试账户（000001 平安银行）
       await pool.query("UPDATE public.accounts SET cash_base = -20000 WHERE username=$1 AND account_name='主账户'", [uMember]);
-      await addPosition(uMember, '主账户', { code: '600519', name: '贵州茅台', price: 1500, quantity: 100, cost: 1400, type: '股票', subtype: '沪市', note: '敏感备注1' });
-      await addPosition(uMember, '主账户', { code: 'AAPL', name: 'Apple', price: 200, quantity: 10, cost: 180, type: '股票', subtype: '美股', note: '敏感备注2' });
-      await addPosition(uMember, '测试账户', { code: '000001', name: '平安银行', price: 10, quantity: 1000, cost: 9, type: '股票', subtype: '深市', note: '敏感备注3' });
+      await addPosition(uMember, '主账户', { code: '600519', name: '贵州茅台', price: 1500, quantity: 100, cost: 1400, type: '股票', subtype: '沪市', note: '长期核心底仓' });
+      await addPosition(uMember, '主账户', { code: 'AAPL', name: 'Apple', price: 200, quantity: 10, cost: 180, type: '股票', subtype: '美股', note: '海外观察仓' });
+      await addPosition(uMember, '测试账户', { code: '000001', name: '平安银行', price: 10, quantity: 1000, cost: 9, type: '股票', subtype: '深市', note: '测试仓位' });
 
       // 确保 USD/CNY 汇率不存在（若有测试库历史数据则仅验证若存在/不存在分支，这里删掉 USD/CNY 测试行不安全，改用一个无汇率的 EUR 持仓）
-      await addPosition(uMember, '主账户', { code: 'SAP.EU', name: 'SAP', price: 100, quantity: 10, cost: 90, type: '股票', subtype: '欧元海外', note: '敏感备注4' });
+      await addPosition(uMember, '主账户', { code: 'SAP.EU', name: 'SAP', price: 100, quantity: 10, cost: 90, type: '股票', subtype: '欧元海外', note: '欧洲软件' });
 
       const pv = await cMember('POST', '/api/holdings-review/preview', { selectedAccounts: ['主账户'] });
       assert.strictEqual(pv.status, 200);
       assert.strictEqual(pv.json.canSubmit, true);
+      assert.strictEqual(pv.json.snapshot.schemaVersion, 2);
       assert.strictEqual(pv.json.snapshot.selectedAccountsCount, 1);
       assert.strictEqual(pv.json.snapshot.excludedAccountsCount, 1);
       assert.strictEqual(pv.json.snapshot.hasExcludedAccounts, true);
       assert.strictEqual(pv.json.snapshot.isLeveraged, true, '负现金应标杠杆');
       assert.ok(pv.json.snapshot.cashRatio < 0, '负现金占比应小于 0');
       assert.ok(pv.json.snapshot.totalSecuritiesRatio > 1, '融资杠杆下证券合计占比应大于 100%');
-      assert.strictEqual(pv.json.snapshot.valuationIncomplete, true, '外币缺汇率应标估值不完整');
-      assert.strictEqual(pv.json.snapshot.ratioBaseLabel, '占可估值组合的比例');
+      assert.strictEqual(pv.json.snapshot.valuationIncomplete, true, '外币缺汇率应标计价不完整');
+      assert.strictEqual(pv.json.snapshot.ratioBaseLabel, '占已计价组合比例');
 
       const sap = pv.json.snapshot.holdings.find((h) => h.code === 'SAP.EU');
       assert.ok(sap && sap.valuationStatus === 'missing_fx', '缺 EUR 汇率应标 missing_fx，不得借用港股汇率');
 
-      // 检查快照零敏感字段泄露
+      // #202/#203：快照保留真实账户/股数/现价/市值/单股备注，但严禁包含成本与浮盈亏
+      const moutai = pv.json.snapshot.holdings.find((h) => h.code === '600519.SH');
+      assert.ok(moutai, '应包含贵州茅台持仓');
+      assert.deepStrictEqual(moutai.accounts, ['主账户'], '应保留真实账户名');
+      assert.strictEqual(moutai.quantity, 100, '应保留真实股数');
+      assert.strictEqual(moutai.price, 1500, '应保留有效现价');
+      assert.strictEqual(moutai.marketValueCny, 150000, '应保留人民币市值');
+      assert.strictEqual(moutai.memberNote, '长期核心底仓', '应自动带入单股持仓备注');
+      assert.strictEqual(pv.json.snapshot.totalCashCny, -20000, '应包含真实总现金');
+      assert.strictEqual(pv.json.snapshot.totalNetAssetCny, 130000, '应包含真实组合净资产');
+
       const snapStr = JSON.stringify(pv.json.snapshot);
-      assert.ok(!snapStr.includes('主账户'), '快照不得泄露真实账户名');
-      assert.ok(!snapStr.includes('敏感备注'), '快照不得泄露原始备注');
-      assert.ok(!snapStr.includes('"quantity"'), '快照不得含股数');
-      assert.ok(!snapStr.includes('"cost"'), '快照不得含成本');
+      assert.ok(!snapStr.includes('"cost"'), '按用户决策快照不得含成本');
+      assert.ok(!snapStr.includes('floatingProfit') && !snapStr.includes('unrealizedProfit'), '按用户决策快照不得含浮盈亏');
+      assert.ok(!snapStr.includes('测试账户'), '已排除的账户不得出现在快照中');
     });
 
     // 6. 价格跳动不冲突、持仓变更报 SNAPSHOT_STALE、幂等重试、撤回返还额度、通知失效
@@ -366,8 +376,11 @@ async function run() {
       assert.strictEqual(stale.status, 409);
       assert.strictEqual(stale.json.code, 'SNAPSHOT_STALE');
 
-      // 重新预览并提交
+      // 重新预览并提交（携带自定义单股备注 #203）
       const pv2 = await cMember('POST', '/api/holdings-review/preview', { selectedAccounts: ['主账户'] });
+      const moutaiKey = (pv2.json.snapshot.holdings.find((h) => h.code === '600519.SH') || {}).secKey;
+      assert.ok(moutaiKey, '应能获取 600519.SH 的 secKey');
+      const customStockNotes = { [moutaiKey]: '准备持有3年以上，关注分红率' };
       const cid = 'cid_ok_' + ts;
       const sub = await cMember('POST', '/api/holdings-review/requests', {
         clientRequestId: cid,
@@ -376,6 +389,7 @@ async function run() {
         consentVersion: pv2.json.consentVersion,
         consentConfirmed: true,
         memberNote: '请帮我看仓位集中度',
+        stockNotes: customStockNotes,
       });
       assert.strictEqual(sub.status, 201);
       req1Id = sub.json.request.id;
@@ -388,6 +402,7 @@ async function run() {
         consentVersion: pv2.json.consentVersion,
         consentConfirmed: true,
         memberNote: '请帮我看仓位集中度',
+        stockNotes: customStockNotes,
       });
       assert.strictEqual(replay.status, 200);
       assert.strictEqual(replay.json.idempotentReplay, true);
@@ -401,8 +416,18 @@ async function run() {
         consentVersion: pv2.json.consentVersion,
         consentConfirmed: true,
         memberNote: '改了备注',
+        stockNotes: customStockNotes,
       });
       assert.strictEqual(conflict.status, 409);
+
+      // 验证工作台可看到真实账号与冻结后的自定义单股备注（且仍不含成本）
+      const wbDet = await cH1('GET', '/api/admin/holdings-review/requests/' + req1Id);
+      assert.strictEqual(wbDet.status, 200);
+      assert.strictEqual(wbDet.json.request.username, uMember, '工作台详情须返回会员真实账号');
+      const wbMoutai = wbDet.json.request.snapshot_payload.holdings.find((h) => h.code === '600519.SH');
+      assert.strictEqual(wbMoutai.memberNote, '准备持有3年以上，关注分红率', '工作台详情须返回冻结的单股备注');
+      assert.strictEqual(wbMoutai.quantity, 120, '工作台详情须返回真实股数');
+      assert.ok(!('cost' in wbMoutai), '工作台详情不得包含成本字段');
 
       // 验证默认处理人 handler1 收到未读站内通知，且铃铛读掉不影响工作台待办数
       const unreadBefore = await cH1('GET', '/api/notifications/unread-count');

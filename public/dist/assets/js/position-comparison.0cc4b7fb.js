@@ -420,14 +420,14 @@
     }
 
     var activeTab = state.holdingsTab === 'benchmark' ? 'benchmark' : 'mine';
-    var selectedId = Number(state.selectedHoldingsBenchmark || benchmarks[0].accountId);
-    if (!benchmarks.some(function (b) { return Number(b.accountId) === selectedId; })) {
-      selectedId = Number(benchmarks[0].accountId);
+    var selectedId = String(state.selectedHoldingsBenchmark || benchmarks[0].accountId || '').trim();
+    if (!benchmarks.some(function (b) { return String(b.accountId) === selectedId; })) {
+      selectedId = String(benchmarks[0].accountId || '').trim();
     }
 
     var optionsHtml = benchmarks.map(function (b) {
       var visLabel = b.visibility === 'public' ? '完整标杆' : '脱敏标杆';
-      return '<option value="' + escapeHtml(String(b.accountId)) + '"' + (Number(b.accountId) === selectedId ? ' selected' : '') + '>' +
+      return '<option value="' + escapeHtml(String(b.accountId)) + '"' + (String(b.accountId) === selectedId ? ' selected' : '') + '>' +
         escapeHtml(b.displayName) + '（' + visLabel + '）</option>';
     }).join('');
 
@@ -452,7 +452,7 @@
       });
       tabsEl.addEventListener('change', function (e) {
         if (e.target && e.target.id === 'pc-holdings-bench-select') {
-          window.positionComparisonPresenter.switchHoldingsTab('benchmark', Number(e.target.value));
+          window.positionComparisonPresenter.switchHoldingsTab('benchmark', String(e.target.value || '').trim());
         }
       });
     }

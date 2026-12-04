@@ -11,10 +11,10 @@ const txControl = require('../repositories/transactionControl');
 const snapshotSvc = require('./holdingsReviewSnapshot');
 const financialsSvc = require('./holdingsReviewFinancials');
 
-const CONSENT_VERSION_CURRENT = 'holdings_review_consent_v1';
+const CONSENT_VERSION_CURRENT = 'holdings_review_consent_v2';
 const DEFAULT_PREFERRED_HANDLER_USERNAME = 'daicunzai';
 const QUOTA_PER_PERIOD = 2;
-const COMPLIANCE_DISCLAIMER = '本报告基于您确认提交的持仓快照及公开财报事实整理，仅用于客观持仓结构与风险暴露分析，不构成个性化证券投资建议或买卖承诺。';
+const COMPLIANCE_DISCLAIMER = '分析是群主的个人专业建议，仅用于参考，不构成个性化证券投资建议或买卖承诺。';
 
 function createError(status, message, extra) {
   const err = new Error(message);
@@ -563,7 +563,22 @@ async function previewPortfolio(authUser, params) {
   };
 }
 
-function buildRequestFingerprint(selectedAccounts, holdingsVersion, consentVersion, memberNote) {
+function sanitizeStockNotes(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  const keys = Object.keys(raw).slice(0, 500);
+  for (let i = 0; i < keys.length; i++) {
+    const k = cleanText(keys[i], 80);
+    if (!k) continue;
+    out[k] = cleanText(raw[keys[i]], 500);
+  }
+  return out;
+}
+
+function buildRequestFingerprint(selectedAccounts, holdingsVersion, consentVersion, memberNote, stockNotes) {
+  const normalizedNotes = stockNotes
+    ? Object.keys(stockNotes).sort().map(function (k) { return [k, stockNotes[k]]; })
+    : [];
   return crypto
     .createHash('sha256')
     .update(JSON.stringify({
@@ -571,6 +586,7 @@ function buildRequestFingerprint(selectedAccounts, holdingsVersion, consentVersi
       holdingsVersion: holdingsVersion || '',
       consentVersion: consentVersion || '',
       memberNote: memberNote || '',
+      stockNotes: normalizedNotes,
     }))
     .digest('hex');
 }
@@ -589,9 +605,10 @@ async function submitRequest(authUser, params) {
   }
   const expectedHoldingsVersion = cleanText(p.holdingsVersion, 64);
   if (!expectedHoldingsVersion) {
-    throw createError(400, '请先完成持仓预览后再提交申请');
+    throw createError(400, '请先完成持仓预览后再提交');
   }
   const memberNote = cleanText(p.memberNote, 1000);
+  const stockNotes = sanitizeStockNotes(p.stockNotes);
 
   // 先查幂等重试凭证，再算可用额度（方案 §12.4）
   const preExisting = await repo.selectRequestBySubjectAndClientReqId(subjectId, clientRequestId);
@@ -600,12 +617,14 @@ async function submitRequest(authUser, params) {
   const preview = await snapshotSvc.buildPortfolioPreview({
     username: username,
     selectedAccounts: p.selectedAccounts,
+    stockNotes: stockNotes,
   });
   const fingerprint = buildRequestFingerprint(
     preview.memberScopePayload.selectedAccounts,
     expectedHoldingsVersion,
     consentVersion,
-    memberNote
+    memberNote,
+    stockNotes
   );
 
   if (preExisting) {

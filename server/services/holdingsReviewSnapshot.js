@@ -19,6 +19,20 @@ function roundRatio(v) {
   return Math.round(v * 1000000) / 1000000;
 }
 
+function roundMoney(v) {
+  if (v == null || !Number.isFinite(v)) return null;
+  return Math.round(v * 100) / 100;
+}
+
+function roundQty(v) {
+  if (v == null || !Number.isFinite(v)) return null;
+  return Math.round(v * 10000) / 10000;
+}
+
+function cleanStockNote(raw) {
+  return String(raw == null ? '' : raw).normalize('NFC').trim().slice(0, 500);
+}
+
 // 识别市场与币种：严禁将港股分支套用到美股或其他外币
 function detectMarketAndCurrency(pos) {
   const rawCode = String(pos.code || '').trim().toUpperCase();
@@ -190,8 +204,11 @@ async function buildPortfolioPreview(options, executor) {
       missingReason = missingReason ? (missingReason + '；缺少已落库有效价格') : '缺少已落库有效价格';
     }
 
-    const mv = (valuationStatus === 'ok') ? (dbPrice * Number(p.quantity || 0) * fxRate) : null;
+    const qty = Number(p.quantity || 0);
+    const mv = (valuationStatus === 'ok') ? (dbPrice * qty * fxRate) : null;
+    const realAcct = String(p.account_name || '').trim() || '默认账户';
     const anonAcct = anonAccountLabelMap.get(p.account_name) || '账户';
+    const posNote = cleanStockNote(p.note);
 
     if (!merged.has(key)) {
       merged.set(key, {
@@ -203,16 +220,26 @@ async function buildPortfolioPreview(options, executor) {
         market: mc.market,
         currency: mc.currency,
         instrumentId: p.instrument_id ? String(p.instrument_id) : null,
+        quantity: qty,
+        price: dbPrice,
+        fxRate: fxRate,
         marketValueCny: mv,
         valuationStatus: valuationStatus,
         missingReason: missingReason,
         quoteTime: quoteTime,
         fxDate: fxDate,
+        accounts: [realAcct],
         anonymousAccounts: [anonAcct],
+        defaultNotes: posNote ? [posNote] : [],
       });
     } else {
       const prev = merged.get(key);
+      if (prev.accounts.indexOf(realAcct) < 0) prev.accounts.push(realAcct);
       if (prev.anonymousAccounts.indexOf(anonAcct) < 0) prev.anonymousAccounts.push(anonAcct);
+      if (posNote && prev.defaultNotes.indexOf(posNote) < 0) prev.defaultNotes.push(posNote);
+      prev.quantity += qty;
+      if (prev.price == null && dbPrice != null) prev.price = dbPrice;
+      if (prev.fxRate == null && fxRate != null) prev.fxRate = fxRate;
       if (mv != null && prev.valuationStatus === 'ok') {
         prev.marketValueCny += mv;
       } else if (valuationStatus !== 'ok') {
@@ -237,21 +264,26 @@ async function buildPortfolioPreview(options, executor) {
   const canSubmit = !isEmpty && hasPositiveDenominator;
   let blockReason = '';
   if (isEmpty) blockReason = '所选账户当前为空仓，无法提交持仓分析';
-  else if (!hasPositiveDenominator) blockReason = '所选组合可核定净资产非正或缺少可估值持仓，暂不可提交';
+  else if (!hasPositiveDenominator) blockReason = '所选组合可核定净资产非正或缺少有效计价持仓，暂不可提交';
 
   const valuationIncomplete = incompleteHoldings.length > 0 || cashDataIncomplete;
-  const ratioBaseLabel = valuationIncomplete ? '占可估值组合的比例' : '占组合净资产比例';
+  const ratioBaseLabel = valuationIncomplete ? '占已计价组合比例' : '占组合净资产比例';
   const isLeveraged = totalCash < 0;
 
   const cashRatio = hasPositiveDenominator ? roundRatio(totalCash / totalValuableNetAsset) : null;
   const totalSecuritiesRatio = hasPositiveDenominator ? roundRatio(totalSecuritiesMv / totalValuableNetAsset) : null;
 
-  // 生成处理人可见的匿名持仓列表（绝对不含账户原名、股数、金额、成本、流水与原始备注）
-  const anonymizedHoldings = mergedList
+  const customStockNotes = (opts.stockNotes && typeof opts.stockNotes === 'object') ? opts.stockNotes : null;
+
+  // 生成处理人可见的真实持仓明细（#202 展示真实账户/股数/现价/市值/单股备注；按用户要求不包含成本与浮盈亏）
+  const snapshotHoldings = mergedList
     .map(function (h) {
       const ratio = (h.valuationStatus === 'ok' && hasPositiveDenominator)
         ? roundRatio(h.marketValueCny / totalValuableNetAsset)
         : null;
+      const defaultNote = cleanStockNote(h.defaultNotes.join('；'));
+      const hasCustom = customStockNotes && Object.prototype.hasOwnProperty.call(customStockNotes, h.secKey);
+      const memberNote = hasCustom ? cleanStockNote(customStockNotes[h.secKey]) : defaultNote;
       return {
         secKey: h.secKey,
         code: h.code,
@@ -261,12 +293,17 @@ async function buildPortfolioPreview(options, executor) {
         market: h.market,
         currency: h.currency,
         instrumentId: h.instrumentId,
+        accounts: h.accounts,
+        quantity: roundQty(h.quantity),
+        price: h.price != null ? Number(h.price) : null,
+        fxRate: h.fxRate != null ? Number(h.fxRate) : null,
+        marketValueCny: h.marketValueCny != null ? roundMoney(h.marketValueCny) : null,
         ratio: ratio,
         valuationStatus: h.valuationStatus,
         missingReason: h.missingReason,
         quoteTime: h.quoteTime,
         fxDate: h.fxDate,
-        anonymousAccounts: h.anonymousAccounts,
+        memberNote: memberNote,
       };
     })
     .sort(function (a, b) {
@@ -277,12 +314,12 @@ async function buildPortfolioPreview(options, executor) {
     });
 
   // 集中度与资产分类分布（辅助处理人写作）
-  const valuedRatios = anonymizedHoldings.filter(function (h) { return h.ratio != null; }).map(function (h) { return h.ratio; });
+  const valuedRatios = snapshotHoldings.filter(function (h) { return h.ratio != null; }).map(function (h) { return h.ratio; });
   const sumTop = function (n) {
     return roundRatio(valuedRatios.slice(0, n).reduce(function (s, v) { return s + v; }, 0));
   };
   const assetDistMap = new Map();
-  anonymizedHoldings.forEach(function (h) {
+  snapshotHoldings.forEach(function (h) {
     if (h.ratio == null) return;
     assetDistMap.set(h.assetType, (assetDistMap.get(h.assetType) || 0) + h.ratio);
   });
@@ -294,21 +331,26 @@ async function buildPortfolioPreview(options, executor) {
     .sort(function (a, b) { return (b.ratio || 0) - (a.ratio || 0); });
 
   const snapshotPayload = {
+    schemaVersion: 2,
+    selectedAccounts: selectedAccounts,
     selectedAccountsCount: selectedAccounts.length,
     excludedAccountsCount: excludedAccounts.length,
     hasExcludedAccounts: excludedAccounts.length > 0,
     scopeNotice: excludedAccounts.length > 0
-      ? '本次申请排除了 ' + excludedAccounts.length + ' 个账户，分析结论仅覆盖已纳入的 ' + selectedAccounts.length + ' 个账户组合。'
-      : '本次申请已纳入名下全部 ' + selectedAccounts.length + ' 个持仓账户。',
+      ? '本次分析排除了 ' + excludedAccounts.length + ' 个账户，分析结论仅覆盖已纳入的 ' + selectedAccounts.length + ' 个账户组合。'
+      : '本次分析已纳入名下全部 ' + selectedAccounts.length + ' 个持仓账户。',
     valuationAt: valuationAt,
     baseCurrency: 'CNY',
     valuationIncomplete: valuationIncomplete,
     ratioBaseLabel: ratioBaseLabel,
     isLeveraged: isLeveraged,
     leverageNotice: isLeveraged ? '当前组合包含融资负现金（证券合计占比可超过 100%），请注意杠杆风险。' : '',
+    totalCashCny: roundMoney(totalCash),
+    totalSecuritiesMvCny: roundMoney(totalSecuritiesMv),
+    totalNetAssetCny: roundMoney(totalValuableNetAsset),
     cashRatio: cashRatio,
     totalSecuritiesRatio: totalSecuritiesRatio,
-    holdingsCount: anonymizedHoldings.length,
+    holdingsCount: snapshotHoldings.length,
     missingValuationCount: incompleteHoldings.length,
     concentration: {
       top1: sumTop(1),
@@ -316,7 +358,7 @@ async function buildPortfolioPreview(options, executor) {
       top5: sumTop(5),
     },
     assetTypeDistribution: assetTypeDistribution,
-    holdings: anonymizedHoldings,
+    holdings: snapshotHoldings,
   };
 
   const memberScopePayload = {

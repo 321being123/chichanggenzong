@@ -2246,7 +2246,10 @@
           "public/js/admin-notifications.js",
           "public/js/presenters/admin-notifications-presenter.js",
           "public/js/presenters/admin-presenter.js",
-          "public/js/admin.js"
+          "public/js/admin.js",
+          "public/js/presenters/feedback-presenter.js",
+          "public/js/feedback.js",
+          "public/js/feedback-fab.js"
         ],
         "requiredSymbols": [
           "siteApi"

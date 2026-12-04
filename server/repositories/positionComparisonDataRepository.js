@@ -51,7 +51,7 @@ async function listBenchmarks(currentUsername) {
 async function loadEffectivePositions(username, accountName) {
   const { rows } = await pool.query(
     `SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity,
-            cost::float8 AS cost, type, subtype, note, instrument_id
+            cost::float8 AS cost, type, market, subtype, note, instrument_id
        FROM positions WHERE username=$1 AND account_name=$2 AND quantity > 0`,
     [username, accountName]
   );

@@ -161,17 +161,17 @@
   }
 }
 
-/* ===== 全局悬浮「提交反馈」入口：页面最左侧中央竖排标签，任何页面常驻 ===== */
+/* ===== 全局悬浮「提交反馈」入口：页面最左侧中央窄版竖排标签，主站/模拟股市/管理后台统一常驻（#200 收窄） ===== */
 .fb-fab {
   position: fixed; left: 0; top: 50%; transform: translateY(-50%);
   z-index: 990; writing-mode: vertical-rl;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 14px 8px;
+  padding: 10px 4px;
   border: 1px solid var(--border-strong); border-left: none;
-  border-radius: 0 var(--r-md) var(--r-md) 0;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
   background: var(--bg-surface); color: var(--primary-text);
-  font-family: var(--font-sans); font-size: var(--fs-sm); font-weight: 600;
-  letter-spacing: 0.16em; cursor: pointer;
+  font-family: var(--font-sans); font-size: var(--fs-xs); font-weight: 600;
+  line-height: 1.15; letter-spacing: 0.1em; cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }

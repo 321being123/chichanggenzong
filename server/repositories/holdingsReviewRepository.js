@@ -413,10 +413,11 @@ async function countWorkbenchPending(actorSubjectId, canAssign, executor) {
   return rows[0] || { mine_pending: 0, unassigned_pending: 0, total_pending: 0 };
 }
 
-// 工作台详情：绝不查询 member_scope_payload，只返回匿名化 snapshot_payload 与草稿
+// 工作台详情：返回授权范围内的真实持仓快照与草稿（#202 含会员真实账号与昵称，仍严守处理人分派归属校验）
 async function selectRequestForWorkbench(requestId, executor) {
   const { rows } = await runner(executor).query(
     `SELECT r.id::text AS id, r.subject_id::text AS subject_id, r.period_id::text AS period_id,
+            r.username,
             r.coverage_year, r.status, r.paused_by_revocation, r.paused_reason,
             r.assigned_handler_subject_id::text AS assigned_handler_subject_id,
             r.assigned_handler_username, r.claimed_at,
@@ -428,7 +429,7 @@ async function selectRequestForWorkbench(requestId, executor) {
             r.draft_revision, r.draft_payload, r.draft_financial_baselines,
             r.draft_updated_by, r.draft_updated_at,
             r.latest_report_version, r.published_at, r.created_at, r.updated_at,
-            COALESCE(NULLIF(u.nickname, ''), '会员') AS member_label
+            COALESCE(NULLIF(u.nickname, ''), r.username) AS member_label
        FROM public.holdings_review_requests r
        LEFT JOIN public.users u ON u.username = r.username AND u.subject_id = r.subject_id
       WHERE r.id = $1::bigint`,
@@ -661,7 +662,7 @@ async function selectPositionsForAccounts(username, accountNames, executor) {
   if (!accountNames || !accountNames.length) return [];
   const { rows } = await runner(executor).query(
     `SELECT id, account_name, code, name, price::float8 AS price, quantity::float8 AS quantity,
-            type, subtype, market, instrument_id
+            type, subtype, market, note, instrument_id
        FROM public.positions
       WHERE username = $1
         AND account_name = ANY($2::text[])

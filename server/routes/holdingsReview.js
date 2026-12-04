@@ -38,6 +38,7 @@ router.post('/requests', asyncHandler(async (req, res) => {
     consentVersion: body.consentVersion,
     consentConfirmed: Boolean(body.consentConfirmed),
     memberNote: body.memberNote,
+    stockNotes: body.stockNotes,
   });
   res.status(result.idempotentReplay ? 200 : 201).json(result);
 }));

@@ -133,7 +133,7 @@ function cleanText(v, max) {
 }
 
 // 问题页面：只保留站内白名单路径与业务参数，不保存账户名、凭证或外部 URL
-const ALLOWED_PAGE_KEYS = ['main', 'sub', 'case', 'code', 'metric', 'kind', 'feedback'];
+const ALLOWED_PAGE_KEYS = ['main', 'sub', 'case', 'code', 'metric', 'kind', 'feedback', 'view'];
 function normalizePagePath(raw) {
   const value = cleanText(raw, 1000);
   if (!value) return '';

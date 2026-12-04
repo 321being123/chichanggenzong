@@ -1025,20 +1025,21 @@ body > svg[version="1.1"] {
 .ks-article-header {
   margin-bottom: 32px;
   padding-bottom: 22px;
-  border-bottom: 1px solid #eceef2;
+  border-bottom: 1px solid var(--border-default, #d8dde6);
 }
 
-/* 阅读视图标题吸顶（2026-10-31 反馈 #8）：长文向上滚动时标题跟随顶部导航停留，避免失去当前文章上下文。
-   top 统一取 --site-nav-height（桌面 52px，手机由 mobile-ui.js 写入含安全区的真实高度）；
-   背景必须不透明，否则正文会从标题下方穿出。 */
+/* 阅读视图标题吸顶（2026-10-31 反馈 #8；2026-12-04 反馈 #196）：
+   用独立浅底色块 + 清晰下边框与轻阴影区分标题元信息区与正文区，滚动时层次清晰不穿字。 */
 .ks-page[data-view="read"] .ks-article-header {
   position: sticky;
   top: var(--site-nav-height);
   z-index: 90;
-  padding-top: 8px;
-  padding-bottom: 16px;
-  margin-bottom: 24px;
-  background: var(--ks-surface);
+  margin: -44px -52px 28px;
+  padding: 24px 52px 16px;
+  background: var(--bg-subtle, #f4f6f9);
+  border-bottom: 1px solid var(--border-default, #d8dde6);
+  border-radius: 13px 13px 0 0;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .05);
 }
 
 .ks-article h1 {
@@ -1921,6 +1922,11 @@ body > svg:first-child[version="1.1"] {
     padding: 28px 20px 32px;
   }
 
+  .ks-page[data-view="read"] .ks-article-header {
+    margin: -28px -20px 22px;
+    padding: 18px 20px 14px;
+  }
+
   .ks-article h1 {
     font-size: var(--fs-xl);
   }
@@ -1994,6 +2000,7 @@ body > svg:first-child[version="1.1"] {
   #ks-read-outline.mobile-expanded { display:block; }
   #ks-read-outline li > span { display:block; min-height:44px; padding:10px 0; }
   .ks-article, .ks-comments { padding:20px 16px; }
+  .ks-page[data-view="read"] .ks-article-header { margin:-20px -16px 18px; padding:14px 16px 12px; }
   .ks-content { font-size:16px; line-height:1.75; overflow-wrap:anywhere; }
   .ks-content img, .ks-content video, .ks-content iframe { max-width:100%; height:auto; }
   .ks-content pre { display:block; max-width:100%; overflow-x:auto; }

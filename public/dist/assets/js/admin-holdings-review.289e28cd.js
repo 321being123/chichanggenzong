@@ -41,20 +41,19 @@
   }
 
   async function adminReq(method, url, body) {
-    var res = await fetch(api(url), {
-      method: method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      credentials: 'same-origin',
-    });
-    var data = await res.json().catch(function () { return {}; });
-    if (!res.ok) {
-      var err = new Error(data.error || ('请求失败 (' + res.status + ')'));
-      err.status = res.status;
-      err.data = data;
+    if (!window.siteApi || typeof window.siteApi.requestOrThrow !== 'function') {
+      throw new Error('网络客户端未就绪，请刷新页面重试');
+    }
+    try {
+      return await window.siteApi.requestOrThrow(url, {
+        method: method,
+        headers: body !== undefined ? window.siteApi.jsonHeaders() : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      if (err && err.payload && !err.data) err.data = err.payload;
       throw err;
     }
-    return data;
   }
 
   async function loadWorkbench() {

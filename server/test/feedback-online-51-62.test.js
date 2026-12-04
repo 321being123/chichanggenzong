@@ -42,7 +42,7 @@ check('#53 导出 Excel 按钮统一轮廓风格与靠右对齐', () => {
   const coreTables = read('public', 'shared', 'core-tables.js');
   const html = read('public', 'index.html');
   assert.ok(!coreTables.includes('btn-success btn-sm" data-act="exportToExcel"'), '持仓导出按钮不得再使用绿色实心 btn-success');
-  assert.ok(coreTables.includes('btn-outline btn-sm filter-bar-btn" data-act="exportToExcel"'), '持仓导出按钮必须使用统一轮廓风格');
+  assert.ok(/btn-outline btn-sm filter-bar-btn(?:\s+u-ml-auto)?" data-act="exportToExcel"/.test(coreTables), '持仓导出按钮必须使用统一轮廓风格');
   assert.ok(html.includes('id="bond-safety-export" data-act="exportBondSafety">导出 Excel<'), '可转债安全性导出按钮文案须统一为 导出 Excel');
   assert.ok(/id="bond-list-visible"><\/span>\s*<span class="bond-feature-spacer"><\/span>\s*<button class="btn btn-outline btn-sm" id="bond-list-refresh"/.test(html), '上市可转债刷新与导出按钮须靠右对齐');
 });

@@ -21,7 +21,7 @@ check('#8 阅读视图标题吸顶，且 top 与导航高度变量对齐', () =>
   assert.ok(rule, '缺少阅读视图标题吸顶规则');
   assert.ok(/position:\s*sticky/.test(rule[0]), '标题必须 sticky');
   assert.ok(/top:\s*var\(--site-nav-height\)/.test(rule[0]), 'top 必须取 --site-nav-height，手机端含安全区');
-  assert.ok(/background:\s*var\(--ks-surface\)/.test(rule[0]), '吸顶需不透明背景，否则正文从标题下穿出');
+  assert.ok(/background:\s*var\(--(?:ks-surface|bg-subtle)/.test(rule[0]), '吸顶需不透明背景，否则正文从标题下穿出');
 });
 
 check('#8 吸顶只作用于阅读视图，不影响列表/编辑视图', () => {
@@ -32,12 +32,12 @@ check('#8 吸顶只作用于阅读视图，不影响列表/编辑视图', () => 
   assert.ok(!/position:\s*sticky/.test(plain[0]), '默认文章头不应全局吸顶');
 });
 
-check('#7 筛选栏按钮统一尺寸（桌面 36px / 手机 44px）', () => {
+check('#7/#199 筛选栏按钮统一紧凑尺寸（桌面 28px / 手机 44px）', () => {
   const css = read('shared/style.css');
   const desk = css.match(/(?:^|\n)\.filter-bar \.btn\s*\{[^}]*\}/);
   assert.ok(desk, '缺少 .filter-bar .btn 统一尺寸规则');
-  assert.ok(/min-height:\s*36px/.test(desk[0]), '桌面筛选栏按钮应与同栏输入框同高（36px）');
-  assert.ok(/font-size:\s*13px/.test(desk[0]), '桌面筛选栏按钮字号应与筛选栏一致（13px）');
+  assert.ok(/min-height:\s*(?:var\(--btn-h-sm\)|28px)/.test(desk[0]), '桌面筛选栏按钮应与同栏输入框及标题栏 .btn-sm 同高（28px）');
+  assert.ok(/font-size:\s*(?:var\(--fs-xs\)|12px)/.test(desk[0]), '桌面筛选栏按钮字号应与筛选栏一致（12px）');
   const mobile = css.match(/\.filter-bar \.btn,\s*\.filter-bar \.filter-bar-btn\s*\{\s*min-height:\s*44px;?\s*\}/);
   assert.ok(mobile, '手机端筛选栏所有按钮（不只是 .filter-bar-btn）都应 ≥44px');
 });

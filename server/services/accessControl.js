@@ -50,6 +50,20 @@ const PERMISSIONS = {
     feature: '模拟沙盘', scope: 'frontend', assignableToCustomRole: true,
     label: '模拟沙盘教师端（建场、控场、公布结果与课堂投屏）',
   },
+  'holdings_review.submit': {
+    feature: '持仓分析', scope: 'frontend', assignableToCustomRole: true,
+    label: '作为有效社群会员提交整体持仓分析申请（仅授权动作不自动成为社群会员）',
+  },
+
+  // ---- 持仓分析工作台（scope: 'admin'）----
+  'holdings_review.handle': {
+    feature: '持仓分析', scope: 'admin', assignableToCustomRole: true,
+    label: '在工作台领取、查看匿名持仓快照、编写草稿并发布持仓分析报告',
+  },
+  'holdings_review.assign': {
+    feature: '持仓分析', scope: 'admin', assignableToCustomRole: true,
+    label: '查看持仓分析分派元数据、配置默认接单人及改派申请',
+  },
 
   // ---- 内容审核与反馈（scope: 'admin'）----
   'articles.moderate': {
@@ -214,6 +228,7 @@ const SYSTEM_ADMIN_PERMISSIONS = [
   'integrations.read', 'integrations.write',
   'jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts',
   'arbitrage.read', 'arbitrage.review', 'arbitrage.sync',
+  'holdings_review.handle', 'holdings_review.assign',
   'ops.manage', 'benchmark.publish', 'feedback.release', 'feedback.verify',
 ];
 

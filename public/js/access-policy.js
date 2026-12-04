@@ -20,6 +20,7 @@
     'holdings',
     'profile',
     'position-compare',
+    'holdings-review',
     'notifications',
     'stock-selection'
   ];

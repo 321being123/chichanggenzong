@@ -2025,6 +2025,62 @@
       "note": "手机端社群会员一页免验证码登记页逻辑；取数经 siteApi"
     },
     {
+      "path": "public/js/holdings-review.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "社群会员持仓分析会员端页面：权益概览、持仓预览确认、提交/撤回/补说明与已发布报告财报复核"
+    },
+    {
+      "path": "public/js/admin-holdings-review.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "后台社群会员持仓分析工作台：默认处理人配置、改派、领取、匿名持仓快照查看与报告草稿/发布"
+    },
+    {
+      "path": "server/services/holdingsReviewService.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析核心服务：权益期与每期两次额度、申请生命周期、默认处理人/改派、通知同事务写入与撤回联动；0 SQL"
+    },
+    {
+      "path": "server/services/holdingsReviewSnapshot.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析多账户合并、多币种估值校验与处理人匿名快照服务；0 SQL"
+    },
+    {
+      "path": "server/services/holdingsReviewFinancials.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析只读财报复核与披露基线判定服务；0 SQL"
+    },
+    {
+      "path": "server/repositories/holdingsReviewRepository.js",
+      "role": "repository",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析仓储：权益期、申请单、报告版本、操作记录、默认配置与只读持仓/财报查询"
+    },
+    {
+      "path": "server/routes/holdingsReview.js",
+      "role": "interface",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析会员本人接口路由（/api/holdings-review）"
+    },
+    {
+      "path": "server/routes/adminHoldingsReview.js",
+      "role": "interface",
+      "batch": 3,
+      "status": "registered",
+      "note": "社群会员持仓分析后台工作台与分派配置路由（/api/admin/holdings-review）"
+    },
+    {
       "path": "server/services/membershipService.js",
       "role": "application",
       "batch": 3,
@@ -2183,6 +2239,7 @@
           "public/js/admin-analytics.js",
           "public/js/presenters/admin-analytics-presenter.js",
           "public/js/admin-membership.js",
+          "public/js/admin-holdings-review.js",
           "public/js/admin-access.js",
           "public/js/admin-feedback.js",
           "public/js/presenters/admin-feedback-presenter.js",

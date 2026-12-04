@@ -25,7 +25,8 @@ function switchMain(main, noPushState, bondSub) {
       if (main !== 'bond-safety' && main !== 'feedback') params.delete('sub');
       else if (bondSub) params.set('sub', bondSub);
       if (main !== 'feedback') params.delete('feedback');
-      if (main !== 'notifications') params.delete('notification');
+      if (main !== 'holdings-review') params.delete('request');
+      if (main !== 'notifications' && main !== 'holdings-review') params.delete('notification');
       if (main !== 'notifications') params.delete('unread');
       if (main !== 'stock-analysis' && main !== 'bond-safety') params.delete('code');
     }
@@ -54,7 +55,8 @@ function switchMain(main, noPushState, bondSub) {
   var lazySection = { 'bond-safety': 'bond-safety', 'stock-analysis': 'stock-analysis',
     'stock-selection': 'stock-selection',
     'market-volatility': 'market-volatility', knowledge: 'knowledge', ipo: 'ipo',
-    feedback: 'feedback', 'position-compare': 'position-compare', holdings: 'holdings' }[main];
+    feedback: 'feedback', 'position-compare': 'position-compare',
+    'holdings-review': 'holdings-review', holdings: 'holdings' }[main];
   var ready = (lazySection && window.LazySections) ? LazySections.ensureSection(lazySection) : Promise.resolve();
   return ready.then(function () {
     if (main === 'profile') loadProfile();
@@ -85,11 +87,17 @@ function switchMain(main, noPushState, bondSub) {
     }
     if (main === 'home') loadHomeDashboard();
     if (main === 'holdings' && username && typeof doAutoRefresh === 'function') {
+      if (window.HoldingsReview && typeof window.HoldingsReview.initHoldingsEntry === 'function') {
+        window.HoldingsReview.initHoldingsEntry();
+      }
       var ready2 = window.accountDataReady || Promise.resolve();
       ready2.then(function () {
         if (typeof renderAll === 'function') renderAll();
         return doAutoRefresh();
       }).catch(function (e) { showToast('行情刷新失败: ' + (e.message || e)); });
+    }
+    if (main === 'holdings-review' && window.HoldingsReview && typeof window.HoldingsReview.onPageEnter === 'function') {
+      window.HoldingsReview.onPageEnter();
     }
     // 仓位对比页：统一由 ACCESS_POLICY 校验 benchmark.view；无权限时显示提示，不发标杆请求
     if (main === 'position-compare') {

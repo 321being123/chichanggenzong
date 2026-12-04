@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="vendor/vditor/dist/index.css?v=20260904">
 <link rel="stylesheet" href="css/knowledge.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/feedback.css?v=__APP_VERSION__">
+<link rel="stylesheet" href="css/holdings-review.css?v=__APP_VERSION__">
 <script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
 <script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
@@ -170,7 +171,7 @@
   <div class="table-wrap">
     <div class="table-header">
       <h3>持仓明细</h3>
-      <div id="position-comp-controls" class="pc-controls"></div>
+      <div class="pc-controls"><span id="position-comp-controls"></span><span id="holdings-review-entry-wrap"></span></div>
     </div>
     <div class="u-pad-b18">
       <div id="positions-table"></div>
@@ -330,6 +331,19 @@
       </div>
     </div>
     <div id="position-compare-page-body"><div class="pc-page-empty">请先选择一个标杆账户开始对比。</div></div>
+  </div>
+</div>
+
+<!-- 社群会员持仓分析（一级页：权益与额度 / 申请预览 / 我的报告与财报复核） -->
+<div class="main-page" id="main-holdings-review">
+  <div class="hr-page">
+    <div class="hr-head">
+      <h2>社群会员持仓分析</h2>
+      <div class="hr-head-actions">
+        <button type="button" class="btn btn-outline btn-sm" data-act="HoldingsReview.goBackHoldings">← 返回持仓</button>
+      </div>
+    </div>
+    <div id="holdings-review-page-body"><div class="hr-card"><div class="hr-muted">正在加载…</div></div></div>
   </div>
 </div>
 
@@ -1506,6 +1520,7 @@
 <!-- 持仓页标题右侧的「仓位对比」按钮与官方标杆发布下拉也由本脚本渲染，故 holdings 栏目同样需要加载 -->
 <script type="text/lazy" data-lazy-section="position-compare holdings" src="js/presenters/position-comparison-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="position-compare holdings" src="js/position-comparison.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="holdings-review holdings" src="js/holdings-review.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="knowledge" src="vendor/vditor/dist/index.min.js?v=20260904"></script>
 <script type="text/lazy" data-lazy-section="knowledge" src="shared/md-safe.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="knowledge" src="js/presenters/knowledge-presenter.js?v=__APP_VERSION__"></script>

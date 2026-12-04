@@ -10,6 +10,7 @@ const accessControl = require('./accessControl');
 const accessRepo = require('../repositories/accessControlRepository');
 const repo = require('../repositories/membershipRepository');
 const txControl = require('../repositories/transactionControl');
+const holdingsReviewService = require('./holdingsReviewService');
 
 const PAID_MEMBER_ROLE = 'custom.paid_member';
 const PHONE_RE = /^1[3-9]\d{9}$/;
@@ -195,6 +196,15 @@ async function applyApproveInTx(client, claim, batch, actor, requestId, reviewNo
   });
 
   await sendMembershipApprovedNotification(client, claim.username, batch.title, grantedExpiresAt);
+  // 同事务同步社群会员持仓分析权益期（§12.1：按主体与权益年唯一落账，续期顺延边界，复用已用次数）
+  await holdingsReviewService.syncPeriodOnMembershipApproveInTx(client, {
+    subjectId: claim.subject_id,
+    username: claim.username,
+    claimId: claim.id,
+    batch: batch,
+    approvedAt: new Date(),
+    actor: actor || '',
+  });
   return {
     claimId: claim.id,
     username: claim.username,
@@ -682,6 +692,14 @@ async function revokeClaim(params) {
       id: claim.id, status: 'revoked', reviewedBy: p.actor || '', reviewNote: note,
     });
     await repo.adjustBatchClaimedCount(client, claim.batch_id, -1);
+    // 同事务重新核算持仓分析权益期：若失权则关闭待受理单并返还原期次数，已受理单暂停处理并失效待办（§12.4）
+    await holdingsReviewService.reconcileOnMembershipRevokeInTx(client, {
+      subjectId: claim.subject_id,
+      username: claim.username,
+      revokedClaimId: claim.id,
+      actor: p.actor || '',
+      requestId: p.requestId || '',
+    });
     await accessRepo.insertAudit(client, {
       actor: p.actor || '',
       action: 'membership_claim_revoke',

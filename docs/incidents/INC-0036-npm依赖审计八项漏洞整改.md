@@ -41,3 +41,7 @@
 本轮独立于10-08已关闭的8项。npm审计确认body-parser压缩请求体尾部字节DoS、Multer异步fileFilter请求结束DoS、Undici解析/校验与内容编码DoS、Nodemailer收件人语法歧义；按官方npm升级body-parser1.20.9、Multer2.5.0、Undici8.12.3、Nodemailer10.2.1，不做强制跨主版本升级。
 
 本地审计0；真实本机HTTP验证压缩JSON/异常尾部400和multipart文件上传，新Undici请求可用；离线MIME及三类收件人语法隔离、原DOCX CLI与vendor兼容通过，未发送真实邮件。完整测试与生产npm ci/审计、服务/接口验收待最终记录。
+
+## 2026-12-04 IPO 发布依赖审计阻断
+
+0.9.6.20 首个进入 CI 的候选 ab8b791c 依赖审计失败。npm 当次报告将 GHSA-hrxw-jjj6-2g2j 判为 high；维护方公告给出的修复下限为 3.5.0。仓库解析到 3.4.17，Web 另外交付同版本的独立浏览器资源。0.9.6.20 候选同步升级锁文件、浏览器副本和首页、公开分享、IPO 报告三处缓存参数至 3.5.1。复跑 npm audit --audit-level=high 退出 0，另有 7 项 moderate。发布验收以本版本发布回执为准。[维护方公告](https://github.com/cure53/DOMPurify/security/advisories/GHSA-hrxw-jjj6-2g2j)。

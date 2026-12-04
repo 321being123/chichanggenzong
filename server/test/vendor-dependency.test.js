@@ -1,7 +1,7 @@
 // ========== 前端 vendored 依赖版本一致性 ==========
 // 背景：DOM 净化库以 vendor 文件形式被页面直接引用，不经过打包。
 // 只改 package.json 不会更新浏览器实际加载的代码，必须同步替换 vendor 文件与页面缓存参数。
-// 本轮 dompurify 3.4.16 → 3.4.17 修复 GHSA-cg2g-xh64-v4q7 / GHSA-mrv2-3pqr-j5jr / GHSA-c6gr-qvv4-5v3f。
+// 测试同一版本的 npm 安装、浏览器资源与缓存参数。
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -44,12 +44,12 @@ function pageVersionRefs() {
   return refs;
 }
 
-test('vendor 文件版本不低于修复版 3.4.17', () => {
+test('vendor 文件版本不低于修复版 3.5.0', () => {
   const version = vendorVersion();
-  const [major, minor, patch] = version.split('.').map(Number);
+  const [major, minor] = version.split('.').map(Number);
   assert.ok(
-    major > 3 || (major === 3 && (minor > 4 || (minor === 4 && patch >= 17))),
-    `vendor 版本 ${version} 仍受 GHSA-cg2g-xh64-v4q7 等影响，需 >= 3.4.17`
+    major > 3 || (major === 3 && minor >= 5),
+    `vendor 版本 ${version} 仍受 GHSA-hrxw-jjj6-2g2j影响，需 >= 3.5.0`
   );
 });
 

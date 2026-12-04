@@ -691,8 +691,15 @@ router.patch('/positions/:id/meta', requireLogin, asyncHandler(assertOwnership),
   if (!accountName) return res.status(400).json({ error: '缺少 account' });
   const username = req.session.user;
   const patch = {};
-  for (const f of ['name', 'type', 'subtype', 'note']) {
+  for (const f of ['name', 'type', 'market', 'subtype', 'note']) {
     if (req.body[f] !== undefined) patch[f] = req.body[f];
+  }
+  if (patch.subtype !== undefined) {
+    const classifyCode = require('../../public/js/code-classify');
+    if (patch.market === undefined && ['沪市', '深市', '京市', '港股', '美股'].includes(String(patch.subtype).trim())) {
+      patch.market = String(patch.subtype).trim();
+    }
+    patch.subtype = classifyCode.normalizeSubtype(patch.subtype);
   }
   if (Object.keys(patch).length === 0) return res.status(400).json({ error: '没有要修改的字段' });
   try {
@@ -942,7 +949,8 @@ router.post('/nav/import', requireLogin, asyncHandler(assertOwnership), requireV
       e.status = 422;
       throw e;
     }
-    if (!preserveExistingAnchor && anchorPositions.some((p) => Number(p.quantity) !== 0 && p.subtype === '港股') && !(systemRate > 0)) {
+    const isHkPos = (p) => require('../../public/js/code-classify').isHkMarketOrSubtype(p);
+    if (!preserveExistingAnchor && anchorPositions.some((p) => Number(p.quantity) !== 0 && isHkPos(p)) && !(systemRate > 0)) {
       const e = new Error('历史导入日期缺少港币兑人民币汇率，无法建立精确锚点');
       e.status = 422;
       throw e;
@@ -952,7 +960,7 @@ router.post('/nav/import', requireLogin, asyncHandler(assertOwnership), requireV
       if (quantity === 0) return sum;
       const price = requestedAnchorDate === todayCN() ? (Number(p.price) || 0) : dayPrices.get(String(p.code));
       const mv = price * quantity;
-      return sum + (p.subtype === '港股' ? mv * systemRate : mv);
+      return sum + (isHkPos(p) ? mv * systemRate : mv);
     }, 0);
     const priorLatestCash = currentNav.length && currentNav[currentNav.length - 1].cashCny != null
       ? Number(currentNav[currentNav.length - 1].cashCny) : null;
@@ -1005,7 +1013,7 @@ router.post('/nav/import', requireLogin, asyncHandler(assertOwnership), requireV
             await navImportRepository.upsertAnchorDailyPrice(
               [username, accountName, accountId, requestedAnchorDate, p.code, p.name || '', price,
                 // 只对明确港股给 HK；其余交给仓储按代码长度兜底（5 位港股、6 位 A 股）。
-                p.subtype === '港股' ? 'HK' : null], client,
+                isHkPos(p) ? 'HK' : null], client,
             );
           }
         }
@@ -1015,10 +1023,10 @@ router.post('/nav/import', requireLogin, asyncHandler(assertOwnership), requireV
           const price = maxImportDate === todayCN()
             ? (Number(p.price) || 0)
             : (dayPrices.get(String(p.code)) > 0 ? dayPrices.get(String(p.code)) : (Number(p.quantity) === 0 ? 0 : null));
-          const fx = p.subtype === '港股' ? systemRate : 1;
+          const fx = isHkPos(p) ? systemRate : 1;
           await navImportRepository.insertPositionSnapshot(
             [importBatchId, username, accountName, maxImportDate, p.code, Number(p.quantity) || 0,
-              price, p.subtype === '港股' ? 'HKD' : 'CNY', fx,
+              price, isHkPos(p) ? 'HKD' : 'CNY', fx,
               round(price * (Number(p.quantity) || 0) * fx, 2),
               anchorPriceDate && anchorPriceDate !== requestedAnchorDate ? 'system_previous_close' : 'system_daily_price'],
             client,
@@ -1128,12 +1136,13 @@ router.post('/nav/import/preview', requireLogin, asyncHandler(assertOwnership), 
   const priceMap = anchorPriceData.prices;
   const anchorPriceDate = anchorPriceData.priceDate;
   const missingCodes = anchorPositions.filter(p => Number(p.quantity) !== 0 && maxDate !== todayCN() && (!anchorPriceDate || !(priceMap.get(String(p.code)) > 0))).map(p => String(p.code));
-  const missingFx = anchorPositions.some(p => Number(p.quantity) !== 0 && p.subtype === '港股') && !(systemRate > 0);
+  const isHkPosPreview = (p) => require('../../public/js/code-classify').isHkMarketOrSubtype(p);
+  const missingFx = anchorPositions.some(p => Number(p.quantity) !== 0 && isHkPosPreview(p)) && !(systemRate > 0);
   const systemMarketValue = missingCodes.length || missingFx ? null : anchorPositions.reduce((s, p) => {
     const quantity = Number(p.quantity) || 0;
     if (quantity === 0) return s;
     const price = maxDate === todayCN() ? Number(p.price) || 0 : priceMap.get(String(p.code));
-    return s + price * quantity * (p.subtype === '港股' ? systemRate : 1);
+    return s + price * quantity * (isHkPosPreview(p) ? systemRate : 1);
   }, 0);
   const inputHash = crypto.createHash('sha256').update(JSON.stringify({ mode: req.body.mode || 'merge', records: normalized.map(r => ({ ...r, hkRate: null })) })).digest('hex');
   res.json({ ok: true, rowCount: normalized.length, rangeStart: normalized.reduce((m, r) => !m || r.date < m ? r.date : m, ''), rangeEnd: maxDate, inputHash, systemMarketValueAtSnapshot: systemMarketValue, calcStatus: systemMarketValue == null || unresolvedTradeIds.length ? 'data_incomplete' : 'ready', missingCodes: [...new Set(missingCodes)], missingFx, unresolvedTradeIds, positionPriceDate: anchorPriceDate, positionPriceFallback: anchorPriceDate && anchorPriceDate !== maxDate ? 'previous_complete_close' : null });

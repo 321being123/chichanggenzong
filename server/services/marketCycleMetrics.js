@@ -84,8 +84,9 @@ async function actualPosition(username, account) {
   if (!username || !account) return null;
   const data = await loadAccountSummary(username, account);
   let equity = 0, total = Number(data.cash) || 0;
+  const classifyCode = require('../../public/js/code-classify');
   for (const row of data.positions || []) {
-    const value = Number(row.price || 0) * Number(row.quantity || 0) * (row.subtype === '港股' ? Number(data.hkRate || 0) : 1);
+    const value = Number(row.price || 0) * Number(row.quantity || 0) * (classifyCode.isHkMarketOrSubtype(row) ? Number(data.hkRate || 0) : 1);
     total += value;
     if (row.type === '股权') equity += value;
   }

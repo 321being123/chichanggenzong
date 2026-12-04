@@ -240,22 +240,191 @@ async function detectCodeNameConflicts(items, query, options = {}) {
   });
 }
 
+function buildNameCandidate(row) {
+  const canonical = String(row.canonical_code || row.ts_code || '').trim().toUpperCase();
+  const bareCode = cleanCode(canonical);
+  if (!bareCode) return null;
+  const rawName = String(row.name || '').trim();
+  const cls = classifyCode(canonical || bareCode, rawName) || {};
+  const isHk = String(row.market || '').toUpperCase() === 'HK' || /\.HK$/i.test(canonical) || !!cls.isHK;
+  const code = isHk ? bareCode.padStart(5, '0') : (/^\d+$/.test(bareCode) ? bareCode.padStart(6, '0') : bareCode);
+  const market = isHk ? 'HK' : (cls.market === 'us' ? 'US' : 'CN');
+  const marketLabel = isHk ? '港股' : (cls.marketLabel || (canonical.endsWith('.SH') ? '沪市' : canonical.endsWith('.BJ') ? '京市' : '深市'));
+  const rawData = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+  const isHkConnect = isHk && Boolean(
+    rawData.is_hk_connect || rawData.hk_connect || rawData.southbound ||
+    rawData.isSouthbound || rawData.stock_connect || row.is_hk_connect
+  );
+  return {
+    code,
+    canonicalCode: canonical || (isHk ? `${code}.HK` : code),
+    name: rawName,
+    market,
+    marketLabel,
+    type: cls.type || (row.asset_class === 'convertible_bond' ? '债权' : '股权'),
+    subtype: cls.subtype || (row.asset_class === 'convertible_bond' ? '可转债' : (row.asset_class === 'fund' ? 'ETF' : '股票')),
+    quote_currency: isHk ? 'HKD' : 'CNY',
+    isHkConnect,
+  };
+}
+
+async function searchSecuritiesByName(rawQuery, options = {}, executor) {
+  const q = String(rawQuery == null ? '' : rawQuery).trim();
+  if (!q) return [];
+  const limit = Math.min(20, Math.max(1, Number(options.limit) || 10));
+  const query = executor || pool.query.bind(pool);
+  const exactKey = nameKey(q);
+  const likePattern = `%${q}%`;
+  const byKey = new Map();
+
+  const pushCandidate = (cand) => {
+    if (!cand || !cand.code) return;
+    const key = `${cand.market}|${cand.code}`;
+    const prev = byKey.get(key);
+    if (!prev || (cand.isHkConnect && !prev.isHkConnect)) {
+      byKey.set(key, cand);
+    }
+  };
+
+  try {
+    const coreRes = await query(
+      `SELECT canonical_code, name, asset_class, market, raw_data
+         FROM core.instruments
+        WHERE name IS NOT NULL AND TRIM(name) <> ''
+          AND asset_class IN ('stock', 'convertible_bond', 'fund')
+          AND (REPLACE(UPPER(TRIM(name)), ' ', '') = $1 OR name ILIKE $2)
+        ORDER BY CASE WHEN REPLACE(UPPER(TRIM(name)), ' ', '') = $1 THEN 0
+                      WHEN name ILIKE $3 THEN 1 ELSE 2 END,
+                 CASE WHEN market = 'CN' THEN 0 ELSE 1 END,
+                 canonical_code ASC
+        LIMIT $4`,
+      [exactKey, likePattern, `${q}%`, limit * 2]
+    );
+    (coreRes.rows || []).forEach(r => pushCandidate(buildNameCandidate(r)));
+  } catch (_) {}
+
+  try {
+    const tsRes = await query(
+      `SELECT ts_code AS canonical_code, name, 'stock' AS asset_class, 'CN' AS market
+         FROM market_instruments
+        WHERE name IS NOT NULL AND TRIM(name) <> ''
+          AND (REPLACE(UPPER(TRIM(name)), ' ', '') = $1 OR name ILIKE $2)
+        ORDER BY CASE WHEN REPLACE(UPPER(TRIM(name)), ' ', '') = $1 THEN 0
+                      WHEN name ILIKE $3 THEN 1 ELSE 2 END,
+                 ts_code ASC
+        LIMIT $4`,
+      [exactKey, likePattern, `${q}%`, limit]
+    );
+    (tsRes.rows || []).forEach(r => pushCandidate(buildNameCandidate(r)));
+  } catch (_) {}
+
+  const list = [...byKey.values()];
+  list.sort((a, b) => {
+    const aExact = nameKey(a.name) === exactKey ? 0 : (a.name.startsWith(q) ? 1 : 2);
+    const bExact = nameKey(b.name) === exactKey ? 0 : (b.name.startsWith(q) ? 1 : 2);
+    if (aExact !== bExact) return aExact - bExact;
+    return String(a.code).localeCompare(String(b.code));
+  });
+  return list.slice(0, limit);
+}
+
+async function resolveSecurityByName(rawName, hints = {}, executor) {
+  const cleanedName = String(rawName == null ? '' : rawName)
+    .replace(/(沪港通|深港通|港股通)/g, '')
+    .trim();
+  if (!cleanedName) return { matched: null, ambiguous: false, candidates: [] };
+  const exactKey = nameKey(cleanedName);
+  const all = await searchSecuritiesByName(cleanedName, { limit: 10 }, executor);
+  const exact = all.filter(c => nameKey(c.name) === exactKey);
+  const poolList = exact.length ? exact : [];
+  if (poolList.length === 1) {
+    return { matched: poolList[0], ambiguous: false, candidates: poolList };
+  }
+  if (poolList.length > 1) {
+    const rawHint = String(hints.marketHint || hints.market_hint || '').trim().toUpperCase();
+    const rawCur = String(hints.currency || hints.quote_currency || '').trim().toUpperCase();
+    const wantHk = hints.hkConnect === true || hints.hk_connect === true || rawHint === 'HK' || rawHint === '港股' || rawCur === 'HKD'
+      || /(沪港通|深港通|港股通)/.test(String(rawName || ''));
+    const wantCn = ['CN', 'SH', 'SZ', 'BJ', '沪市', '深市', '京市'].includes(rawHint) || rawCur === 'CNY';
+    if (wantHk) {
+      const hkList = poolList.filter(c => c.market === 'HK');
+      if (hkList.length === 1) return { matched: hkList[0], ambiguous: false, candidates: poolList };
+    }
+    if (wantCn && !wantHk) {
+      const cnList = poolList.filter(c => c.market === 'CN');
+      if (cnList.length === 1) return { matched: cnList[0], ambiguous: false, candidates: poolList };
+    }
+    return { matched: null, ambiguous: true, candidates: poolList };
+  }
+  return { matched: null, ambiguous: false, candidates: all.slice(0, 6) };
+}
+
 async function normalizeImportedItems(items, executor) {
   const list = Array.isArray(items) ? items : [];
   const query = executor || pool.query.bind(pool);
   const resolved = new Map();
+  const nameResolvedCache = new Map();
   for (const item of list) {
-    if (!item || !item.code) continue;
-    const rawCode = String(item.raw_code || item.code).trim();
+    if (!item) continue;
     const rawName = String(item.name == null ? '' : item.name).trim();
+    if (!item.code) {
+      if (!rawName) continue;
+      const nKey = [
+        nameKey(rawName),
+        String(item.market_hint || '').toUpperCase(),
+        String(item.currency || '').toUpperCase(),
+        item.hk_connect ? '1' : '0',
+      ].join('\u0000');
+      if (!nameResolvedCache.has(nKey)) {
+        nameResolvedCache.set(nKey, await resolveSecurityByName(rawName, {
+          marketHint: item.market_hint,
+          currency: item.currency,
+          hkConnect: item.hk_connect,
+        }, query));
+      }
+      continue;
+    }
+    const rawCode = String(item.raw_code || item.code).trim();
     const key = cleanCode(rawCode) + '\u0000' + nameKey(rawName);
     if (!resolved.has(key)) resolved.set(key, await resolveAmbiguousSecurity(rawCode, rawName, query));
   }
 
   const normalized = list.map(item => {
-    if (!item || !item.code) return item;
-    const rawCode = String(item.raw_code || item.code).trim();
+    if (!item) return item;
     const rawName = String(item.name == null ? '' : item.name).trim();
+    if (!item.code) {
+      if (!rawName) return item;
+      const nKey = [
+        nameKey(rawName),
+        String(item.market_hint || '').toUpperCase(),
+        String(item.currency || '').toUpperCase(),
+        item.hk_connect ? '1' : '0',
+      ].join('\u0000');
+      const byName = nameResolvedCache.get(nKey);
+      if (byName && byName.matched) {
+        const m = byName.matched;
+        return {
+          ...item,
+          _rawCodeForConflict: m.code,
+          code: m.code,
+          name: rawName.replace(/(沪港通|深港通|港股通)/g, '').trim() || m.name,
+          type: m.type,
+          market: m.marketLabel,
+          subtype: m.subtype,
+          quote_currency: item.currency || m.quote_currency,
+          nameResolved: true,
+        };
+      }
+      if (byName && Array.isArray(byName.candidates) && byName.candidates.length > 0) {
+        return {
+          ...item,
+          ambiguousMarket: !!byName.ambiguous,
+          codeCandidates: byName.candidates,
+        };
+      }
+      return item;
+    }
+    const rawCode = String(item.raw_code || item.code).trim();
     const key = cleanCode(rawCode) + '\u0000' + nameKey(rawName);
     const identity = resolved.get(key);
     if (!identity) return { ...item, _rawCodeForConflict: rawCode, code: classifyCode.normalizeCode(rawCode, rawName) };
@@ -538,4 +707,4 @@ async function ensureInstrumentIdentity({ canonicalCode, name = '', assetClass =
 
 function clearIdentifierCache() { identifierCache.clear(); }
 
-module.exports = { resolveAmbiguousSecurity, normalizeImportedItems, detectCodeNameConflicts, canonicalizeSecurityCode, resolveCanonicalCode, resolveInstrument, resolveProviderIdentifier, resolveProviderCode, ensureInstrumentIdentity, isCleanSecurityName, clearIdentifierCache };
+module.exports = { resolveAmbiguousSecurity, searchSecuritiesByName, resolveSecurityByName, normalizeImportedItems, detectCodeNameConflicts, canonicalizeSecurityCode, resolveCanonicalCode, resolveInstrument, resolveProviderIdentifier, resolveProviderCode, ensureInstrumentIdentity, isCleanSecurityName, clearIdentifierCache };

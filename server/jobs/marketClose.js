@@ -18,8 +18,8 @@ const legacyFinalTasks = new Map();
 
 // 各市场收盘时间：{ hour, minute, 适用的代码前缀匹配规则 }
 const MARKET_CLOSE_TIMES = [
-  { h: 15, m: 30, label: 'A股', market: 'CN', match: (code, position) => position && position.subtype !== '港股' && String(code).length >= 6 && /^(00|30|60|68|[48])/.test(code) && !/(债|转债)/.test(String(position.name || '')) },
-  { h: 16, m: 30, label: '港股', market: 'HK', match: (code, position) => position && (position.subtype === '港股' || String(position.quoteCurrency || '').toUpperCase() === 'HKD') || code.length === 5 },
+  { h: 15, m: 30, label: 'A股', market: 'CN', match: (code, position) => position && !classifyCode.isHkMarketOrSubtype(position) && String(code).length >= 6 && /^(00|30|60|68|[48])/.test(code) && !/(债|转债)/.test(String(position.name || '')) },
+  { h: 16, m: 30, label: '港股', market: 'HK', match: (code, position) => (position && (classifyCode.isHkMarketOrSubtype(position) || String(position.quoteCurrency || '').toUpperCase() === 'HKD')) || code.length === 5 },
   { h: 15, m: 30, label: '可转债', market: 'CN', match: code => /^(11|12)/.test(code) },
   { h: 15, m: 30, label: 'LOF/ETF', market: 'CN', match: code => classifyCode.isFundEtfCode(code) },
   { h: 15, m: 30, label: '非标准证券', market: 'CN', match: (code, position) => isUncoveredPosition(code, position) },
@@ -1294,12 +1294,11 @@ function dailyPriceRowMarket(row) {
   return String((row && row.code) || '').length === 5 ? 'HK' : 'CN';
 }
 
-// 持仓的规范证券身份：与收盘市场规则同源（subtype 港股 / 5 位代码属港股，其余按 A 股）。
+// 持仓的规范证券身份：与收盘市场规则同源（market/subtype 港股 / 5 位代码属港股，其余按 A 股）。
 function positionMarketOf(position) {
   const code = String((position && position.code) || '');
-  const subtype = String((position && position.subtype) || '');
   const currency = String((position && (position.quoteCurrency || position.quote_currency)) || '').toUpperCase();
-  return subtype === '港股' || currency === 'HKD' || /^\d{5}$/.test(code) ? 'HK' : 'CN';
+  return classifyCode.isHkMarketOrSubtype(position) || currency === 'HKD' || /^\d{5}$/.test(code) ? 'HK' : 'CN';
 }
 
 // 身份里的代码必须与终盘查询同源规范化：港股 000001 与 00001 是同一只证券（规范代码 00001），

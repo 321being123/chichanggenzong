@@ -75,18 +75,21 @@ async function estimatePositions(positions, cashInfo, quotes, hkRate) {
   const codes = [...new Set(positions.map(p => String(p.code || '').trim()).filter(Boolean))];
   const quoteMap = quotes || (codes.length ? await readDisplayRealtimeQuotes(codes) : new Map());
   const rate = (hkRate != null && hkRate > 0) ? hkRate : (cashInfo.hkRate || 0.868);
+  const classifyCode = require('../../public/js/code-classify');
   const enriched = positions.map(p => {
     const c = String(p.code || '').trim();
-    const tsCode = c.includes('.') ? c.toUpperCase() : (p.subtype === '沪市' && /^00\d{4}$/.test(c) ? `${c}.SH` : normalizeSecCode(c));
+    const posMarket = classifyCode.normalizeMarketLabel(p.market, p.subtype, c);
+    const tsCode = c.includes('.') ? c.toUpperCase() : (posMarket === '沪市' && /^00\d{4}$/.test(c) ? `${c}.SH` : normalizeSecCode(c));
     const q = pickMatchedQuote(quoteMap, c, tsCode);
     const price = q && q.price != null && q.price > 0 ? q.price : (p.price > 0 ? p.price : null);
-    const isHk = normalizeSecCode(c).endsWith('.HK');
+    const isHk = posMarket === '港股' || normalizeSecCode(c).endsWith('.HK');
     const marketValue = (price != null && p.quantity > 0) ? price * p.quantity * (isHk ? rate : 1) : null;
     return {
       code: c,
       name: (q && q.name) || p.name || c,
       type: p.type || '',
-      subtype: p.subtype || '',
+      market: posMarket,
+      subtype: classifyCode.normalizeSubtype(p.subtype) || '',
       quantity: p.quantity,
       price,
       change: q && q.change != null ? q.change : null,

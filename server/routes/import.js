@@ -207,12 +207,25 @@ function parseModelItems(content, finishReason) {
 // 代码原样提取、成本与市价分开、零/负成本合法、缺失成本填 null 不拿市价冒充。
 const VISION_PARSE_PROMPT = '请分析这张图片。如果是交易截图，提取所有交易记录及每笔交易对应的税费明细；如果是持仓截图，提取所有持仓记录。请判断每一行是交易还是持仓，返回统一JSON数组。每个元素必须包含 kind 字段：交易为 "trade"，持仓为 "position"。\n' +
   '数值硬约束：所有数值字段只输出 JSON number 或 null，不带货币符号、千分位逗号或单位文字；成本价允许 0 和负数（做T摊薄为负是正常的）；数量原样提取为数字，不取整、不取绝对值、不擅自换单位，数量单位单独放 quantity_unit 字段（只填 股/张/手/份 之一，看不出填 null）。\n' +
-  '证券代码原样提取为字符串：保留前导零、H 等字母前缀和交易所后缀，不补位、不改市场；另输出 market_hint（只填 HK/SH/SZ/BJ 之一，看不出填 null）。\n' +
+  '证券代码原样提取为字符串：保留前导零、H 等字母前缀和交易所后缀，不补位、不改市场；若截图仅显示证券名称而没有代码，code 填 "" 保留 name。另输出 market_hint（只填 HK/SH/SZ/BJ 之一，看不出填 null）和 hk_connect（布尔值：若该行带有「沪港通」「深港通」「港股通」标签则填 true，否则填 false；带有港股通标签时 market_hint 填 "HK"）。\n' +
   '币种 currency 只填 "CNY"、"HKD" 或 null：按明确币种文字或符号判断（HK$/HKD/港币 为 HKD，人民币/RMB 为 CNY）；单独"¥"不足以确认，其他币种或判断不了填 null，禁止猜。\n' +
   '交易字段：code、name、price(成交价格)、quantity、quantity_unit、amount(成交金额，没有则用 price 乘 quantity)、direction(buy 或 sell)、date(交易日期YYYY-MM-DD，没有则留空)、currency、commission(佣金，未显示为null)、stamp_tax(印花税，未显示为null)、transfer_fee(过户费，未显示为null)、other_fee(其他费用；截图只有合计费用且无法拆分时填这里，未显示为null)。截图直接显示费率时还要返回 commission_rate、stamp_tax_rate、transfer_fee_rate、other_fee_rate（百分比显示值，例如万1.3返回0.013），未显示为 null；截图显示最低佣金时返回 commission_min，否则为 null。\n' +
   '持仓字段：code、name、cost(成本价，缺失填 null)、avg_buy_price(买入均价，缺失填 null)、market_price(当前市价，缺失填 null)、market_value(市值，缺失填 null)、quantity、quantity_unit、currency、date(截图日期YYYY-MM-DD，没有则留空)。成本与市价是两个不同的数：成本允许 0 和负数；没有成本价就填 null，禁止用市价冒充成本。\n' +
   '格式示例：[{"kind":"position","code":"H02688","name":"新奥能源","cost":41.2,"avg_buy_price":null,"market_price":45.6,"market_value":45600,"quantity":1000,"quantity_unit":"股","currency":"HKD","date":"2026-10-25","market_hint":"HK"},{"kind":"trade","code":"000001","name":"平安银行","price":12.34,"quantity":100,"quantity_unit":"股","amount":1234,"direction":"buy","date":"2026-07-09","currency":"CNY","commission":5,"stamp_tax":0,"transfer_fee":0.01,"other_fee":0,"commission_rate":null,"stamp_tax_rate":null,"transfer_fee_rate":null,"other_fee_rate":null,"commission_min":null,"market_hint":"SZ"}]\n' +
   '如果无法识别返回空数组[]。只返回JSON数组，不要任何其他文字。';
+
+// ========== 按证券名称搜索/自动识别代码（#191：交易录入、新增持仓与智能导入共用，只读） ==========
+router.get('/api/securities/resolve-name', requireLogin, asyncHandler(async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json({ items: [], matched: null, ambiguous: false });
+  const { searchSecuritiesByName, resolveSecurityByName } = require('../services/securityIdentity');
+  const marketHint = String(req.query.marketHint || '').trim();
+  const [items, resolved] = await Promise.all([
+    searchSecuritiesByName(q, { limit: 10 }),
+    resolveSecurityByName(q, { marketHint }),
+  ]);
+  res.json({ items, matched: resolved.matched, ambiguous: resolved.ambiguous });
+}));
 
 // ========== AI视觉识别截图（交易/持仓自动识别，支持单图；多图由前端逐图调用本接口） ==========
 router.post('/api/vision-parse', requireLogin, rateLimit({ prefix: 'ai', windowMs: 60000, max: 10, message: 'AI 识别请求过于频繁，请稍后再试' }), asyncHandler(async (req, res) => {

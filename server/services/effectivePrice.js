@@ -108,26 +108,30 @@ function priceRowMarket(row) {
   return 'UNKNOWN';
 }
 
-// 持仓行没有 subtype 时（历史数据/兼容调用）按代码长度推断，避免把港股持仓当成 A 股。
+// 持仓行优先读 market 列，兼容旧 subtype，无市场信息时按代码推断，避免把港股持仓当成 A 股。
 function positionMarketOf(row) {
-  return normalizeMarket(row && row.subtype) || (String(row && row.code || '').length === 5 ? 'HK' : 'CN');
+  return normalizeMarket(row && row.market)
+    || normalizeMarket(row && row.subtype)
+    || (String(row && row.code || '').replace(/\.HK$/i, '').length === 5 ? 'HK' : 'CN');
 }
 
 function normalizeMarket(value) {
   const text = String(value || '').trim().toLowerCase();
   if (!text) return null;
   if (text === 'hk' || text === '港股') return 'HK';
-  if (['sh', 'sz', 'bj', 'cn', '沪市', '深市', '北交所', 'a股'].includes(text)) return 'CN';
+  if (['sh', 'sz', 'bj', 'cn', 'kcb', '沪市', '深市', '京市', '北交所', 'a股'].includes(text)) return 'CN';
   return null;
 }
 
-function marketOf(code, subtype, quoteCurrency) {
-  const text = String(subtype || '');
+function marketOf(code, subtype, quoteCurrency, explicitMarket) {
+  const fromExplicit = normalizeMarket(explicitMarket);
+  if (fromExplicit) return fromExplicit;
   const currency = String(quoteCurrency || '').toUpperCase();
-  if (text === '港股' || currency === 'HKD') return 'HK';
-  if (text) return 'CN';
+  if (currency === 'HKD') return 'HK';
+  const fromSubtype = normalizeMarket(subtype);
+  if (fromSubtype) return fromSubtype;
   const info = classifyCode(String(code || '')) || {};
-  return info.isHK || info.subtype === '港股' ? 'HK' : 'CN';
+  return info.isHK || info.market === 'hk' ? 'HK' : 'CN';
 }
 
 const MARKET_OPEN_CLOCK = '09:30';
@@ -238,7 +242,7 @@ async function resolveEffectivePrices(options = {}) {
   const isToday = asOf === dateKey(new Date());
   const nowClock = shanghaiClock(nowAt);
   for (const subject of subjects) {
-    const market = subject.market || marketOf(subject.code, subject.subtype, subject.quoteCurrency);
+    const market = normalizeMarket(subject.market) || marketOf(subject.code, subject.subtype, subject.quoteCurrency);
     subject.market = market;
     if (!expectedByMarket.has(market)) {
       const live = mode === 'current' && isToday
@@ -386,7 +390,7 @@ function dedupeSubjects(subjects) {
     const code = String(subject && subject.code || '').trim();
     if (!code) continue;
     // 键必须带市场：6 位 A 股与补零同形港股是两只证券，不能合成一只。
-    const market = subject.market || marketOf(code, subject.subtype, subject.quoteCurrency);
+    const market = normalizeMarket(subject.market) || marketOf(code, subject.subtype, subject.quoteCurrency);
     const key = priceKey(market, code);
     if (!seen.has(key)) seen.set(key, { ...subject, code, market });
   }

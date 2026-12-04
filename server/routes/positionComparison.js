@@ -108,6 +108,72 @@ router.get('/position-comparisons/benchmarks', requireLogin, requirePermission('
   res.json(benchmarks);
 }));
 
+// ========== 持仓页只读查看单个标杆持仓（#190；需 benchmark.view；脱敏标杆物理删金额/数量字段） ==========
+router.get('/position-comparisons/benchmarks/:accountId/positions', requireLogin, requirePermission('benchmark.view'), asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  const benchmarkAccountId = Number(req.params.accountId);
+  if (!Number.isInteger(benchmarkAccountId) || benchmarkAccountId <= 0) {
+    return res.status(400).json({ error: '无效的标杆账户编号' });
+  }
+  const benchRow = await requireBenchmarkOpen(benchmarkAccountId);
+  if (!benchRow) return res.status(404).json({ error: '该标杆账户未公开或已停止分享' });
+
+  const hkRate = await getCurrentFxRate().catch(() => null);
+  const side = await buildSide(benchRow.username, benchRow.account_name, benchRow.position_visibility, null, hkRate);
+
+  // 返回前二次复核查看者与标杆状态（与 /compare 保持同等实时隔离边界）
+  if (!(await viewerStillCanCompare(req.session.user))) {
+    return denyPermission(res, 'benchmark.view');
+  }
+  const latestBench = await requireBenchmarkOpen(benchmarkAccountId);
+  if (!latestBench) return res.status(404).json({ error: '该标杆账户已取消公开' });
+
+  const effectiveVisibility = latestBench.position_visibility;
+  const isSemi = effectiveVisibility === 'semi_public';
+  const totalAsset = Number(side.totalAsset) || 0;
+  const displayName = (benchRow.nickname ? `${benchRow.nickname} · ` : '') + benchRow.account_name;
+
+  const positions = (side.positions || [])
+    .filter(p => Number(p.quantity) > 0 && p.marketValue != null)
+    .map(p => {
+      const ratio = totalAsset > 0 ? p.marketValue / totalAsset : 0;
+      const base = {
+        code: p.code,
+        name: p.name,
+        type: p.type || '',
+        market: p.market || '',
+        subtype: p.subtype || '',
+        price: p.price,
+        change: p.change,
+        quoteTime: p.quoteTime || null,
+        ratio,
+      };
+      if (!isSemi) {
+        base.quantity = p.quantity;
+        base.marketValue = p.marketValue;
+      }
+      return base;
+    })
+    .sort((a, b) => b.ratio - a.ratio);
+
+  const payload = {
+    accountId: benchmarkAccountId,
+    displayName,
+    visibility: effectiveVisibility,
+    updatedAt: holdingsUpdatedAt(latestBench),
+    valuationTime: new Date().toISOString(),
+    hkRate: side.hkRate,
+    cashRatio: side.cashRatio,
+    missingQuotes: missingQuotePositions(side.positions),
+    positions,
+  };
+  if (!isSemi) {
+    payload.totalAsset = side.totalAsset;
+    payload.cash = side.cash;
+  }
+  res.json(payload);
+}));
+
 // ========== 对比（6 节；需 benchmark.view） ==========
 const compareLimiter = rateLimit({ prefix: 'poscmp', windowMs: 10 * 1000, max: 10, message: '请求过于频繁，请稍后再试' });
 

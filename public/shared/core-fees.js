@@ -30,9 +30,13 @@ const FEE_GROUPS = [
   { key: 'otc_fund',     label: '场外基金',  fields: ['commission'] }
 ];
 
-// 细类 → 费用组别
-function getFeeGroup(subtype) {
-  switch ((subtype || '').trim()) {
+// 细类 + 市场 → 费用组别（兼容旧单参 getFeeGroup(subtype) 与双参 getFeeGroup(subtype, market)）
+function getFeeGroup(subtype, market) {
+  const m = String(market || '').trim();
+  const s = String(subtype || '').trim();
+  if (m === '港股' || m.toUpperCase() === 'HK') return 'hk_stock';
+  if (m === '美股' || m.toUpperCase() === 'US') return 'us_stock';
+  switch (s) {
     case '港股': return 'hk_stock';
     case '美股': return 'us_stock';
     case '可转债': return 'ashare_bond';
@@ -41,6 +45,7 @@ function getFeeGroup(subtype) {
     case 'ETF':
     case 'LOF': return 'ashare_fund';
     case '场外基金': return 'otc_fund';
+    case '股票':
     case '沪市':
     case '深市':
     case '京市':
@@ -60,9 +65,9 @@ function getFeeSettings(accountData) {
   return out;
 }
 
-// 计算单笔交易四费用：direction('buy'|'sell')、amount(成交额)、subtype(细类)、feeSettings(可选显式费率对象)
-function calcTradeFees(direction, amount, subtype, feeSettings) {
-  const g = getFeeGroup(subtype);
+// 计算单笔交易四费用：direction('buy'|'sell')、amount(成交额)、subtype(细类)、feeSettings(可选显式费率对象)、market(可选市场)
+function calcTradeFees(direction, amount, subtype, feeSettings, market) {
+  const g = getFeeGroup(subtype, market);
   const resolved = feeSettings !== undefined
     ? feeSettings
     : (typeof data !== 'undefined' && data && data.feeSettings ? data.feeSettings : null);

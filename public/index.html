@@ -172,8 +172,10 @@
       <h3>持仓明细</h3>
       <div id="position-comp-controls" class="pc-controls"></div>
     </div>
+    <div id="positions-benchmark-tabs" class="pc-holdings-tabs" hidden></div>
     <div class="u-pad-b18">
       <div id="positions-table"></div>
+      <div id="benchmark-positions-table" hidden></div>
     </div>
   </div>
 </div>
@@ -246,7 +248,7 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label>代码</label><input id="trade-code" placeholder="如 600519" data-act="onTradeCodeInput" data-use-value autocomplete="off"></div>
-        <div class="form-group"><label>名称 <span class="auto-hint">自动</span></label><input id="trade-name" readonly class="u-input-plain"></div>
+        <div class="form-group sec-name-wrap"><label>名称 <span class="auto-hint">输名称自动识码</span></label><input id="trade-name" placeholder="输入股票/基金名称自动识别代码" data-act="onTradeNameInput" data-use-value autocomplete="off"><div id="trade-name-suggest" class="sec-name-suggest" hidden></div></div>
         <div class="form-group"><label>方向</label><select id="trade-dir" data-act="autoCalcTrade"><option value="buy">买入</option><option value="sell">卖出</option></select></div>
       </div>
       <div class="form-row">
@@ -262,7 +264,8 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label>资产类型 <span class="auto-hint">自动识别</span></label><select id="trade-type"><option value="股权">股权</option><option value="债权">债权</option><option value="现金">现金</option></select></div>
-        <div class="form-group"><label>细类 <span class="auto-hint">自动识别</span></label><select id="trade-subtype" data-act="autoCalcTrade"><option>沪市</option><option>深市</option><option>京市</option><option>港股</option><option>美股</option><option>可转债</option><option>信用债</option><option>基金/ETF</option><option>债券基金</option><option>场外基金</option></select></div>
+        <div class="form-group"><label>市场 <span class="auto-hint">自动识别</span></label><select id="trade-market" data-act="autoCalcTrade"><option value="">自动/无</option><option value="沪市">沪市</option><option value="深市">深市</option><option value="京市">京市</option><option value="港股">港股</option><option value="美股">美股</option></select></div>
+        <div class="form-group"><label>细类 <span class="auto-hint">自动识别</span></label><select id="trade-subtype" data-act="autoCalcTrade"><option value="股票">股票</option><option value="可转债">可转债</option><option value="信用债">信用债</option><option value="债券基金">债券基金</option><option value="ETF">ETF</option><option value="LOF">LOF</option><option value="场外基金">场外基金</option><option value="现金">现金</option></select></div>
         <div class="form-group"><label>备注</label><input id="trade-note" placeholder="可选"></div>
       </div>
       <button class="btn btn-primary" data-act="addTrade">➕ 记录交易</button>
@@ -700,6 +703,10 @@
           <button type="button" data-mvi-period="3y">三年</button>
           <button type="button" data-mvi-period="5y">五年</button>
           <button type="button" data-mvi-period="10y">十年</button>
+        </div>
+        <div class="mvi-refresh-group">
+          <span id="mvi-last-time" class="mvi-last-time"></span>
+          <button type="button" id="mvi-refresh-btn" class="btn btn-outline btn-sm">刷新行情</button>
         </div>
       </div>
       <div id="mvi-status" class="mv-status"></div>
@@ -1367,7 +1374,7 @@
     <p class="u-fs-12 u-c-muted" id="modal-lock-hint" hidden>证券代码、名称、现价、数量由交易流水决定，不能在这里直接改；如需变更请录入交易。这里可修改成本价、分类和备注。</p>
     <div class="form-row-2col" id="modal-add-fields">
       <div class="form-group"><label>证券代码</label><input id="modal-code" placeholder="如 601919"></div>
-      <div class="form-group"><label>证券名称</label><input id="modal-name" placeholder="自动获取"></div>
+      <div class="form-group sec-name-wrap"><label>证券名称</label><input id="modal-name" placeholder="输入名称自动识别代码" data-act="onModalNameInput" data-use-value autocomplete="off"><div id="modal-name-suggest" class="sec-name-suggest" hidden></div></div>
       <div class="form-group"><label>现价</label><input id="modal-price" type="number" step="0.001" placeholder="0.000" inputmode="decimal"></div>
       <div class="form-group"><label>数量</label><input id="modal-qty" type="number" step="1" min="1" placeholder="0" inputmode="decimal"></div>
       <div class="form-group"><label>成本价</label><input id="modal-cost" type="number" step="0.001" placeholder="同现价" inputmode="decimal"></div>
@@ -1378,19 +1385,25 @@
           <option value="现金">现金</option>
         </select>
       </div>
-      <div class="form-group"><label>子类型</label>
-        <select id="modal-subtype">
+      <div class="form-group"><label>市场</label>
+        <select id="modal-market">
+          <option value="">无</option>
           <option value="沪市">沪市</option>
           <option value="深市">深市</option>
           <option value="京市">京市</option>
           <option value="港股">港股</option>
           <option value="美股">美股</option>
+        </select>
+      </div>
+      <div class="form-group"><label>子类型</label>
+        <select id="modal-subtype">
+          <option value="股票">股票</option>
           <option value="可转债">可转债</option>
           <option value="信用债">信用债</option>
-          <option value="基金/ETF">基金/ETF</option>
           <option value="债券基金">债券基金</option>
           <option value="ETF">ETF</option>
           <option value="LOF">LOF</option>
+          <option value="场外基金">场外基金</option>
           <option value="现金">现金</option>
         </select>
       </div>

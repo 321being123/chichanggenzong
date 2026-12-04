@@ -77,9 +77,10 @@ function latestImportedPositionAnchor(data, date) {
   const systemNav = (data.navHistory || []).filter(n => dateKey(n.date) <= date &&
     n.diagnostics?.homepageBasis?.version === 'homepage-v1' && Array.isArray(n.diagnostics.homepageBasis.positions))
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date))).at(-1);
+  const classifyCode = require('../../public/js/code-classify');
   const systemSnapshots = systemNav ? systemNav.diagnostics.homepageBasis.positions.map(p => ({ ...p,
     snapshotDate: dateKey(systemNav.date), snapshotId: 'nav:' + dateKey(systemNav.date), source: 'system_nav',
-    quoteCurrency: p.subtype === '港股' ? 'HKD' : 'CNY' })) : [];
+    quoteCurrency: classifyCode.isHkMarketOrSubtype(p) ? 'HKD' : 'CNY' })) : [];
   const snapshots = (data.positionSnapshots || []).concat(systemSnapshots).filter((s) => dateKey(s.snapshotDate || s.date) <= date);
   if (!snapshots.length) return null;
 
@@ -506,7 +507,7 @@ async function intervalHasGap(data, previous, current) {
   const markets = new Set();
   for (const nav of [previous, current]) {
     for (const row of quantityAsOf(data, dateKey(nav.date), nav.snapshot_at).values()) {
-      if (Number(row.quantity) > 0) markets.add(row.subtype === '港股' ? 'HK' : 'CN');
+      if (Number(row.quantity) > 0) markets.add(row.market === 'HK' || row.market === '港股' || row.subtype === '港股' ? 'HK' : 'CN');
     }
   }
   const cursor = new Date(dateKey(previous.date) + 'T00:00:00Z');
@@ -619,7 +620,8 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   const marketForCode = (code) => {
     const position = currentByCode.get(code) || {};
     const prior = lastQty.get(code) || historicalPrevQty.get(code) || {};
-    return position.subtype === '港股' || prior.subtype === '港股' ? 'HK' : 'CN';
+    return position.market === 'HK' || position.market === '港股' || position.subtype === '港股'
+      || prior.market === 'HK' || prior.market === '港股' || prior.subtype === '港股' ? 'HK' : 'CN';
   };
   const markets = new Set([...holdingsForState].map(marketForCode));
   const todayMarketStates = {};
@@ -844,7 +846,7 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
     const qty = Number(q.quantity) || 0;
     const market = (p && p.market) || q.market || identity.split('|')[0];
     const code = (p && p.code) || q.code || identity.split('|').slice(1).join('|');
-    const isHk = market === 'HK' || q.subtype === '港股' || (p && p.subtype === '港股');
+    const isHk = market === 'HK' || market === '港股' || q.subtype === '港股' || (p && p.subtype === '港股');
     // 当前持仓明确为 CN 退市债，且当前批次统一估值也认定该价格时才允许补充基准。
     const liveDelistedHolding = Boolean(liveEnd && !isHk && market === 'CN' && p && isDelistedBond(p, code));
     let storedPrevRow = marketPrice(previousPriceByCode, code, isHk);

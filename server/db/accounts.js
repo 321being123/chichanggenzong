@@ -33,7 +33,7 @@ function normalizeSecurityRow(row) {
   const cleanedRaw = rawCode.toUpperCase().replace(/\.(SH|SZ|BJ|HK|US)$/i, '').replace(/^(SH|SZ|BJ|HK|US)/i, '');
   const correctedHkAlias = /^\d{6}$/.test(cleanedRaw) && /^\d{5}$/.test(String(code || '')) && info && info.isHK;
   if (!correctedHkAlias) return { ...row, code };
-  return { ...row, code, type: info.type, subtype: info.subtype, quote_currency: 'HKD', quoteCurrency: 'HKD' };
+  return { ...row, code, type: info.type, market: info.marketLabel || '港股', subtype: info.subtype, quote_currency: 'HKD', quoteCurrency: 'HKD' };
 }
 
 async function readAccountConsistently(reader, username, accountName) {
@@ -72,6 +72,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     subjects: held.map(position => ({
       code: position.code,
       name: position.name,
+      market: position.market,
       subtype: position.subtype,
       quoteCurrency: position.quoteCurrency || position.quote_currency,
     })),
@@ -84,7 +85,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     const code = String(position.code || '');
     // 同一账户可能同时持有 6 位 A 股与补零同形的港股，取价必须按「市场 + 代码」查。
     const positionMarket = marketOf(position.code, position.subtype,
-      position.quoteCurrency || position.quote_currency);
+      position.quoteCurrency || position.quote_currency, position.market);
     const priceRow = code ? resolved.prices.get(priceKey(positionMarket, code)) : null;
     const quantity = Number(position.quantity) || 0;
     if (!priceRow && quantity > 0) {
@@ -110,7 +111,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     }
     if (!(quantity > 0)) continue; // 零数量持仓不需要当前价格，缺价不能阻断当前资产
     if (!priceRow) { unpricedCodes.push(code); continue; }
-    const isHk = position.subtype === '港股' || priceRow.currency === 'HKD';
+    const isHk = classifyCode.isHkMarketOrSubtype(position) || priceRow.currency === 'HKD';
     if (isHk && !rate) { missingFxCodes.push(code); continue; }
     marketValue += priceRow.price * quantity * (isHk ? rate : 1);
   }
@@ -120,7 +121,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
   if (unpricedCodes.length) reasonCodes.add('position_price_missing');
   if (missingFxCodes.length) reasonCodes.add('position_fx_missing');
   const needsHkRate = list.some(position => Number(position.quantity) > 0 &&
-    (position.subtype === '港股' || String(position.quoteCurrency || position.quote_currency || '').toUpperCase() === 'HKD'));
+    (classifyCode.isHkMarketOrSubtype(position) || String(position.quoteCurrency || position.quote_currency || '').toUpperCase() === 'HKD'));
   // 没有可核实的港币汇率时不能用 0.868 之类的固定值生成“完整”资产。
   if (needsHkRate && hkRateConfirmed === false) reasonCodes.add('fx_rate_fallback');
   const complete = resolved.status.complete && unpricedCodes.length === 0 && missingFxCodes.length === 0 &&
@@ -166,14 +167,14 @@ async function loadAccountData(username, accountName) {
 }
 async function loadAccountDataInSession(username, accountName, client) {
   const { rows: positions } = await client.query(
-    'SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity, cost::float8 AS cost, type, subtype, note, instrument_id FROM positions WHERE username=$1 AND account_name=$2',
+    'SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity, cost::float8 AS cost, type, market, subtype, note, instrument_id FROM positions WHERE username=$1 AND account_name=$2',
     [username, accountName]
   );
   const { rows: trades } = await client.query(
     `SELECT id, date, created_at, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, executed_at, import_batch_id,
             code, name, direction, price::float8 AS price, quantity::float8 AS quantity,
             amount::float8 AS amount, quote_currency, fx_rate_to_cny::float8 AS fx_rate_to_cny,
-            amount_cny::float8 AS amount_cny, currency_status, type, subtype, note,
+            amount_cny::float8 AS amount_cny, currency_status, type, market, subtype, note,
             commission::float8 AS commission, stamp_tax::float8 AS stamp_tax,
             transfer_fee::float8 AS transfer_fee, other_fee::float8 AS other_fee
        FROM trades WHERE username=$1 AND account_name=$2`,
@@ -345,7 +346,7 @@ async function loadAccountSummary(username, accountName) {
 async function loadAccountSummaryInSession(username, accountName, client) {
   const [positionsResult, navResult, accountResult, versionResult, cashState] = [
     await client.query(
-      'SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity, cost::float8 AS cost, type, subtype, note, instrument_id FROM positions WHERE username=$1 AND account_name=$2',
+      'SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity, cost::float8 AS cost, type, market, subtype, note, instrument_id FROM positions WHERE username=$1 AND account_name=$2',
       [username, accountName]
     ),
     await client.query(
@@ -538,13 +539,15 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
       // 仓位对比：保存时按 code 重新关联 instrument_id（避免 DELETE+重建把回填映射清空；未匹配写 NULL 不报错）
       const instIdMap = await buildInstrumentIdMap(posRows.map(p => p && p.code));
       await bulkInsert(client, 'positions',
-        ['id', 'username', 'account_name', 'account_id', 'code', 'name', 'price', 'quantity', 'cost', 'type', 'subtype', 'note', 'instrument_id'],
+        ['id', 'username', 'account_name', 'account_id', 'code', 'name', 'price', 'quantity', 'cost', 'type', 'market', 'subtype', 'note', 'instrument_id'],
         posRows,
         (p) => {
           const keptPrice = priceById.has(String(p.id)) ? priceById.get(String(p.id)) : undefined;
+          const normMarket = classifyCode.normalizeMarketLabel(p.market, p.subtype, p.code);
+          const normSubtype = classifyCode.normalizeSubtype(p.subtype);
           return [p.id, username, accountName, accountId, p.code || '', p.name || '',
             round(keptPrice === undefined ? p.price : keptPrice, 4), round(p.quantity, 4), round(p.cost, 4),
-            p.type || '', p.subtype || '', p.note || '', instIdMap.get(String(p.code || '').trim()) || null];
+            p.type || '', normMarket, normSubtype, p.note || '', instIdMap.get(String(p.code || '').trim()) || null];
         }
       );
     }
@@ -552,7 +555,7 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
     if (allow.trades) {
       await client.query('DELETE FROM trades WHERE username=$1 AND account_name=$2', [username, accountName]);
       await bulkInsert(client, 'trades',
-        ['id', 'username', 'account_name', 'account_id', 'date', 'created_at', 'trade_date_d', 'executed_at', 'import_batch_id', 'code', 'name', 'direction', 'price', 'quantity', 'amount', 'quote_currency', 'fx_rate_to_cny', 'amount_cny', 'currency_status', 'type', 'subtype', 'note', 'commission', 'stamp_tax', 'transfer_fee', 'other_fee'],
+        ['id', 'username', 'account_name', 'account_id', 'date', 'created_at', 'trade_date_d', 'executed_at', 'import_batch_id', 'code', 'name', 'direction', 'price', 'quantity', 'amount', 'quote_currency', 'fx_rate_to_cny', 'amount_cny', 'currency_status', 'type', 'market', 'subtype', 'note', 'commission', 'stamp_tax', 'transfer_fee', 'other_fee'],
         data.trades || [],
         (t) => {
           const price = round(t.price, 4);
@@ -563,13 +566,15 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
           if (direction !== 'open' && direction !== 'adjust') {
             amount = round(price * quantity, 4);
           }
-          const quoteCurrency = t.quote_currency || t.quoteCurrency || (t.subtype === '港股' ? 'HKD' : 'CNY');
+          const normMarket = classifyCode.normalizeMarketLabel(t.market, t.subtype, t.code);
+          const normSubtype = classifyCode.normalizeSubtype(t.subtype);
+          const quoteCurrency = t.quote_currency || t.quoteCurrency || (normMarket === '港股' ? 'HKD' : 'CNY');
           const fxRate = quoteCurrency === 'CNY' ? 1 : (Number(t.fx_rate_to_cny || t.fxRateToCny) || null);
           const amountCny = quoteCurrency === 'CNY' ? amount : (Number(t.amount_cny || t.amountCny) || (fxRate ? amount * fxRate : null));
           const currencyStatus = amountCny != null && fxRate > 0 ? 'complete' : (quoteCurrency === 'CNY' ? 'complete' : 'needs_review');
           const rawTradeDate = String(t.trade_date || (t.date || '').slice(0, 10) || '').slice(0, 10);
           const tradeDateVal = /^\d{4}-\d{2}-\d{2}$/.test(rawTradeDate) ? rawTradeDate : null;
-          return [t.id, username, accountName, accountId, t.date || '', t.created_at || '', tradeDateVal, t.executed_at || t.date || t.created_at || '', t.import_batch_id || null, t.code || '', t.name || '', direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus, t.type || '', t.subtype || '', t.note || '', round(t.commission, 4), round(t.stamp_tax, 4), round(t.transfer_fee, 4), round(t.other_fee, 4)];
+          return [t.id, username, accountName, accountId, t.date || '', t.created_at || '', tradeDateVal, t.executed_at || t.date || t.created_at || '', t.import_batch_id || null, t.code || '', t.name || '', direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus, t.type || '', normMarket, normSubtype, t.note || '', round(t.commission, 4), round(t.stamp_tax, 4), round(t.transfer_fee, 4), round(t.other_fee, 4)];
         }
       );
     }
@@ -815,7 +820,7 @@ async function syncConfirmedCloseToPositions(username, accountName, date, option
         AND d.quality = 'confirmed' AND d.is_final = true AND d.price > 0
         -- 市场必须与持仓身份一致：A 股 000001 与港股 00001 同形，只按代码会把另一市场的价格写上。
         -- market 非空（默认 'UNKNOWN'），身份不明（UNKNOWN）的行不得回写任何持仓——失败关闭，保留缺口。
-        AND COALESCE(d.market, '') = (CASE WHEN COALESCE(p.subtype, '') = '港股' OR length(COALESCE(p.code, '')) = 5 THEN 'HK' ELSE 'CN' END)
+        AND COALESCE(d.market, '') = (CASE WHEN COALESCE(p.market, '') = '港股' OR COALESCE(p.subtype, '') = '港股' OR length(COALESCE(p.code, '')) = 5 THEN 'HK' ELSE 'CN' END)
         AND p.quantity > 0
         AND ($4::text[] IS NULL OR p.code = ANY($4::text[]))
       RETURNING p.code, p.price::float8 AS price`,
@@ -930,7 +935,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
         hkRate: rec.date === CoreDate.todayInZone('Asia/Shanghai') ? input.hkRate : rec.hkRate };
       homepageBasis = calculated.basis;
       if (homepageBasis && rec.date === CoreDate.todayInZone('Asia/Shanghai')) {
-        homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, subtype: p.subtype }));
+        homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
         homepageBasis.cash = input.cash;
         homepageBasis.hkRate = input.hkRate;
       }

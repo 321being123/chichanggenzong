@@ -99,7 +99,7 @@ check('市场身份贯穿读取、回写与历史归因（源码守卫）', () =
     '日价读取必须带 market，否则缺口判定与幂等跳过又退回按裸代码');
   assert.ok(/SELECT b\.close::float8 AS close, s\.source_code[\s\S]*market\.daily_bars/.test(read('repositories', 'marketCloseRepository.js')),
     '终盘核验必须先读已发布共享日线，避免多账户重复外采');
-  assert.ok(/COALESCE\(d\.market, ''\) = \(CASE WHEN COALESCE\(p\.subtype/.test(read('db', 'accounts.js')),
+  assert.ok(/COALESCE\(d\.market, ''\) = \(CASE WHEN (COALESCE\(p\.market, ''\) = '港股' OR )?COALESCE\(p\.subtype/.test(read('db', 'accounts.js')),
     '持仓回写必须按市场匹配日价，否则同形 A 股/港股会串价');
   assert.ok(read('jobs', 'navSnapshot.js').includes("marketText ? 'UNKNOWN'")
     || (read('jobs', 'navSnapshot.js').includes('priceRowMarket') && read('services', 'effectivePrice.js').includes("if (marketText) return 'UNKNOWN';")),

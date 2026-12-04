@@ -120,12 +120,12 @@ async function test(name, fn) {
     assert.deepStrictEqual(legacyHk8.growth.periods, {}, '纯内存补算不得污染原快照对象');
   });
 
-  await test('#158 与 #159 知识分享工具栏按钮禁止换行且详情页相关股票另起一行', () => {
+  await test('#158 知识分享工具栏按钮禁止换行（#187 起元信息与相关股票改为紧凑单排可折叠）', () => {
     const css = read('public/css/knowledge.css');
     assert.match(css, /\.ks-back-btn\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/, '.ks-back-btn 必须不换行且不被压缩');
     assert.match(css, /\.ks-toolbar\s+\.ks-back-btn\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/, '工具栏内的我的草稿/返回按钮禁止折行');
     assert.match(css, /\.ks-toolbar\s+\.ks-entity-filter\s*\{[^}]*flex:\s*0 1 240px;/, '工具栏关联证券筛选器不再写死过宽导致挤压按钮');
-    assert.match(css, /\.ks-meta\s+\.ks-entity-badges\s*\{[^}]*flex:\s*0 0 100%;[^}]*width:\s*100%;/, '文章详情元信息里的相关股票标签必须独占新的一行');
+    assert.match(css, /\.ks-meta\s+\.ks-entity-badges\s*\{[^}]*display:\s*inline-flex;[^}]*flex-wrap:\s*nowrap;/, '#187：元信息与相关股票胶囊改为同行紧凑排布');
   });
 
   await test('#160 实时选股 SQL 去 OR/去嵌套循环/索引友好及 Web 低优先级预热钩子完整', () => {

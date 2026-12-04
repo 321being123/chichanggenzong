@@ -173,6 +173,11 @@ router.get('/indices/overview', asyncHandler(async (req, res) => {
   res.json(await cycleIndices.getIndicesOverview());
 }));
 
+router.post('/indices/refresh', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await cycleIndices.refreshIndicesRealtime());
+}));
+
 router.get('/indices/history', asyncHandler(async (req, res) => {
   const code = String(req.query.code || '000300.SH').trim();
   const version = await cycleIndices.getWatermarkVersion();

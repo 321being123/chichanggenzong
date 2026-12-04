@@ -105,9 +105,9 @@ async function insertBasisSnapshotsFromPositions(params, client) {
                                         quantity, price, quote_currency, fx_rate_to_cny, market_value_cny, source, account_id)
      SELECT gen_random_uuid()::text, p.username, p.account_name, $3::date, p.code, p.quantity,
             px.price,
-            CASE WHEN coalesce(p.subtype,'') LIKE '%港股%' THEN 'HKD' ELSE 'CNY' END,
-            CASE WHEN coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END,
-            round((p.quantity * px.price * (CASE WHEN coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END))::numeric, 2),
+            CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN 'HKD' ELSE 'CNY' END,
+            CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END,
+            round((p.quantity * px.price * (CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END))::numeric, 2),
             'manual_reconciliation', p.account_id
        FROM positions p
        CROSS JOIN LATERAL (
@@ -124,7 +124,7 @@ async function insertBasisSnapshotsFromPositions(params, client) {
        ) px
       WHERE p.username=$1 AND p.account_name=$2 AND p.quantity > 0
         AND px.price > 0
-        AND NOT (coalesce(p.subtype,'') LIKE '%港股%' AND fx.rate IS NULL)
+        AND NOT ((coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%') AND fx.rate IS NULL)
         AND NOT EXISTS (
               SELECT 1 FROM nav_position_snapshots s
                WHERE s.username=p.username AND s.account_name=p.account_name
@@ -142,7 +142,7 @@ async function selectUncoveredPositionDetails(params, client = pool) {
   const { rows } = await client.query(
     `SELECT p.code,
             CASE
-              WHEN coalesce(p.subtype,'') LIKE '%港股%'
+              WHEN (coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%')
                AND (SELECT rate FROM market.fx_rates
                      WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date <= $3::date
                      ORDER BY rate_date DESC, fetched_at DESC LIMIT 1) IS NULL THEN 'missing_fx'

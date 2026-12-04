@@ -28,14 +28,15 @@ function boundaries(lower, upper) {
   return { lower: Number(l.toFixed(4)), upper: Number(u.toFixed(4)) };
 }
 function accountPosition(rows, cashBase, hkRate) {
+  const classifyCode = require('../../public/js/code-classify');
   let equity = 0, total = Number(cashBase) || 0, hasUs = false;
   for (const row of rows || []) {
     const value = Number(row.price || 0) * Number(row.quantity || 0);
-    const isHk = row.subtype === '港股';
+    const isHk = classifyCode.isHkMarketOrSubtype(row);
     const converted = isHk ? value * (Number(hkRate) || 0) : value;
     total += converted;
     if (row.type === '股权') equity += converted;
-    if (row.subtype === '美股') hasUs = true;
+    if (classifyCode.isUsMarketOrSubtype(row)) hasUs = true;
   }
   return { actualPosition: total > 0 ? Number((equity / total * 100).toFixed(2)) : null, hasUs };
 }

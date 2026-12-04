@@ -56,8 +56,8 @@ async function insert_trades(params, client = pool) {
   return client.query(`INSERT INTO trades (id, username, account_name, account_id, date, created_at, trade_date_d, executed_at, import_batch_id,
                            code, name, direction, price, quantity, amount,
                            quote_currency, fx_rate_to_cny, amount_cny, currency_status,
-                           commission, stamp_tax, transfer_fee, other_fee, type, subtype, note)
-       VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7::text,'')::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+                           commission, stamp_tax, transfer_fee, other_fee, type, market, subtype, note)
+       VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7::text,'')::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
        ON CONFLICT (id, username, account_name) DO UPDATE SET
          date=EXCLUDED.date, created_at=EXCLUDED.created_at, trade_date_d=EXCLUDED.trade_date_d,
          executed_at=EXCLUDED.executed_at, import_batch_id=EXCLUDED.import_batch_id,
@@ -66,7 +66,7 @@ async function insert_trades(params, client = pool) {
          quote_currency=EXCLUDED.quote_currency, fx_rate_to_cny=EXCLUDED.fx_rate_to_cny,
          amount_cny=EXCLUDED.amount_cny, currency_status=EXCLUDED.currency_status,
          commission=EXCLUDED.commission, stamp_tax=EXCLUDED.stamp_tax, transfer_fee=EXCLUDED.transfer_fee,
-         other_fee=EXCLUDED.other_fee, type=EXCLUDED.type, subtype=EXCLUDED.subtype, note=EXCLUDED.note`, params);
+         other_fee=EXCLUDED.other_fee, type=EXCLUDED.type, market=EXCLUDED.market, subtype=EXCLUDED.subtype, note=EXCLUDED.note`, params);
 }
 
 async function select_positions(params, client = pool) {
@@ -78,7 +78,8 @@ async function update_positions(params, client = pool) {
              name=CASE WHEN $6<>'' THEN $6 ELSE name END,
              type=CASE WHEN $7<>'' THEN $7 ELSE type END,
              subtype=CASE WHEN $8<>'' THEN $8 ELSE subtype END,
-             note=CASE WHEN $9<>'' THEN $9 ELSE note END
+             note=CASE WHEN $9<>'' THEN $9 ELSE note END,
+             market=CASE WHEN $10<>'' THEN $10 ELSE market END
            WHERE username=$1 AND account_name=$2 AND code=$3`, params);
 }
 
@@ -92,8 +93,8 @@ async function delete_positions_1(params, client = pool) {
 }
 
 async function insert_positions(params, client = pool) {
-  return client.query(`INSERT INTO positions (id, username, account_name, account_id, code, name, price, quantity, cost, type, subtype, note)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'')`, params);
+  return client.query(`INSERT INTO positions (id, username, account_name, account_id, code, name, price, quantity, cost, type, market, subtype, note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'')`, params);
 }
 
 async function update_accounts(params, client = pool) {

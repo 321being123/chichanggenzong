@@ -270,14 +270,8 @@
 .fb-img-limit { color: var(--text-muted); font-size: var(--fs-xs); }
 
 @media (max-width: 760px) {
-  .fb-fab { padding: 12px 6px; font-size: var(--fs-xs); }
-  .fb-float-panel {
-    left: 0; top: 0; transform: none;
-    border: none;
-    animation-name: fb-slide-in-mobile;
-    width: 100vw; height: 100vh; height: 100dvh; max-height: none;
-    border-radius: 0; padding: 16px 14px calc(20px + env(safe-area-inset-bottom, 0px));
-  }
+  /* #189：手机端隐藏左侧悬浮「提交反馈」按钮及悬浮表单（与 classroom.css 保持一致，菜单抽屉仍保留反馈中心查看入口） */
+  .fb-fab, .fb-float-panel { display: none !important; }
   .fb-field--row { flex-direction: column; gap: 6px; }
   .fb-image-row .fb-thumbs { flex-basis: auto; width: 100%; margin-left: 0; }
   .fb-field--row .fb-label { width: auto; padding-top: 0; }

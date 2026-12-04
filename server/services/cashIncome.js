@@ -241,7 +241,7 @@ async function settleCashIncome(username,accountName,{targetDate=CoreDate.todayI
       const bondInterest=identity.asset_class==='convertible_bond';
       if(!bondInterest&&userScopeExclusion(input.account.cash_income_policy,username,identity.code))continue;
       const sample=input.positions.find(p=>p.code===identity.code) || input.data.trades.find(t=>t.code===identity.code) || {};
-      if(!bondInterest&&(identity.asset_class && identity.asset_class!=='stock' || sample.type==='债权' || sample.type==='现金' || /基金|可转债|现金/.test(sample.subtype || ''))) continue;
+      if(!bondInterest&&(identity.asset_class && identity.asset_class!=='stock' || sample.type==='债权' || sample.type==='现金' || /基金|ETF|LOF|可转债|现金/i.test(sample.subtype || ''))) continue;
       const reason=bondInterest?'bond_interest_window_not_verified':identity.market==='HK'?'missing_hk_dividend_facts':'dividend_window_not_verified';
       const coverage=input.coverages.find(r=>r.scope_key==='cash_dividend:'+identity.instrument_id);
       const covered=coverage?.last_success_date>=targetDate&&coverage.cursor_payload?.complete===true&&coverage.cursor_payload?.fromDate<=anchor.date&&coverage.cursor_payload?.parserVersion===require('./cashDividendFacts').PARSER;

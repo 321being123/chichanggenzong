@@ -108,16 +108,21 @@ function cleanseImportedItems(items) {
       addIssue(v, 'error', 'kind', '无法判断该行是交易还是持仓，请选择类型');
     }
 
+    // 名称（同时提取沪港通/深港通/港股通标识，供无代码时港股消歧）
+    if (item.name != null) item.name = String(item.name).trim();
+    if (/(沪港通|深港通|港股通)/.test(String(item.name || '')) || item.hk_connect === true) {
+      item.hk_connect = true;
+      if (!item.market_hint) item.market_hint = 'HK';
+    }
+
     // 代码：导入边界处理 H 前缀；保留原样提取的前导零/后缀（交共用规则归一）
     const stripped = stripImportMarketHints(item.code);
     item.code = stripped.code;
     if (stripped.hint && !item.market_hint) item.market_hint = stripped.hint;
-    if (!String(item.code || '').trim()) {
+    // 若仅有名称无代码，留给 normalizeImportedItems 按名称自动识别代码，finalizeImportedItems 再判缺失/歧义
+    if (!String(item.code || '').trim() && !String(item.name || '').trim()) {
       addIssue(v, 'error', 'code', '缺少证券代码');
     }
-
-    // 名称
-    if (item.name != null) item.name = String(item.name).trim();
 
     const isTrade = item.kind === 'trade';
 
@@ -231,11 +236,19 @@ function finalizeImportedItems(items) {
     item._v = v;
     const isTrade = item.kind === 'trade';
 
+    // 名称反查后仍无代码：区分“同名多市场待用户自选”与“未匹配到代码”
+    if (!String(item.code || '').trim()) {
+      if (Array.isArray(item.codeCandidates) && item.codeCandidates.length > 0) {
+        addIssue(v, 'error', 'code', '同名存在多个市场/代码，请在下拉中选择对应 A股 或 港股');
+      } else if (!v.issues.some(iss => iss.field === 'code' && iss.level === 'error')) {
+        addIssue(v, 'error', 'code', '未能按名称自动识别代码，请手动填写代码');
+      }
+    }
+
     // 币种与身份一致性：显式币种与身份冲突时保留双方值并阻止提交，不覆盖数值。
     // 身份判定复用共用分类器（不依赖主档是否回填 subtype/market）。
     const cls = item.code ? classifyCode(item.code, item.name) : null;
-    const identityHk = String(item.subtype || '') === '港股'
-      || String(item.market || '').toLowerCase() === 'hk'
+    const identityHk = classifyCode.isHkMarketOrSubtype(item)
       || !!(cls && cls.isHK);
     if (item.currency === 'HKD' && !identityHk && item.code) {
       addIssue(v, 'error', 'currency', '识别币种为港币，但代码归属不是港股，请核对');

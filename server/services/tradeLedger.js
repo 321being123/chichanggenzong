@@ -260,7 +260,10 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
         return { ok: true, id: dup.rows[0].id, code: t.code, skipped: 'duplicate', cash: null, tradeDate: tradeDate };
       }
     }
-    const isHk = String(t.subtype || '').trim() === '港股' || String(t.quote_currency || t.quoteCurrency || '').toUpperCase() === 'HKD';
+    const classifyCode = require('../../public/js/code-classify');
+    const normMarket = classifyCode.normalizeMarketLabel(t.market, t.subtype, t.code);
+    const normSubtype = classifyCode.normalizeSubtype(t.subtype);
+    const isHk = normMarket === '港股' || String(t.quote_currency || t.quoteCurrency || '').toUpperCase() === 'HKD';
     const quoteCurrency = isHk ? 'HKD' : 'CNY';
     let fxRate = quoteCurrency === 'CNY' ? 1 : Number(t.fx_rate_to_cny || t.fxRateToCny);
     if (quoteCurrency === 'HKD' && !(fxRate > 0)) {
@@ -275,17 +278,17 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
        t.code, t.name || '', t.direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus,
        round(Number(t.commission) || 0, 4), round(Number(t.stamp_tax) || 0, 4),
        round(Number(t.transfer_fee) || 0, 4), round(Number(t.other_fee) || 0, 4),
-       t.type || '', t.subtype || '', t.note || ''], client);
+       t.type || '', normMarket, normSubtype, t.note || ''], client);
     // 重算该证券持仓：数量 + 移动加权成本（写 cost，不写 price）
     const sec = await recomputeSecurity(client, username, accountName, t.code);
     // 更新或新建持仓行（保持现有行的 price=当前行情价不动；仅更新 quantity/cost）
     const pos = await repository.select_positions([username, accountName, t.code], client);
     if (pos.rows[0]) {
       if (sec.quantity > 0) {
-        // 2026-08-04 阻断修复：adjust 时同步名称/类型/细类/备注（非空才更新，防覆盖已有值），
+        // 2026-08-04 阻断修复：adjust 时同步名称/类型/市场/细类/备注（非空才更新，防覆盖已有值），
         // 否则服务器返回后会把页面上刚改的元数据恢复成旧值
         await repository.update_positions([username, accountName, t.code, sec.quantity, sec.cost,
-           t.name || '', t.type || '', t.subtype || '', t.note || ''], client);
+           t.name || '', t.type || '', normSubtype, t.note || '', normMarket], client);
       } else {
         // 全部卖出 → 持仓归零删除
         await repository.delete_positions([username, accountName, t.code], client);
@@ -295,7 +298,7 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
     } else if (sec.quantity > 0) {
       // 首次建仓：cost=移动加权成本；当前价等待交易提交后的行情刷新，不能把成交价当行情价。
       const posId = require('crypto').randomBytes(8).toString('hex');
-      await repository.insert_positions([posId, username, accountName, accountId, t.code, t.name || '', 0, sec.quantity, sec.cost, t.type || '股权', t.subtype || ''], client);
+      await repository.insert_positions([posId, username, accountName, accountId, t.code, t.name || '', 0, sec.quantity, sec.cost, t.type || '股权', normMarket, normSubtype], client);
     }
     // 标记净值边界 + 同步提升 account_data 总版本/交易版本（P0-1：防旧页面全量保存覆盖）
     await markNavDirty(client, username, accountName, tradeDate, 'trade');

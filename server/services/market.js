@@ -47,7 +47,7 @@ async function validateDailyPriceBatch(dateStr, prices) {
   const marketByCode = new Map(candidates.map(item => {
     const code = String(item.code).trim().toUpperCase();
     const info = classifyCode(code, item.name) || {};
-    return [code, info.subtype === '港股' || String(item.quote_currency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN'];
+    return [code, info.isHK || info.market === 'hk' || String(item.quote_currency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN'];
   }));
   const invalidCodes = candidates.filter(item => quoteDateCN(item && item.quote_time) !== date)
     .map(item => String(item.code || '')).filter(Boolean);

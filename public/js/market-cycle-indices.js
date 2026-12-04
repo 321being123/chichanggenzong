@@ -102,16 +102,54 @@
         if (typeof mviSelectMode === 'function') mviSelectMode(btn.getAttribute('data-mvi-mode'));
       };
     });
+    var refreshBtn = document.getElementById('mvi-refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.onclick = function () {
+        if (typeof mviRefreshRealtime === 'function') mviRefreshRealtime();
+      };
+    }
   };
+
+  window.mviSetRefreshBusy = function (busy) {
+    var refreshBtn = document.getElementById('mvi-refresh-btn');
+    if (!refreshBtn) return;
+    refreshBtn.disabled = !!busy;
+    refreshBtn.textContent = busy ? '刷新中...' : '刷新行情';
+  };
+
+  function formatCompactQuoteTime(displayTime) {
+    if (!displayTime) return '';
+    var s = String(displayTime);
+    if (s.length >= 16) return s.slice(5, 16); // MM-DD HH:mm
+    return s;
+  }
 
   window.mviRender = function () {
     var overview = (typeof mviState === 'object' && mviState.overview) || {};
+    var period = (typeof mviState === 'object' && mviState.period) || '1d';
     var asOfDate = overview.asOfDate || null;
+    var hasRealtime = !!(period === '1d' && overview.hasRealtime && overview.lastDataTime);
     var updatedEl = document.getElementById('mv-updated');
     if (updatedEl) {
-      updatedEl.textContent = asOfDate ? ('数据日期：' + asOfDate) : '暂无可用数据';
+      if (hasRealtime) {
+        updatedEl.textContent = '最后数据时间：' + overview.lastDataTime + '（实时）';
+      } else {
+        updatedEl.textContent = asOfDate ? ('最后数据时间：' + asOfDate + '（收盘）') : '暂无可用数据';
+      }
     }
-    window.mviSetStatus(asOfDate ? '' : '常见指数尚未完成首次数据回填，请先运行同步或回填脚本。');
+    var lastTimeEl = document.getElementById('mvi-last-time');
+    if (lastTimeEl) {
+      if (hasRealtime) {
+        lastTimeEl.textContent = '最后数据时间：' + overview.lastDataTime + '（实时）';
+      } else if (asOfDate) {
+        lastTimeEl.textContent = '最后数据时间：' + asOfDate + '（收盘）';
+      } else {
+        lastTimeEl.textContent = '';
+      }
+    }
+    if (!asOfDate) {
+      window.mviSetStatus('常见指数尚未完成首次数据回填，请先运行同步或回填脚本。');
+    }
     window.mviRenderCards();
   };
 
@@ -138,21 +176,25 @@
       var numPct = hasPct ? Number(pct) : null;
       var tone = !hasPct || numPct === 0 ? 'flat' : (period === 'ytd_mdd' || numPct < 0 ? 'down' : 'up');
       var isSelected = item.indexCode === selectedCode;
+      var useRealtime = !!(period === '1d' && item.isRealtime && item.displayClose != null);
+      var displayClose = useRealtime ? item.displayClose : item.latestClose;
       var subText = '';
       if (pm.insufficientYears) {
         subText = '成立不足' + pm.insufficientYears + '年';
       } else if (period === 'ytd_mdd' && pm.peakDate && pm.troughDate) {
         subText = pm.peakDate.slice(2) + ' → ' + pm.troughDate.slice(2);
+      } else if (useRealtime && item.displayTime) {
+        subText = formatCompactQuoteTime(item.displayTime) + ' 实时';
       } else if (item.latestDate) {
-        subText = item.latestDate;
+        subText = period === '1d' ? (item.latestDate + ' 收盘') : item.latestDate;
       }
       var titleAttr = period === 'ytd_mdd' && pm.peakDate && pm.troughDate
         ? ' title="回撤区间：' + esc(pm.peakDate) + ' 至 ' + esc(pm.troughDate) + '"'
-        : '';
+        : (useRealtime && item.displayTime ? ' title="实时报价时间：' + esc(item.displayTime) + '"' : '');
       return '<button type="button" class="mvi-card mvi-card--' + tone + (isSelected ? ' is-selected' : '') + '" data-mvi-index="' + esc(item.indexCode) + '"' + titleAttr + '>' +
         '<div class="mvi-card-main">' +
           '<div class="mvi-card-head"><span class="mvi-card-name">' + esc(item.name) + '</span><span class="mvi-card-code">' + esc(item.indexCode) + '</span></div>' +
-          '<div class="mvi-card-close">' + fmtNum(item.latestClose, 2) + '</div>' +
+          '<div class="mvi-card-close">' + fmtNum(displayClose, 2) + '</div>' +
           '<div class="mvi-card-pct">' + (hasPct ? fmtPct(numPct) : '--') + '<span class="mvi-card-sub">' + esc(subText) + '</span></div>' +
         '</div>' +
         buildSparklineSvg(pm.sparkline, pm.baseClose, tone) +

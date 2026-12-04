@@ -10,6 +10,7 @@ var mviState = {
   overview: null,
   historyCache: Object.create(null),
   loading: false,
+  refreshing: false,
   historyLoading: false,
   seq: 0,
   historySeq: 0,
@@ -74,7 +75,33 @@ async function loadMarketCycleIndexHistory(code) {
 function mviSelectPeriod(period) {
   if (!period || mviState.period === period) return;
   mviState.period = period;
-  if (typeof mviRenderCards === 'function') mviRenderCards();
+  if (typeof mviRender === 'function') mviRender();
+  else if (typeof mviRenderCards === 'function') mviRenderCards();
+}
+
+async function mviRefreshRealtime() {
+  if (mviState.refreshing || mviState.loading) return;
+  mviState.refreshing = true;
+  if (typeof mviSetRefreshBusy === 'function') mviSetRefreshBusy(true);
+  try {
+    var res = await window.siteApi.post('/api/market-volatility/indices/refresh', {});
+    if (!res.ok) throw new Error((res.payload && res.payload.error) || ('接口返回 ' + res.status));
+    var payload = res.payload || {};
+    if (payload.overview) {
+      mviState.overview = payload.overview;
+      if (typeof mviRender === 'function') mviRender();
+    }
+    if (typeof mviSetStatus === 'function' && payload.message) {
+      mviSetStatus(payload.message);
+    }
+  } catch (e) {
+    if (typeof mviSetStatus === 'function') {
+      mviSetStatus('刷新行情失败：' + (e && e.message ? e.message : '请稍后重试'));
+    }
+  } finally {
+    mviState.refreshing = false;
+    if (typeof mviSetRefreshBusy === 'function') mviSetRefreshBusy(false);
+  }
 }
 
 function mviSelectIndex(code) {

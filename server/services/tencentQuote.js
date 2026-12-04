@@ -58,23 +58,57 @@ function parseQuoteTime(value) {
   return hk ? `${hk[1]}-${hk[2]}-${hk[3]}T${hk[4]}:${hk[5]}:${hk[6]}+08:00` : null;
 }
 
+function normalizeTencentSymbol(rawSymbol) {
+  const s = String(rawSymbol || '').trim();
+  const hkAlpha = s.match(/^hk([a-zA-Z]+)$/i);
+  if (hkAlpha) return 'hk' + hkAlpha[1].toUpperCase();
+  return s.toLowerCase();
+}
+
+const INDEX_QUOTE_DESCRIPTORS = new Map([
+  ['SH000001', { code: '000001', market: 'sh', symbol: 'sh000001' }],
+  ['000001.SH', { code: '000001', market: 'sh', symbol: 'sh000001' }],
+  ['SH000985', { code: '000985', market: 'sh', symbol: 'sh000985' }],
+  ['000985.CSI', { code: '000985', market: 'sh', symbol: 'sh000985' }],
+  ['SZ399001', { code: '399001', market: 'sz', symbol: 'sz399001' }],
+  ['399001.SZ', { code: '399001', market: 'sz', symbol: 'sz399001' }],
+  ['SH000300', { code: '000300', market: 'sh', symbol: 'sh000300' }],
+  ['000300.SH', { code: '000300', market: 'sh', symbol: 'sh000300' }],
+  ['SZ399006', { code: '399006', market: 'sz', symbol: 'sz399006' }],
+  ['399006.SZ', { code: '399006', market: 'sz', symbol: 'sz399006' }],
+  ['SH000688', { code: '000688', market: 'sh', symbol: 'sh000688' }],
+  ['000688.SH', { code: '000688', market: 'sh', symbol: 'sh000688' }],
+  ['BJ899050', { code: '899050', market: 'bj', symbol: 'bj899050' }],
+  ['899050.BJ', { code: '899050', market: 'bj', symbol: 'bj899050' }],
+  ['HKHSI', { code: 'HSI', market: 'hk', symbol: 'hkHSI' }],
+  ['HSI', { code: 'HSI', market: 'hk', symbol: 'hkHSI' }],
+  ['HKHSCEI', { code: 'HSCEI', market: 'hk', symbol: 'hkHSCEI' }],
+  ['HSCEI', { code: 'HSCEI', market: 'hk', symbol: 'hkHSCEI' }],
+  ['HKHSTECH', { code: 'HSTECH', market: 'hk', symbol: 'hkHSTECH' }],
+  ['HSTECH', { code: 'HSTECH', market: 'hk', symbol: 'hkHSTECH' }],
+]);
+
+const _inflightBatches = new Map();
+
 function parseTencentQuoteText(text) {
   const quotes = new Map();
   const regex = /v_([^=]+)="([^"]*)"/g;
   let match;
   while ((match = regex.exec(String(text || '')))) {
-    const symbol = match[1].toLowerCase();
+    const symbol = normalizeTencentSymbol(match[1]);
     const parts = match[2].split('~');
     const price = Number(parts[3]);
     if (!Number.isFinite(price) || price <= 0) continue;
+    const prevClose = parts[4] === '' || parts[4] == null ? null : Number(parts[4]);
     const change = parts[32] === '' || parts[32] == null ? null : Number(parts[32]);
     const described = describeTencentCode(symbol);
     quotes.set(symbol, {
       symbol,
-      code: described ? described.code : (parts[2] || symbol.replace(/^[a-z]+/, '')),
-      market: described ? described.market : symbol.slice(0, 2),
+      code: described ? described.code : (parts[2] || symbol.replace(/^[a-z]+/i, '')),
+      market: described ? described.market : symbol.slice(0, 2).toLowerCase(),
       name: parts[1] || '',
       price,
+      prev_close: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : null,
       change: Number.isFinite(change) ? change : null,
       quote_time: parseQuoteTime(parts[30]),
       source: SOURCE,
@@ -112,8 +146,8 @@ function requestText(url) {
 async function resolveTencentDescriptor(rawCode) {
   const original = String(rawCode || '').trim().toUpperCase();
   if (!original) return null;
-  // 恒生指数是统一主档中的特殊指数标识，不按股票代码猜测交易所。
-  if (original === 'HKHSI') return { code: 'HSI', market: 'hk', symbol: 'hkHSI' };
+  // 常见指数（含港股字母指数与中证/北证指数）直接命中实测核验的腾讯代码映射。
+  if (INDEX_QUOTE_DESCRIPTORS.has(original)) return INDEX_QUOTE_DESCRIPTORS.get(original);
 
   try {
     let symbol = null;
@@ -182,20 +216,31 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
 
   for (let start = 0; start < staleSymbols.length; start += MAX_BATCH_SIZE) {
     const batch = staleSymbols.slice(start, start + MAX_BATCH_SIZE);
+    const flightKey = (force ? 'F:' : 'N:') + [...batch].sort().join(',');
     try {
-      const text = await withExternalCallGuard(
-        SOURCE,
-        `quote:${batch.join(',')}`,
-        options.businessDate || process.env.JOB_BUSINESS_DATE,
-        () => requestText('https://qt.gtimg.cn/q=' + batch.join(','))
-      );
-      const received = parseTencentQuoteText(text);
+      let reqPromise = _inflightBatches.get(flightKey);
+      if (!reqPromise) {
+        reqPromise = (async () => {
+          const text = await withExternalCallGuard(
+            SOURCE,
+            `quote:${batch.join(',')}`,
+            options.businessDate || process.env.JOB_BUSINESS_DATE,
+            () => requestText('https://qt.gtimg.cn/q=' + batch.join(','))
+          );
+          const received = parseTencentQuoteText(text);
+          await saveCache(received);
+          return received;
+        })().finally(() => {
+          _inflightBatches.delete(flightKey);
+        });
+        _inflightBatches.set(flightKey, reqPromise);
+      }
+      const received = await reqPromise;
       received.forEach((quote, symbol) => {
         const previous = fresh.get(symbol);
         const previousTime = previous && Date.parse(previous.quote_time);
         if (!Number.isFinite(previousTime) || Date.parse(quote.quote_time) >= previousTime) fresh.set(symbol, quote);
       });
-      await saveCache(received);
     } catch (error) {
       if (error && ['RATE_LIMIT', 'QUOTA_EXHAUSTED', 'CIRCUIT_OPEN', 'DATASET_LOCKED'].includes(error.code)) throw error;
       // 使用数据库中的最后成功值；没有缓存的代码由调用方判定为失败。
@@ -204,7 +249,7 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
 
   const result = new Map();
   descriptors.forEach(item => {
-    const quote = fresh.get(item.symbol);
+    const quote = fresh.get(item.symbol) || fresh.get(item.symbol.toLowerCase());
     if (quote && quote.price > 0) {
       quoteLookupKeys(item).forEach(key => result.set(key, quote));
     }

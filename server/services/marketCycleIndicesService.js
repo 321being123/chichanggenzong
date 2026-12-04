@@ -3,17 +3,86 @@
 const { MARKET_INDICES, findMarketIndex } = require('../domain/marketIndexCatalog');
 const { buildIndexOverviewItem } = require('../domain/marketCycleIndices');
 const marketStrategyRepository = require('../repositories/marketStrategyRepository');
+const marketDatasets = require('../dataAccess/marketDatasets');
+const marketState = require('./marketState');
 
 const STORAGE_CODES = MARKET_INDICES.map(item => item.storageCode);
+// 默认 15 分钟共享缓存（全站共用一份 market_quote_cache，最多每 15 分钟合并发 1 次请求）
+const DEFAULT_INDEX_REALTIME_TTL_MS = 15 * 60 * 1000;
+const MANUAL_REFRESH_COOLDOWN_MS = 60 * 1000;
 
-async function getWatermarkVersion() {
-  const wm = await marketStrategyRepository.readIndicesWatermark(STORAGE_CODES);
-  if (!wm) return 'empty';
-  return `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}`;
+let _lastManualRefreshAt = 0;
+
+function getIndexRealtimeTtlMs() {
+  return Math.max(60 * 1000, Number(process.env.INDEX_REALTIME_TTL_MS) || DEFAULT_INDEX_REALTIME_TTL_MS);
 }
 
-async function getIndicesOverview() {
-  const rows = await marketStrategyRepository.readAllIndicesHistory(STORAGE_CODES);
+function isMarketOpenedToday(state) {
+  if (!state || state.status !== 'open') return false;
+  if (state.isTradingNow || state.isAfterMarketClose) return true;
+  // 开盘时刻（含午休期间）：09:30 及以后即视为当日已开盘
+  return typeof state.time === 'string' && state.time >= '09:30';
+}
+
+function quoteDateCN(quoteTime) {
+  if (!quoteTime) return null;
+  const s = String(quoteTime);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+}
+
+function formatDateTimeCN(quoteTime) {
+  if (!quoteTime) return null;
+  const s = String(quoteTime);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/);
+  if (m) return `${m[1]} ${m[2]}`;
+  return s.slice(0, 16).replace('T', ' ');
+}
+
+function pickQuoteForIndex(quoteMap, meta) {
+  if (!quoteMap || !meta) return null;
+  const candidates = [
+    meta.tencentCode,
+    meta.tencentCode && meta.tencentCode.toLowerCase(),
+    meta.indexCode,
+    meta.indexCode && meta.indexCode.toUpperCase(),
+    meta.storageCode,
+  ].filter(Boolean);
+  for (const key of candidates) {
+    const q = quoteMap.get(key);
+    if (q && Number.isFinite(Number(q.price)) && Number(q.price) > 0) return q;
+  }
+  return null;
+}
+
+async function getSafeMarketStates() {
+  try {
+    return await marketState.getCurrentMarketStates();
+  } catch (_) {
+    return { CN: { status: 'unknown' }, HK: { status: 'unknown' } };
+  }
+}
+
+async function getWatermarkVersion() {
+  const [wm, states] = await Promise.all([
+    marketStrategyRepository.readIndicesWatermark(STORAGE_CODES),
+    getSafeMarketStates(),
+  ]);
+  const base = wm ? `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}` : 'empty';
+  const cnOpen = isMarketOpenedToday(states.CN);
+  const hkOpen = isMarketOpenedToday(states.HK);
+  if (!cnOpen && !hkOpen) return `${base}|closed`;
+  // 当日开盘后，把实时缓存桶（按分钟）与手动刷新时间纳入水位，避免 304 锁死实时刷新
+  const minuteBucket = Math.floor(Date.now() / 60000);
+  return `${base}|rt|${minuteBucket}|${_lastManualRefreshAt}`;
+}
+
+async function getIndicesOverview(options = {}) {
+  const forceRefresh = options.forceRefresh === true;
+  const [rows, states] = await Promise.all([
+    marketStrategyRepository.readAllIndicesHistory(STORAGE_CODES),
+    getSafeMarketStates(),
+  ]);
   const byStorage = new Map();
   for (const row of rows) {
     if (!byStorage.has(row.index_code)) byStorage.set(row.index_code, []);
@@ -25,11 +94,145 @@ async function getIndicesOverview() {
     });
   }
   const indices = MARKET_INDICES.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
+
+  // 仅对“当日已开盘且历史库尚未落当日收盘”的指数走 15 分钟共享实时缓存（未开盘/已落收盘零外采）
+  const realtimeMetaList = [];
+  for (let i = 0; i < MARKET_INDICES.length; i++) {
+    const meta = MARKET_INDICES[i];
+    const item = indices[i];
+    const st = states[meta.market];
+    if (!isMarketOpenedToday(st)) continue;
+    const bizDate = st.businessDate || null;
+    if (bizDate && item.latestDate && item.latestDate >= bizDate && !forceRefresh) continue;
+    if (meta.tencentCode) realtimeMetaList.push(meta);
+  }
+
+  let quoteMap = new Map();
+  if (realtimeMetaList.length > 0) {
+    try {
+      const codes = realtimeMetaList.map(m => m.tencentCode);
+      quoteMap = await marketDatasets.readRealtimeQuotes({
+        codes,
+        ttlMs: getIndexRealtimeTtlMs(),
+        force: forceRefresh,
+      });
+    } catch (_) {
+      quoteMap = new Map();
+    }
+  }
+
+  let latestRealtimeTime = null;
+  let hasRealtime = false;
+  for (let i = 0; i < MARKET_INDICES.length; i++) {
+    const meta = MARKET_INDICES[i];
+    const item = indices[i];
+    const st = states[meta.market];
+    const marketOpen = isMarketOpenedToday(st);
+    const bizDate = st && st.businessDate ? st.businessDate : null;
+    const quote = marketOpen ? pickQuoteForIndex(quoteMap, meta) : null;
+    const qDate = quote ? quoteDateCN(quote.quote_time) : null;
+    const validTodayQuote = !!(quote && (!bizDate || !qDate || qDate === bizDate));
+
+    if (validTodayQuote) {
+      const displayTime = formatDateTimeCN(quote.quote_time);
+      const pct = Number.isFinite(Number(quote.change))
+        ? Number(quote.change)
+        : (item.latestClose > 0 ? Number((((quote.price / item.latestClose) - 1) * 100).toFixed(2)) : null);
+      hasRealtime = true;
+      if (displayTime && (!latestRealtimeTime || displayTime > latestRealtimeTime)) {
+        latestRealtimeTime = displayTime;
+      }
+      item.isRealtime = true;
+      item.displayClose = Number(quote.price);
+      item.displayTime = displayTime;
+      item.quoteTime = quote.quote_time || null;
+      item.realtime = {
+        price: Number(quote.price),
+        pct,
+        quoteTime: quote.quote_time || null,
+        displayTime,
+        source: quote.source || 'tencent',
+        marketOpen: true,
+      };
+      if (item.periods && item.periods['1d']) {
+        item.periods['1d'] = {
+          ...item.periods['1d'],
+          historyPct: item.periods['1d'].pct,
+          pct,
+          isRealtime: true,
+          quoteTime: quote.quote_time || null,
+          displayTime,
+        };
+      }
+    } else {
+      item.isRealtime = false;
+      item.displayClose = item.latestClose;
+      item.displayTime = item.latestDate || null;
+      item.quoteTime = null;
+      item.realtime = null;
+      if (item.periods && item.periods['1d']) {
+        item.periods['1d'] = {
+          ...item.periods['1d'],
+          isRealtime: false,
+          displayTime: item.latestDate || null,
+        };
+      }
+    }
+  }
+
   const latestDates = indices.map(i => i.latestDate).filter(Boolean).sort();
+  const asOfDate = latestDates.at(-1) || null;
+  const cooldownMs = Math.max(0, MANUAL_REFRESH_COOLDOWN_MS - (Date.now() - _lastManualRefreshAt));
   return {
-    asOfDate: latestDates.at(-1) || null,
+    asOfDate,
+    hasRealtime,
+    lastDataTime: hasRealtime ? latestRealtimeTime : asOfDate,
+    realtimeTtlMinutes: Math.round(getIndexRealtimeTtlMs() / 60000),
+    marketOpen: isMarketOpenedToday(states.CN) || isMarketOpenedToday(states.HK),
+    refreshCooldownRemainingSec: Math.ceil(cooldownMs / 1000),
     indices,
   };
+}
+
+async function refreshIndicesRealtime() {
+  const states = await getSafeMarketStates();
+  const anyOpen = isMarketOpenedToday(states.CN) || isMarketOpenedToday(states.HK);
+  if (!anyOpen) {
+    const overview = await getIndicesOverview({ forceRefresh: false });
+    return {
+      ok: true,
+      refreshed: false,
+      reason: 'market_closed',
+      message: '当前市场未开盘，沿用前一交易日收盘数据',
+      overview,
+    };
+  }
+  const now = Date.now();
+  const elapsed = now - _lastManualRefreshAt;
+  if (_lastManualRefreshAt > 0 && elapsed < MANUAL_REFRESH_COOLDOWN_MS) {
+    const remainingSec = Math.ceil((MANUAL_REFRESH_COOLDOWN_MS - elapsed) / 1000);
+    const overview = await getIndicesOverview({ forceRefresh: false });
+    return {
+      ok: true,
+      refreshed: false,
+      cooldown: true,
+      remainingSec,
+      message: `刚刚已刷新，请 ${remainingSec} 秒后再试`,
+      overview,
+    };
+  }
+  _lastManualRefreshAt = now;
+  const overview = await getIndicesOverview({ forceRefresh: true });
+  return {
+    ok: true,
+    refreshed: true,
+    message: overview.hasRealtime ? '已刷新最新实时行情' : '暂未获取到当日实时行情，已保留最近收盘数据',
+    overview,
+  };
+}
+
+function resetRefreshCooldownForTest() {
+  _lastManualRefreshAt = 0;
 }
 
 async function getIndexHistory(code) {
@@ -56,5 +259,10 @@ async function getIndexHistory(code) {
 module.exports = {
   getWatermarkVersion,
   getIndicesOverview,
+  refreshIndicesRealtime,
   getIndexHistory,
+  isMarketOpenedToday,
+  formatDateTimeCN,
+  resetRefreshCooldownForTest,
+  DEFAULT_INDEX_REALTIME_TTL_MS,
 };

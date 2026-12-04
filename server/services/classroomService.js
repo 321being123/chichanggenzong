@@ -466,16 +466,57 @@ async function getCreationPreviewPlan({ adminUser, previewId }) {
   const rounds = scenarioSnapshot.rounds.map((round) => {
     const opening = buildRoundOpenCatalog(round, previous, previous?.cbResults);
     previous = computeRoundMarketSettlement(opening, round);
+    const activeAssets = opening.assets.filter((asset) => !asset.paused);
+    const displayName = (asset) => (blindMode ? asset.alias : (asset.stockName || asset.alias));
+    const stocks = activeAssets
+      .filter((asset) => asset.assetType === 'stock')
+      .map((asset) => ({
+        assetId: asset.assetId,
+        name: displayName(asset),
+        industryName: asset.industryName || '',
+        returnPct: previous.assetReturns && Number.isFinite(previous.assetReturns[asset.assetId])
+          ? previous.assetReturns[asset.assetId]
+          : null,
+      }));
+    const indexFunds = activeAssets
+      .filter((asset) => asset.assetType === 'index' || asset.assetType === 'strategy')
+      .map((asset) => ({
+        assetId: asset.assetId,
+        assetType: asset.assetType,
+        name: displayName(asset),
+        returnPct: previous.assetReturns && Number.isFinite(previous.assetReturns[asset.assetId])
+          ? previous.assetReturns[asset.assetId]
+          : null,
+      }));
+    const convertibleBonds = activeAssets
+      .filter((asset) => asset.assetType === 'cb')
+      .map((asset) => {
+        const cbRes = previous.cbResults ? previous.cbResults[asset.assetId] : null;
+        return {
+          assetId: asset.assetId,
+          name: displayName(asset),
+          openPrice: cbRes && Number.isFinite(cbRes.openPrice) ? cbRes.openPrice : (Number.isFinite(asset.openPrice) ? asset.openPrice : null),
+          endPrice: cbRes && Number.isFinite(cbRes.endPrice) ? cbRes.endPrice : null,
+          returnPct: cbRes && Number.isFinite(cbRes.cbReturn)
+            ? cbRes.cbReturn
+            : (previous.assetReturns && Number.isFinite(previous.assetReturns[asset.assetId]) ? previous.assetReturns[asset.assetId] : null),
+        };
+      });
     return {
       roundNo: opening.roundNo,
       year: blindMode ? null : opening.calendarYear,
-      assets: opening.assets.filter((asset) => !asset.paused).map((asset) => (
-        blindMode ? asset.alias : (asset.stockName || asset.alias)
-      )),
+      assets: activeAssets.map(displayName),
+      marketPe: opening.marketPeValue ?? null,
+      marketPeDisplay: opening.marketPeDisplay || '—',
+      marketPb: opening.marketPbValue ?? null,
+      marketPbDisplay: opening.marketPbDisplay || '—',
       indexOpenLevel: previous.indexOpenLevel,
       indexEndLevel: previous.indexEndLevel,
       indexReturn: previous.indexReturn,
       indexAvailable: opening.showIndexLevel,
+      stocks,
+      indexFunds,
+      convertibleBonds,
     };
   });
   return { title, rounds };

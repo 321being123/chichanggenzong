@@ -33,14 +33,14 @@ function buildPositionExport(result) {
     // 只能显示这个参考价本身，不得据此输出市值和比例——否则导出里会出现“看起来已完成”的金额。
     // 退市债固定价是本账户的有效当前估值（不是市场收盘价），允许输出市值与比例。
     const qualified = ['confirmed', 'candidate', 'manual_delisted'].includes(String(position.priceQuality || ''));
+    const isHk = require('../../public/js/code-classify').isHkMarketOrSubtype(position);
     if (!qualified) {
       missingCodes.push(code);
-      const label = position.subtype === '港股' ? 'HK$' + price.toFixed(2) : price.toFixed(2);
+      const label = isHk ? 'HK$' + price.toFixed(2) : price.toFixed(2);
       rows.push([code, code + suffix, position.name || '', label + '（未确认）', quantity, null, null,
         position.type || '', position.subtype || '']);
       continue;
     }
-    const isHk = position.subtype === '港股';
     if (isHk && (!rateConfirmed || !(hkRate > 0))) {
       // 缺汇率/汇率未确认：只能给出原币价格，人民币市值与比例一律留空并说明原因。
       fxMissingCodes.push(code);

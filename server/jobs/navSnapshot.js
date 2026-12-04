@@ -60,8 +60,9 @@ function dateText(value) {
 }
 
 // 持仓身份键（FIX-02）：桶键必须是「市场 + 代码」，避免同形 A/H 代码覆盖。
-function holdingMarket(subtype, quoteCurrency) {
-  return subtype === '港股' || String(quoteCurrency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN';
+function holdingMarket(subtype, quoteCurrency, explicitMarket) {
+  return explicitMarket === '港股' || String(explicitMarket || '').toUpperCase() === 'HK'
+    || subtype === '港股' || String(quoteCurrency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN';
 }
 
 function holdingBucketKey(market, code) {
@@ -332,10 +333,10 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     const held = heldQty(d, anchor);
     const relevantMarkets = new Set([...held.entries()]
       .filter(([, info]) => info.qty > 0)
-      .map(([, info]) => info.subtype === '港股' ? 'HK' : 'CN'));
+      .map(([, info]) => info.market || (info.subtype === '港股' ? 'HK' : 'CN')));
     if (relevantMarkets.size === 0 && hasActivity) {
       (data.positions || []).filter(position => Number(position.quantity) > 0).forEach(position => {
-        relevantMarkets.add(position.subtype === '港股' || String(position.quoteCurrency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN');
+        relevantMarkets.add(holdingMarket(position.subtype, position.quoteCurrency, position.market));
       });
     }
     if (relevantMarkets.size === 0) continue;

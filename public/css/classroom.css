@@ -642,8 +642,61 @@
     min-width: 100px;
   }
 }
+#teacher-plan-table {
+  width: 100%;
+  min-width: 980px;
+}
+#teacher-plan-table th,
+#teacher-plan-table td {
+  vertical-align: top;
+}
+#teacher-plan-table .teacher-plan-compact {
+  white-space: nowrap;
+  text-align: left;
+}
+#teacher-plan-table .teacher-plan-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
 #teacher-plan-table .teacher-plan-assets {
-  min-width: 16rem;
+  min-width: 20rem;
+  max-width: 30rem;
   text-align: left;
   white-space: normal;
+}
+#teacher-plan-table .teacher-plan-narrow {
+  min-width: 14rem;
+  max-width: 22rem;
+}
+.teacher-plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.teacher-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.04));
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.teacher-plan-up { color: var(--up, #c53030); font-weight: 600; }
+.teacher-plan-down { color: var(--down, #2f855a); font-weight: 600; }
+.teacher-plan-flat { color: var(--text-secondary, #555); }
+.teacher-plan-muted { color: var(--text-muted, #888); font-style: normal; font-size: 12px; }
+.teacher-plan-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-style: normal;
+  font-size: 11px;
 }

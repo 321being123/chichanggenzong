@@ -225,7 +225,7 @@ async function bumpPositionVersion(params, tx) {
 }
 
 // 持仓字段更新：列名按白名单拼装，不接受外部输入
-const POSITION_EDITABLE_COLUMNS = new Set(['name', 'type', 'subtype', 'note']);
+const POSITION_EDITABLE_COLUMNS = new Set(['name', 'type', 'market', 'subtype', 'note']);
 async function updatePositionFields(params, tx) {
   const runner = tx || pool;
   const patch = params.patch || {};

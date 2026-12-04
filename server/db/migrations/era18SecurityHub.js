@@ -14,7 +14,7 @@ async function migration217SecurityHubArticlesPreferences() {
 
     ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS notifications_target_kind_check;
     ALTER TABLE public.notifications ADD CONSTRAINT notifications_target_kind_check
-      CHECK (target_kind IN ('none','feedback','notification','article_comment','article'));
+      CHECK (target_kind IN ('none','feedback','notification','article_comment','article','holdings_review_report','holdings_review_workbench'));
 
     -- 文章撤回/删除时按文章定位失效
     CREATE INDEX IF NOT EXISTS idx_notifications_article_target

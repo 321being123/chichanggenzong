@@ -76,7 +76,7 @@ function buildAnchorPositions(positionRows, tradeRows, anchorDate) {
   for (const t of (tradeRows || [])) {
     const code = String(t.code || '');
     if (code && !rowsByCode.has(code)) {
-      rowsByCode.set(code, { code, name: t.name || '', price: 0, quantity: 0, subtype: t.subtype || '', type: t.type || '' });
+      rowsByCode.set(code, { code, name: t.name || '', price: 0, quantity: 0, market: t.market || '', subtype: t.subtype || '', type: t.type || '' });
     }
   }
   const eventsByCode = new Map();

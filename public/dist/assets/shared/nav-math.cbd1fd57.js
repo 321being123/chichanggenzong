@@ -100,7 +100,7 @@
       if (!included(t, businessDay(t.trade_date || t.date)) || t.direction === 'open' || t.direction === 'adjust') return;
       if (t.direction !== 'buy' && t.direction !== 'sell') { incomplete = true; return; }
       var cny = t.amountCny != null && t.amountCny !== '' ? t.amountCny : t.amount_cny;
-      var currency = String(t.quote_currency || t.quoteCurrency || (t.subtype === '港股' ? 'HKD' : 'CNY')).toUpperCase();
+      var currency = String(t.quote_currency || t.quoteCurrency || ((t.market === '港股' || t.subtype === '港股') ? 'HKD' : 'CNY')).toUpperCase();
       if ((cny == null || cny === '') && currency !== 'CNY') { incomplete = true; return; }
       var amount = moneyUnits(cny != null && cny !== '' ? cny : (t.amount || 0));
       var fees = ['commission','stamp_tax','transfer_fee','other_fee'].map(function(k) { return moneyUnits(t[k] || 0); });

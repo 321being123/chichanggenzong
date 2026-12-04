@@ -155,7 +155,9 @@ async function main() {
     ]);
     assert.ok(items && items.length === 1);
     assert.strictEqual(items[0].code, '00152');
-    assert.strictEqual(require('../../public/js/code-classify')(items[0].code, items[0].name).subtype, '港股');
+    const hkCls = require('../../public/js/code-classify')(items[0].code, items[0].name);
+    assert.strictEqual(hkCls.subtype, '股票');
+    assert.strictEqual(hkCls.marketLabel, '港股');
   });
   await check('导入主档纠正江西铜业六位港股代码', async () => {
     const items = await router.normalizeImportedItems([
@@ -165,7 +167,8 @@ async function main() {
       return { rows: [{ canonical_code: '00358.HK', name: '江西铜业股份', market: 'HK', exchange_code: 'HKEX', currency_code: 'HKD' }] };
     });
     assert.strictEqual(items[0].code, '00358');
-    assert.strictEqual(items[0].subtype, '港股');
+    assert.strictEqual(items[0].subtype, '股票');
+    assert.strictEqual(items[0].market, 'hk');
     assert.strictEqual(items[0].quote_currency, 'HKD');
   });
   await check('主档存在 A 股同码时不误改为港股', async () => {

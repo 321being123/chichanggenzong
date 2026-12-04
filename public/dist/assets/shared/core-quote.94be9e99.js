@@ -384,8 +384,10 @@ function onTradeCodeInput(code) {
       const rec = recognizeCode(code);
       if (rec) {
         document.getElementById('trade-type').value = rec.type;
+        const mktEl = document.getElementById('trade-market');
+        if (mktEl) mktEl.value = rec.market || '';
         document.getElementById('trade-subtype').value = rec.subtype;
-        if (typeof updateTradeCurrencyLabels === 'function') updateTradeCurrencyLabels(rec.subtype);
+        if (typeof updateTradeCurrencyLabels === 'function') updateTradeCurrencyLabels(rec.subtype, rec.market);
         setHint('trade-type-hint', rec.type);
         setHint('trade-subtype-hint', rec.subtype);
         // 华泰上交所债券：显示数量单位提示
@@ -420,6 +422,8 @@ function onModalCodeInput(code) {
     const rec = recognizeCode(code);
     if (rec) {
       document.getElementById('modal-type').value = rec.type;
+      const mktEl = document.getElementById('modal-market');
+      if (mktEl) mktEl.value = rec.market || '';
       document.getElementById('modal-subtype').value = rec.subtype;
       setHint('modal-type-hint', '自动: ' + rec.type);
       setHint('modal-subtype-hint', '自动: ' + rec.subtype);
@@ -432,6 +436,100 @@ function onModalCodeInput(code) {
     }
   }, 500);
 }
+
+var nameInputTimer = null;
+
+function applyResolvedSecurityToForm(prefix, item) {
+  if (!item) return;
+  var codeEl = document.getElementById(prefix + '-code');
+  var nameEl = document.getElementById(prefix + '-name');
+  var typeEl = document.getElementById(prefix + '-type');
+  var mktEl = document.getElementById(prefix + '-market');
+  var subEl = document.getElementById(prefix + '-subtype');
+  var suggestEl = document.getElementById(prefix + '-name-suggest');
+  if (codeEl) codeEl.value = item.code || '';
+  if (nameEl && item.name) nameEl.value = item.name;
+  if (typeEl && item.type) typeEl.value = item.type;
+  if (mktEl) mktEl.value = item.marketLabel || '';
+  if (subEl && item.subtype) subEl.value = item.subtype;
+  if (suggestEl) { suggestEl.hidden = true; suggestEl.innerHTML = ''; }
+  if (prefix === 'trade') {
+    if (typeof updateTradeCurrencyLabels === 'function') updateTradeCurrencyLabels(item.subtype, item.marketLabel);
+    if (typeof updateQtyHint === 'function') updateQtyHint(item.code);
+    if (typeof fetchQuote === 'function' && item.code) {
+      fetchQuote(item.code).then(function (quote) {
+        if (!quote) return;
+        var priceEl = document.getElementById('trade-price');
+        if (priceEl && !priceEl.value && quote.price) {
+          priceEl.value = quote.price;
+          if (typeof autoCalcTrade === 'function') autoCalcTrade();
+        }
+      }).catch(function () {});
+    }
+  } else if (prefix === 'modal' && typeof fetchQuote === 'function' && item.code) {
+    fetchQuote(item.code).then(function (quote) {
+      if (!quote) return;
+      var priceEl = document.getElementById('modal-price');
+      if (priceEl && !priceEl.value && quote.price) priceEl.value = quote.price;
+    }).catch(function () {});
+  }
+}
+
+function renderSecurityNameSuggestions(prefix, items, ambiguous) {
+  var box = document.getElementById(prefix + '-name-suggest');
+  if (!box) return;
+  if (!items || !items.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  var header = ambiguous
+    ? '<div class="sec-suggest-tip">名称同时对应多个市场，请选择港股或 A 股：</div>'
+    : '';
+  box.innerHTML = header + items.map(function (it, idx) {
+    var badges = [];
+    if (it.marketLabel) badges.push(it.marketLabel);
+    if (it.isHkConnect) badges.push('港股通');
+    else if (it.subtype && it.subtype !== '股票') badges.push(it.subtype);
+    return '<button type="button" class="sec-suggest-item" data-idx="' + idx + '">' +
+      '<span class="sec-suggest-name">' + escapeHtml(it.name) + '</span>' +
+      '<span class="sec-suggest-code">' + escapeHtml(it.code) + '</span>' +
+      '<span class="sec-suggest-badge">' + escapeHtml(badges.join(' · ')) + '</span>' +
+    '</button>';
+  }).join('');
+  box.hidden = false;
+  box.querySelectorAll('.sec-suggest-item').forEach(function (btn) {
+    btn.onclick = function () {
+      var idx = Number(btn.getAttribute('data-idx'));
+      applyResolvedSecurityToForm(prefix, items[idx]);
+    };
+  });
+}
+
+function triggerSecurityNameResolve(prefix, rawName) {
+  clearTimeout(nameInputTimer);
+  var q = String(rawName || '').trim();
+  var box = document.getElementById(prefix + '-name-suggest');
+  if (q.length < 2) {
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    return;
+  }
+  nameInputTimer = setTimeout(async function () {
+    try {
+      var res = await window.siteApi.get('/api/securities/resolve-name?q=' + encodeURIComponent(q));
+      if (!res || !res.ok || !res.payload) return;
+      var payload = res.payload;
+      if (payload.matched && !payload.ambiguous) {
+        applyResolvedSecurityToForm(prefix, payload.matched);
+        return;
+      }
+      renderSecurityNameSuggestions(prefix, payload.items || [], !!payload.ambiguous);
+    } catch (_) {}
+  }, 300);
+}
+
+function onTradeNameInput(val) { triggerSecurityNameResolve('trade', val); }
+function onModalNameInput(val) { triggerSecurityNameResolve('modal', val); }
 
 function calcQuick() {
   const price = parseFloat(document.getElementById('quick-price').value.replace('¥', '')) || 0;

@@ -1,0 +1,435 @@
+// ============== 后台：社群会员持仓分析工作台（2026-12-04，方案 §12） ==============
+// 职责：默认处理人配置（holdings_review.assign）、待办队列筛选与改派、事务领取、
+// 匿名化持仓快照查看、草稿并发保存（draft_revision）、待补说明/退回/发布与更正。
+(function () {
+  'use strict';
+
+  var STATUS_LABELS = {
+    submitted: '待受理',
+    in_review: '处理中',
+    needs_info: '待补说明',
+    published: '已发布',
+    withdrawn: '已撤回',
+    declined: '无法受理',
+  };
+
+  var wb = {
+    scope: 'mine',
+    status: 'open',
+    listData: null,
+    defaultConfig: null,
+    activeDetail: null,
+    pendingNotificationId: null,
+  };
+
+  function esc(v) {
+    return typeof escapeHtml === 'function' ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v);
+  }
+
+  function fmtPct(v) {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    return (Number(v) * 100).toFixed(2) + '%';
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '—';
+    if (window.CoreDate && typeof window.CoreDate.dateTimeInZone === 'function') {
+      var t = window.CoreDate.dateTimeInZone(iso, 'Asia/Shanghai');
+      if (t) return t;
+    }
+    return String(iso).replace('T', ' ').slice(0, 16);
+  }
+
+  async function adminReq(method, url, body) {
+    var res = await fetch(api(url), {
+      method: method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+    var data = await res.json().catch(function () { return {}; });
+    if (!res.ok) {
+      var err = new Error(data.error || ('请求失败 (' + res.status + ')'));
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  async function loadWorkbench() {
+    try {
+      var qs = '?scope=' + encodeURIComponent(wb.scope) + '&status=' + encodeURIComponent(wb.status);
+      var [listRes, cfgRes] = await Promise.all([
+        adminReq('GET', '/api/admin/holdings-review/requests' + qs),
+        adminReq('GET', '/api/admin/holdings-review/config/default-handler'),
+      ]);
+      wb.listData = listRes;
+      wb.defaultConfig = cfgRes;
+      renderWorkbench();
+    } catch (e) {
+      showToast(e.message || '加载持仓分析工作台失败');
+    }
+  }
+
+  async function openRequestDetail(requestId, notificationId) {
+    wb.pendingNotificationId = notificationId || null;
+    try {
+      var data = await adminReq('GET', '/api/admin/holdings-review/requests/' + encodeURIComponent(requestId));
+      wb.activeDetail = data;
+      if (wb.pendingNotificationId) {
+        var nid = wb.pendingNotificationId;
+        wb.pendingNotificationId = null;
+        adminReq('POST', '/api/notifications/' + encodeURIComponent(nid) + '/read').catch(function () {});
+      }
+      renderWorkbench();
+    } catch (e) {
+      showToast(e.message || '打开申请详情失败');
+    }
+  }
+
+  async function claimAndOpen(requestId) {
+    try {
+      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(requestId) + '/claim');
+      showToast('已领取受理');
+      await loadWorkbench();
+      await openRequestDetail(requestId);
+    } catch (e) {
+      showToast(e.message || '领取失败');
+    }
+  }
+
+  async function saveDefaultHandler() {
+    var sel = document.getElementById('hr-default-handler-select');
+    if (!sel || !wb.defaultConfig) return;
+    try {
+      wb.defaultConfig = await adminReq('PUT', '/api/admin/holdings-review/config/default-handler', {
+        username: sel.value,
+        expectedVersion: wb.defaultConfig.configVersion,
+      });
+      showToast('默认处理人配置已更新');
+      await loadWorkbench();
+    } catch (e) {
+      showToast(e.message || '保存默认处理人失败');
+    }
+  }
+
+  function openReassignModal(requestId) {
+    var handlers = (wb.defaultConfig && wb.defaultConfig.eligibleHandlers) || [];
+    var opts = '<option value="">退回待分派队列</option>' + handlers.map(function (h) {
+      return '<option value="' + esc(h.username) + '">' + esc(h.username) + (h.nickname ? (' (' + esc(h.nickname) + ')') : '') + '</option>';
+    }).join('');
+    var body = '<div class="hr-field"><label for="hr-reassign-target">改派目标处理人</label><select id="hr-reassign-target">' + opts + '</select></div>'
+      + '<div class="hr-field"><label for="hr-reassign-reason">改派说明（选填）</label><input type="text" id="hr-reassign-reason" placeholder="例如：原处理人休假"></div>';
+    var actions = '<button type="button" class="btn btn-primary btn-sm" id="hr-reassign-confirm">确认改派</button>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-act="closeAdminModal">取消</button>';
+    openAdminModal('改派持仓分析 #' + requestId, body, actions);
+    var btn = document.getElementById('hr-reassign-confirm');
+    if (btn) {
+      btn.addEventListener('click', async function () {
+        var target = (document.getElementById('hr-reassign-target') || {}).value || '';
+        var reason = (document.getElementById('hr-reassign-reason') || {}).value || '';
+        try {
+          await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(requestId) + '/reassign', {
+            targetUsername: target,
+            reason: reason,
+          });
+          closeAdminModal();
+          showToast('改派成功');
+          wb.activeDetail = null;
+          await loadWorkbench();
+        } catch (e) {
+          showToast(e.message || '改派失败');
+        }
+      });
+    }
+  }
+
+  function readDraftForm() {
+    var req = wb.activeDetail && wb.activeDetail.request;
+    var holdings = (req && req.snapshot_payload && req.snapshot_payload.holdings) || [];
+    var stockAnalyses = holdings.map(function (h) {
+      var el = document.querySelector('textarea[data-hr-stock="' + h.secKey + '"]');
+      return {
+        secKey: h.secKey,
+        code: h.code,
+        name: h.name,
+        commentary: el ? el.value : '',
+      };
+    });
+    return {
+      overallJudgement: (document.getElementById('hr-draft-overall') || {}).value || '',
+      riskHighlights: (document.getElementById('hr-draft-risks') || {}).value || '',
+      reviewConditions: (document.getElementById('hr-draft-conditions') || {}).value || '',
+      stockAnalyses: stockAnalyses,
+    };
+  }
+
+  async function saveDraftAction() {
+    var req = wb.activeDetail && wb.activeDetail.request;
+    if (!req) return;
+    try {
+      var res = await adminReq('PUT', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/draft', {
+        expectedRevision: req.draft_revision,
+        draft: readDraftForm(),
+      });
+      showToast('草稿已保存（修订号 #' + res.draftRevision + '）');
+      await openRequestDetail(req.id);
+    } catch (e) {
+      showToast(e.message || '保存草稿失败');
+    }
+  }
+
+  async function requestInfoAction() {
+    var req = wb.activeDetail && wb.activeDetail.request;
+    if (!req) return;
+    var promptText = window.prompt('请输入需要会员补充说明的内容：');
+    if (!promptText || !promptText.trim()) return;
+    try {
+      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/request-info', {
+        prompt: promptText.trim(),
+      });
+      showToast('已通知会员补充说明');
+      await openRequestDetail(req.id);
+    } catch (e) {
+      showToast(e.message || '操作失败');
+    }
+  }
+
+  async function declineAction() {
+    var req = wb.activeDetail && wb.activeDetail.request;
+    if (!req) return;
+    var reason = window.prompt('请输入无法受理的原因（确认后将返还原权益期额度）：');
+    if (!reason || !reason.trim()) return;
+    try {
+      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/decline', {
+        reason: reason.trim(),
+      });
+      showToast('已关闭并返还原期额度');
+      wb.activeDetail = null;
+      await loadWorkbench();
+    } catch (e) {
+      showToast(e.message || '关闭失败');
+    }
+  }
+
+  async function publishAction(revisionKind, confirmFinancialChanges) {
+    var req = wb.activeDetail && wb.activeDetail.request;
+    if (!req) return;
+    try {
+      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/publish', {
+        revisionKind: revisionKind,
+        expectedRevision: req.draft_revision,
+        content: readDraftForm(),
+        confirmFinancialChanges: !!confirmFinancialChanges,
+        confirmUpdateBaselines: revisionKind === 'reassessment',
+      });
+      showToast('持仓分析报告已发布并通知会员');
+      await loadWorkbench();
+      await openRequestDetail(req.id);
+    } catch (e) {
+      if (e.data && e.data.code === 'FINANCIAL_BASELINES_CHANGED') {
+        var names = (e.data.changedItems || []).map(function (i) { return i.code + ' ' + i.name; }).join('、');
+        var ok = window.confirm('草稿锁定后以下标的披露了新财报或更正：' + names + '。是否已复核并按最新财报确认发布？');
+        if (ok) await publishAction(revisionKind, true);
+        return;
+      }
+      showToast(e.message || '发布失败');
+    }
+  }
+
+  function renderDetailPanel() {
+    var d = wb.activeDetail;
+    var req = d.request;
+    var snap = req.snapshot_payload || {};
+    var draft = req.draft_payload || {};
+    var fin = d.financialCheck;
+    var finMap = new Map();
+    if (fin && Array.isArray(fin.items)) fin.items.forEach(function (i) { finMap.set(i.secKey, i); });
+    var stockDraftMap = new Map();
+    (draft.stockAnalyses || []).forEach(function (s) { stockDraftMap.set(s.secKey, s.commentary || ''); });
+
+    var html = '<div class="hr-card"><div class="hr-card-title">'
+      + '<span>处理申请 #' + esc(req.id) + '（' + esc(req.member_label) + ' · ' + esc(req.coverage_year) + '年度）</span>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="back">返回列表</button></div>';
+
+    if (req.paused_by_revocation) {
+      html += '<div class="hr-banner hr-banner-warn">' + esc(req.paused_reason || '已暂停处理') + '</div>';
+    }
+    if (fin && fin.hasAlert) {
+      html += '<div class="hr-banner hr-banner-warn"><strong>财报变更提醒：</strong>' + esc(fin.bannerText) + '</div>';
+    }
+
+    html += '<div class="hr-banner hr-banner-info">'
+      + '状态：<strong>' + esc(STATUS_LABELS[req.status] || req.status) + '</strong> · '
+      + '纳入账户数：' + esc(snap.selectedAccountsCount) + (snap.excludedAccountsCount > 0 ? ('（排除 ' + esc(snap.excludedAccountsCount) + '）') : '') + ' · '
+      + 'Top1/Top3/Top5 集中度：' + esc(fmtPct(snap.concentration && snap.concentration.top1)) + ' / '
+      + esc(fmtPct(snap.concentration && snap.concentration.top3)) + ' / ' + esc(fmtPct(snap.concentration && snap.concentration.top5)) + ' · '
+      + '现金占比：' + esc(fmtPct(snap.cashRatio)) + ' · 草稿修订号：#' + esc(req.draft_revision)
+      + '</div>';
+
+    if (req.member_note) {
+      html += '<div class="hr-field"><label>会员申请说明</label><div class="hr-report-block">' + esc(req.member_note) + '</div></div>';
+    }
+    if (req.supplement_note) {
+      html += '<div class="hr-field"><label>会员文字补充（' + esc(fmtTime(req.supplement_updated_at)) + '）</label><div class="hr-report-block">' + esc(req.supplement_note) + '</div></div>';
+    }
+
+    // 匿名持仓表
+    html += '<div class="hr-table-scroll hr-table-scroll-mb"><table class="hr-table"><thead><tr>'
+      + '<th>代码</th><th>名称</th><th>分类</th><th>' + esc(snap.ratioBaseLabel || '占比') + '</th><th>匿名账户</th><th>估值/财报</th>'
+      + '</tr></thead><tbody>';
+    (snap.holdings || []).forEach(function (h) {
+      var fi = finMap.get(h.secKey);
+      html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
+        + '<td>' + esc(fmtPct(h.ratio)) + '</td><td>' + esc((h.anonymousAccounts || []).join('、')) + '</td>'
+        + '<td>' + esc(h.valuationStatus === 'ok' ? '已估值' : h.missingReason) + (fi ? (' · ' + esc(fi.label)) : '') + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+
+    // 报告编写区
+    html += '<div class="hr-field"><label for="hr-draft-overall">整体判断（必填）</label>'
+      + '<textarea id="hr-draft-overall">' + esc(draft.overallJudgement || '') + '</textarea></div>';
+    html += '<div class="hr-field"><label for="hr-draft-risks">风险暴露与提示</label>'
+      + '<textarea id="hr-draft-risks">' + esc(draft.riskHighlights || '') + '</textarea></div>';
+    html += '<div class="hr-field"><label for="hr-draft-conditions">复核条件</label>'
+      + '<textarea id="hr-draft-conditions">' + esc(draft.reviewConditions || '') + '</textarea></div>';
+
+    html += '<div class="hr-field"><label>逐股分析 / 资料不足说明</label>';
+    (snap.holdings || []).forEach(function (h) {
+      html += '<div class="hr-stock-card"><div class="hr-stock-card-head"><strong>' + esc(h.code) + ' ' + esc(h.name) + '（' + esc(fmtPct(h.ratio)) + '）</strong></div>'
+        + '<textarea data-hr-stock="' + esc(h.secKey) + '" placeholder="填写该标的客观结构与财报事实说明…">' + esc(stockDraftMap.get(h.secKey) || '') + '</textarea></div>';
+    });
+    html += '</div>';
+
+    var disabled = req.paused_by_revocation || req.status === 'withdrawn' || req.status === 'declined';
+    html += '<div class="hr-actions">'
+      + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="save-draft"' + (disabled ? ' disabled' : '') + '>保存草稿</button>';
+    if (req.status !== 'published') {
+      html += '<button type="button" class="btn btn-primary btn-sm" data-hr-wb="publish-initial"' + (disabled ? ' disabled' : '') + '>发布初版报告</button>'
+        + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="request-info"' + (disabled ? ' disabled' : '') + '>要求会员补说明</button>'
+        + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="decline"' + (disabled ? ' disabled' : '') + '>无法受理并退回额度</button>';
+    } else {
+      html += '<button type="button" class="btn btn-primary btn-sm" data-hr-wb="publish-errata"' + (disabled ? ' disabled' : '') + '>发布文字勘误（继承原财报基线）</button>'
+        + '<button type="button" class="btn btn-primary btn-sm" data-hr-wb="publish-reassess"' + (disabled ? ' disabled' : '') + '>按最新财报重评（更新财报基线）</button>';
+    }
+    html += '</div></div>';
+    return html;
+  }
+
+  function renderWorkbench() {
+    var root = document.getElementById('view-holdings-review');
+    if (!root) return;
+    if (wb.activeDetail) {
+      root.innerHTML = renderDetailPanel();
+      return;
+    }
+    var data = wb.listData || { items: [], pendingCounts: {} };
+    var cfg = wb.defaultConfig;
+    var html = '';
+
+    if (data.defaultHandlerWarning) {
+      html += '<div class="hr-banner hr-banner-warn">' + esc(data.defaultHandlerWarning) + '</div>';
+    }
+
+    if (data.canAssign && cfg) {
+      var opts = '<option value="">按默认策略（优先 daicunzai）</option>' + (cfg.eligibleHandlers || []).map(function (h) {
+        var sel = cfg.handler && cfg.handler.username === h.username && cfg.mode === 'configured' ? ' selected' : '';
+        return '<option value="' + esc(h.username) + '"' + sel + '>' + esc(h.username) + (h.nickname ? (' (' + esc(h.nickname) + ')') : '') + '</option>';
+      }).join('');
+      html += '<div class="hr-card"><div class="hr-toolbar">'
+        + '<strong>默认接单处理人：</strong>'
+        + '<select id="hr-default-handler-select" class="hr-select-inline">' + opts + '</select>'
+        + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="save-default">保存默认处理人</button>'
+        + '<span class="hr-muted">当前生效：' + esc(cfg.handler ? cfg.handler.username : '未就绪（进入待分派队列）') + '</span>'
+        + '</div></div>';
+    }
+
+    var pc = data.pendingCounts || {};
+    html += '<div class="hr-card"><div class="hr-toolbar">'
+      + '<button type="button" class="btn btn-sm ' + (wb.scope === 'mine' ? 'btn-primary' : 'btn-outline') + '" data-hr-wb="scope" data-val="mine">我的待办 (' + esc(pc.mine_pending || 0) + ')</button>'
+      + '<button type="button" class="btn btn-sm ' + (wb.scope === 'unassigned' ? 'btn-primary' : 'btn-outline') + '" data-hr-wb="scope" data-val="unassigned">待领队列 (' + esc(pc.unassigned_pending || 0) + ')</button>'
+      + (data.canAssign ? ('<button type="button" class="btn btn-sm ' + (wb.scope === 'all' ? 'btn-primary' : 'btn-outline') + '" data-hr-wb="scope" data-val="all">全部单据</button>') : '')
+      + '<select id="hr-wb-status" class="hr-select-auto">'
+      + '<option value="open"' + (wb.status === 'open' ? ' selected' : '') + '>未结申请</option>'
+      + '<option value="published"' + (wb.status === 'published' ? ' selected' : '') + '>已发布</option>'
+      + '<option value="all"' + (wb.status === 'all' ? ' selected' : '') + '>全部状态</option>'
+      + '</select>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="refresh">刷新</button>'
+      + '</div>';
+
+    var items = data.items || [];
+    if (!items.length) {
+      html += '<div class="hr-muted">当前筛选下暂无持仓分析申请。</div>';
+    } else {
+      html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
+        + '<th>编号</th><th>会员</th><th>年度</th><th>状态</th><th>当前处理人</th><th>账户数</th><th>提交时间</th><th>操作</th>'
+        + '</tr></thead><tbody>';
+      items.forEach(function (r) {
+        var canOpen = data.canHandle && r.assigned_handler_username && adminProfile && r.assigned_handler_username === adminProfile.username;
+        var canClaim = data.canHandle && r.status === 'submitted' && !r.paused_by_revocation
+          && (!r.assigned_handler_username || (adminProfile && r.assigned_handler_username === adminProfile.username));
+        html += '<tr>'
+          + '<td>#' + esc(r.id) + '</td>'
+          + '<td>' + esc(r.member_label) + '</td>'
+          + '<td>' + esc(r.coverage_year) + '</td>'
+          + '<td><span class="hr-badge hr-badge-' + esc(r.status) + '">' + esc(STATUS_LABELS[r.status] || r.status) + '</span>'
+          + (r.paused_by_revocation ? ' <span class="hr-badge hr-badge-warn">暂停</span>' : '') + '</td>'
+          + '<td>' + esc(r.assigned_handler_username || '待分派') + '</td>'
+          + '<td>' + esc(r.selected_accounts_count) + '</td>'
+          + '<td>' + esc(fmtTime(r.created_at)) + '</td>'
+          + '<td>'
+          + (canOpen ? ('<button type="button" class="btn btn-primary btn-sm" data-hr-wb="open" data-id="' + esc(r.id) + '">打开处理</button> ') : '')
+          + (canClaim && !canOpen ? ('<button type="button" class="btn btn-outline btn-sm" data-hr-wb="claim" data-id="' + esc(r.id) + '">领取受理</button> ') : '')
+          + (data.canAssign ? ('<button type="button" class="btn btn-outline btn-sm" data-hr-wb="reassign" data-id="' + esc(r.id) + '">改派</button>') : '')
+          + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    html += '</div>';
+    root.innerHTML = html;
+  }
+
+  function bindWorkbenchEvents() {
+    var root = document.getElementById('view-holdings-review');
+    if (!root || root.__hrWbBound) return;
+    root.__hrWbBound = true;
+    root.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-hr-wb]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-hr-wb');
+      var id = btn.getAttribute('data-id');
+      if (act === 'refresh') loadWorkbench();
+      else if (act === 'scope') { wb.scope = btn.getAttribute('data-val'); loadWorkbench(); }
+      else if (act === 'save-default') saveDefaultHandler();
+      else if (act === 'open' && id) openRequestDetail(id);
+      else if (act === 'claim' && id) claimAndOpen(id);
+      else if (act === 'reassign' && id) openReassignModal(id);
+      else if (act === 'back') { wb.activeDetail = null; loadWorkbench(); }
+      else if (act === 'save-draft') saveDraftAction();
+      else if (act === 'request-info') requestInfoAction();
+      else if (act === 'decline') declineAction();
+      else if (act === 'publish-initial') publishAction('initial', false);
+      else if (act === 'publish-errata') publishAction('errata', false);
+      else if (act === 'publish-reassess') publishAction('reassessment', false);
+    });
+    root.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'hr-wb-status') {
+        wb.status = e.target.value;
+        loadWorkbench();
+      }
+    });
+  }
+
+  window.renderAdminHoldingsReview = function () {
+    bindWorkbenchEvents();
+    var params = new URLSearchParams(window.location.search);
+    var reqId = params.get('request');
+    var nid = params.get('notification');
+    if (reqId && /^\d+$/.test(reqId) && !wb.activeDetail) {
+      loadWorkbench().then(function () { openRequestDetail(reqId, nid); });
+    } else {
+      loadWorkbench();
+    }
+  };
+})();

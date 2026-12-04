@@ -287,6 +287,7 @@ const MIGRATIONS = [
   { version: '243_classroom_candidate_pool', up: () => require('./migrations/era17StockClassroom').migration243ClassroomCandidatePool(pool) },
   { version: '244_bond_call_issuer_notice_priority', up: () => require('./migrations/era03ConvertibleBond').migration244PreferIssuerBondCallNotice() },
   { version: '245_positions_market_and_etf_subtype', up: () => require('./migrations/era22PositionsMarket').migration245PositionsMarketAndEtfSubtype(pool) },
+  { version: '246_holdings_review', up: () => require('./migrations/era23HoldingsReview').migration246HoldingsReview(pool) },
 ];
 
 async function ensureMigrationsTable() {

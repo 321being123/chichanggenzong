@@ -380,17 +380,61 @@ function ksBindOutlineToggles(outline) {
   });
 }
 
+function ksSyncMetaCollapse(metaEl) {
+  if (!metaEl) return;
+  var existingToggle = metaEl.querySelector('[data-ks-meta-toggle]');
+  if (existingToggle) existingToggle.remove();
+  var badges = Array.prototype.slice.call(metaEl.querySelectorAll('.ks-entity-badge'));
+  badges.forEach(function (b) { b.classList.remove('is-collapsed-item'); });
+  if (metaEl.classList.contains('is-expanded')) {
+    if (metaEl.dataset.ksMetaNeedsToggle === '1') {
+      var collapseBtn = document.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'ks-meta-toggle';
+      collapseBtn.setAttribute('data-ks-meta-toggle', '1');
+      collapseBtn.setAttribute('aria-expanded', 'true');
+      collapseBtn.textContent = '收起';
+      metaEl.appendChild(collapseBtn);
+    }
+    return;
+  }
+  metaEl.dataset.ksMetaNeedsToggle = '0';
+  if (!metaEl.clientWidth || metaEl.scrollWidth <= metaEl.clientWidth + 2) return;
+  var toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'ks-meta-toggle';
+  toggleBtn.setAttribute('data-ks-meta-toggle', '1');
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  toggleBtn.textContent = '展开';
+  metaEl.appendChild(toggleBtn);
+  var hiddenCount = 0;
+  for (var i = badges.length - 1; i >= 0; i--) {
+    if (metaEl.scrollWidth <= metaEl.clientWidth + 2) break;
+    badges[i].classList.add('is-collapsed-item');
+    hiddenCount += 1;
+    toggleBtn.textContent = hiddenCount > 0 ? ('+' + hiddenCount + ' 展开') : '展开';
+  }
+  metaEl.dataset.ksMetaNeedsToggle = '1';
+}
+
 function ksPaintArticle(a) {
   ksEl('ks-read-title').textContent = a.title || '无标题';
   const date = (a.published_at || a.updated_at || '').toString().slice(0, 19).replace('T', ' ');
   let meta = '<span>' + escapeHtml(a.category_name || '未分类') + '</span>' +
     '<span>作者：' + escapeHtml(a.author_nickname || a.author_username || '未知') + '</span>' +
     '<span>' + date + '</span><span>' + (a.view_count || 0) + ' 次阅读</span>';
-  ksEl('ks-read-meta').innerHTML = meta + ksEntityBadgesHtml(a.entity_links);
   var readMeta = ksEl('ks-read-meta');
+  readMeta.classList.remove('is-expanded');
+  readMeta.innerHTML = meta + ksEntityBadgesHtml(a.entity_links);
   if (readMeta && !readMeta.__ksJumpBound) {
     readMeta.__ksJumpBound = true;
     readMeta.addEventListener('click', function (e) {
+      var toggle = e.target.closest('[data-ks-meta-toggle]');
+      if (toggle) {
+        readMeta.classList.toggle('is-expanded');
+        ksSyncMetaCollapse(readMeta);
+        return;
+      }
       var jump = e.target.closest('[data-ks-jump]');
       if (!jump) return;
       if (jump.dataset.ksJump === 'arb' && typeof securityHubJumpArbitrage === 'function') {
@@ -399,6 +443,22 @@ function ksPaintArticle(a) {
         openSecurityAnalysis(jump.dataset.code);
       }
     });
+    if (typeof window !== 'undefined' && !window.__ksMetaResizeBound) {
+      window.__ksMetaResizeBound = true;
+      var resizeTimer = null;
+      window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          var el = ksEl('ks-read-meta');
+          if (el && !el.classList.contains('is-expanded')) ksSyncMetaCollapse(el);
+        }, 120);
+      });
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(function () { ksSyncMetaCollapse(readMeta); });
+  } else {
+    ksSyncMetaCollapse(readMeta);
   }
   // 渲染正文（统一安全渲染：Vditor 优先，marked+DOMPurify 兜底净化）
   const content = ksEl('ks-read-content');

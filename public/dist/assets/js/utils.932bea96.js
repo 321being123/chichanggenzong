@@ -131,12 +131,15 @@ function pctv(v, d) {
 function recognizeCode(code, name) {
   // 委托单一分类函数（public/js/code-classify.js，前后端共用）
   var c = classifyCode(code, name);
-  return c ? { type: c.type, subtype: c.subtype } : null;
+  return c ? { type: c.type, market: c.marketLabel || '', subtype: c.subtype } : null;
 }
 
 function getMarketValue(pos) {
   var mv = (pos.price || 0) * (pos.quantity || 0);
-  if (pos.subtype === '港股') { var rate = data.hkRate || 0.868; mv = mv * rate; }
+  var isHk = (typeof classifyCode !== 'undefined' && classifyCode.isHkMarketOrSubtype)
+    ? classifyCode.isHkMarketOrSubtype(pos)
+    : (pos.market === '港股' || pos.subtype === '港股');
+  if (isHk) { var rate = data.hkRate || 0.868; mv = mv * rate; }
   return mv;
 }
 
@@ -185,9 +188,32 @@ function calcSummary() {
     cashPct: total > 0 ? cash / total : 0 };
 }
 
+function getMarketTag(mk) {
+  var m = String(mk || '').trim();
+  if (!m) return '<span class="u-c-muted">-</span>';
+  var map = {
+    '沪市': '<span class="tag tag-a">沪市</span>',
+    '深市': '<span class="tag tag-a">深市</span>',
+    '京市': '<span class="tag tag-a">京市</span>',
+    '港股': '<span class="tag tag-hk">港股</span>',
+    '美股': '<span class="tag tag-us">美股</span>',
+  };
+  return map[m] || '<span class="tag">' + escapeHtml(m) + '</span>';
+}
+
 function getSubtypeTag(st) {
-  var map = { '沪市': '<span class="tag tag-a">沪市</span>', '深市': '<span class="tag tag-a">深市</span>', '京市': '<span class="tag tag-a">京市</span>', '港股': '<span class="tag tag-hk">港股</span>', '美股': '<span class="tag tag-us">美股</span>', '可转债': '<span class="tag tag-cb">可转债</span>', '信用债': '<span class="tag tag-bond">信用债</span>', '基金/ETF': '<span class="tag tag-etf">基金/ETF</span>', '债券基金': '<span class="tag tag-bond">债券基金</span>' };
-  return map[st] || '<span class="tag">' + escapeHtml(st || '-') + '</span>';
+  var norm = (typeof classifyCode !== 'undefined' && classifyCode.normalizeSubtype) ? classifyCode.normalizeSubtype(st) : st;
+  var map = {
+    '股票': '<span class="tag tag-a">股票</span>',
+    '可转债': '<span class="tag tag-cb">可转债</span>',
+    '信用债': '<span class="tag tag-bond">信用债</span>',
+    'ETF': '<span class="tag tag-etf">ETF</span>',
+    'LOF': '<span class="tag tag-etf">LOF</span>',
+    '债券基金': '<span class="tag tag-bond">债券基金</span>',
+    '场外基金': '<span class="tag tag-etf">场外基金</span>',
+    '现金': '<span class="tag tag-cash">现金</span>',
+  };
+  return map[norm] || '<span class="tag">' + escapeHtml(norm || '-') + '</span>';
 }
 
 function getTypeTag(type) {
@@ -203,8 +229,9 @@ function getTypeTagClass(type) {
 }
 
 function getSubtypeColor(st) {
-  var map = { '沪市': '#d93025', '深市': '#ef6c00', '京市': '#2e7d32', '港股': '#7b1fa2', '美股': '#283593', '可转债': '#00838f', '信用债': '#3f51b5', '基金/ETF': '#c62828', '债券基金': '#3f51b5' };
-  return map[st] || '#666';
+  var norm = (typeof classifyCode !== 'undefined' && classifyCode.normalizeSubtype) ? classifyCode.normalizeSubtype(st) : st;
+  var map = { '股票': '#d93025', '沪市': '#d93025', '深市': '#ef6c00', '京市': '#2e7d32', '港股': '#7b1fa2', '美股': '#283593', '可转债': '#00838f', '信用债': '#3f51b5', 'ETF': '#c62828', 'LOF': '#ad1457', '债券基金': '#3f51b5', '场外基金': '#6a1b9a', '现金': '#2e7d32' };
+  return map[norm] || map[st] || '#666';
 }
 
 function sortArrow(col) {
@@ -252,7 +279,11 @@ var marketStateSnapshot = null;
 // 刷新入口已迁至 js/presenters/utils-presenter.js（refreshMarketStateSnapshot，批次4 View／Presenter 分离）
 
 function marketForPosition(position) {
-  return position && (position.subtype === '港股' || String(position.quoteCurrency || '').toUpperCase() === 'HKD') ? 'HK' : 'CN';
+  if (!position) return 'CN';
+  var isHk = (typeof classifyCode !== 'undefined' && classifyCode.isHkMarketOrSubtype)
+    ? classifyCode.isHkMarketOrSubtype(position)
+    : (position.market === '港股' || position.subtype === '港股');
+  return (isHk || String(position.quoteCurrency || '').toUpperCase() === 'HKD') ? 'HK' : 'CN';
 }
 
 function holdingMarketStates() {

@@ -17,7 +17,8 @@ const VIEW_TITLES = {
   notifications: '站内通知',
   arbitrage: '套利审核',
   access: '用户与权限',
-  membership: '社群会员'
+  membership: '社群会员',
+  'holdings-review': '持仓分析工作台'
 };
 
 // 后台视图所需动作权限（数组内任一成立即可见；2026-11-30 二期切换为细分后台权限，合并用户与权限）
@@ -26,6 +27,7 @@ const VIEW_PERMISSION = {
   audit: ['audit.read'],
   access: ['access.manage', 'users.read', 'users.status', 'users.reset_password', 'users.delete'],
   membership: ['access.manage'],
+  'holdings-review': ['holdings_review.handle', 'holdings_review.assign'],
   users: ['users.read', 'users.status', 'users.reset_password', 'users.delete'],
   knowledge: ['articles.moderate'],
   feedback: ['feedback.read'],
@@ -138,6 +140,7 @@ function switchView(view) {
   else if (view === 'settings') renderSettings();
   else if (view === 'access' && typeof renderAccess === 'function') renderAccess();
   else if (view === 'membership' && typeof renderAdminMembership === 'function') renderAdminMembership();
+  else if (view === 'holdings-review' && typeof renderAdminHoldingsReview === 'function') renderAdminHoldingsReview();
   else if (view === 'audit') renderAudit();
   else if (view === 'ops') renderOps();
   else if (view === 'knowledge') renderKnowledge();
@@ -2147,13 +2150,19 @@ async function submitArbEdit(caseId) {
   setupMenu();
   applyMenuPermissions();
   // 从首个已授权的后台模块进入：没有概览权限的账号不会被留在无权页面
+  const requestedView = new URLSearchParams(window.location.search).get('view');
+  const requestedItem = requestedView
+    ? document.querySelector('.admin-menu-item[data-view="' + requestedView.replace(/"/g, '') + '"]')
+    : null;
   const active = document.querySelector('.admin-menu-item.active');
   const firstVisible = Array.prototype.find.call(
     document.querySelectorAll('.admin-menu-item'),
     function (item) { return item.style.display !== 'none'; }
   );
-  const startView = (active && active.style.display !== 'none')
-    ? active.dataset.view
-    : (firstVisible ? firstVisible.dataset.view : 'overview');
+  const startView = (requestedItem && requestedItem.style.display !== 'none')
+    ? requestedItem.dataset.view
+    : ((active && active.style.display !== 'none')
+      ? active.dataset.view
+      : (firstVisible ? firstVisible.dataset.view : 'overview'));
   switchView(startView);
 })();

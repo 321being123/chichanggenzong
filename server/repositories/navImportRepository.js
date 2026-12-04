@@ -117,14 +117,14 @@ async function listNavHistory({ username, accountName }, client = pool) {
 
 async function listPositionsForImport({ username, accountName }, client = pool) {
   return client.query(
-    `SELECT code, name, price::float8 AS price, quantity::float8 AS quantity, subtype, type
+    `SELECT code, name, price::float8 AS price, quantity::float8 AS quantity, market, subtype, type
          FROM positions WHERE username=$1 AND account_name=$2`, [username, accountName],
   );
 }
 
 async function listTradesForImport({ username, accountName }, client = pool) {
   return client.query(
-    `SELECT code, name, direction, quantity::float8 AS quantity, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, date, executed_at, created_at, subtype, type,
+    `SELECT code, name, direction, quantity::float8 AS quantity, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, date, executed_at, created_at, market, subtype, type,
               quote_currency, amount_cny::float8 AS amount_cny
          FROM trades WHERE username=$1 AND account_name=$2`, [username, accountName],
   );

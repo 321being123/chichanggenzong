@@ -115,18 +115,21 @@ function latestImportedPositionAnchor(data, date) {
 
 // 证券身份：市场 + 代码。同一段代码在不同市场是两只证券（A 股 000001 / 港股 00001 补零），
 // 归因的持仓数量、交易与快照都必须按身份合并，只按代码会把两只证券合成一只。
-function instrumentMarket(code, subtype, currency) {
-  const text = String(subtype || '');
-  if (text === '港股' || String(currency || '').toUpperCase() === 'HKD') return 'HK';
-  if (text) return 'CN';
+function instrumentMarket(code, subtype, currency, market) {
+  const mktText = String(market || '').trim().toUpperCase();
+  const text = String(subtype || '').trim();
+  if (mktText === 'HK' || mktText === '港股' || text === '港股' || String(currency || '').toUpperCase() === 'HKD') return 'HK';
+  if (mktText === 'CN' || mktText === '沪市' || mktText === '深市' || mktText === '京市' || mktText === 'SH' || mktText === 'SZ' || mktText === 'BJ') return 'CN';
+  if (text && text !== '股票' && text !== 'ETF' && text !== 'LOF' && text !== '可转债' && text !== '信用债' && text !== '债券基金') return 'CN';
   const codeText = String(code || '');
   if (codeText.length === 5) return 'HK';
   if (codeText.length === 6 && !codeText.startsWith('00')) return 'CN';
+  if (text) return 'CN';
   return 'UNKNOWN';
 }
 
-function identityOf(code, subtype, currency) {
-  return `${instrumentMarket(code, subtype, currency)}|${String(code || '')}`;
+function identityOf(code, subtype, currency, market) {
+  return `${instrumentMarket(code, subtype, currency, market)}|${String(code || '')}`;
 }
 
 function quantityAsOf(data, date, snapshotAt) {
@@ -138,8 +141,8 @@ function quantityAsOf(data, date, snapshotAt) {
   });
   // 交易/快照没写 subtype 时，只有该代码在已知持仓里唯一时才能借用其身份；
   // 否则保持 UNKNOWN（身份不明），不猜成 A 股。
-  const resolveIdentity = (code, subtype, currency) => {
-    const direct = identityOf(code, subtype, currency);
+  const resolveIdentity = (code, subtype, currency, market) => {
+    const direct = identityOf(code, subtype, currency, market);
     if (!direct.startsWith('UNKNOWN|')) return direct;
     const matches = [...map.keys()].filter(key => key.endsWith(`|${code}`));
     return matches.length === 1 ? matches[0] : direct;
@@ -152,8 +155,8 @@ function quantityAsOf(data, date, snapshotAt) {
       const code = String(s.code || s.instrumentCode || '');
       if (!code) continue;
       const currency = String(s.quoteCurrency || '').toUpperCase();
-      const key = identityOf(code, currency === 'HKD' ? '港股' : '', currency);
-      map.set(key, { code, market: instrumentMarket(code, currency === 'HKD' ? '港股' : '', currency),
+      const key = identityOf(code, currency === 'HKD' ? '港股' : '', currency, s.market);
+      map.set(key, { code, market: instrumentMarket(code, currency === 'HKD' ? '港股' : '', currency, s.market),
         quantity: Number(s.quantity) || 0, subtype: currency === 'HKD' ? '港股' : '' });
     }
   }
@@ -164,7 +167,7 @@ function quantityAsOf(data, date, snapshotAt) {
       if (!eventAtOrBefore(t, td, date, snapshotAt)) continue;
       const code = String(t.code || '');
       if (!code) continue;
-      const key = resolveIdentity(code, t.subtype, t.quote_currency);
+      const key = resolveIdentity(code, t.subtype, t.quote_currency, t.market);
       const row = map.get(key) || { code, market: key.split('|')[0], quantity: 0, subtype: t.subtype || '' };
       if (t.direction === 'sell') row.quantity -= Number(t.quantity) || 0;
       else if (t.direction === 'adjust') row.quantity = Math.max(0, Number(t.quantity) || 0);
@@ -178,12 +181,12 @@ function quantityAsOf(data, date, snapshotAt) {
   for (const p of (data.positions || [])) {
     const code = String(p.code || '');
     if (!code) continue;
-    const key = identityOf(code, p.subtype, p.quoteCurrency || p.quote_currency);
+    const key = identityOf(code, p.subtype, p.quoteCurrency || p.quote_currency, p.market);
     if (map.has(key)) continue;
     const hasFutureTrade = trades.some((t) => String(t.code || '') === code &&
       String(t.trade_date || t.date || '').slice(0, 10) > date);
     if (!hasFutureTrade) {
-      map.set(key, { code, market: instrumentMarket(code, p.subtype, p.quoteCurrency || p.quote_currency),
+      map.set(key, { code, market: instrumentMarket(code, p.subtype, p.quoteCurrency || p.quote_currency, p.market),
         quantity: Number(p.quantity) || 0, subtype: p.subtype || '' });
     }
   }
@@ -197,7 +200,7 @@ function quantityAsOf(data, date, snapshotAt) {
       if (!key) continue;
       const changedAfter = trades.some((t) => String(t.trade_date || t.date || '').slice(0, 10) > date &&
         String(t.code || '') === p.code &&
-        (identityOf(t.code, t.subtype, t.quote_currency).startsWith('UNKNOWN|') || identityOf(t.code, t.subtype, t.quote_currency) === key));
+        (identityOf(t.code, t.subtype, t.quote_currency, t.market).startsWith('UNKNOWN|') || identityOf(t.code, t.subtype, t.quote_currency, t.market) === key));
       if (changedAfter) continue;
       const currentQuantity = Number(p.quantity) || 0;
       const row = map.get(key);
@@ -215,7 +218,7 @@ function quantityAsOf(data, date, snapshotAt) {
     const row = map.get(key);
     const changedAfter = trades.some((t) => String(t.trade_date || t.date || '').slice(0, 10) > date &&
       String(t.code || '') === (row && row.code) &&
-      (identityOf(t.code, t.subtype, t.quote_currency).startsWith('UNKNOWN|') || identityOf(t.code, t.subtype, t.quote_currency) === key));
+      (identityOf(t.code, t.subtype, t.quote_currency, t.market).startsWith('UNKNOWN|') || identityOf(t.code, t.subtype, t.quote_currency, t.market) === key));
     if (!changedAfter) map.delete(key);
   }
   return map;
@@ -226,7 +229,7 @@ function aggregateCurrentPositions(positions) {
   for (const p of (positions || [])) {
     const code = String(p.code || '');
     if (!code) continue;
-    const market = instrumentMarket(code, p.subtype, p.quoteCurrency || p.quote_currency);
+    const market = instrumentMarket(code, p.subtype, p.quoteCurrency || p.quote_currency, p.market);
     const key = `${market}|${code}`;
     const current = map.get(key);
     if (!current) {

@@ -2549,3 +2549,5 @@ input[type="search"] {
 @media (max-width: 480px) {
   .pnl-cards { grid-template-columns: minmax(0, 1fr); }
 }
+
+.pc-empty-cell { text-align: center; padding: 20px; }

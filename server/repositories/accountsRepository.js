@@ -138,7 +138,7 @@ async function readNavBackupInfo(params, tx) {
 async function listPositionsForNavPreview(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT code, price::float8 AS price, quantity::float8 AS quantity, subtype FROM positions WHERE username=$1 AND account_name=$2',
+    'SELECT code, price::float8 AS price, quantity::float8 AS quantity, market, subtype FROM positions WHERE username=$1 AND account_name=$2',
     [params.username, params.accountName],
   );
   return rows;
@@ -148,7 +148,7 @@ async function listTradesForNavPreview(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `SELECT code, name, direction, quantity::float8 AS quantity, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, date, executed_at,
-            created_at, subtype, type, quote_currency, amount_cny::float8 AS amount_cny
+            created_at, market, subtype, type, quote_currency, amount_cny::float8 AS amount_cny
        FROM trades WHERE username=$1 AND account_name=$2`,
     [params.username, params.accountName],
   );

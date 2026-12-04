@@ -53,6 +53,8 @@
     }
     if (showCompare) {
       window.positionComparisonPresenter.refreshBenchmarkButton();
+    } else {
+      renderHoldingsTabView();
     }
   }
 
@@ -112,13 +114,35 @@
       [my, bench].filter(Boolean).join('；') + '</div>';
   }
 
-  function renderCompare(d) {
+  var _compareStatusFilter = 'all';
+  var _replicateStatusFilter = 'all';
+  var _lastReplicateData = null;
+
+  function setStatusFilter(status) {
+    var next = status || 'all';
+    _compareStatusFilter = (_compareStatusFilter === next && next !== 'all') ? 'all' : next;
+    var state = window.positionComparisonPresenter && window.positionComparisonPresenter.state;
+    if (state && state.compareData) renderCompare(state.compareData, { keepFilter: true });
+  }
+
+  function setReplicateStatusFilter(status) {
+    var next = status || 'all';
+    _replicateStatusFilter = (_replicateStatusFilter === next && next !== 'all') ? 'all' : next;
+    if (_lastReplicateData) renderReplicate(_lastReplicateData, { keepFilter: true });
+  }
+
+  function renderCompare(d, opts) {
+    if (!opts || !opts.keepFilter) _compareStatusFilter = 'all';
     var state = window.positionComparisonPresenter.state;
     var benchName = (state.benchmarks.find(function (b) { return b.accountId === state.currentBenchmark; }) || {}).displayName || '标杆账户';
     var semi = d.benchmarkAccount.visibility === 'semi_public';
     var sim = fmtPct(d.overview.similarity / 100);
+    var allSecurities = Array.isArray(d.securities) ? d.securities : [];
+    var filteredSecurities = _compareStatusFilter === 'all'
+      ? allSecurities
+      : allSecurities.filter(function (s) { return s.status === _compareStatusFilter; });
 
-    var secRows = d.securities.map(function (s) {
+    var secRows = filteredSecurities.length ? filteredSecurities.map(function (s) {
       var statusText = s.status === 'both' ? '双方持有' : (s.status === 'benchmark_only' ? '我未持有' : '仅我持有');
       var diffCls = s.diff >= 0 ? 'pc-up' : 'pc-down';
       var priceText = s.price != null ? fmt(s.price) : '--';
@@ -134,13 +158,30 @@
         // 标杆数量/市值仅公开仓位展示；半公开时服务端已删除这些字段
         (s.benchmarkQuantity === undefined ? '' : '<td class="pc-col-bench">' + fmtQty(s.benchmarkQuantity) + '</td><td class="pc-col-bench">' + fmt(s.benchmarkMarketValue) + '</td>') +
       '</tr>';
-    }).join('');
+    }).join('') : '<tr><td colspan="' + (semi ? 8 : 10) + '" class="u-c-muted pc-empty-cell">当前状态下暂无证券记录</td></tr>';
 
     var typeRows = d.typeGroups.map(function (g) {
       return '<tr><td>' + escapeHtml(g.name) + '</td><td class="pc-col-mine">' + fmtPct(g.myRatio) + '</td><td class="pc-col-bench">' + fmtPct(g.benchmarkRatio) + '</td><td>' + (g.diff >= 0 ? '+' : '') + fmtPct(g.diff) + '</td></tr>';
     }).join('');
     var subtypeRows = d.subtypeGroups.map(function (g) {
       return '<tr><td>' + escapeHtml(g.name) + '</td><td class="pc-col-mine">' + fmtPct(g.myRatio) + '</td><td class="pc-col-bench">' + fmtPct(g.benchmarkRatio) + '</td><td>' + (g.diff >= 0 ? '+' : '') + fmtPct(g.diff) + '</td></tr>';
+    }).join('');
+
+    var statusCounts = {
+      all: allSecurities.length,
+      both: d.overview.commonCount || 0,
+      benchmark_only: d.overview.mineMissingCount || 0,
+      mine_only: d.overview.mineOnlyCount || 0,
+    };
+    var statusChips = [
+      { key: 'all', label: '全部' },
+      { key: 'both', label: '双方持有' },
+      { key: 'benchmark_only', label: '我未持有' },
+      { key: 'mine_only', label: '仅我持有' },
+    ].map(function (opt) {
+      var active = _compareStatusFilter === opt.key ? ' is-active' : '';
+      return '<button type="button" class="pc-filter-chip' + active + '" data-pc-status="' + opt.key + '" aria-pressed="' + (_compareStatusFilter === opt.key ? 'true' : 'false') + '">' +
+        opt.label + ' (' + statusCounts[opt.key] + ')</button>';
     }).join('');
 
     var html =
@@ -150,13 +191,13 @@
       missingQuoteNotice(d) +
       '<div class="pc-overview">' +
         '<div class="pc-ov-item"><span>仓位相似度</span><b>' + sim + '</b></div>' +
-        '<div class="pc-ov-item"><span>共同持有</span><b>' + d.overview.commonCount + ' 只</b></div>' +
-        '<div class="pc-ov-item"><span>我未持有</span><b>' + d.overview.mineMissingCount + ' 只</b></div>' +
-        '<div class="pc-ov-item"><span>仅我持有</span><b>' + d.overview.mineOnlyCount + ' 只</b></div>' +
+        '<button type="button" class="pc-ov-item is-clickable' + (_compareStatusFilter === 'both' ? ' is-active' : '') + '" data-pc-status="both"><span>共同持有</span><b>' + d.overview.commonCount + ' 只</b></button>' +
+        '<button type="button" class="pc-ov-item is-clickable' + (_compareStatusFilter === 'benchmark_only' ? ' is-active' : '') + '" data-pc-status="benchmark_only"><span>我未持有</span><b>' + d.overview.mineMissingCount + ' 只</b></button>' +
+        '<button type="button" class="pc-ov-item is-clickable' + (_compareStatusFilter === 'mine_only' ? ' is-active' : '') + '" data-pc-status="mine_only"><span>仅我持有</span><b>' + d.overview.mineOnlyCount + ' 只</b></button>' +
         '<div class="pc-ov-item"><span>最大类型差异</span><b>' + fmtPct(d.overview.maxTypeDiff) + '</b></div>' +
         '<div class="pc-ov-item"><span>最大细类差异</span><b>' + fmtPct(d.overview.maxSubtypeDiff) + '</b></div>' +
       '</div>' +
-      '<div class="table-wrap"><div class="table-header"><h3>证券持仓对比</h3></div>' +
+      '<div class="table-wrap"><div class="table-header pc-table-header-filter"><h3>证券持仓对比</h3><div class="pc-filter-bar" role="group" aria-label="按持仓状态筛选">' + statusChips + '</div></div>' +
         '<div class="biz-table-scroll"><table class="biz-table pc-table"><thead><tr>' +
           '<th>证券</th><th>状态</th><th class="pc-col-mine">我的占比</th><th class="pc-col-bench">标杆占比</th><th>占比差异</th><th>最新价格/涨跌幅</th>' +
           '<th class="pc-col-mine">我的数量</th><th class="pc-col-mine">我的市值</th>' +
@@ -175,6 +216,15 @@
     var body = document.getElementById('position-compare-page-body');
     if (body) {
       body.innerHTML = html;
+      if (!body.__pcFilterBound) {
+        body.__pcFilterBound = true;
+        body.addEventListener('click', function (e) {
+          var statusBtn = e.target.closest('[data-pc-status]');
+          if (statusBtn) { setStatusFilter(statusBtn.getAttribute('data-pc-status')); return; }
+          var repBtn = e.target.closest('[data-pc-rep-status]');
+          if (repBtn) { setReplicateStatusFilter(repBtn.getAttribute('data-pc-rep-status')); return; }
+        });
+      }
       if (window.BusinessTable) {
         window.BusinessTable.attachAll(body, { page: '#main-position-compare', top: '.nav' });
       }
@@ -216,7 +266,9 @@
     if (old) old.remove();
   }
 
-  function renderReplicate(d) {
+  function renderReplicate(d, opts) {
+    _lastReplicateData = d;
+    if (!opts || !opts.keepFilter) _replicateStatusFilter = 'all';
     var STATUS_TEXT = {
       suggest: '建议买入', over_weighted: '当前已超配', insufficient_cash: '资金不足',
       no_lot_data: '缺少每手数据', no_quote: '缺少行情'
@@ -225,7 +277,22 @@
     // 每手数据来源映射（code → {source, sourceUpdatedAt, cached}）
     var ruleMap = {};
     (d.tradeRuleSources || []).forEach(function (r) { ruleMap[r.code] = r; });
-    var rows = d.items.map(function (it) {
+    var allItems = Array.isArray(d.items) ? d.items : [];
+    var statusCountMap = {};
+    allItems.forEach(function (it) { statusCountMap[it.status] = (statusCountMap[it.status] || 0) + 1; });
+    var repChips = [{ key: 'all', label: '全部', count: allItems.length }]
+      .concat(Object.keys(STATUS_TEXT).filter(function (k) { return statusCountMap[k] > 0; }).map(function (k) {
+        return { key: k, label: STATUS_TEXT[k], count: statusCountMap[k] };
+      }))
+      .map(function (opt) {
+        var active = _replicateStatusFilter === opt.key ? ' is-active' : '';
+        return '<button type="button" class="pc-filter-chip' + active + '" data-pc-rep-status="' + opt.key + '" aria-pressed="' + (_replicateStatusFilter === opt.key ? 'true' : 'false') + '">' +
+          opt.label + ' (' + opt.count + ')</button>';
+      }).join('');
+    var filteredItems = _replicateStatusFilter === 'all'
+      ? allItems
+      : allItems.filter(function (it) { return it.status === _replicateStatusFilter; });
+    var rows = filteredItems.length ? filteredItems.map(function (it) {
       var amountText;
       if (it.market === 'HK') {
         var hkAmount = it.suggestedAmount / hkRate; // 人民币 ÷ 真实汇率 = 港币
@@ -256,7 +323,7 @@
       '<tr class="pc-replicate-meta-row"><td colspan="11" class="pc-replicate-meta-cell">' +
         '行情时间：' + quoteTime + '　每手数据更新：' + lotTime + '　汇率：' + hkRate.toFixed(4) +
       '</td></tr>';
-    }).join('');
+    }).join('') : '<tr><td colspan="11" class="u-c-muted pc-empty-cell">当前状态下暂无明细</td></tr>';
     var summary = d.summary;
     var html =
       '<div class="pc-summary">' +
@@ -266,7 +333,7 @@
         '<div class="pc-ov-item"><span>复制后总误差</span><b>' + (summary.errorAfter * 100).toFixed(2) + '%</b></div>' +
         '<div class="pc-ov-item"><span>误差改善</span><b>' + (summary.improvement * 100).toFixed(2) + '%</b></div>' +
       '</div>' +
-      '<div class="table-wrap"><div class="table-header"><h3>建议买入明细</h3></div>' +
+      '<div class="table-wrap"><div class="table-header pc-table-header-filter"><h3>建议买入明细</h3><div class="pc-filter-bar" role="group" aria-label="按建议状态筛选">' + repChips + '</div></div>' +
         '<div class="biz-table-scroll"><table class="biz-table pc-table"><thead><tr>' +
           '<th>证券</th><th>市场</th><th>标杆占比</th><th>我的当前股数</th><th>理论股数</th><th>每手（来源）</th><th>建议买入</th><th>预计金额</th><th>复制后占比</th><th>占比误差</th><th>状态</th>' +
         '</tr></thead><tbody>' + rows + '</tbody></table></div></div>' +
@@ -321,14 +388,149 @@
   function pcApplyCompareButton() {
     var state = window.positionComparisonPresenter.state;
     var btn = document.getElementById('pc-open-btn');
-    if (!btn) return;
-    btn.classList.remove('js-hidden'); btn.style.display = state.benchmarks.length ? '' : 'none';
+    if (btn) {
+      btn.classList.remove('js-hidden');
+      btn.style.display = state.benchmarks.length ? '' : 'none';
+    }
+    renderHoldingsTabView();
   }
 
   function pcFailCompareButton() {
     var btn = document.getElementById('pc-open-btn');
-    if (!btn) return;
-    btn.style.display = 'none';
+    if (btn) btn.style.display = 'none';
+    renderHoldingsTabView();
+  }
+
+  // ========== 持仓页「我的持仓 / 标杆持仓」Tab 与下拉切换（#190） ==========
+  function renderHoldingsTabView() {
+    var tabsEl = document.getElementById('positions-benchmark-tabs');
+    var myTable = document.getElementById('positions-table');
+    var benchTable = document.getElementById('benchmark-positions-table');
+    if (!tabsEl || !myTable || !benchTable) return;
+
+    var state = window.positionComparisonPresenter && window.positionComparisonPresenter.state;
+    var benchmarks = (state && Array.isArray(state.benchmarks)) ? state.benchmarks : [];
+    if (!canCompareBenchmark() || !benchmarks.length) {
+      tabsEl.hidden = true;
+      tabsEl.innerHTML = '';
+      benchTable.hidden = true;
+      benchTable.innerHTML = '';
+      myTable.hidden = false;
+      return;
+    }
+
+    var activeTab = state.holdingsTab === 'benchmark' ? 'benchmark' : 'mine';
+    var selectedId = Number(state.selectedHoldingsBenchmark || benchmarks[0].accountId);
+    if (!benchmarks.some(function (b) { return Number(b.accountId) === selectedId; })) {
+      selectedId = Number(benchmarks[0].accountId);
+    }
+
+    var optionsHtml = benchmarks.map(function (b) {
+      var visLabel = b.visibility === 'public' ? '完整标杆' : '脱敏标杆';
+      return '<option value="' + escapeHtml(String(b.accountId)) + '"' + (Number(b.accountId) === selectedId ? ' selected' : '') + '>' +
+        escapeHtml(b.displayName) + '（' + visLabel + '）</option>';
+    }).join('');
+
+    tabsEl.hidden = false;
+    tabsEl.innerHTML =
+      '<div class="pc-holdings-tab-group" role="tablist" aria-label="持仓视图切换">' +
+        '<button type="button" role="tab" class="pc-holdings-tab' + (activeTab === 'mine' ? ' is-active' : '') + '" data-pc-holdings-tab="mine" aria-selected="' + (activeTab === 'mine' ? 'true' : 'false') + '">我的持仓</button>' +
+        '<button type="button" role="tab" class="pc-holdings-tab' + (activeTab === 'benchmark' ? ' is-active' : '') + '" data-pc-holdings-tab="benchmark" aria-selected="' + (activeTab === 'benchmark' ? 'true' : 'false') + '">标杆持仓</button>' +
+      '</div>' +
+      (activeTab === 'benchmark'
+        ? '<div class="pc-holdings-bench-picker"><label for="pc-holdings-bench-select" class="u-fs-12 u-c-muted">切换标杆：</label>' +
+          '<select id="pc-holdings-bench-select">' + optionsHtml + '</select></div>'
+        : '');
+
+    if (!tabsEl.__pcHoldingsBound) {
+      tabsEl.__pcHoldingsBound = true;
+      tabsEl.addEventListener('click', function (e) {
+        var tabBtn = e.target.closest('[data-pc-holdings-tab]');
+        if (!tabBtn) return;
+        var nextTab = tabBtn.getAttribute('data-pc-holdings-tab');
+        window.positionComparisonPresenter.switchHoldingsTab(nextTab);
+      });
+      tabsEl.addEventListener('change', function (e) {
+        if (e.target && e.target.id === 'pc-holdings-bench-select') {
+          window.positionComparisonPresenter.switchHoldingsTab('benchmark', Number(e.target.value));
+        }
+      });
+    }
+
+    if (activeTab === 'mine') {
+      myTable.hidden = false;
+      benchTable.hidden = true;
+      return;
+    }
+
+    myTable.hidden = true;
+    benchTable.hidden = false;
+    if (state.benchmarkHoldingsLoading) {
+      benchTable.innerHTML = '<div class="empty-state"><p>正在加载标杆持仓…</p></div>';
+      return;
+    }
+    var d = state.benchmarkHoldingsData;
+    if (!d || d.error) {
+      benchTable.innerHTML = '<div class="empty-state"><p>' + escapeHtml((d && d.error) || '暂无标杆持仓数据') + '</p></div>';
+      return;
+    }
+    var isSemi = d.visibility === 'semi_public';
+    var rows = (d.positions || []).map(function (p, idx) {
+      var marketLabel = (typeof classifyCode !== 'undefined' && classifyCode.normalizeMarketLabel)
+        ? classifyCode.normalizeMarketLabel(p.market, p.subtype, p.code)
+        : (p.market || '');
+      var priceCurrency = marketLabel === '港股' ? 'HK$' : (marketLabel === '美股' ? 'US$' : '¥');
+      var priceText = p.price != null ? priceCurrency + Number(p.price).toFixed(3) : '--';
+      var chgText = p.change != null ? ((p.change > 0 ? '+' : '') + Number(p.change).toFixed(2) + '%') : '--';
+      var chgCls = p.change > 0 ? 'positive' : (p.change < 0 ? 'negative' : 'muted-cell');
+      var typeTag = typeof getTypeTag === 'function' ? getTypeTag(p.type) : escapeHtml(p.type || '-');
+      var marketTag = typeof getMarketTag === 'function' ? getMarketTag(marketLabel) : escapeHtml(marketLabel || '-');
+      var subtypeTag = typeof getSubtypeTag === 'function' ? getSubtypeTag(p.subtype) : escapeHtml(p.subtype || '-');
+      return '<tr>' +
+        '<td class="muted-cell">' + (idx + 1) + '</td>' +
+        '<td><a href="javascript:void(0)" class="pos-link" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.code || '-') + '</a></td>' +
+        '<td><strong><a href="javascript:void(0)" class="pos-link" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.name || '-') + '</a></strong></td>' +
+        '<td class="text-right">' + priceText + '</td>' +
+        '<td class="text-right ' + chgCls + '">' + chgText + '</td>' +
+        (isSemi ? '' : '<td class="text-right">' + fmtQty(p.quantity) + '</td><td class="text-right num">' + fmt(p.marketValue) + '</td>') +
+        '<td class="text-right">' + fmtPct(p.ratio) + '</td>' +
+        '<td>' + typeTag + '</td>' +
+        '<td>' + marketTag + '</td>' +
+        '<td>' + subtypeTag + '</td>' +
+      '</tr>';
+    }).join('');
+    var cashRow = '';
+    if ((isSemi && Number(d.cashRatio) > 0) || (!isSemi && Number(d.cash) > 0)) {
+      cashRow = '<tr class="cash-row">' +
+        '<td class="muted-cell">-</td><td class="muted-cell">-</td><td><strong>现金</strong></td>' +
+        '<td class="text-right muted-cell">-</td><td class="text-right muted-cell">-</td>' +
+        (isSemi ? '' : '<td class="text-right muted-cell">-</td><td class="text-right num">' + fmt(d.cash) + '</td>') +
+        '<td class="text-right">' + fmtPct(d.cashRatio) + '</td>' +
+        '<td><span class="tag tag-cash">现金</span></td><td class="muted-cell">-</td><td><span class="tag tag-cash">现金</span></td>' +
+      '</tr>';
+    }
+    var summaryRight = isSemi
+      ? '<span>脱敏标杆（只读 · 隐藏数量与金额）</span>'
+      : '<span>完整标杆（只读） · 总资产：<b>¥' + fmt(d.totalAsset) + '</b> · 现金：<b>¥' + fmt(d.cash) + '</b></span>';
+    var missingNotice = (d.missingQuotes && d.missingQuotes.length)
+      ? '<div class="pc-meta u-fs-11 u-c-muted">以下标杆持仓暂缺行情：' + d.missingQuotes.map(function (m) { return escapeHtml(m.code) + (m.name ? ' ' + escapeHtml(m.name) : ''); }).join('、') + '</div>'
+      : '';
+    benchTable.innerHTML =
+      '<div class="pc-bench-banner">' +
+        '<div><b>' + escapeHtml(d.displayName || '标杆账户') + '</b> · 持仓更新：' + escapeHtml(d.updatedAt || '--') + '</div>' +
+        '<div>' + summaryRight + '</div>' +
+      '</div>' +
+      missingNotice +
+      '<div class="biz-table-scroll position-list-scroll"><table class="biz-table positions-data-table position-list-table"><thead><tr>' +
+        '<th>序号</th><th>代码</th><th>名称</th><th class="text-right">现价</th><th class="text-right">涨跌</th>' +
+        (isSemi ? '' : '<th class="text-right">数量</th><th class="text-right">市值</th>') +
+        '<th class="text-right">比例</th><th>类型</th><th>市场</th><th>细类</th>' +
+      '</tr></thead><tbody>' +
+      (rows || cashRow ? (rows + cashRow) : '<tr><td colspan="' + (isSemi ? 9 : 11) + '" class="u-c-muted pc-empty-cell">该标杆账户当前无持仓</td></tr>') +
+      '</tbody></table></div>';
+    if (window.BusinessTable) {
+      window.BusinessTable.attachAll(benchTable, { page: '#page-positions', top: '.nav' });
+    }
   }
 
   function pcShowBenchmarkPicker() {
@@ -370,6 +572,7 @@
     closeSelf: closeSelf,
     renderCompare: renderCompare,
     renderReplicate: renderReplicate,
+    renderHoldingsTabView: renderHoldingsTabView,
     readAvailableCash: pcReadAvailableCash,
   };
 
@@ -387,6 +590,9 @@
     openReplicatePanel: openReplicatePanel,
     closeReplicate: closeReplicate,
     doReplicate: window.positionComparisonPresenter.doReplicate,
+    switchHoldingsTab: window.positionComparisonPresenter.switchHoldingsTab,
+    setStatusFilter: setStatusFilter,
+    setReplicateStatusFilter: setReplicateStatusFilter,
     closeSelf: closeSelf,
   };
 

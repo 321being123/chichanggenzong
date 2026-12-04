@@ -722,7 +722,7 @@ function renderCharts() {
 // 排序状态（全局）
 let sortState = { col: null, dir: 'asc' };
 // 筛选状态（全局）
-let filterState = { type: '', subtype: '' };
+let filterState = { type: '', market: '', subtype: '' };
 
 function getPositionTodayChange(position) {
   // 休市显示零价格变动；不覆盖原报价，也不把盘前/午休/收盘当成休市日。
@@ -730,7 +730,10 @@ function getPositionTodayChange(position) {
   var snapshot = typeof marketStateSnapshot !== 'undefined' ? marketStateSnapshot : null;
   var market = typeof marketForPosition === 'function' ? marketForPosition(position) : null;
   var state = snapshot && snapshot.businessDate === today && snapshot.markets && snapshot.markets[market];
-  if (position.subtype !== '美股' && state && state.businessDate === today && state.status === 'closed') return 0;
+  var isUs = (typeof classifyCode !== 'undefined' && classifyCode.isUsMarketOrSubtype)
+    ? classifyCode.isUsMarketOrSubtype(position)
+    : (position.market === '美股' || position.subtype === '美股');
+  if (!isUs && state && state.businessDate === today && state.status === 'closed') return 0;
   return priceChangeMap[position.code];
 }
 
@@ -743,7 +746,10 @@ function getTodayProfit(position, overrideRate) {
   var previousClose = price / (1 + change / 100);
   // 默认用今日汇率；浮框拆分「股价影响」时传入昨日快照汇率(overrideRate)，
   // 使「股价影响 + 汇率影响」精确等于港股市值变动，消除价格×汇率交叉项残差
-  var exchangeRate = position.subtype === '港股'
+  var isHk = (typeof classifyCode !== 'undefined' && classifyCode.isHkMarketOrSubtype)
+    ? classifyCode.isHkMarketOrSubtype(position)
+    : (position.market === '港股' || position.subtype === '港股');
+  var exchangeRate = isHk
     ? (overrideRate != null ? overrideRate : (Number(data.hkRate) || 0.868))
     : 1;
   return (price - previousClose) * (Number(position.quantity) || 0) * exchangeRate;
@@ -751,7 +757,7 @@ function getTodayProfit(position, overrideRate) {
 
 // 估值列颜色（与可转债估值页一致，bond-valuation.css 已加载）
 var POS_EVAL_CLASS = { '低估': 'val-low', '偏低估': 'val-low2', '合理': 'val-mid', '偏高估': 'val-high1', '高估': 'val-high', '风险折价': 'val-risk', '数据不足': 'val-none' };
-var POS_SUBTYPE_CLASS = { '沪市': 'pos-subtype-sh', '深市': 'pos-subtype-sz', '京市': 'pos-subtype-bj', '港股': 'pos-subtype-hk', '美股': 'pos-subtype-us', '可转债': 'pos-subtype-cb', '信用债': 'pos-subtype-credit', '基金/ETF': 'pos-subtype-fund', '债券基金': 'pos-subtype-credit' };
+var POS_SUBTYPE_CLASS = { '股票': 'pos-subtype-sh', '沪市': 'pos-subtype-sh', '深市': 'pos-subtype-sz', '京市': 'pos-subtype-bj', '港股': 'pos-subtype-hk', '美股': 'pos-subtype-us', '可转债': 'pos-subtype-cb', '信用债': 'pos-subtype-credit', 'ETF': 'pos-subtype-fund', 'LOF': 'pos-subtype-fund', '基金/ETF': 'pos-subtype-fund', '债券基金': 'pos-subtype-credit' };
 var POSITION_PRICE_QUALITY_TEXT = { stale_reference: '历史价未确认', derived_reference: '导入派生价', unverified_reference: '未核实价', legacy_unverified: '遗留价未确认', manual_delisted: '退市固定价' };
 function getPositionTrendClass(value, hasData, zeroIsPositive) {
   if (!hasData) return 'muted-cell';
@@ -761,7 +767,7 @@ function getPositionTrendClass(value, hasData, zeroIsPositive) {
 
 // 点击持仓代码/名称 → 进入对应股票或可转债的证券分析
 // U-15c：原内联多语句事件抽为具名函数
-function resetPositionFilters() { filterState = { type: "", subtype: "" }; renderPositionsTable("positions-table"); renderPositionsTable("topn-table"); }
+function resetPositionFilters() { filterState = { type: "", market: "", subtype: "" }; renderPositionsTable("positions-table"); renderPositionsTable("topn-table"); }
 
 function openPositionAnalysis(code) {
   if (!code) return;
@@ -828,9 +834,20 @@ function renderPositionsTable(targetId, limit) {
   let list = [...activePositions];
 
   // 筛选（仅全量表格，topN 不筛选）
+  var posMarketOf = function (p) {
+    return (typeof classifyCode !== 'undefined' && classifyCode.normalizeMarketLabel)
+      ? classifyCode.normalizeMarketLabel(p.market, p.subtype, p.code)
+      : (p.market || '');
+  };
+  var posSubtypeOf = function (p) {
+    return (typeof classifyCode !== 'undefined' && classifyCode.normalizeSubtype)
+      ? classifyCode.normalizeSubtype(p.subtype)
+      : (p.subtype || '');
+  };
   if (!limit) {
     if (filterState.type) list = list.filter(p => p.type === filterState.type);
-    if (filterState.subtype) list = list.filter(p => p.subtype === filterState.subtype);
+    if (filterState.market) list = list.filter(p => posMarketOf(p) === filterState.market);
+    if (filterState.subtype) list = list.filter(p => posSubtypeOf(p) === filterState.subtype);
   }
 
   // 排序
@@ -853,7 +870,8 @@ function renderPositionsTable(targetId, limit) {
         vb = t > 0 ? getMarketValue(b) / t : 0;
       }
       else if (col === 'type') { va = a.type || ''; vb = b.type || ''; }
-      else if (col === 'subtype') { va = a.subtype || ''; vb = b.subtype || ''; }
+      else if (col === 'market') { va = posMarketOf(a); vb = posMarketOf(b); }
+      else if (col === 'subtype') { va = posSubtypeOf(a); vb = posSubtypeOf(b); }
       else if (col === 'chg') {
         va = getPositionTodayChange(a) != null ? getPositionTodayChange(a) : -999;
         vb = getPositionTodayChange(b) != null ? getPositionTodayChange(b) : -999;
@@ -886,18 +904,23 @@ function renderPositionsTable(targetId, limit) {
   let filterBar = '';
   if (!limit) {
     const types = [...new Set(activePositions.map(p => p.type).filter(Boolean))];
-    const subtypes = [...new Set(activePositions.map(p => p.subtype).filter(Boolean))];
+    const markets = [...new Set(activePositions.map(posMarketOf).filter(Boolean))];
+    const subtypes = [...new Set(activePositions.map(posSubtypeOf).filter(Boolean))];
     filterBar = '<div class="filter-bar">' +
       '<span class="filter-label">筛选:</span>' +
       '<select data-act="setFilter" data-arg1="type">' +
       '<option value="">全部类型</option>' +
       types.map(t => '<option value="' + escapeHtml(t) + '"' + (filterState.type === t ? ' selected' : '') + '>' + escapeHtml(t) + '</option>').join('') +
       '</select>' +
+      '<select data-act="setFilter" data-arg1="market">' +
+      '<option value="">全部市场</option>' +
+      markets.map(m => '<option value="' + escapeHtml(m) + '"' + (filterState.market === m ? ' selected' : '') + '>' + escapeHtml(m) + '</option>').join('') +
+      '</select>' +
       '<select data-act="setFilter" data-arg1="subtype">' +
       '<option value="">全部细类</option>' +
       subtypes.map(s => '<option value="' + escapeHtml(s) + '"' + (filterState.subtype === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>').join('') +
       '</select>' +
-      ((filterState.type || filterState.subtype)
+      ((filterState.type || filterState.market || filterState.subtype)
         ? '<button class="btn btn-outline btn-sm" data-act="resetPositionFilters">清除筛选</button>'
         : '') +
       '<span class="u-c-muted">' + list.length + ' / ' + activePositions.length + ' 只</span>' +
@@ -917,6 +940,7 @@ function renderPositionsTable(targetId, limit) {
     '<th class="text-right sortable" data-act="setSort" data-arg1="mv">市值' + sortArrow('mv') + '</th>' +
     '<th class="text-right sortable" data-act="setSort" data-arg1="pct">比例' + sortArrow('pct') + '</th>' +
     '<th class="sortable" data-act="setSort" data-arg1="type">类型' + sortArrow('type') + '</th>' +
+    '<th class="sortable" data-act="setSort" data-arg1="market">市场' + sortArrow('market') + '</th>' +
     '<th class="sortable" data-act="setSort" data-arg1="subtype">细类' + sortArrow('subtype') + '</th>' +
     '<th class="text-center pos-valuation-col">估值</th>' +
     (limit ? '' : '<th class="text-center">操作</th>') +
@@ -927,7 +951,10 @@ function renderPositionsTable(targetId, limit) {
     const mv = getMarketValue(p);
     const pct = total > 0 ? (mv / total * 100).toFixed(2) : 0;
     const typeTag = getTypeTag(p.type);
-    const subtypeTag = getSubtypeTag(p.subtype);
+    const marketLabel = posMarketOf(p);
+    const marketTag = typeof getMarketTag === 'function' ? getMarketTag(marketLabel) : escapeHtml(marketLabel || '-');
+    const subtypeLabel = posSubtypeOf(p);
+    const subtypeTag = getSubtypeTag(subtypeLabel);
 
     // 判断行情数据状态
     //   priceChangeMap[p.code] === undefined → 完全没有获取过（显示 ⟳）
@@ -949,7 +976,7 @@ function renderPositionsTable(targetId, limit) {
     }
 
     // 价格显示：有缓存价就显示，无任何数据才显示 ⟳（审查 U-6：状态不依赖悬停，补可见短文案）
-    var priceCurrency = p.subtype === '港股' ? 'HK$' : '¥';
+    var priceCurrency = marketLabel === '港股' ? 'HK$' : (marketLabel === '美股' ? 'US$' : '¥');
     var priceDisplay = hasCachedPrice
       ? priceCurrency + Number(p.price).toFixed(3)
       : '<span class="muted-cell" title="无价格数据" aria-label="无价格数据">⟳ 无价</span>';
@@ -979,7 +1006,7 @@ function renderPositionsTable(targetId, limit) {
 
     html += '<tr>' +
       '<td class="pos-index-cell muted-cell">' + (idx + 1) + '</td>' +
-      '<td class="pos-code-cell ' + (POS_SUBTYPE_CLASS[p.subtype] || '') + '"><a href="javascript:void(0)" class="pos-link" title="查看证券分析" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.code || '-') + '</a></td>' +
+      '<td class="pos-code-cell ' + (POS_SUBTYPE_CLASS[marketLabel] || POS_SUBTYPE_CLASS[subtypeLabel] || '') + '"><a href="javascript:void(0)" class="pos-link" title="查看证券分析" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.code || '-') + '</a></td>' +
       '<td class="pos-name-cell"><strong><a href="javascript:void(0)" class="pos-link" title="查看证券分析" data-act="openPositionAnalysis" data-arg1="' + escapeHtml(p.code || '') + '">' + escapeHtml(p.name || '未知') + '</a></strong></td>' +
       '<td class="text-right ' + priceClass + '">' + priceDisplay + priceNote + '</td>' +
       '<td class="text-right ' + chgClass + '">' + chgDisplay + '</td>' +
@@ -988,6 +1015,7 @@ function renderPositionsTable(targetId, limit) {
       '<td class="text-right num">' + fmt(mv) + '</td>' +
       '<td class="text-right">' + pct + '%</td>' +
       '<td>' + typeTag + '</td>' +
+      '<td>' + marketTag + '</td>' +
       '<td>' + subtypeTag + '</td>' +
       getValuationCell(p) +
       (limit ? '' : '<td class="text-center">' +
@@ -1011,6 +1039,7 @@ function renderPositionsTable(targetId, limit) {
       '<td class="text-right num">' + fmt(cashAmt) + '</td>' +
       '<td class="text-right">' + cashPct + '%</td>' +
       '<td><span class="tag ' + cashTypeTag + '">' + escapeHtml(data.cashType || '现金') + '</span></td>' +
+      '<td class="muted-cell">-</td>' +
       '<td><span class="tag tag-cash">' + escapeHtml(data.cashSubtype || '现金') + '</span></td>' +
       '<td class="text-center muted-cell">—</td>' +
       (limit ? '' : '<td class="text-center">' +

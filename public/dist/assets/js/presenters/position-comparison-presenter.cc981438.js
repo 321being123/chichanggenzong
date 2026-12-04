@@ -7,7 +7,16 @@
 //       仍由 View 组装，键名一字不变，取数入口转调本文件。
 (function () {
   if (window.positionComparisonPresenter) return;
-  var state = { benchmarks: [], currentBenchmark: null, compareData: null, replicateData: null };
+  var state = {
+    benchmarks: [],
+    currentBenchmark: null,
+    compareData: null,
+    replicateData: null,
+    holdingsTab: 'mine',
+    selectedHoldingsBenchmark: null,
+    benchmarkHoldingsData: null,
+    benchmarkHoldingsLoading: false,
+  };
   // 账户切换守卫（2026-10-29 验收反例修复）：身份（登录名＋账户实体）变化即作废在途请求、清对比状态，
   // 旧响应不得写入新身份页面；写操作响应同样按发起时身份校验后才提示/渲染。
   var pcEpoch = 0;
@@ -19,6 +28,7 @@
       state.ownerUser = user; state.ownerIdentity = identity; state.ownerAccount = account;
       pcEpoch += 1;
       state.benchmarks = []; state.currentBenchmark = null; state.compareData = null; state.replicateData = null;
+      state.holdingsTab = 'mine'; state.selectedHoldingsBenchmark = null; state.benchmarkHoldingsData = null; state.benchmarkHoldingsLoading = false;
     }
     var epoch = pcEpoch;
     return function current() {
@@ -78,6 +88,10 @@
     state.currentBenchmark = null;
     state.compareData = null;
     state.replicateData = null;
+    state.holdingsTab = 'mine';
+    state.selectedHoldingsBenchmark = null;
+    state.benchmarkHoldingsData = null;
+    state.benchmarkHoldingsLoading = false;
   }
 
   // 有无可用标杆 → 控制"仓位对比"按钮显示（无 benchmark.view 时绝不请求标杆列表）
@@ -159,6 +173,73 @@
     } catch (e) { if (current()) showToast('测算失败，请重试'); }
   }
 
+  async function switchHoldingsTab(tab, benchmarkAccountId) {
+    var nextTab = tab === 'benchmark' ? 'benchmark' : 'mine';
+    if (nextTab === 'mine') {
+      state.holdingsTab = 'mine';
+      if (window.positionComparisonView && window.positionComparisonView.renderHoldingsTabView) {
+        window.positionComparisonView.renderHoldingsTabView();
+      }
+      return;
+    }
+    if (!hasComparePermission()) {
+      showToast('当前账号暂无查看标杆持仓权限');
+      state.holdingsTab = 'mine';
+      if (window.positionComparisonView && window.positionComparisonView.renderHoldingsTabView) {
+        window.positionComparisonView.renderHoldingsTabView();
+      }
+      return;
+    }
+    var targetId = Number(benchmarkAccountId || state.selectedHoldingsBenchmark || (state.benchmarks[0] && state.benchmarks[0].accountId) || 0);
+    if (!targetId) {
+      showToast('暂无可查看的标杆账户');
+      return;
+    }
+    state.holdingsTab = 'benchmark';
+    state.selectedHoldingsBenchmark = targetId;
+    await loadBenchmarkHoldings(targetId);
+  }
+
+  async function loadBenchmarkHoldings(benchmarkAccountId) {
+    var targetId = Number(benchmarkAccountId || state.selectedHoldingsBenchmark || 0);
+    if (!targetId) return;
+    if (!hasComparePermission()) { clearState(); return; }
+    var identityCurrent = begin();
+    var seq = (state.benchmarkHoldingsSeq = (state.benchmarkHoldingsSeq || 0) + 1);
+    function current() { return identityCurrent() && state.benchmarkHoldingsSeq === seq; }
+    state.selectedHoldingsBenchmark = targetId;
+    state.benchmarkHoldingsLoading = true;
+    if (window.positionComparisonView && window.positionComparisonView.renderHoldingsTabView) {
+      window.positionComparisonView.renderHoldingsTabView();
+    }
+    try {
+      var res = await window.siteApi.get('/api/position-comparisons/benchmarks/' + encodeURIComponent(targetId) + '/positions');
+      if (!current()) return;
+      if (res.status === 403) {
+        clearState();
+        showToast((res.payload && res.payload.error) || '当前账号暂无查看标杆持仓权限');
+        if (window.positionComparisonView && window.positionComparisonView.renderHoldingsTabView) {
+          window.positionComparisonView.renderHoldingsTabView();
+        }
+        return;
+      }
+      if (!res.ok) {
+        state.benchmarkHoldingsData = { error: (res.payload && res.payload.error) || '加载标杆持仓失败' };
+      } else {
+        state.benchmarkHoldingsData = res.payload || null;
+      }
+    } catch (e) {
+      if (current()) state.benchmarkHoldingsData = { error: '加载标杆持仓失败，请稍后重试' };
+    } finally {
+      if (current()) {
+        state.benchmarkHoldingsLoading = false;
+        if (window.positionComparisonView && window.positionComparisonView.renderHoldingsTabView) {
+          window.positionComparisonView.renderHoldingsTabView();
+        }
+      }
+    }
+  }
+
   // 最小桥：View（含 window.PositionComparison）经此转调取数；state 供 View 读写标杆与对比结果
   window.positionComparisonPresenter = {
     state: state,
@@ -170,6 +251,8 @@
     refreshBenchmarkButton: refreshBenchmarkButton,
     openBenchmarkPicker: openBenchmarkPicker,
     startCompare: startCompare,
-    doReplicate: doReplicate
+    doReplicate: doReplicate,
+    switchHoldingsTab: switchHoldingsTab,
+    loadBenchmarkHoldings: loadBenchmarkHoldings,
   };
 })();

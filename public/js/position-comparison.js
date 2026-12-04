@@ -158,7 +158,7 @@
         // 标杆数量/市值仅公开仓位展示；半公开时服务端已删除这些字段
         (s.benchmarkQuantity === undefined ? '' : '<td class="pc-col-bench">' + fmtQty(s.benchmarkQuantity) + '</td><td class="pc-col-bench">' + fmt(s.benchmarkMarketValue) + '</td>') +
       '</tr>';
-    }).join('') : '<tr><td colspan="' + (semi ? 8 : 10) + '" class="u-c-muted" style="text-align:center;padding:20px;">当前状态下暂无证券记录</td></tr>';
+    }).join('') : '<tr><td colspan="' + (semi ? 8 : 10) + '" class="u-c-muted pc-empty-cell">当前状态下暂无证券记录</td></tr>';
 
     var typeRows = d.typeGroups.map(function (g) {
       return '<tr><td>' + escapeHtml(g.name) + '</td><td class="pc-col-mine">' + fmtPct(g.myRatio) + '</td><td class="pc-col-bench">' + fmtPct(g.benchmarkRatio) + '</td><td>' + (g.diff >= 0 ? '+' : '') + fmtPct(g.diff) + '</td></tr>';
@@ -323,7 +323,7 @@
       '<tr class="pc-replicate-meta-row"><td colspan="11" class="pc-replicate-meta-cell">' +
         '行情时间：' + quoteTime + '　每手数据更新：' + lotTime + '　汇率：' + hkRate.toFixed(4) +
       '</td></tr>';
-    }).join('') : '<tr><td colspan="11" class="u-c-muted" style="text-align:center;padding:20px;">当前状态下暂无明细</td></tr>';
+    }).join('') : '<tr><td colspan="11" class="u-c-muted pc-empty-cell">当前状态下暂无明细</td></tr>';
     var summary = d.summary;
     var html =
       '<div class="pc-summary">' +
@@ -526,7 +526,7 @@
         (isSemi ? '' : '<th class="text-right">数量</th><th class="text-right">市值</th>') +
         '<th class="text-right">比例</th><th>类型</th><th>市场</th><th>细类</th>' +
       '</tr></thead><tbody>' +
-      (rows || cashRow ? (rows + cashRow) : '<tr><td colspan="' + (isSemi ? 9 : 11) + '" class="u-c-muted" style="text-align:center;padding:20px;">该标杆账户当前无持仓</td></tr>') +
+      (rows || cashRow ? (rows + cashRow) : '<tr><td colspan="' + (isSemi ? 9 : 11) + '" class="u-c-muted pc-empty-cell">该标杆账户当前无持仓</td></tr>') +
       '</tbody></table></div>';
     if (window.BusinessTable) {
       window.BusinessTable.attachAll(benchTable, { page: '#page-positions', top: '.nav' });

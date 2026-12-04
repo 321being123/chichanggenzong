@@ -39,7 +39,7 @@ const SCHEMA_SQL = `
 CREATE SCHEMA IF NOT EXISTS market;
 CREATE TABLE positions (
   id text, username text, account_name text, code text, quantity double precision,
-  price double precision, subtype text, account_id text
+  price double precision, market text DEFAULT '', subtype text, account_id text
 );
 CREATE TABLE nav_history (
   username text, account_name text, date text,

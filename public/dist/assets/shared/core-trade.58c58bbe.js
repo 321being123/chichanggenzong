@@ -47,17 +47,18 @@ function initTradeDateTime() {
   if (!timeEl.value) timeEl.value = time.slice(0, 5);
 }
 
-function getTradeCurrencyMeta(subtype) {
-  switch (String(subtype || '').trim()) {
-    case '港股': return { code: 'HKD', symbol: 'HK$', name: '港币' };
-    case '美股': return { code: 'USD', symbol: 'US$', name: '美元' };
-    default: return { code: 'CNY', symbol: '¥', name: '人民币' };
-  }
+function getTradeCurrencyMeta(subtype, market) {
+  const mk = String(market || '').trim();
+  const st = String(subtype || '').trim();
+  if (mk === '港股' || st === '港股') return { code: 'HKD', symbol: 'HK$', name: '港币' };
+  if (mk === '美股' || st === '美股') return { code: 'USD', symbol: 'US$', name: '美元' };
+  return { code: 'CNY', symbol: '¥', name: '人民币' };
 }
 
-function updateTradeCurrencyLabels(subtype) {
+function updateTradeCurrencyLabels(subtype, market) {
   const subEl = document.getElementById('trade-subtype');
-  const meta = getTradeCurrencyMeta(subtype || (subEl && subEl.value));
+  const mktEl = document.getElementById('trade-market');
+  const meta = getTradeCurrencyMeta(subtype || (subEl && subEl.value), market !== undefined ? market : (mktEl && mktEl.value));
   const labels = [
     ['trade-price-label', '价格'],
     ['trade-amount-label', '成交额'],
@@ -78,21 +79,23 @@ function updateTradeCurrencyLabels(subtype) {
   });
 }
 
-// 价格/数量/方向/细类变化时：自动算成交额 + 四费用并填充（手续费/印花税/过户费/其他费可手动改）
+// 价格/数量/方向/市场/细类变化时：自动算成交额 + 四费用并填充（手续费/印花税/过户费/其他费可手动改）
 function autoCalcTrade() {
   const priceEl = document.getElementById('trade-price');
   const qtyEl = document.getElementById('trade-qty');
   const dirEl = document.getElementById('trade-dir');
   const subEl = document.getElementById('trade-subtype');
+  const mktEl = document.getElementById('trade-market');
   const amtEl = document.getElementById('trade-amount');
   if (!priceEl || !qtyEl || !dirEl || !subEl || !amtEl) return;
-  updateTradeCurrencyLabels(subEl.value);
+  const marketVal = mktEl ? mktEl.value : '';
+  updateTradeCurrencyLabels(subEl.value, marketVal);
   const price = parseFloat(priceEl.value) || 0;
   const qty = parseInt(qtyEl.value) || 0;
   const amount = Math.round(price * qty * 100) / 100;
   amtEl.value = amount > 0 ? amount : '';
   if (amount <= 0) return;
-  const f = calcTradeFees(dirEl.value, amount, subEl.value);
+  const f = calcTradeFees(dirEl.value, amount, subEl.value, undefined, marketVal);
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
   setVal('trade-commission', f.commission);
   setVal('trade-stamp', f.stamp_tax);
@@ -141,6 +144,8 @@ async function addTrade() {
   const price = parseFloat(document.getElementById('trade-price').value);
   const qty = parseInt(document.getElementById('trade-qty').value);
   const type = document.getElementById('trade-type').value;
+  const mktEl = document.getElementById('trade-market');
+  const market = mktEl ? mktEl.value : '';
   const subtype = document.getElementById('trade-subtype').value;
   const note = document.getElementById('trade-note').value.trim();
   // 保存前强制重算费用（双保险：即使前面交互未触发也保证印花税/佣金等正确）
@@ -168,7 +173,7 @@ async function addTrade() {
     code: code, name: name, direction: direction,
     price: price, quantity: qty, amount: amount,
     commission: commission, stamp_tax: stamp_tax, transfer_fee: transfer_fee, other_fee: other_fee,
-    type: type, subtype: subtype, note: note,
+    type: type, market: market, subtype: subtype, note: note,
     date: tradeDate
   };
 
@@ -313,7 +318,16 @@ function editPosition(id) {
   document.getElementById('modal-cost').value = p.cost || '';
   document.getElementById('modal-note').value = p.note || '';
   document.getElementById('modal-type').value = p.type || '股权';
-  document.getElementById('modal-subtype').value = p.subtype || '深市';
+  var modalMkt = document.getElementById('modal-market');
+  if (modalMkt) {
+    modalMkt.disabled = false;
+    modalMkt.value = (typeof classifyCode !== 'undefined' && classifyCode.normalizeMarketLabel)
+      ? classifyCode.normalizeMarketLabel(p.market, p.subtype, p.code)
+      : (p.market || '');
+  }
+  document.getElementById('modal-subtype').value = (typeof classifyCode !== 'undefined' && classifyCode.normalizeSubtype)
+    ? (classifyCode.normalizeSubtype(p.subtype) || '股票')
+    : (p.subtype || '股票');
   document.getElementById('modal-add').classList.add('show');
 }
 
@@ -322,8 +336,9 @@ function editCash() {
   var cashLockHint = document.getElementById('modal-lock-hint');
   if (cashLockHint) cashLockHint.hidden = true;
   // 禁用非类型/细类字段
-  ['modal-code','modal-name','modal-price','modal-qty','modal-cost','modal-note'].forEach(function(fid) {
-    document.getElementById(fid).disabled = true;
+  ['modal-code','modal-name','modal-price','modal-qty','modal-cost','modal-note','modal-market'].forEach(function(fid) {
+    var el = document.getElementById(fid);
+    if (el) el.disabled = true;
   });
   document.getElementById('modal-title').textContent = '编辑现金';
   document.getElementById('modal-save-btn').textContent = '更新';
@@ -333,6 +348,7 @@ function editCash() {
   document.getElementById('modal-qty').value = '';
   document.getElementById('modal-cost').value = '';
   document.getElementById('modal-note').value = '';
+  if (document.getElementById('modal-market')) document.getElementById('modal-market').value = '';
   document.getElementById('modal-type').value = data.cashType || '现金';
   document.getElementById('modal-subtype').value = data.cashSubtype || '现金';
   document.getElementById('modal-add').classList.add('show');
@@ -340,6 +356,8 @@ function editCash() {
 
 function savePosition() {
   const type = document.getElementById('modal-type').value;
+  const mktEl = document.getElementById('modal-market');
+  const market = mktEl ? mktEl.value : '';
   const subtype = document.getElementById('modal-subtype').value;
 
   // 现金编辑：只更新类型和细类
@@ -377,8 +395,8 @@ function savePosition() {
     const delta = qty - (p.quantity || 0);
     // 先更新名称/类型/细类/备注（这些不参与账本，直接改内存后随整包保存）
     var changedMeta = false;
-    if (p.name !== name || p.type !== type || p.subtype !== subtype || p.note !== note) {
-      p.name = name; p.type = type; p.subtype = subtype; p.note = note;
+    if (p.name !== name || p.type !== type || p.market !== market || p.subtype !== subtype || p.note !== note) {
+      p.name = name; p.type = type; p.market = market; p.subtype = subtype; p.note = note;
       changedMeta = true;
     }
     if (delta !== 0) {
@@ -391,7 +409,7 @@ function savePosition() {
                 direction: 'adjust',
                 price: cost || price,
                 quantity: qty, // adjust 语义 = 调整后目标数量（绝对设置）
-                type: type, subtype: subtype,
+                type: type, market: market, subtype: subtype,
                 date: todayCN(), note: note || ('持仓调整至 ' + qty)
               });
           var j = r.payload;
@@ -417,7 +435,7 @@ function savePosition() {
       (async function () {
         try {
           var r2 = await window.holdingsQuoteApi.updatePositionMetadata(editingId, dataVersion,
-            { account: currentAccount, name: name, type: type, subtype: subtype, note: note });
+            { account: currentAccount, name: name, type: type, market: market, subtype: subtype, note: note });
           var j2 = r2.payload;
           if (!r2.ok) { showToast(j2.error || '保存失败'); return; }
           // 同步新版本号，防止紧接着的第二次操作误报"其他窗口已修改"（2026-08-04 第二轮修复）
@@ -440,7 +458,7 @@ function savePosition() {
             code: code, name: name || code,
             direction: 'open',
             price: cost || price, quantity: qty,
-            type: type, subtype: subtype,
+            type: type, market: market, subtype: subtype,
             date: todayCN(), note: note || '手动建仓'
           });
       var j2 = r2.payload;
@@ -1058,10 +1076,20 @@ function renderSmartItems() {
     var v = item._v || { status: 'ok', issues: [] };
     var unit = item.quantity_unit || '';
     var cur = item.currency || item.quote_currency || '';
+    var candidateHtml = '';
+    if (Array.isArray(item.codeCandidates) && item.codeCandidates.length > 0 && !code) {
+      candidateHtml = '<select class="smart-candidate-select" id="s-cand-' + rid + '" data-act="pickSmartCandidate" data-arg1="' + rid + '">' +
+        '<option value="">选择 A股/港股…</option>' +
+        item.codeCandidates.map(function (c, cIdx) {
+          var lbl = c.code + ' ' + (c.marketLabel || '') + (c.isHkConnect ? '(港股通)' : '') + ' ' + (c.name || '');
+          return '<option value="' + cIdx + '">' + escapeHtml(lbl) + '</option>';
+        }).join('') +
+      '</select>';
+    }
     html += '<tr data-row-id="' + rid + '">' +
       '<td>' + (isTrade ? '<span class="tag tag-equity">交易</span>' : '<span class="tag tag-cash">持仓</span>') + '</td>' +
       '<td><input type="date" id="s-date-' + rid + '" value="' + escapeHtml(item.date || '') + '" data-style="width:118px;padding:6px 8px;border:1px solid #e0e0e0;border-radius:6px;font-size:12px;"></td>' +
-      '<td><input type="text" id="s-code-' + rid + '" value="' + escapeHtml(code) + '" data-style="width:76px;padding:6px 8px;border:1px solid #e0e0e0;border-radius:6px;font-size:12px;"></td>' +
+      '<td><input type="text" id="s-code-' + rid + '" value="' + escapeHtml(code) + '" data-style="width:76px;padding:6px 8px;border:1px solid #e0e0e0;border-radius:6px;font-size:12px;">' + candidateHtml + '</td>' +
       '<td><input type="text" id="s-name-' + rid + '" value="' + escapeHtml(item.name || '') + '" class="u-input-xs"></td>' +
       '<td><input type="number" id="s-price-' + rid + '" value="' + (item.price === null || item.price === undefined ? '' : escapeHtml(String(item.price))) + '" step="0.001" class="u-input-xs" placeholder="' + (isTrade ? '成交价' : '成本价') + '"></td>' +
       '<td data-style="font-size:11px;color:#6e6e6e;">' + (isTrade ? '-' : escapeHtml(item._v && item._v.costSource === 'avg_buy_price' ? '买入均价' : item._v && item._v.costSource === 'cost' ? '成本价' : '缺失')) + '</td>' +
@@ -1083,7 +1111,7 @@ function renderSmartItems() {
         '<option value="buy"' + (item.direction === 'buy' ? ' selected' : '') + '>买入</option>' +
         '<option value="sell"' + (item.direction === 'sell' ? ' selected' : '') + '>卖出</option>' +
         '</select>' : '-') + '</td>' +
-      '<td>' + getTypeTag(rec.type) + ' ' + escapeHtml(rec.subtype || '') + '</td>' +
+      '<td>' + getTypeTag(rec.type) + ' ' + (rec.market ? escapeHtml(rec.market) + ' · ' : '') + escapeHtml(rec.subtype || '') + '</td>' +
       '<td id="s-status-' + rid + '" data-style="font-size:11px;max-width:150px;">' + renderSmartRowStatus(item) + '</td>' +
       '<td><button class="btn btn-success btn-sm smart-row-btn" data-act="confirmSmartItem" data-arg1="' + rid + '">确认' + (isTrade ? '录入' : '导入') + '</button>' +
       '<button class="btn btn-outline btn-sm" data-act="excludeSmartRow" data-arg1="' + rid + '">移除</button></td>' +
@@ -1109,6 +1137,35 @@ function renderSmartItems() {
     });
   });
   if (window.BusinessTable) window.BusinessTable.attach(result, { page: '#page-trades', top: '#main-holdings > .holdings-header', sticky: false });
+}
+
+function pickSmartCandidate(rowId, idxVal) {
+  var found = smartRowById(rowId);
+  if (!found) return;
+  var sel = document.getElementById('s-cand-' + rowId);
+  var idx = Number(idxVal !== undefined && idxVal !== '' ? idxVal : (sel ? sel.value : -1));
+  var cands = found.item.codeCandidates || [];
+  var picked = cands[idx];
+  if (!picked) return;
+  found.item.code = picked.code;
+  found.item.name = picked.name || found.item.name;
+  found.item.type = picked.type || found.item.type;
+  found.item.market = picked.marketLabel || '';
+  found.item.subtype = picked.subtype || found.item.subtype;
+  found.item.currency = picked.quote_currency || found.item.currency;
+  found.item.quote_currency = picked.quote_currency || found.item.quote_currency;
+  found.item.ambiguousMarket = false;
+  var codeEl = document.getElementById('s-code-' + rowId);
+  if (codeEl) codeEl.value = picked.code;
+  var curEl = document.getElementById('s-cur-' + rowId);
+  if (curEl && picked.quote_currency) curEl.value = picked.quote_currency;
+  if (found.item._v && Array.isArray(found.item._v.issues)) {
+    found.item._v.issues = found.item._v.issues.filter(function (iss) { return iss.field !== 'code'; });
+    found.item._v.status = found.item._v.issues.some(function (iss) { return iss.level === 'error'; }) ? 'blocked' : 'ok';
+  }
+  if (typeof revalidateSmartRow === 'function') revalidateSmartRow(rowId);
+  var statusEl = document.getElementById('s-status-' + rowId);
+  if (statusEl) statusEl.innerHTML = renderSmartRowStatus(found.item);
 }
 
 // #121：数量步进只由点击触发，最小值为 1；不再依赖过小的原生微调箭头。
@@ -1157,8 +1214,8 @@ function buildSmartFeeRates(items) {
   (items || []).forEach(function(item) {
     if (item.kind !== 'trade') return;
     var code = item.code || '';
-    var rec = recognizeCode(code, item.name) || { subtype: '深市' };
-    var group = getFeeGroup(rec.subtype);
+    var rec = recognizeCode(code, item.name) || { market: '深市', subtype: '股票' };
+    var group = getFeeGroup(rec.subtype, rec.market);
     if (!result[group]) result[group] = { config: Object.assign({}, current[group]), sums: {}, direct: {} };
     var summary = result[group];
     var quantity = normalizeQuantity(Number(item.quantity) || 0, code);

@@ -1954,13 +1954,45 @@
       const plan = await api.adminPreviewPlan(previewId);
       const points = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
       const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+      const fmtRet = function (v) {
+        if (!Number.isFinite(v)) return '<span class="teacher-plan-muted">—</span>';
+        const cls = v > 0 ? 'teacher-plan-up' : (v < 0 ? 'teacher-plan-down' : 'teacher-plan-flat');
+        return '<span class="' + cls + '">' + escapeText(percent.format(v)) + '</span>';
+      };
       $('teacher-plan-title').textContent = plan.title + ' · 建场预览';
       $('teacher-plan-rows').innerHTML = plan.rounds.map(function (round) {
         const label = '第 ' + round.roundNo + ' 轮' + (round.year ? '（' + round.year + ' 年）' : '');
-        const assets = round.assets.join('、') + (round.indexAvailable ? '' : '；模拟综指用于跟踪');
-        return '<tr><th scope="row">' + escapeText(label) + '</th><td>' + points.format(round.indexOpenLevel) +
-          '</td><td>' + percent.format(round.indexReturn) + '</td><td>' + points.format(round.indexEndLevel) +
-          '</td><td class="teacher-plan-assets">' + escapeText(assets) + '</td></tr>';
+        const pePbHtml = '<div class="teacher-plan-metric"><span>PE ' + escapeText(round.marketPeDisplay || '—') +
+          '</span><span>PB ' + escapeText(round.marketPbDisplay || '—') + '</span></div>';
+        const indexHtml = '<div class="teacher-plan-metric"><span>' + escapeText(points.format(round.indexOpenLevel)) +
+          ' → ' + escapeText(points.format(round.indexEndLevel)) + '</span><span>' + fmtRet(round.indexReturn) +
+          (round.indexAvailable ? ' <em class="teacher-plan-tag">可投</em>' : ' <em class="teacher-plan-muted">跟踪</em>') + '</span></div>';
+        const stocks = Array.isArray(round.stocks) ? round.stocks : [];
+        const stocksHtml = stocks.length
+          ? '<div class="teacher-plan-chips">' + stocks.map(function (s) {
+              return '<span class="teacher-plan-chip">' + escapeText(s.name) + ' ' + fmtRet(s.returnPct) + '</span>';
+            }).join('') + '</div>'
+          : '<span class="teacher-plan-muted">—</span>';
+        const indexFunds = Array.isArray(round.indexFunds) ? round.indexFunds : [];
+        const indexFundsHtml = indexFunds.length
+          ? '<div class="teacher-plan-chips">' + indexFunds.map(function (item) {
+              return '<span class="teacher-plan-chip">' + escapeText(item.name) + ' ' + fmtRet(item.returnPct) + '</span>';
+            }).join('') + '</div>'
+          : '<span class="teacher-plan-muted">第 8 轮开放</span>';
+        const cbs = Array.isArray(round.convertibleBonds) ? round.convertibleBonds : [];
+        const cbsHtml = cbs.length
+          ? '<div class="teacher-plan-chips">' + cbs.map(function (cb) {
+              const priceText = (Number.isFinite(cb.openPrice) ? points.format(cb.openPrice) : '—') +
+                '→' + (Number.isFinite(cb.endPrice) ? points.format(cb.endPrice) : '—');
+              return '<span class="teacher-plan-chip">' + escapeText(cb.name) + ' ' + escapeText(priceText) + ' ' + fmtRet(cb.returnPct) + '</span>';
+            }).join('') + '</div>'
+          : '<span class="teacher-plan-muted">第 11 轮开放</span>';
+        return '<tr><th scope="row">' + escapeText(label) + '</th>' +
+          '<td class="teacher-plan-compact">' + pePbHtml + '</td>' +
+          '<td class="teacher-plan-compact">' + indexHtml + '</td>' +
+          '<td class="teacher-plan-assets">' + stocksHtml + '</td>' +
+          '<td class="teacher-plan-assets teacher-plan-narrow">' + indexFundsHtml + '</td>' +
+          '<td class="teacher-plan-assets teacher-plan-narrow">' + cbsHtml + '</td></tr>';
       }).join('');
       $('teacher-plan-table').hidden = false;
       status.hidden = true;

@@ -279,6 +279,12 @@
       window.location.href = api(target.path);
       return;
     }
+    // 持仓分析报告与工作台待办：打开已鉴权详情后再由目标页回标已读（§12.2）
+    if ((target.kind === 'holdings_review_report' || target.kind === 'holdings_review_workbench') && target.path) {
+      saveSnapshot();
+      window.location.href = api(target.path);
+      return;
+    }
     // 反馈完成：先标记已读再跳回原反馈详情（详情页自身有权限校验）
     if (target.kind === 'feedback' && target.feedbackId) {
       // 先标记已读再跳回原反馈详情（复用既有详情链路，不另建反馈详情页）；

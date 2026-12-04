@@ -80,6 +80,24 @@ function buildTarget(row) {
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }
+  if (row.targetKind === 'holdings_review_report' && row.targetId) {
+    return {
+      kind: 'holdings_review_report',
+      requestId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=holdings-review&request=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
+  if (row.targetKind === 'holdings_review_workbench' && row.targetId) {
+    return {
+      kind: 'holdings_review_workbench',
+      requestId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/admin.html?view=holdings-review&request=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
   if (row.type === 'system') {
     return {
       kind: 'notification',
@@ -95,7 +113,8 @@ function projectInboxItem(row) {
   // 评论通知的正文含文章标题：失效（评论/文章已删或撤回）后不再回传正文与跳转目标，
   // 只保留「内容已不可用」的结论，避免用已失效标题泄露原内容。
   const isComment = row.targetKind === 'article_comment' || row.targetKind === 'article';
-  const hideContent = invalidated && isComment;
+  const isHoldingsReview = row.targetKind === 'holdings_review_workbench' || row.targetKind === 'holdings_review_report';
+  const hideContent = invalidated && (isComment || isHoldingsReview);
   return {
     id: row.notificationId,
     recipientId: row.recipientId,

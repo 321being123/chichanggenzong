@@ -10,7 +10,7 @@ const { queryDataAsOf } = require('../services/jobScheduleSlots');
   const original = repo.selectDataAsOfDate;
   try {
     await client.query('BEGIN');
-    await client.query(`CREATE TEMP TABLE positions (id text, username text, account_name text, code text, name text, subtype text) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE positions (id text, username text, account_name text, code text, name text, market text DEFAULT '', subtype text) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE daily_prices (username text, account_name text, date date, code text, market text, quality text, is_final boolean, price_date date GENERATED ALWAYS AS (date) STORED) ON COMMIT DROP`);
     repo.selectDataAsOfDate = async (sql, params) => (await client.query(sql, params)).rows;
     const date = '2026-11-16';
@@ -23,7 +23,7 @@ const { queryDataAsOf } = require('../services/jobScheduleSlots');
     ];
     for (const [job, code, subtype, market] of jobs) {
       await client.query('TRUNCATE positions, daily_prices');
-      await client.query('INSERT INTO positions VALUES ($1,$2,$3,$4,$5,$6)', ['p', 'u', 'a', code, 'test', subtype]);
+      await client.query('INSERT INTO positions (id, username, account_name, code, name, subtype) VALUES ($1,$2,$3,$4,$5,$6)', ['p', 'u', 'a', code, 'test', subtype]);
       const priceCode = market === 'HK' ? '00001' : code;
       const insert = async (user, acct, mkt, quality, final) => client.query(
         'INSERT INTO daily_prices VALUES ($1,$2,$3,$4,$5,$6,$7)', [user, acct, date, priceCode, mkt, quality, final]);

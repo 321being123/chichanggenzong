@@ -68,6 +68,26 @@ function adminCapabilityForPath(p, method) {
   if (normalized.indexOf('/knowledge') === 0) return { kind: 'permission', code: 'articles.moderate' };
   if (normalized.indexOf('/feedback') === 0) return { kind: 'permission', code: 'feedback.read' };
 
+  // 社群会员持仓分析工作台、默认接单人与权益期手工核对（§12.2）
+  if (normalized === '/holdings-review/requests' && isRead) {
+    return { kind: 'any_permission', codes: ['holdings_review.handle', 'holdings_review.assign'] };
+  }
+  if (normalized === '/holdings-review/config/default-handler' && isRead) {
+    return { kind: 'any_permission', codes: ['holdings_review.handle', 'holdings_review.assign'] };
+  }
+  if (normalized === '/holdings-review/config/default-handler' && m === 'PUT') {
+    return { kind: 'permission', code: 'holdings_review.assign' };
+  }
+  if (/^\/holdings-review\/requests\/[^/]+\/reassign$/.test(normalized) && m === 'POST') {
+    return { kind: 'permission', code: 'holdings_review.assign' };
+  }
+  if ((normalized === '/holdings-review/periods' && isRead) || (normalized === '/holdings-review/periods/manual-grant' && m === 'POST')) {
+    return { kind: 'permission', code: 'access.manage' };
+  }
+  if (normalized.indexOf('/holdings-review/requests/') === 0) {
+    return { kind: 'permission', code: 'holdings_review.handle' };
+  }
+
   // A01 用户管理：按查询、启停、重置密码、删号细分；旧角色开关仅允许 access.manage 并由路由返回停用提示
   if (normalized === '/users' && isRead) return { kind: 'permission', code: 'users.read' };
   if (/^\/users\/[^/]+$/.test(normalized) && isRead) return { kind: 'permission', code: 'users.read' };
@@ -1077,6 +1097,8 @@ router.use('/feedback', require('./adminFeedback'));
 router.use('/access', require('./adminAccess'));
 // 站内通知群发：仅系统管理员（路径派发已判 admin_only，子路由再按管理员身份校验一次）
 router.use('/notifications', require('./adminNotifications'));
+// 社群会员持仓分析工作台与分派配置（路径派发已按动作细分，子路由内再次校验）
+router.use('/holdings-review', require('./adminHoldingsReview'));
 
 module.exports = router;
 // 供测试核验能力派发矩阵（2026-10-21 审查 R-2：未登记路径默认拒绝）

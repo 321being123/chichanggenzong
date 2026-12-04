@@ -1053,23 +1053,80 @@ body > svg[version="1.1"] {
 .ks-meta {
   display: flex;
   align-items: center;
-  column-gap: 16px;
-  row-gap: 8px;
-  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
   color: #8b93a3;
   font-size: 12px;
 }
 
-/* #159：文章阅读页头的相关股票/套利标的胶囊独立另起一行，不与作者/时间/阅读数同行混排 */
+.ks-meta > span {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* #187：元信息与相关股票/套利标的胶囊放同一排，紧凑间距，超出单行自动折叠可展开 */
 .ks-meta .ks-entity-badges {
-  flex: 0 0 100%;
-  width: 100%;
-  margin: 2px 0 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.ks-meta .ks-entity-badge {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 1px 7px;
+  line-height: 1.4;
+}
+
+.ks-meta .ks-entity-badge.is-collapsed-item {
+  display: none;
+}
+
+.ks-meta-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid #d5dbe6;
+  background: #f5f7fb;
+  color: #4b5568;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ks-meta-toggle:hover {
+  border-color: #2f54eb;
+  color: #2f54eb;
+  background: #eef2ff;
+}
+
+.ks-meta.is-expanded {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.ks-meta.is-expanded .ks-entity-badges {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.ks-meta.is-expanded .ks-entity-badge.is-collapsed-item {
+  display: inline-flex;
 }
 
 .ks-meta span + span::before {
   content: "·";
-  margin-right: 16px;
+  margin-right: 8px;
   color: #c9cdd5;
 }
 
@@ -1962,7 +2019,7 @@ body > svg:first-child[version="1.1"] {
 .share-top a { color: #1a237e; text-decoration: none; font-size: 14px; }
 .share-top h2 { margin: 8px 0 0; color: #1a1a2e; font-weight: 700; }
 .share-status { text-align: center; color: #b3a294; padding: 40px 0; }
-.ks-meta { justify-content: center; }
-.ks-comment-form textarea { background: #fff; }
+.share-page .ks-meta { justify-content: center; }
+.share-page .ks-comment-form textarea { background: #fff; }
 
 @media (max-width:760px) { .share-wrap { padding:16px 12px 40px; } .share-top a { display:inline-flex; align-items:center; min-height:44px; } }

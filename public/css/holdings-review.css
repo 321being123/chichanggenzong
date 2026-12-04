@@ -1,0 +1,54 @@
+/* 社群会员持仓分析（会员端 + 后台工作台共用样式，适配桌面与窄屏） */
+.hr-page { max-width: 1120px; margin: 0 auto; padding: 12px 0 32px; }
+.hr-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.hr-head h2 { margin: 0; font-size: 20px; }
+.hr-head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hr-card { background: var(--bg-surface, #fff); border: 1px solid var(--border-default, #e5e7eb); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.hr-card-title { font-size: 15px; font-weight: 600; margin: 0 0 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.hr-banner { padding: 12px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; line-height: 1.6; }
+.hr-banner-warn { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; }
+.hr-banner-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+.hr-banner-ok { background: #f0fdf4; border: 1px solid #86efac; color: #166534; }
+.hr-quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.hr-quota-box { padding: 12px; border-radius: 8px; background: var(--bg-subtle, #f8fafc); border: 1px solid var(--border-default, #e5e7eb); }
+.hr-quota-label { font-size: 12px; color: var(--text-muted, #64748b); }
+.hr-quota-value { font-size: 18px; font-weight: 700; margin-top: 4px; }
+.hr-quota-sub { font-size: 12px; color: var(--text-muted, #64748b); margin-top: 4px; }
+.hr-table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.hr-table-scroll-mb { margin-bottom: 14px; }
+.hr-select-inline { width: auto; min-width: 200px; }
+.hr-select-auto { width: auto; margin-left: auto; }
+.hr-mt-14 { margin-top: 14px; }
+.hr-mt-16 { margin-top: 16px; }
+.hr-stock-comment { white-space: pre-wrap; line-height: 1.6; font-size: 13px; }
+.hr-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
+.hr-table th, .hr-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-default, #e5e7eb); text-align: left; vertical-align: top; }
+.hr-table th { font-weight: 600; color: var(--text-muted, #475569); background: var(--bg-subtle, #f8fafc); white-space: nowrap; }
+.hr-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.hr-badge-submitted { background: #dbeafe; color: #1d4ed8; }
+.hr-badge-in_review { background: #fef3c7; color: #92400e; }
+.hr-badge-needs_info { background: #ffedd5; color: #c2410c; }
+.hr-badge-published { background: #dcfce7; color: #166534; }
+.hr-badge-withdrawn { background: #f1f5f9; color: #475569; }
+.hr-badge-declined { background: #fee2e2; color: #991b1b; }
+.hr-badge-alert { background: #fee2e2; color: #991b1b; }
+.hr-badge-muted { background: #f1f5f9; color: #475569; }
+.hr-badge-warn { background: #fef3c7; color: #92400e; }
+.hr-acct-list { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 14px; }
+.hr-acct-item { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-strong, #cbd5e1); border-radius: 8px; cursor: pointer; min-height: 36px; font-size: 13px; }
+.hr-field { margin-bottom: 12px; }
+.hr-field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.hr-field textarea, .hr-field input[type="text"], .hr-field select { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-strong, #cbd5e1); border-radius: 6px; font-size: 14px; font-family: inherit; }
+.hr-field textarea { min-height: 92px; resize: vertical; }
+.hr-consent { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; line-height: 1.5; margin: 12px 0; cursor: pointer; }
+.hr-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.hr-report-block { margin-bottom: 14px; padding: 12px; border-radius: 8px; background: var(--bg-subtle, #f8fafc); border: 1px solid var(--border-default, #e5e7eb); white-space: pre-wrap; line-height: 1.7; font-size: 14px; }
+.hr-stock-card { padding: 12px; border: 1px solid var(--border-default, #e5e7eb); border-radius: 8px; margin-bottom: 10px; }
+.hr-stock-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.hr-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.hr-muted { color: var(--text-muted, #64748b); font-size: 12px; }
+.hr-entry-btn { margin-left: 6px; }
+@media (max-width: 760px) {
+  .hr-card { padding: 12px; }
+  .hr-actions button { min-height: 40px; }
+}

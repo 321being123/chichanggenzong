@@ -91,9 +91,9 @@ async function standaloneAndDialogs() {
     load(dom.window, 'shared/mobile-ui.js');
     if (file === 'admin.html') {
       const button = d.querySelector('.mobile-nav-toggle'); button.click();
-      // 2026-12-01 #154 将「社群会员」升格为独立一级菜单，菜单数为 12
-      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 12,
-        '后台 12 个菜单保留完整名字，用户与权限已合并、社群会员独立一级入口，券商与休市日历已归入全局参数');
+      // 2026-12-04 社群会员持仓分析新增独立工作台一级菜单，菜单数为 13
+      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 13,
+        '后台 13 个菜单保留完整名字，含社群会员与持仓分析一级入口，券商与休市日历已归入全局参数');
       ok(d.querySelector('.admin-menu-item[data-view="access"]'), '后台菜单应包含用户与权限入口');
       ok(d.querySelector('.admin-menu-item[data-view="membership"]'), '后台菜单应包含社群会员独立入口');
       d.querySelector('.admin-menu-item').click();

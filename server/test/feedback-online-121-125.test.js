@@ -98,7 +98,9 @@ function section(html, startToken, endToken) {
   assert.strictEqual(bondFund.market, 'sh');
   assert.strictEqual(classifyCode('511010', '国债ETF').type, '债权');
   assert.strictEqual(classifyCode('160719', '嘉实原油LOF').type, '股权', '非债券基金不得被误判');
-  assert.strictEqual(classifyCode('600519', '贵州茅台').subtype, '沪市', '普通股票分类不得改变');
+  const moutai = classifyCode('600519', '贵州茅台');
+  assert.strictEqual(moutai.subtype, '股票', '普通股票细类应为股票（#193 拆分市场列）');
+  assert.strictEqual(moutai.marketLabel, '沪市', '普通股票市场标签应为沪市');
   const { historicalKindFor } = require('../jobs/replayNav');
   assert.strictEqual(historicalKindFor('511380', { name: '可转债ETF博时', type: '债权', subtype: '债券基金' }), 'fund',
     '债券基金仍必须走基金日线，不能因资产类别为债权而走债券日线');

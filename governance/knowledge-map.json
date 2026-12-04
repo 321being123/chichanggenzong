@@ -1356,7 +1356,15 @@
         "server/repositories/membership*.js",
         "public/join.html",
         "public/js/membership*.js",
+        "server/routes/holdingsReview.js",
+        "server/routes/adminHoldingsReview.js",
+        "server/services/holdingsReview*.js",
+        "server/repositories/holdingsReviewRepository.js",
+        "public/js/holdings-review.js",
+        "public/js/admin-holdings-review.js",
+        "public/css/holdings-review.css",
         "server/db/migrations/era19*.js",
+        "server/db/migrations/era23HoldingsReview.js",
         "server/scripts/backfillAccessControl.js"
       ],
       "keywords": [
@@ -1402,7 +1410,8 @@
       "readSections": {
         "docs/后台功能权限研发方案_20261129.md": [
           "## 9. 二期方案（2026-11-30，仓位权限粒度已确认）",
-          "## 11. 三期方案：付费社群会员年度授权与登记核对（2026-12-01，待实施）"
+          "## 11. 三期方案：付费社群会员年度授权与登记核对（2026-12-01，待实施）",
+          "## 12. 社群会员持仓分析首版方案（2026-12-04，本地已实现，待部署）"
         ],
         "docs/技术架构.md": [
           "### 7.1 页面级访问矩阵（ACCESS-01）",

@@ -8,7 +8,7 @@
 - `task-quality-governance` 路由用于任务运行时代码、任务定义和规则追踪变更，需同步生成任务矩阵；ADR-0003 的决策或生产状态补记由独立的 `task-quality-governance-record` 路由检查，不要求矩阵在无任务/规则变化时产生无意义差异。
 - A 股 IPO 行业、行业 PE 和上下游产业链补全按 `ipo-industry-enrichment` 路由执行；生产定向补全只通过 `ipo_history_sync` 现有 Runner 的 `request_payload.targetCodes`，范围按用户指令，不自行扩大为历史全量回放。产业链只按招股书原文记录“上游行业→公司产品→下游应用”关系及来源证据；下游应用映射关联赛道，缺少赛道样本时回退申万二级行业，不写入官方 `industry` 或行业 PE。字段证据和口径见 INC-0033、ADR-0004。
 - Bug 必须从数据源、数据库、服务、接口、页面和运行环境检查根因，并核查同类对象/功能；重大或重复问题按 `docs/incidents/README.md` 留下根因、同类范围和回归证据。
-- 交付前运行 `npm.cmd run check:knowledge` 与 `npm.cmd run check:regression`。所有 Agent 新增或修改功能、修复缺陷编写回归测试时，强制调用 `.agents/skills/site-regression-test/SKILL.md` 并复用 `server/test/helpers/regression-harness.js`（走真实跨层接缝、注入 64 位十六进制 ID / PG `Date` / 同形代码毒性夹具、模拟真实浏览器事件序列、断言负向收口并完成红绿破坏性验证，严禁新增纯 `fs.readFileSync` 源码正则伪测试）。测试按[生产部署流程「测试分级与全量结果复用」](docs/生产部署流程.md#测试分级与全量结果复用)执行：功能开发、修复及开发交接只执行受影响的专项和关联回归；高风险或影响边界不清时扩大相关回归并记录未验范围。全量 `npm.cmd run test:all` 由发布负责人在统一部署前对最终整合树执行，开发阶段仅在用户明确指示时例外。同一已测代码、测试及环境有完整证据时复用结果；代码、依赖、测试、配置或运行条件变化时按该节重新验证，不因换对话重复全量。专项文档、路由 checks 和 Skill 的测试执行时机均以该分级为准。本项目事实只写入 Git 仓库，平台私有 Memory 不作为事实来源或裁决依据。Codex 项目级原生 Memory 已在 `.codex/config.toml` 关闭。
+- 交付前运行 `npm.cmd run check:knowledge`、`npm.cmd run check:guards` 与 `npm.cmd run check:regression`（首次进入独立 worktree 先执行 `npm.cmd run worktree:init` 一键补齐联接与最小配置）。所有 Agent 新增或修改功能、修复缺陷编写回归测试时，强制调用 `.agents/skills/site-regression-test/SKILL.md` 并复用 `server/test/helpers/regression-harness.js`（走真实跨层接缝、注入 64 位十六进制 ID / PG `Date` / 同形代码毒性夹具、模拟真实浏览器事件序列、断言负向收口并完成红绿破坏性验证，严禁新增纯 `fs.readFileSync` 源码正则伪测试）。测试按[生产部署流程「测试分级与全量结果复用」](docs/生产部署流程.md#测试分级与全量结果复用)执行：功能开发、修复及开发交接只执行受影响的专项和关联回归；高风险或影响边界不清时扩大相关回归并记录未验范围。全量 `npm.cmd run test:all` 由发布负责人在统一部署前对最终整合树执行，开发阶段仅在用户明确指示时例外。同一已测代码、测试及环境有完整证据时复用结果；代码、依赖、测试、配置或运行条件变化时按该节重新验证，不因换对话重复全量。专项文档、路由 checks 和 Skill 的测试执行时机均以该分级为准。本项目事实只写入 Git 仓库，平台私有 Memory 不作为事实来源或裁决依据。Codex 项目级原生 Memory 已在 `.codex/config.toml` 关闭。
 - 多 Agent 协作时，项目事实仍然只写 Git 仓库。WorkBuddy 的记忆路径（`工作区 .workbuddy/memory/`、用户级 `~/.workbuddy/MEMORY.md`、云端画像与历史会话检索）只做接续指针，冲突一律以本仓库为准；完整路径清单与写什么、禁写什么见工作区根目录 `AGENTS.md` 的"多 Agent 协作：记忆路径统一规则"。
 - `docs/技术架构.md` 是整个项目技术架构的权威入口，也是后续开发和维护的长期项目记忆；开始涉及架构、数据、接口、任务、配置或部署的工作前，必须先阅读相关章节。
 - 日期、时区、PG DATE、任务目标日及 UTC 截日问题统一命中 `date-time-boundary` 路由；包括 US/10 手工收益率上传与 CSV 导入脚本，以及可转债评级报告实际日、实际发行/上市发布窗口；按该路由读取日期治理方案和 INC-0032，并同步其列出的架构、验收及规则追踪文档。
@@ -25,7 +25,7 @@
 - 多Agent写前重读最新段落，局部合并；共享入口由整合负责人维护，不覆盖/提交他人增量。原文证据、授权范围和未闭环事项不得因去重或归档丢失。
 - 交付说明知识新增是否必要、归并/替代位置和未验边界；运行check:knowledge并复核引用及实际差异，不把门禁通过当语义或生产验收通过。
 - 生成物不进手工更新清单（2026-10-30）：`docs/任务接口数据集矩阵.generated.md` 这类「由脚本生成、禁止手工修改」的文件，其一致性由 `check:knowledge` 调用生成器 `--check` 校验，不列入任何路由的 `update`。理由：把生成物列进 `update` 会让每次改动相关源码都被要求做一次内容无变化的提交，与「文件内容以生成器为准」冲突；需要重新生成时用生成器命令，不手改。
-- 回归测试用例设计、文档更新与任务交接、统一发布与反馈收尾、月度复盘四类高频流程分别按 `.agents/skills/` 的 `site-regression-test`、`site-doc-handoff`、`site-release-closeout`、`site-monthly-review` 执行；Skill 只编排步骤，权威事实仍以本仓库文档为准，宿主能否自动发现按实际加载记录，未加载时按对应专项文档人工执行。
+- 回归测试用例设计、独立交付核查、WorkBuddy 协同委派、文档更新与任务交接、统一发布与反馈收尾、月度复盘六类高频流程分别按 `.agents/skills/` 的 `site-regression-test`、`delivery-acceptance`、`workbuddy-executor`、`site-doc-handoff`、`site-release-closeout`、`site-monthly-review` 执行（工作区 `.codebuddy/skills/` 与 `.agents/skills/` 同步维护指路薄入口）；Skill 只编排步骤，权威事实仍以本仓库文档为准，宿主能否自动发现按实际加载记录，未加载时按对应专项文档人工执行。
 
 ## 多 Agent 开发与统一发布入口
 

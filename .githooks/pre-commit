@@ -1,2 +1,10 @@
 #!/bin/sh
+set -e
+
 node scripts/check-knowledge.js --staged
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+if printf '%s\n' "$STAGED" | grep -Eq '^(server/|public/|scripts/|governance/)'; then
+  node scripts/check-regression-quality.js
+  node scripts/check-co-build-guards.js --staged
+fi

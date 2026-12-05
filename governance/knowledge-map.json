@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-11-07",
+  "lastReviewed": "2026-12-05",
   "requiredFiles": [
     "docs/知识库公共规则.md",
     "docs/知识索引.md",
@@ -120,6 +120,9 @@
         "server/test/helpers/regression-harness.js",
         ".agents/skills/site-regression-test/**",
         "scripts/check-regression-quality.js",
+        "scripts/check-co-build-guards.js",
+        "scripts/init-worktree.js",
+        ".githooks/pre-commit",
         "governance/regression-static-test-baseline.json"
       ],
       "keywords": [
@@ -147,6 +150,7 @@
       ],
       "update": [],
       "checks": [
+        "npm.cmd run check:guards",
         "npm.cmd run check:regression",
         "npm.cmd run check:knowledge"
       ],
@@ -234,7 +238,9 @@
         "docs/项目可持续维护与交付闭环整改方案_20261030.md",
         ".agents/skills/site-doc-handoff/**",
         ".agents/skills/site-release-closeout/**",
-        ".agents/skills/site-monthly-review/**"
+        ".agents/skills/site-monthly-review/**",
+        ".agents/skills/delivery-acceptance/**",
+        ".agents/skills/workbuddy-executor/**"
       ],
       "keywords": [
         "项目可持续维护与交付闭环整改",

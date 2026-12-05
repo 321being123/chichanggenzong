@@ -44,6 +44,8 @@ jobs:
         run: npm run check:date
       - name: 回归测试质量与前后端接缝门禁
         run: npm run check:regression
+      - name: 共建编码防复发静态门禁
+        run: npm run check:guards
       - name: 前端内容哈希构建产物一致性校验
         run: npm run build:frontend -- --check
 
@@ -170,6 +172,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             node scripts/check-knowledge.js --base "origin/${{ github.base_ref }}"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            node scripts/check-knowledge.js --base "${{ github.event.before }}"
           else
             node scripts/check-knowledge.js --base HEAD^
           fi

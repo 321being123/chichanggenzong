@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.24",
+  "version": "0.9.6.25",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.9111c803.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -17,7 +17,7 @@
     "/css/market-volatility.css": "/dist/assets/css/market-volatility.af378038.css",
     "/css/membership-join.css": "/dist/assets/css/membership-join.c8e6b1e5.css",
     "/css/share.css": "/dist/assets/css/share.ae8777ae.css",
-    "/css/stock-analysis.css": "/dist/assets/css/stock-analysis.00f373d9.css",
+    "/css/stock-analysis.css": "/dist/assets/css/stock-analysis.677ae9b1.css",
     "/css/stock-selection.css": "/dist/assets/css/stock-selection.34e7204f.css",
     "/js/access-policy.js": "/dist/assets/js/access-policy.9a7fc058.js",
     "/js/admin-access.js": "/dist/assets/js/admin-access.7550a5be.js",

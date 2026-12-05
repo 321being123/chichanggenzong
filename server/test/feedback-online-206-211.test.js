@@ -521,14 +521,16 @@ async function test(name, fn) {
     const tpRow = rowOf('ps.tp');
     const ooeRow = rowOf('ps.ooe');
     assert.strictEqual(gpRow.depth, 1, '毛利须为二级缩进（depth=1），不得与利润总额并排');
+    assert.strictEqual(gpRow.row_role, 'total', '毛利归属二级结构行（total，青绿 #0f766e），不再误标为三级绛红 subtotal');
     assert.strictEqual(tpRow.depth, 0, '利润总额保持顶层（depth=0）');
     assert.strictEqual(gpRow.group_id, 'group:营业成本及费用', '毛利须归属「营业成本及费用」分组');
     assert.strictEqual(ooeRow.group_id, 'group:营业成本及费用', '其他业务成本须归属「营业成本及费用」，不得错排在营业收入下');
     assert.ok(idxOf('ps.oc') < idxOf('ps.gp') && idxOf('ps.gp') < idxOf('ps.ae'), '毛利必须紧随营业成本之后、管理费用之前展示');
 
-    // 3. 配色统一：不得残留突兀的绛红色 #9f1239
+    // 3. 配色层次：二级 total 为深青绿 #0f766e（毛利随之变青绿），同时保留现金流等三级小计 #9f1239 区分（#88/#161/#164）
     const css = read('public/css/stock-analysis.css');
-    assert.ok(!css.includes('#9f1239'), '三表样式不得再使用孤立突兀的绛红色 #9f1239');
+    assert.match(css, /\.statement-role-total th[^{]*\{[^}]*color:#0f766e/, '二级 total 须为深青绿 #0f766e');
+    assert.match(css, /\.statement-role-subtotal th\{[^}]*color:#9f1239/, '三级小计保持绛红 #9f1239 区分');
   });
 
   console.log(`\n结果：${passed} 通过 / ${failed} 失败`);

@@ -1534,7 +1534,7 @@ HK|non_financial|income|ps.or|营业收入|line||unverified|||2026-11-23
 HK|non_financial|income|ps.oc|营业成本及费用|line||unverified|||2026-11-23
 HK|non_financial|income|ps.ie|营业成本及费用|line||unverified|||2026-11-23
 HK|non_financial|income|ps.face|营业成本及费用|line||unverified|||2026-11-23
-HK|non_financial|income|ps.gp|营业成本及费用|subtotal||unverified|||2026-11-23
+HK|non_financial|income|ps.gp|营业成本及费用|total||unverified|||2026-11-23
 HK|non_financial|income|ps.gp_m|营业成本及费用|supplement||unverified|||2026-11-23
 HK|non_financial|income|ps.se|营业成本及费用|line||unverified|||2026-11-23
 HK|non_financial|income|ps.ae|营业成本及费用|line||unverified|||2026-11-23

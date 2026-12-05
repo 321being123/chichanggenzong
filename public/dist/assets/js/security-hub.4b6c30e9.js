@@ -510,6 +510,13 @@
     }
   }
 
+  function securityHubCloseRules() {
+    var el = byId('security-hub-rules');
+    if (!el) return;
+    el.hidden = true;
+    el.innerHTML = '';
+  }
+
   window.securityHubPaintToolbar = securityHubPaintToolbar;
   window.securityHubSetWatchBusy = securityHubSetWatchBusy;
   window.securityHubShowHubLoading = securityHubShowHubLoading;
@@ -517,6 +524,7 @@
   window.securityHubRenderContext = securityHubRenderContext;
   window.securityHubRenderArbArticles = securityHubRenderArbArticles;
   window.securityHubRenderRules = renderSelectionRules;
+  window.securityHubCloseRules = securityHubCloseRules;
   window.securityHubShowInlineLoading = securityHubShowInlineLoading;
   window.securityHubCloseInlineArticle = securityHubCloseInlineArticle;
   window.securityHubRenderInlineArticle = securityHubRenderInlineArticle;

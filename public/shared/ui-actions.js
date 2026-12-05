@@ -80,8 +80,18 @@ window.UiActions = (function () {
       if (target) target.click();
       return;
     }
+    // 阻止向父级行/卡片委托冒泡（如表格行内独立外链，替代非法 data-act="event.stopPropagation"）
+    if (act === '__stop') {
+      e.stopPropagation();
+      return;
+    }
     var fn = resolveFn(act);
-    if (!fn) return;
+    if (!fn) {
+      if (typeof window.__onUnresolvedUiAction === 'function') {
+        try { window.__onUnresolvedUiAction(act, el, e); } catch (_) {}
+      }
+      return;
+    }
     if (el.hasAttribute('data-prevent')) e.preventDefault();
     // 始终以触发元素为 this（与原生内联事件语义一致）
     if (el.hasAttribute('data-use-value')) fn.call(el, el.value);

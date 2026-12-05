@@ -282,7 +282,11 @@ async function main() {
       try { process.kill(info.pid, 'SIGTERM'); } catch (e) { /* 已退出 */ }
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline && fs.existsSync(readyFile)) {
-        await new Promise(function (r) { setTimeout(r, 200); });
+        let stillAlive = true;
+        try { process.kill(info.pid, 0); } catch (e) { stillAlive = Boolean(e && e.code === 'EPERM'); }
+        // Windows 下 SIGTERM 等同 TerminateProcess，子进程退出钩子不会执行，确认进程已退出即可立即接手清理凭证
+        if (!stillAlive) break;
+        await new Promise(function (r) { setTimeout(r, 50); });
       }
     }
     // D-01：只删自己批次的凭证；若文件已被换给别的批次则不碰

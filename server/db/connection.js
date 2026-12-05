@@ -43,10 +43,18 @@ if (migrationRole && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(migrationRole)) {
   throw new Error('MIGRATION_ROLE 格式非法');
 }
 const roleOptions = migrationRole ? { options: `-c role=${migrationRole}` } : {};
+// 测试进程开启 allowExitOnIdle：查询全部结束后空闲连接自动 unref，消除 15+ 测试文件末尾空等默认 10s idleTimeoutMillis
+const testPoolOptions = isTestProcess()
+  ? {
+      allowExitOnIdle: true,
+      idleTimeoutMillis: Number(process.env.PGTEST_IDLE_TIMEOUT_MS || 1000),
+    }
+  : {};
 const pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl,
+      ...testPoolOptions,
       ...roleOptions,
     })
   : new Pool({
@@ -57,6 +65,7 @@ const pool = process.env.DATABASE_URL
       database: process.env.PGDATABASE || 'portfolio',
       max: 10,
       ssl,
+      ...testPoolOptions,
       ...roleOptions,
     });
 

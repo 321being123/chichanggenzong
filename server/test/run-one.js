@@ -12,10 +12,12 @@
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const runControl = require('./lib/testRunControl');
 const { TEST_DATABASE, ensureTestDatabase } = require('./lib/testDatabase');
+const { isPureTestFile } = require('./lib/pureTestRegistry');
 
 const rootDir = path.join(__dirname, '..', '..');
 const args = process.argv.slice(2);
@@ -40,10 +42,15 @@ if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
   process.exit(2);
 }
 
-const resources = [
-  runControl.pgResource(TEST_DATABASE),
-  runControl.dirResource(path.join(rootDir, 'data')),
-];
+// 经验证零数据库副作用的纯单测/前端接缝测试仅锁定本工作树 data 目录，
+// 避免另一会话执行 test:all 持有共享 portfolio_test 时阻塞其他工作树的单文件快速验证。
+const isPureTarget = path.resolve(path.dirname(target)) === path.resolve(__dirname) && isPureTestFile(target, __dirname);
+const resources = isPureTarget
+  ? [runControl.dirResource(path.join(rootDir, 'data'))]
+  : [
+      runControl.pgResource(TEST_DATABASE),
+      runControl.dirResource(path.join(rootDir, 'data')),
+    ];
 
 // 整条链路的上限（含建库/连接）。默认比单文件超时多 2 分钟余量，可用环境变量压短做反例。
 const overallDeadlineMs = (() => {
@@ -60,12 +67,15 @@ async function runWorker() {
     return 2;
   }
   const runId = inherited.runId;
+  const pureTmpDataDir = isPureTarget ? fs.mkdtempSync(path.join(os.tmpdir(), 'run-one-pure-data-')) : null;
 
-  try {
-    await ensureTestDatabase();
-  } catch (error) {
-    // 纯函数用例不依赖数据库；库不可用只警告，不假装通过——真需要库的用例自己会失败。
-    console.warn('[警告] 测试隔离库不可用（' + error.message + '），继续运行；依赖数据库的用例会自行失败。');
+  if (!isPureTarget) {
+    try {
+      await ensureTestDatabase();
+    } catch (error) {
+      // 纯函数用例不依赖数据库；库不可用只警告，不假装通过——真需要库的用例自己会失败。
+      console.warn('[警告] 测试隔离库不可用（' + error.message + '），继续运行；依赖数据库的用例会自行失败。');
+    }
   }
 
   const env = {
@@ -74,32 +84,51 @@ async function runWorker() {
     EXTERNAL_CALL_GUARD: '0',
     ALERT_EMAIL_TO: '',
     ALERT_EMAIL_FROM: '',
+    HTTP_PROXY: '',
+    HTTPS_PROXY: '',
+    ALL_PROXY: '',
+    http_proxy: '',
+    https_proxy: '',
+    all_proxy: '',
+    NO_PROXY: '*',
+    no_proxy: '*',
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
-    PGDATABASE: TEST_DATABASE,
+    PGDATABASE: isPureTarget ? 'pure_phase_no_db_test' : TEST_DATABASE,
     TEST_RUN_ID: runId,
     TEST_RUN_LOCK_OWNER_PID: String(inherited.ownerPid),
   };
+  if (isPureTarget) {
+    env.PGHOST = '127.0.0.1';
+    env.PGPORT = '1';
+    env.DATA_DIR = pureTmpDataDir;
+  }
   delete env.DATABASE_URL;
 
-  const result = await runControl.spawnWithTimeout(process.execPath, [target], {
-    cwd: rootDir, env, timeoutMs: Math.min(timeoutMs, Math.max(1000, overallDeadlineMs - 1000)),
-    onSpawn: pid => {
-      // 登记到本轮：监督进程要靠它确认没有遗留测试还在跑。
-      try { runControl.registerChild(runId, pid, path.basename(target)); } catch (_) { /* 登记失败不拖垮执行 */ }
-    },
-  });
-  // 只有确认退出才注销；未确认时保留登记，让释放判据拒绝放行。
-  if (result.pid && !runControl.isProcessAlive(result.pid)) {
-    try { runControl.unregisterChild(runId, result.pid); } catch (_) { /* 同上 */ }
+  try {
+    const result = await runControl.spawnWithTimeout(process.execPath, [target], {
+      cwd: rootDir, env, timeoutMs: Math.min(timeoutMs, Math.max(1000, overallDeadlineMs - 1000)),
+      onSpawn: pid => {
+        // 登记到本轮：监督进程要靠它确认没有遗留测试还在跑。
+        try { runControl.registerChild(runId, pid, path.basename(target)); } catch (_) { /* 登记失败不拖垮执行 */ }
+      },
+    });
+    // 只有确认退出才注销；未确认时保留登记，让释放判据拒绝放行。
+    if (result.pid && !runControl.isProcessAlive(result.pid)) {
+      try { runControl.unregisterChild(runId, result.pid); } catch (_) { /* 同上 */ }
+    }
+    process.stdout.write(result.out || '');
+    if (result.timedOut) {
+      console.error('\n[超时] ' + Math.round(timeoutMs / 1000) + 's 未结束，已终止整棵进程树：' +
+        (result.treeKill ? result.treeKill.method : '-'));
+      return 1;
+    }
+    return result.status === 0 ? 0 : 1;
+  } finally {
+    if (pureTmpDataDir) {
+      try { fs.rmSync(pureTmpDataDir, { recursive: true, force: true }); } catch (_) {}
+    }
   }
-  process.stdout.write(result.out || '');
-  if (result.timedOut) {
-    console.error('\n[超时] ' + Math.round(timeoutMs / 1000) + 's 未结束，已终止整棵进程树：' +
-      (result.treeKill ? result.treeKill.method : '-'));
-    return 1;
-  }
-  return result.status === 0 ? 0 : 1;
 }
 
 // ===== 监督进程：只持有资源、计时、终止；绝不做可能阻塞的工作 =====

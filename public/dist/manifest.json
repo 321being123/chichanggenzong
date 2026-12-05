@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.21",
+  "version": "0.9.6.22",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.9111c803.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -35,7 +35,7 @@
     "/js/api/stock-analysis-api.js": "/dist/assets/js/api/stock-analysis-api.45d9e136.js",
     "/js/api/stock-selection-api.js": "/dist/assets/js/api/stock-selection-api.17198d5a.js",
     "/js/api/trade-ledger-api.js": "/dist/assets/js/api/trade-ledger-api.9217c508.js",
-    "/js/arbitrage.js": "/dist/assets/js/arbitrage.faabce6e.js",
+    "/js/arbitrage.js": "/dist/assets/js/arbitrage.b9c3cc80.js",
     "/js/bond-analysis.js": "/dist/assets/js/bond-analysis.743b50db.js",
     "/js/bond-cycle.js": "/dist/assets/js/bond-cycle.db9ada08.js",
     "/js/bond-list.js": "/dist/assets/js/bond-list.eb6035a3.js",
@@ -88,7 +88,7 @@
     "/js/presenters/stock-analysis-statements-presenter.js": "/dist/assets/js/presenters/stock-analysis-statements-presenter.d8f4e3c0.js",
     "/js/presenters/stock-selection-presenter.js": "/dist/assets/js/presenters/stock-selection-presenter.d10e9d46.js",
     "/js/presenters/utils-presenter.js": "/dist/assets/js/presenters/utils-presenter.568d4283.js",
-    "/js/security-hub.js": "/dist/assets/js/security-hub.dee64839.js",
+    "/js/security-hub.js": "/dist/assets/js/security-hub.4b6c30e9.js",
     "/js/session.js": "/dist/assets/js/session.63a0265f.js",
     "/js/site-auth.js": "/dist/assets/js/site-auth.01354e33.js",
     "/js/stock-analysis-chart.js": "/dist/assets/js/stock-analysis-chart.11827349.js",
@@ -121,8 +121,8 @@
     "/shared/nav-math.js": "/dist/assets/shared/nav-math.cbd1fd57.js",
     "/shared/pager.js": "/dist/assets/shared/pager.848711c9.js",
     "/shared/share.js": "/dist/assets/shared/share.6d4fa124.js",
-    "/shared/style.css": "/dist/assets/shared/style.1cddac98.css",
+    "/shared/style.css": "/dist/assets/shared/style.aa26ec9e.css",
     "/shared/telemetry.js": "/dist/assets/shared/telemetry.695c9fd5.js",
-    "/shared/ui-actions.js": "/dist/assets/shared/ui-actions.a94b6897.js"
+    "/shared/ui-actions.js": "/dist/assets/shared/ui-actions.7cc60296.js"
   }
 }

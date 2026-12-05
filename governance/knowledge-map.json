@@ -116,7 +116,11 @@
       "paths": [
         "server/test/run-all.js",
         "server/test/run-one.js",
-        "server/test/lib/**"
+        "server/test/lib/**",
+        "server/test/helpers/regression-harness.js",
+        ".agents/skills/site-regression-test/**",
+        "scripts/check-regression-quality.js",
+        "governance/regression-static-test-baseline.json"
       ],
       "keywords": [
         "减少测试",
@@ -125,13 +129,17 @@
         "测试规范",
         "测试策略",
         "开发回归",
+        "回归测试",
+        "回归用例设计",
         "部署前全量",
         "全量测试",
+        "全量提速",
         "全量结果复用"
       ],
       "read": [
         "AGENTS.md",
         "docs/生产部署流程.md",
+        ".agents/skills/site-regression-test/SKILL.md",
         "deploy/本地验证交接文档.md",
         "docs/技术架构.md",
         "docs/tasks/README.md",
@@ -139,6 +147,7 @@
       ],
       "update": [],
       "checks": [
+        "npm.cmd run check:regression",
         "npm.cmd run check:knowledge"
       ],
       "expandOn": [

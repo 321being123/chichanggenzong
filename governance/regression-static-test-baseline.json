@@ -1,0 +1,26 @@
+{
+  "description": "历史纯静态源码匹配测试冻结基线（只减不增；新增回归测试必须遵守 site-regression-test 包含真实运行态断言）",
+  "updatedAt": "2026-12-05",
+  "count": 19,
+  "allowedStaticOnlyTests": [
+    "autofill-guard.test.js",
+    "bond-cycle-frontend.test.js",
+    "feedback-online-20261110.test.js",
+    "feedback-ui-20261031.test.js",
+    "frontend-navigation.test.js",
+    "hk-calendar-range-chunks.test.js",
+    "knowledge-editor-csp-20261108.test.js",
+    "knowledge-feedback-20261106.test.js",
+    "knowledge-feedback-20261108.test.js",
+    "marketVolatilitySync-fix.test.js",
+    "migration-guard.test.js",
+    "release-report-status.test.js",
+    "repository-layer-contract.test.js",
+    "security-remediation.test.js",
+    "skill-host-contract.test.js",
+    "template-injection.test.js",
+    "ui-design-system.test.js",
+    "undeclared-identifier.test.js",
+    "vendor-dependency.test.js"
+  ]
+}

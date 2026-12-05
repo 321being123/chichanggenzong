@@ -225,8 +225,10 @@ check('日常刷新实际调用差集检查', '_find_valuation_gap_dates()' in i
 print('== 集成：性能 / 数据库落地 (bug7 / Task21) ==')
 try:
     m.load_env()
-    t0 = time.time(); prep = m._build_prepared(); t1 = time.time()
-    idx = m._build_index(prep); t2 = time.time()
+    # 复用 _prepared_bundle 单次构建索引（原写法 _build_prepared 内部已调一次 _build_index，外部再调第二次导致 iterrows 双倍耗时），
+    # 并从 2024-06-01 起加载特征窗口（完整覆盖 2025-06-03 所需的 60 日滚动波动率与 2026-07 退市/到期券样本；下方全量 SQL 校验仍覆盖 2023 起全表）。
+    t0 = time.time(); prep, idx = m._prepared_bundle('2024-06-01'); t1 = time.time()
+    t2 = t1
     model = m._load_active_model()
     if not model:
         # GitHub Actions 使用空测试库，不训练或启用生产估值模型。

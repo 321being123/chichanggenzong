@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const SKILLS = ['site-doc-handoff', 'site-release-closeout', 'site-monthly-review'];
+const SKILLS = ['site-doc-handoff', 'site-release-closeout', 'site-monthly-review', 'site-regression-test'];
 // WorkBuddy 只认工作区级目录；其他机器/CI 上没有这个目录，按「不存在则跳过」处理。
 const HOST_ENTRY_DIRS = [
   path.join(ROOT, '..', '.codebuddy', 'skills'),
@@ -65,6 +65,7 @@ check('描述里既有触发场景也有「不该用」的排除语（决定负�
     'site-doc-handoff': [/文档/, /交接|收尾/],
     'site-release-closeout': [/发布|上线/, /续办|补回写/],
     'site-monthly-review': [/复盘|月度/, /健康检查|审查/],
+    'site-regression-test': [/回归测试|测试用例/, /接缝|破坏性验证/],
   };
   for (const [name, patterns] of Object.entries(expectations)) {
     const meta = frontmatter(readSkill(name));
@@ -114,6 +115,14 @@ check('月度 Skill 要求复查上月行动效果', function () {
   const text = readSkill('site-monthly-review');
   assert.ok(/上月/.test(text), '缺少上月基线/行动复查要求');
   assert.ok(/有效|无效|未实施/.test(text), '缺少对上次措施是否有效的判定要求');
+});
+
+check('回归测试 Skill 强制绑定共享底座、质量门禁与红绿破坏性验证', function () {
+  const text = readSkill('site-regression-test');
+  assert.ok(text.includes('server/test/helpers/regression-harness.js'), '缺少共享回归测试底座路径');
+  assert.ok(text.includes('scripts/check-regression-quality.js'), '缺少回归质量自动门禁脚本路径');
+  assert.ok(/TOXIC_FIXTURES/.test(text) && /withExpressBridge/.test(text), '缺少毒性夹具与跨层契约桥调用要求');
+  assert.ok(/红绿破坏性验证/.test(text), '缺少红绿破坏性验证要求');
 });
 
 console.log('--- 用户级薄入口（WorkBuddy 只认这一层） ---');

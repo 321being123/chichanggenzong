@@ -65,6 +65,7 @@ try {
   - `C:\Users\戴存在\.workbuddy\skills\verification-before-completion\SKILL.md`（新鲜验证与证据门禁：未亲自复跑最新命令并核对输出前禁止宣称通过）
   - `C:\Users\戴存在\.workbuddy\skills\requesting-code-review\SKILL.md`（独立 Diff / 契约 / 边界审查）
 - **按场景叠加加载的专项核查 Skill**：
+  - 回归测试用例设计与质量门禁（开发与验收涉及代码/测试时必读）：`<repo>\.agents\skills\site-regression-test\SKILL.md`
   - 文档与任务卡交接：`<repo>\.agents\skills\site-doc-handoff\SKILL.md`
   - 线上发布与反馈回写闭环：`<repo>\.agents\skills\site-release-closeout\SKILL.md`
   - 生产只读/线上配置与运行核查：`D:\Users\存在小站\.codebuddy\skills\production-audit\SKILL.md`

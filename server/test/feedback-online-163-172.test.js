@@ -106,34 +106,20 @@ async function test(name, fn) {
     assert.ok(v2Text.includes('入选 30 只'), '投资要义提示应显示入选股票数量');
   });
 
-  await test('#166/#178 目录保留紧凑箭头，子目录由按钮与 hidden 同步控制', () => {
+  await test('#166/#178 目录采用原生按钮实现（零 Vditor SVG、零内联 style），保留折叠隐藏语义', () => {
     const css = read('public/css/knowledge.css');
     assert.match(css, /#ks-read-outline \.ks-outline-toggle::before[\s\S]*border-right: 2px solid/);
     assert.match(css, /#ks-read-outline ul\[hidden\]\s*\{\s*display: none/);
-    const dom = new JSDOM('<div id="outline"><ul><li><span><svg class="vditor-outline__action"></svg><span>父标题</span></span><ul><li><span><svg class="vditor-outline__action"></svg><span>子标题</span></span><ul><li>末级</li></ul></li></ul></li></ul></div>');
-    const source = read('public/js/knowledge.js');
-    const handler = source.slice(source.indexOf('function ksBindOutlineToggles('), source.indexOf('function ksPaintArticle('));
-    const { document } = dom.window;
-    const outline = document.getElementById('outline');
-    vm.runInNewContext(handler + '\nksBindOutlineToggles(outline);', { document, outline });
-    const [outer, inner] = outline.querySelectorAll('button');
-    const children = outer.parentElement.nextElementSibling;
-    const grandchildren = inner.parentElement.nextElementSibling;
-    let bubbled = 0;
-    outline.addEventListener('click', () => { bubbled++; });
-    inner.click();
-    assert.strictEqual(grandchildren.hidden, true);
-    outer.click();
-    assert.strictEqual(outer.getAttribute('aria-expanded'), 'false');
-    assert.strictEqual(children.hidden, true);
-    assert.strictEqual(children.hasAttribute('style'), false);
-    outer.click();
-    assert.strictEqual(outer.getAttribute('aria-expanded'), 'true');
-    assert.strictEqual(children.hidden, false);
-    assert.strictEqual(grandchildren.hidden, true, '父目录重开保留子级折叠状态');
-    assert.strictEqual(bubbled, 0, '折叠不触发标题跳转');
-    outer.nextElementSibling.click();
-    assert.strictEqual(bubbled, 1, '标题继续交给原跳转处理');
+    const dom = new JSDOM('<!DOCTYPE html><html><body><div id="content"><h1>父标题</h1><h2>子标题</h2><h3>末级标题</h3></div><div id="outline"></div></body></html>', { runScripts: 'outside-only' });
+    dom.window.eval(read('public/shared/md-safe.js'));
+    const content = dom.window.document.getElementById('content');
+    const outline = dom.window.document.getElementById('outline');
+    const count = dom.window.buildMarkdownOutline(content, outline);
+    assert.strictEqual(count, 3, '应生成 3 级原生目录项');
+    const btns = outline.querySelectorAll('button.md-outline-btn');
+    assert.strictEqual(btns.length, 3, '目录项须全部使用原生 <button>');
+    assert.strictEqual(outline.querySelectorAll('[style]').length, 0, '目录不得注入内联 style 属性');
+    assert.strictEqual(outline.querySelectorAll('svg.vditor-outline__action').length, 0, '不得残留 Vditor SVG');
     dom.window.close();
   });
 

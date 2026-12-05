@@ -292,7 +292,7 @@ function buildJsdomReaderEnv() {
       const expectedPrefixes = [
         'https://player.bilibili.com/player.html?isOutside=true&bvid=BV1bvMHz7EVJ',
         'https://v.qq.com/txp/iframe/player.html?vid=a1234567890&autoplay=0',
-        'https://player.youku.com/embed/XMTIzNDU2Nzg%3D',
+        'https://player.youku.com/embed/XMTIzNDU2Nzg=',
         'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&start=15',
       ];
       const boxes = Array.from(el.querySelectorAll('.md-video-box'));
@@ -302,6 +302,7 @@ function buildJsdomReaderEnv() {
         assert.ok(iframe, `第 ${idx + 1} 家点击后未挂载 iframe`);
         assert.ok(iframe.src.startsWith(expectedPrefixes[idx]), `embedUrl 异常: ${iframe.src}`);
         assert.strictEqual(iframe.getAttribute('referrerpolicy'), 'strict-origin-when-cross-origin');
+        assert.strictEqual(iframe.getAttribute('allow'), 'fullscreen; picture-in-picture; encrypted-media');
         assert.ok(!iframe.getAttribute('sandbox').includes('allow-top-navigation'));
         assert.ok(box.querySelector('.md-video-footer .md-video-origin-link'), '点击播放后底部原站兜底链接必须常驻保留');
       });

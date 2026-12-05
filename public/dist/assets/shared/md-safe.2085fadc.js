@@ -519,7 +519,7 @@
     iframe.title = videoBox.getAttribute('data-video-title') || (parsed.providerLabel + '视频播放器');
     iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
     iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-    iframe.setAttribute('allow', 'fullscreen; picture-in-picture');
+    iframe.setAttribute('allow', 'fullscreen; picture-in-picture; encrypted-media');
     iframe.setAttribute('allowfullscreen', 'true');
     iframe.setAttribute('loading', 'lazy');
     stage.innerHTML = '';

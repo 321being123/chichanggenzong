@@ -2466,7 +2466,7 @@ body.is-editor-fullscreen .se-toolbar {
   #ks-read-outline.mobile-expanded { display: block; }
   .md-outline-btn { min-height: 44px; padding: 10px 8px; }
   .ks-article, .ks-comments { padding: 20px 16px; }
-  .ks-page[data-view="read"] .ks-article-header { margin: -20px -16px 18px; padding: 14px 16px 12px; }
+  .ks-page[data-view="read"] .ks-article-header { margin:-20px -16px 18px; padding:14px 16px 12px; }
   .ks-article h1 { font-size: var(--fs-xl); }
   .ks-meta { gap: 8px; }
   .ks-meta span + span::before { margin-right: 8px; }
@@ -2493,23 +2493,39 @@ body.is-editor-fullscreen .se-toolbar {
 }
 
 /* ===== 分享文章页（share-knowledge.html）U-8：对齐全站 Design Tokens ===== */
-.share-page { margin: 0; background: var(--bg-canvas, #f6f7f9); font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text-primary, #0f172a); }
-.share-wrap { max-width: 1040px; margin: 0 auto; padding: 32px 18px 60px; }
-.share-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.share-page { margin: 0; background: var(--bg-canvas, #f6f7f9); font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text-primary, #0f172a); overflow-x: hidden; }
+.share-wrap { max-width: 1040px; margin: 0 auto; padding: 32px 18px 60px; box-sizing: border-box; }
+.share-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
 .share-top a { color: var(--primary, #2563eb); text-decoration: none; font-size: 14px; font-weight: 500; }
 .share-top h2 { margin: 0; color: var(--text-primary, #0f172a); font-weight: 700; }
 .share-status { text-align: center; color: var(--text-muted, #64748b); padding: 40px 0; }
-.share-read-body { display: flex; align-items: flex-start; gap: 20px; }
-.share-read-body .ks-article { flex: 1 1 auto; min-width: 0; }
-.share-read-body .ks-outline-wrap { flex: 0 0 220px; position: sticky; top: 24px; padding: 14px; border: 1px solid var(--border-default, #e2e8f0); border-radius: 12px; background: #fff; }
+.share-read-body { display: flex; align-items: flex-start; gap: 20px; min-width: 0; }
+.share-read-body .ks-article { flex: 1 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.share-read-body .ks-outline-wrap { flex: 0 0 220px; position: sticky; top: 24px; padding: 14px; border: 1px solid var(--border-default, #e2e8f0); border-radius: 12px; background: #fff; box-sizing: border-box; }
 .ks-entity-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .ks-entity-pill { padding: 3px 10px; border-radius: 999px; background: #eff6ff; color: var(--primary, #2563eb); font-size: 12px; font-weight: 600; }
-.share-page .ks-meta { justify-content: flex-start; }
+.share-page .ks-meta { justify-content: center; }
+.share-page .ks-article .ks-meta { flex-wrap: wrap; }
 .share-page .ks-comment-form textarea { background: #fff; }
+.md-code-wrap { max-width: 100%; min-width: 0; }
+.md-code-wrap pre { max-width: 100%; overflow-x: auto; box-sizing: border-box; }
+.md-table-scroll { max-width: 100%; overflow-x: auto; }
+.ks-content img { max-width: 100%; height: auto; }
+
+@media (max-width: 900px) {
+  .ks-page[data-view="read"] .ks-article-header {
+    margin: -28px -20px 22px;
+    padding: 18px 20px 14px;
+  }
+  .share-read-body { flex-direction: column; align-items: stretch; }
+  .share-read-body .ks-article { width: 100%; max-width: 100%; }
+  .share-read-body .ks-outline-wrap { position: static; flex: none; width: 100%; max-width: 100%; }
+  .ks-studio-shell { flex-direction: column; align-items: stretch; }
+  .ks-studio-drawer, .ks-studio-outline { position: static; flex: none; width: 100%; max-width: 100%; max-height: none; box-sizing: border-box; }
+  .ks-editor-card { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+}
 
 @media (max-width:760px) {
   .share-wrap { padding: 16px 12px 40px; }
   .share-top a { display: inline-flex; align-items: center; min-height: 44px; }
-  .share-read-body { flex-direction: column; }
-  .share-read-body .ks-outline-wrap { position: static; width: 100%; }
 }

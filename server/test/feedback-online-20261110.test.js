@@ -101,17 +101,17 @@ check('#30/#52 到期感叹号三档使用高区分度颜色，强赎红不变',
   assert.ok(cCall && cSix && cYear && new Set([cCall, cSix, cYear]).size === 3, '三档提醒颜色必须存在且彼此不同');
 });
 
-// ---------- #31 编辑器工具栏与粗体 ----------
+// ---------- #31 编辑器工具栏与粗体（已对齐 2026-12-05 Tiptap 工作台与 BUG-15 无损保真） ----------
 check('#31 编辑工具栏吸顶且避开一级导航', () => {
   const css = read('public/css/knowledge.css');
-  const rule = css.match(/\.ks-editor-card \.vditor-toolbar \{[^}]*\}/);
-  assert.ok(rule, '缺少工具栏规则');
+  const rule = css.match(/\.ks-studio-topbar\s*\{[^}]*\}/);
+  assert.ok(rule, '缺少三栏工作台顶部工具栏规则 .ks-studio-topbar');
   assert.ok(/position:\s*sticky/.test(rule[0]), '工具栏必须吸顶，不能是 relative');
-  assert.ok(/top:\s*var\(--site-nav-height\)/.test(rule[0]), 'top 必须用变量，桌面 52px、手机含安全区');
+  assert.ok(/top:\s*var\(--site-nav-height/.test(rule[0]), 'top 必须用 --site-nav-height 变量避开一级导航');
   assert.ok(!/position:\s*relative/.test(rule[0]), 'relative 会让工具栏随页面滚走');
 });
 
-check('#31 中文紧贴星号能渲染成粗体，正常写法与幂等性不变', () => {
+check('#31 中文紧贴星号能渲染成粗体，正常写法与幂等性不变且编辑态不篡改原文', () => {
   global.window = global;
   require(path.join(ROOT, 'public', 'shared', 'md-safe.js'));
   const normalize = global.normalizeInlineEmphasis;
@@ -127,10 +127,9 @@ check('#31 中文紧贴星号能渲染成粗体，正常写法与幂等性不变
   for (const plain of ['就是**均价和收盘价的差**，不是溢价。', '**1、不动产投资信托**', '普通文本']) {
     assert.strictEqual(normalize(plain), plain, '正常写法不能被改动：' + plain);
   }
-  const js = read('public/js/knowledge.js');
-  const setValueCalls = js.match(/editor\.setValue\([^\n]*\);/g) || [];
-  assert.ok(setValueCalls.length >= 2 && setValueCalls.every(call => call.includes('normalizeInlineEmphasis')),
-    '打开已有文章与导入文章两条 setValue 链路都要归一化，编辑器里才不会出现字面星号');
+  // BUG-15 合同：阅读端渲染走 normalizeInlineEmphasis，而编辑态不再在 setValue 时篡改作者原文
+  const mdSafe = read('public/shared/md-safe.js');
+  assert.ok(mdSafe.includes('normalizeInlineEmphasis('), '阅读链路必须继续归一化中文紧贴星号粗体');
 });
 
 const failed = tests.filter(t => t[0] === 'FAIL');

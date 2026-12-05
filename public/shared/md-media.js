@@ -178,7 +178,7 @@
       startSec: 0,
       canonicalUrl: watchUrl,
       watchUrl: watchUrl,
-      embedUrl: 'https://player.youku.com/embed/' + encodeURIComponent(id),
+      embedUrl: 'https://player.youku.com/embed/' + encodeURIComponent(id).replace(/%3D/g, '='),
     };
   }
 

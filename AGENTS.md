@@ -26,6 +26,7 @@
 - 交付说明知识新增是否必要、归并/替代位置和未验边界；运行check:knowledge并复核引用及实际差异，不把门禁通过当语义或生产验收通过。
 - 生成物不进手工更新清单（2026-10-30）：`docs/任务接口数据集矩阵.generated.md` 这类「由脚本生成、禁止手工修改」的文件，其一致性由 `check:knowledge` 调用生成器 `--check` 校验，不列入任何路由的 `update`。理由：把生成物列进 `update` 会让每次改动相关源码都被要求做一次内容无变化的提交，与「文件内容以生成器为准」冲突；需要重新生成时用生成器命令，不手改。
 - 文档更新与任务交接、统一发布与反馈收尾、月度复盘三类高频流程分别按 `.agents/skills/` 的 `site-doc-handoff`、`site-release-closeout`、`site-monthly-review` 执行；Skill 只编排步骤，权威事实仍以本仓库文档为准，宿主能否自动发现按实际加载记录，未加载时按对应专项文档人工执行。
+- **Markdown 编辑器上游治理（强制）**：本站 Markdown 双模编辑器与阅读渲染底座已抽离至独立仓库 `D:\Users\cunzaimarkdown`（GitHub：`https://github.com/321being123/cunzaimarkdown`），本站仅通过 `public/vendor/cunzaimarkdown/` 消费同源单文件产物并在 `public/js/knowledge.js` 注入 `projectModal` 与投研文案。凡涉及编辑器内核 Bug、样式优化或阅读渲染反馈，必须调用 `.agents/skills/md-editor-upstream/SKILL.md` 回上游修复并执行 `sync:site` 同步，严禁直接手改 `public/vendor/cunzaimarkdown/` 生成物（由 `npm.cmd run check:knowledge` 做 SHA256 完整性门禁拦截）。
 
 ## 多 Agent 开发与统一发布入口
 

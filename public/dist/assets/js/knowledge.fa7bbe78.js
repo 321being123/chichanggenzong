@@ -1117,6 +1117,29 @@ function ksSyncModeButtons(mode) {
   });
 }
 
+const KS_CALLOUT_LABELS = {
+  TIP: { cls: 'is-tip', label: '💡 核心逻辑' },
+  NOTE: { cls: 'is-note', label: '📌 纪要摘录' },
+  IMPORTANT: { cls: 'is-tip', label: '📌 重要提示' },
+  WARNING: { cls: 'is-warning', label: '⚠️ 风险提示' },
+  CAUTION: { cls: 'is-caution', label: '🚨 排雷警示' },
+};
+
+const KS_EDITOR_LABELS = {
+  calloutToolbarTitle: '投研提示块',
+  calloutTipLabel: '核心逻辑提示块',
+  calloutTipDefaultText: '核心逻辑：',
+  calloutWarningLabel: '风险提示块',
+  calloutWarningDefaultText: '风险提示：',
+  calloutHelpLabel: '投研提示块',
+  videoPlaceholderTitle: '例如：业绩会解读',
+  defaultMathLatex: 'PE = \\frac{P}{EPS}',
+};
+
+if (typeof window.configureMarkdownReader === 'function') {
+  window.configureMarkdownReader({ calloutLabels: KS_CALLOUT_LABELS });
+}
+
 function ksEnsureEditor() {
   if (ksState.editorReady) return ksState.editorReady;
   // 按需懒加载同源编辑器包（阅读页 0 KB）；失败清缓存与残留 DOM，支持一键重试（反馈 #23/#24/#26）
@@ -1132,9 +1155,20 @@ function ksEnsureEditor() {
       if (!window.SiteMarkdownEditor || !window.SiteEditorVendor) {
         throw new Error('同源编辑器资源未就绪');
       }
+      if (typeof window.configureMarkdownReader === 'function') {
+        window.configureMarkdownReader({ calloutLabels: KS_CALLOUT_LABELS });
+      }
       const editor = window.SiteMarkdownEditor.create(host, {
         preset: 'full',
         initialMode: 'wysiwyg',
+        contentClassName: 'cme-content ks-content',
+        labels: KS_EDITOR_LABELS,
+        calloutLabels: KS_CALLOUT_LABELS,
+        uiAdapter: {
+          openModal: typeof window.projectModal === 'function' ? window.projectModal : undefined,
+          prompt: typeof window.projectPrompt === 'function' ? window.projectPrompt : undefined,
+          notify: function (msg) { if (msg && typeof showToast === 'function') showToast(msg); },
+        },
         onChange: function () {
           ksMarkEditorChanged();
           ksScheduleLocalDraftBackup();

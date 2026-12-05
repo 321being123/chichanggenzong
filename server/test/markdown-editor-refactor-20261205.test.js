@@ -25,8 +25,7 @@ const { securityHeaders } = require('../middleware/security');
 const accessControl = require('../services/accessControl');
 const knowledgeRouter = require('../routes/knowledge');
 const knowledgeAttachmentService = require('../application/knowledgeAttachmentService');
-const mdMedia = require('../../public/shared/md-media');
-const mdRoundtrip = require('../../public/shared/md-roundtrip');
+const { MdMedia: mdMedia, MdRoundtrip: mdRoundtrip } = require('../../public/vendor/cunzaimarkdown/core.cjs');
 
 const results = [];
 async function run(name, fn) {
@@ -158,11 +157,8 @@ function buildJsdomReaderEnv() {
     url: 'https://cunzaitouzi.cn/',
   });
   const { window } = dom;
-  window.eval(fs.readFileSync(path.join(ROOT, 'public/vendor/marked.min.js'), 'utf8'));
-  window.eval(fs.readFileSync(path.join(ROOT, 'public/vendor/dompurify.min.js'), 'utf8'));
-  window.eval(fs.readFileSync(path.join(ROOT, 'public/vendor/site-editor/katex-mathml.min.js'), 'utf8'));
-  window.eval(fs.readFileSync(path.join(ROOT, 'public/shared/md-media.js'), 'utf8'));
-  window.eval(fs.readFileSync(path.join(ROOT, 'public/shared/md-safe.js'), 'utf8'));
+  window.eval(fs.readFileSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/katex-mathml.iife.min.js'), 'utf8'));
+  window.eval(fs.readFileSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/reader.iife.min.js'), 'utf8'));
   return dom;
 }
 

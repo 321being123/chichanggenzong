@@ -297,50 +297,23 @@ async function test(name, fn) {
     assert.strictEqual(htmlDom.window.document.getElementById('ks-save-draft').textContent.trim(), '保存草稿', '保留主按钮文字：保存草稿');
     assert.strictEqual(htmlDom.window.document.getElementById('ks-publish').textContent.trim(), '发布文章', '保留主按钮文字：发布文章');
 
-    // 在真实 JSDOM 中加载 dialog.js + md-media.js + md-roundtrip.js + md-editor.js（模拟最小 Tiptap 契约以测试工具栏 DOM 与通用弹框闭环）
+    // 在真实 JSDOM 中加载 dialog.js + cunzaimarkdown 同源单文件包（真实 Tiptap Headless，验证工具栏 DOM 与通用弹框闭环）
     const dom = new JSDOM('<!doctype html><html><body><div id="ed-host"></div></body></html>', { url: 'https://example.test/', runScripts: 'dangerously' });
     const win = dom.window;
+    win.requestAnimationFrame = fn => setTimeout(fn, 0);
+    win.cancelAnimationFrame = id => clearTimeout(id);
     let promptCalled = false;
     win.prompt = () => { promptCalled = true; return 'https://should-not-use-native.test'; };
     win.eval(read('public/shared/dialog.js'));
-    win.eval(read('public/shared/md-media.js'));
-    win.eval(read('public/shared/md-roundtrip.js'));
-
-    let insertedContent = null;
-    let insertedTable = null;
-    let linkedHref = null;
-    function FakeEditor(cfg) {
-      this.view = { dom: win.document.createElement('div'), coordsAtPos: () => ({ left: 10, top: 60, bottom: 80 }) };
-      cfg.element.appendChild(this.view.dom);
-      this.state = { selection: { empty: true, from: 0, $from: { parent: { textBetween: () => '' }, parentOffset: 0 } }, doc: { descendants: () => {} } };
-      this.isFocused = false;
-      this.isActive = () => false;
-      this.getJSON = () => ({ type: 'doc', content: [{ type: 'paragraph' }] });
-      this.commands = { setContent: () => {}, focus: () => {} };
-      this.chain = () => {
-        const api = {
-          focus: () => api,
-          insertTable: o => { insertedTable = o; return api; },
-          insertContent: c => { insertedContent = c; return api; },
-          extendMarkRange: () => api,
-          setLink: o => { linkedHref = o.href; return api; },
-          run: () => true,
-        };
-        return api;
-      };
-      this.destroy = () => {};
-    }
-    const stubExt = { create: def => def };
-    const stubStarter = { configure: () => ({}) };
-    win.SiteEditorVendor = {
-      Editor: FakeEditor, Node: stubExt, Extension: stubExt, mergeAttributes: a => a,
-      StarterKit: stubStarter, TaskList: {}, TaskItem: stubStarter, Table: stubStarter,
-      TableRow: {}, TableHeader: {}, TableCell: {}, Image: stubStarter, Highlight: {},
-    };
-    win.eval(read('public/shared/md-editor.js'));
+    win.eval(read('public/vendor/cunzaimarkdown/reader.iife.min.js'));
+    win.eval(read('public/vendor/cunzaimarkdown/editor.iife.min.js'));
 
     const host = win.document.getElementById('ed-host');
-    const editor = win.SiteMarkdownEditor.create(host, { preset: 'full', initialMode: 'wysiwyg' });
+    const editor = win.SiteMarkdownEditor.create(host, {
+      preset: 'full',
+      initialMode: 'wysiwyg',
+      uiAdapter: { openModal: win.projectModal, prompt: win.projectPrompt },
+    });
 
     const tbBtns = Array.from(host.querySelectorAll('.se-toolbar .se-tb-btn'));
     assert.ok(tbBtns.length >= 20, '编辑器工具栏应具备完整格式化按钮');
@@ -356,26 +329,30 @@ async function test(name, fn) {
     const modal = win.document.getElementById('project-modal');
     assert.ok(modal && modal.classList.contains('show'), '表格弹窗必须复用网站通用弹框 #project-modal');
     modal.querySelector('[data-tbl-preset="4x4"]').click();
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(insertedTable)), { rows: 4, cols: 4, withHeaderRow: true }, '点击 4×4 预设应插入 4×4 表格');
+    assert.strictEqual(host.querySelectorAll('table tr').length, 4, '点击 4×4 预设应插入 4 行表格');
+    assert.strictEqual(host.querySelectorAll('table tr')[0].children.length, 4, '点击 4×4 预设应插入 4 列表格');
     assert.ok(!modal.classList.contains('show'), '插入后通用弹框应自动关闭');
 
     // 点击「链接」按钮 → 走网站通用弹框而非 window.prompt
+    editor.setMode('source');
     host.querySelector('.se-toolbar [data-se-cmd="link"]').dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
     assert.strictEqual(promptCalled, false, '插入链接绝不得调用浏览器原生 window.prompt');
     assert.ok(modal.classList.contains('show'), '插入链接须打开网站通用弹框');
     modal.querySelector('#se-link-url').value = 'https://www.bilibili.com';
     modal.querySelector('#project-modal-confirm').click();
     await new Promise(r => setTimeout(r, 10));
-    assert.strictEqual(linkedHref, 'https://www.bilibili.com', '确认后应写入链接');
+    assert.ok(editor.getValue().includes('https://www.bilibili.com'), '确认后应写入链接');
 
     // 点击「视频」按钮 → 走网站通用弹框并插入 B 站视频原子节点
+    editor.setMode('wysiwyg');
     host.querySelector('.se-toolbar [data-se-cmd="video"]').dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
     assert.ok(modal.classList.contains('show'), '插入视频须打开网站通用弹框');
     modal.querySelector('#se-vid-url').value = 'https://www.bilibili.com/video/BV1xx411c7mD';
     modal.querySelector('#se-vid-title').value = '年报解读';
     modal.querySelector('#project-modal-confirm').click();
     await new Promise(r => setTimeout(r, 10));
-    assert.ok(Array.isArray(insertedContent) && insertedContent[0].type === 'videoEmbed', '确认后应插入 videoEmbed 节点');
+    assert.ok(host.querySelector('.se-video-node'), '确认后应插入 videoEmbed 节点');
+    assert.ok(editor.getValue().includes('@[video](https://www.bilibili.com/video/BV1xx411c7mD/ "年报解读")'), '应序列化标准 @[video] 指令');
 
     editor.destroy();
   });

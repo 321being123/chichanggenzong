@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const childProcess = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -407,6 +408,7 @@ function runCheck({ rootDir = path.resolve(__dirname, '..'), changedFiles = [] }
   errors.push(...collectTaskGovernanceImplementationErrors(rootDir));
   errors.push(...collectJobContractErrors(rootDir));
   errors.push(...collectSkillEntryErrors(rootDir));
+  errors.push(...collectCunzaiMarkdownVendorErrors(rootDir));
   errors.push(...collectReadSectionErrors(rootDir, map));
   errors.push(...collectEntryDocumentErrors(rootDir));
   const files = [...new Set(changedFiles.map(normalize).filter(Boolean))];
@@ -548,7 +550,44 @@ function collectSkillEntryErrors(rootDir) {
   return errors;
 }
 
+function collectCunzaiMarkdownVendorErrors(rootDir) {
+  const errors = [];
+  const vendorDir = path.join(rootDir, 'public', 'vendor', 'cunzaimarkdown');
+  const manifestPath = path.join(vendorDir, 'manifest.json');
+  if (!fs.existsSync(vendorDir)) return errors;
+  if (!fs.existsSync(manifestPath)) {
+    errors.push('public/vendor/cunzaimarkdown 缺少 manifest.json，请通过上游 npm.cmd run sync:site 同步');
+    return errors;
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    errors.push(`无法解析 public/vendor/cunzaimarkdown/manifest.json：${err.message}`);
+    return errors;
+  }
+  if (!manifest || manifest.package !== 'cunzaimarkdown' || !manifest.files || typeof manifest.files !== 'object') {
+    errors.push('public/vendor/cunzaimarkdown/manifest.json 结构无效，请通过上游 sync:site 重新生成');
+    return errors;
+  }
+  for (const [fileName, meta] of Object.entries(manifest.files)) {
+    const abs = path.join(vendorDir, fileName);
+    if (!fs.existsSync(abs)) {
+      errors.push(`缺失编辑器同步产物：public/vendor/cunzaimarkdown/${fileName}`);
+      continue;
+    }
+    const actualSha = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+    if (actualSha !== meta.sha256) {
+      errors.push(
+        `检测到手改或损坏的编辑器生成物：public/vendor/cunzaimarkdown/${fileName}（SHA256 与 manifest.json 不符，禁止手改，请回 D:\\Users\\cunzaimarkdown 修改并重新 sync:site）`
+      );
+    }
+  }
+  return errors;
+}
+
 module.exports = {
+  collectCunzaiMarkdownVendorErrors,
   collectReadSectionErrors,
   collectSkillEntryErrors,
   collectVersionErrors,

@@ -7,7 +7,7 @@ const { pool } = require('../db');
 const txControl = require('../repositories/transactionControl');
 const knowledgeRepository = require('../repositories/knowledgeRepository');
 const knowledgeAttachmentRepository = require('../repositories/knowledgeAttachmentRepository');
-const mdMedia = require('../../public/shared/md-media');
+const { MdMedia: mdMedia } = require('../../public/vendor/cunzaimarkdown/core.cjs');
 const store = require('../db/notifications');
 const notificationService = require('./notificationService');
 

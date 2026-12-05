@@ -1872,6 +1872,90 @@
           "### 测试分级与全量结果复用"
         ]
       }
+    },
+    {
+      "id": "markdown-editor",
+      "risk": "high",
+      "paths": [
+        "docs/Markdown编辑器整体优化与重构研发方案_*.md",
+        "docs/知识分享模块_审查与优化执行方案.md",
+        "public/shared/md-safe.js",
+        "public/shared/md-media.js",
+        "public/shared/md-editor.js",
+        "public/vendor/site-editor/**",
+        "public/vendor/vditor/**",
+        "scripts/build-editor-vendor.js",
+        "public/js/knowledge.js",
+        "public/js/presenters/knowledge-presenter.js",
+        "public/css/knowledge.css",
+        "public/share-knowledge.html",
+        "server/services/knowledgeAttachment*.js",
+        "server/test/knowledge-editor*.test.js",
+        "server/test/xss.test.js"
+      ],
+      "keywords": [
+        "Markdown编辑器",
+        "markdown编辑器",
+        "Vditor",
+        "Tiptap",
+        "语雀",
+        "简书",
+        "斜杠菜单",
+        "所见即所得",
+        "分屏预览",
+        "第三方视频",
+        "B站视频",
+        "b23.tv",
+        "视频嵌入",
+        "文章图片附件",
+        "知识库编辑器"
+      ],
+      "read": [
+        "docs/Markdown编辑器整体优化与重构研发方案_20261205.md",
+        "docs/知识分享模块_审查与优化执行方案.md",
+        "docs/前端UI设计系统重构研发方案_20261121.md",
+        "docs/技术架构.md",
+        "docs/生产部署流程.md",
+        "docs/知识索引.md"
+      ],
+      "update": [],
+      "checks": [
+        "npm.cmd run check:knowledge"
+      ],
+      "expandOn": [
+        "CSP内联样式与脚本属性禁令",
+        "DOMPurify单一净化与iframe沙箱",
+        "草稿附件私有鉴权与304缓存",
+        "b23短链与外链图转存SSRF防护",
+        "多账号隔离草稿与单飞保存",
+        "四处阅读面样式一致性"
+      ],
+      "readSections": {
+        "docs/Markdown编辑器整体优化与重构研发方案_20261205.md": [
+          "## 1. 用户已确认的核心决策与一次性交付边界（2026-12-05 正式生效）",
+          "## 3. 现有 Markdown 编辑器与渲染链路 Bug 核查台账（18 项实锤缺陷）",
+          "## 4. 对标语雀与简书：UI/UX 与双模编辑器详细设计",
+          "## 5. 第三方视频流（B 站等）五层安全嵌入设计",
+          "## 6. 图片 WebP 受控附件存储、数据模型与权限契约",
+          "## 8. 一次性完整交付清单、回归验收矩阵与权威文档同步"
+        ],
+        "docs/技术架构.md": [
+          "### 4.3 中间件顺序",
+          "## 5. 前端结构",
+          "### 5.2 全站统一 UI 设计系统与可转债功能页规范",
+          "#### 5.3.1 共用移动端规则",
+          "#### 新功能的权限设计",
+          "### 9.5 知识模块",
+          "### 安全架构执行状态（2026-09-05）"
+        ],
+        "docs/前端UI设计系统重构研发方案_20261121.md": [
+          "## 3. 架构：设计令牌三层结构",
+          "## 4. 设计令牌规格"
+        ],
+        "docs/生产部署流程.md": [
+          "### 测试分级与全量结果复用"
+        ]
+      }
     }
   ]
 }

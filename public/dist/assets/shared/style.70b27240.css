@@ -1366,8 +1366,27 @@ input[type="search"] {
 .project-dialog-overlay { z-index: 3000; }
 .project-dialog-overlay .hidden { display: none !important; }
 .project-dialog-box { width: 400px; }
+.project-dialog-box.is-wide { width: 520px; }
 .project-dialog-message { color: var(--text-secondary); font-size: var(--fs-base); line-height: 1.7; white-space: pre-wrap; }
 .project-dialog-input { margin-top: 14px; }
+.project-modal-body { display: flex; flex-direction: column; gap: 12px; font-size: var(--fs-base); color: var(--text-secondary); }
+.project-modal-field { display: flex; flex-direction: column; gap: 6px; }
+.project-modal-field label { font-size: var(--fs-xs); font-weight: 600; color: var(--text-primary); }
+.project-modal-field input:not([type="file"]):not([type="checkbox"]),
+.project-modal-field textarea,
+.project-modal-field select { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-surface); color: var(--text-primary); font: inherit; }
+.project-modal-field input:not([type="file"]):focus,
+.project-modal-field textarea:focus { outline: none; border-color: var(--primary); box-shadow: var(--focus-ring); }
+.project-modal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.project-modal-row .project-modal-field { flex: 1 1 110px; }
+.project-modal-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-modal-chip { height: var(--btn-h-sm); padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-subtle); color: var(--text-primary); font-size: var(--fs-xs); cursor: pointer; }
+.project-modal-chip:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.project-modal-status { font-size: var(--fs-xs); color: var(--text-muted); min-height: 18px; }
+.project-modal-status.is-error { color: var(--danger); }
+.project-modal-help-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; font-size: 13px; }
+.project-modal-help-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: var(--r-sm); background: var(--bg-subtle); }
+.project-modal-help-item code { font-size: 12px; color: var(--primary); background: var(--bg-surface); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-default); }
 
 /* ===== 账户管理弹窗 ===== */
 .acct-section { margin-top: 4px; margin-bottom: 20px; }
@@ -2429,6 +2448,12 @@ input[type="search"] {
   .modal-actions { flex: 0 0 auto; flex-wrap: wrap; padding-top: 12px; margin-top: 0; }
   .modal-actions .btn { flex: 1; }
   .project-dialog-overlay .modal { width: 400px; }
+  .project-dialog-overlay .modal.is-wide { width: 100%; }
+  .project-modal-help-list { grid-template-columns: 1fr; }
+  .project-modal-field input:not([type="file"]):not([type="checkbox"]),
+  .project-modal-field textarea,
+  .project-modal-field select { min-height: 44px; font-size: 16px; }
+  .project-modal-chip { min-height: 44px; }
   .modal [style*="grid-template-columns"], .admin-view [style*="grid-template-columns"] { grid-template-columns: minmax(0,1fr) !important; }
   .modal table:not(.biz-table) { display: block; max-width: 100%; overflow-x: auto; }
   .toast { width: max-content; max-width: calc(100vw - 24px); bottom: calc(16px + env(safe-area-inset-bottom,0px)); white-space: normal; overflow-wrap: anywhere; }

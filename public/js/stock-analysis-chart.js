@@ -18,7 +18,11 @@
     var history=allHistory.filter(function(r){var d=normalizeDate(r.ann_date||r.ex_date||r.end_date);return d>=startKey&&d<=endKey;});
 
     function controls(){return DateRangeControl.render({id:'stock-analysis-dividend-range',label:'查看分红时间',start:inputDate(range.start),end:inputDate(range.end),activeYears:range.activeYears,presets:[50,30,20,10,5,3]});}
-    var dividendValues=history.map(function(r){return amountValue(r.amount);}).filter(function(v){return v!==null;});
+    // #210：累计分红与归母净利润合计优先对齐同一财年集合（rows），避免港股空 dividend_history 或跨年公告日错位导致显示「--」；
+    // 仅当 rows 中无任何有效分红值时回退 history 汇总，严格区分缺失（null）与真实零（0）。
+    var rowDividendValues=rows.map(function(r){return amountValue(r.dividend);}).filter(function(v){return v!==null;});
+    var historyDividendValues=history.map(function(r){return amountValue(r.amount);}).filter(function(v){return v!==null;});
+    var dividendValues=rowDividendValues.length?rowDividendValues:historyDividendValues;
     var profitValues=rows.map(function(r){return amountValue(r.profit);}).filter(function(v){return v!==null;});
     var totalDividend=dividendValues.length?dividendValues.reduce(function(sum,v){return sum+v;},0):null;
     var totalProfit=profitValues.length?profitValues.reduce(function(sum,v){return sum+v;},0):null;
@@ -26,7 +30,40 @@
     function summary(){return '<div class="stock-analysis-period-summary"><div><span>筛选区间</span><strong>'+escapeHtml(displayDate(startKey))+' 至 '+escapeHtml(displayDate(endKey))+'</strong></div><div><span>累计分红金额（'+escapeHtml(chartCurrency)+'）</span><strong>'+escapeHtml(amountLabel(totalDividend))+'</strong></div><div><span>归母净利润合计（'+escapeHtml(chartCurrency)+'）</span><strong>'+escapeHtml(amountLabel(totalProfit))+'</strong></div><div><span>累计分红率</span><strong>'+escapeHtml(stockAnalysisPercent(cumulativeRatio))+'</strong></div></div>';}
     function historyTable(){
       var historyByYear={};history.forEach(function(r){(historyByYear[r.year]||(historyByYear[r.year]=[])).push(r);});
-      var tableRows=[];rows.slice().reverse().forEach(function(yearRow){var records=historyByYear[yearRow.year]||[];if(records.length)tableRows=tableRows.concat(records);else {var knownDividend=amountValue(yearRow.dividend);tableRows.push({year:yearRow.year,end_date:yearRow.year+'1231',ann_date:yearRow.report_ann_date,div_proc:'未分红',stk_bo_rate:knownDividend===null?null:0,stk_co_rate:knownDividend===null?null:0,cash_div:knownDividend===null?null:0,amount:knownDividend===null?null:0,profit:yearRow.profit,payout_ratio:knownDividend===null?null:0,annual_payout_ratio:knownDividend===null?null:0,no_dividend:true});}});
+      var tableRows=[];rows.slice().reverse().forEach(function(yearRow){
+        var records=historyByYear[yearRow.year]||[];
+        if(records.length){tableRows=tableRows.concat(records);return;}
+        var details=(yearRow.dividend_details||[]).filter(function(d){return (amountValue(d.amount)||0)>0||(amountValue(d.cash_div)!=null?amountValue(d.cash_div):amountValue(d.cash_per_share))>0;});
+        if(details.length){
+          details.forEach(function(d){
+            var amt=amountValue(d.amount);
+            var yrProfit=amountValue(yearRow.profit);
+            tableRows.push({
+              year:yearRow.year,
+              end_date:d.end_date||yearRow.year+'1231',
+              ann_date:d.ann_date||yearRow.report_ann_date||'',
+              record_date:d.record_date||'',
+              ex_date:d.ex_date||'',
+              div_proc:d.div_proc||'实施',
+              stk_bo_rate:d.stk_bo_rate!=null?d.stk_bo_rate:null,
+              stk_co_rate:d.stk_co_rate!=null?d.stk_co_rate:null,
+              cash_div:d.cash_div!=null?d.cash_div:d.cash_per_share,
+              amount:amt,
+              profit:yrProfit,
+              payout_ratio:(amt!==null&&yrProfit!==null&&yrProfit>0)?amt/yrProfit:null,
+              annual_payout_ratio:yearRow.annual_payout_ratio!=null?yearRow.annual_payout_ratio:yearRow.payout_ratio,
+              no_dividend:false
+            });
+          });
+          return;
+        }
+        var knownDividend=amountValue(yearRow.dividend);
+        if(knownDividend!==null&&knownDividend>0){
+          tableRows.push({year:yearRow.year,end_date:yearRow.year+'1231',ann_date:yearRow.report_ann_date,div_proc:'已分红',stk_bo_rate:null,stk_co_rate:null,cash_div:null,amount:knownDividend,profit:yearRow.profit,payout_ratio:yearRow.payout_ratio,annual_payout_ratio:yearRow.annual_payout_ratio!=null?yearRow.annual_payout_ratio:yearRow.payout_ratio,no_dividend:false});
+          return;
+        }
+        tableRows.push({year:yearRow.year,end_date:yearRow.year+'1231',ann_date:yearRow.report_ann_date,div_proc:knownDividend===null?'暂无分红记录':'未分红',stk_bo_rate:knownDividend===null?null:0,stk_co_rate:knownDividend===null?null:0,cash_div:knownDividend===null?null:0,amount:knownDividend===null?null:0,profit:yearRow.profit,payout_ratio:knownDividend===null?null:0,annual_payout_ratio:knownDividend===null?null:0,no_dividend:true});
+      });
       if(!tableRows.length)return '<h4 class="stock-analysis-history-title">历史分红记录</h4><div class="stock-analysis-chart-empty">所选时间内暂无年度记录</div>';
       var counts={};tableRows.forEach(function(r){counts[r.year]=(counts[r.year]||0)+1;});var shown={};
       function perTen(v){var n=amountValue(v);return n===null?'--':stockAnalysisNumber(n*10,3);}
@@ -55,7 +92,7 @@
     var legend='<div class="stock-analysis-chart-legend"><span><i class="profit-swatch"></i>归母净利润</span><span><i class="dividend-swatch"></i>现金分红</span><span><i data-style="height:2px;background:'+ratioColor+'"></i>分红率</span></div>';
     var oldTooltip=document.querySelector('.stock-analysis-chart-tooltip[data-stock-analysis-tooltip]');if(oldTooltip)oldTooltip.remove();el.innerHTML=controls()+summary()+'<div class="stock-analysis-chart">'+legend+'<svg viewBox="0 0 '+W+' '+H+'" data-style="width:100%;min-width:'+W+'px" role="img" aria-label="盈利与分红稳定性图表">'+svg.join('')+'</svg><div class="stock-analysis-chart-tooltip app-tooltip" data-stock-analysis-tooltip="1"></div></div>'+historyTable();if(window.BusinessTable)window.BusinessTable.attach(el,{page:'#main-stock-analysis',top:'.nav',sticky:true});bindFilters();
     var chart=el.querySelector('.stock-analysis-chart'),tooltip=el.querySelector('.stock-analysis-chart-tooltip');document.body.appendChild(tooltip);
-    function tooltipHtml(r){var details=r.dividend_details||[],html='<strong>'+escapeHtml(r.year+'年报'+(r.report_ann_date?'（于'+displayDate(r.report_ann_date)+'公告）':''))+'</strong><div class="tip-row"><i class="tip-color profit-swatch" ></i><span>归母净利润：'+escapeHtml(amountLabel(amountValue(r.profit)))+'</span></div><div class="tip-row"><i class="tip-color dividend-swatch" ></i><span>分红总金额：'+escapeHtml(amountLabel(amountValue(r.dividend)))+'</span></div>';if(details.length)details.forEach(function(d){html+='<div class="tip-detail">'+escapeHtml((d.div_proc?d.div_proc+' · ':'')+displayDate(d.ex_date||d.pay_date||d.ann_date)+' 每股分红'+stockAnalysisNumber(d.cash_div,4)+chartCurrencyName+'，总分红：'+amountLabel(amountValue(d.amount)))+'</div>';});else html+='<div class="tip-detail">本年度无现金分红记录</div>';return html+'<div class="tip-row"><i class="tip-color" data-style="background:'+ratioColor+'"></i><span>分红率：'+escapeHtml(stockAnalysisPercent(r.payout_ratio))+'</span></div>';}
+    function tooltipHtml(r){var details=(r.dividend_details||[]).filter(function(d){return (amountValue(d.amount)||0)>0||(amountValue(d.cash_div)!=null?amountValue(d.cash_div):amountValue(d.cash_per_share))>0;}),html='<strong>'+escapeHtml(r.year+'年报'+(r.report_ann_date?'（于'+displayDate(r.report_ann_date)+'公告）':''))+'</strong><div class="tip-row"><i class="tip-color profit-swatch" ></i><span>归母净利润：'+escapeHtml(amountLabel(amountValue(r.profit)))+'</span></div><div class="tip-row"><i class="tip-color dividend-swatch" ></i><span>分红总金额：'+escapeHtml(amountLabel(amountValue(r.dividend)))+'</span></div>';if(details.length)details.forEach(function(d){var cps=d.cash_div!=null?d.cash_div:d.cash_per_share;html+='<div class="tip-detail">'+escapeHtml((d.div_proc?d.div_proc+' · ':'')+displayDate(d.ex_date||d.pay_date||d.ann_date)+' 每股分红'+stockAnalysisNumber(cps,4)+chartCurrencyName+'，总分红：'+amountLabel(amountValue(d.amount)))+'</div>';});else html+='<div class="tip-detail">本年度无现金分红记录</div>';return html+'<div class="tip-row"><i class="tip-color" data-style="background:'+ratioColor+'"></i><span>分红率：'+escapeHtml(stockAnalysisPercent(r.payout_ratio))+'</span></div>';}
     Array.prototype.forEach.call(el.querySelectorAll('.year-hit'),function(hit){ChartInteraction.bind(hit,tooltip,function(){tooltip.innerHTML=tooltipHtml(rows[Number(hit.getAttribute('data-year-index'))]);tooltip.style.display='block';},function(){tooltip.style.display='none';});});
   }
   window.stockAnalysisRenderStability=renderStabilityChart;

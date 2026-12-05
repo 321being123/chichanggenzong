@@ -60,7 +60,7 @@ function statementVersionRowsOf(facts, type) {
       || Number(b.report_id) - Number(a.report_id));
 }
 
-async function readHkReportFacts(tsCode, limit = 20, tx) {
+async function readHkReportFacts(tsCode, limit = null, tx) {
   const results = await hkRepository.readHkReportFacts(tsCode, limit, tx);
   const groups = new Map();
   results.forEach(({ kind, rows }) => {
@@ -593,11 +593,59 @@ function buildHkAnalysis(data, options = {}) {
     return null;
   }
 
+  // #210：过滤无实际分红的 0 元占位行（ex_date/pay_date 均空且每股分红<=0、总额<=0、无送转），
+  // 并按「除权日 + 每股分红 + 币种」去重择优（优先保留有明确财年与官方分红总额的完整行，
+  // 防止跨来源裸 ID 重复行如 12058529/12170499 重复累计或污染估算标识）。
+  function normYmd(raw) {
+    return String(raw || '').replace(/-/g, '').slice(0, 8);
+  }
+  function isMeaningfulDividendRow(row) {
+    if (!row) return false;
+    const explicit = contract.finite(
+      row.total_dividend != null ? row.total_dividend : (row.total_amount != null ? row.total_amount : row.total_cash_amount)
+    );
+    const cps = contract.finite(row.cash_per_share != null ? row.cash_per_share : (row.cash_div_tax != null ? row.cash_div_tax : row.cash_div));
+    const stkBo = contract.finite(row.stk_bo_rate);
+    const stkCo = contract.finite(row.stk_co_rate);
+    return (explicit !== null && explicit > 0)
+      || (cps !== null && cps > 0)
+      || (stkBo !== null && stkBo > 0)
+      || (stkCo !== null && stkCo > 0);
+  }
+  function dividendRowQualityScore(row) {
+    const explicit = contract.finite(
+      row.total_dividend != null ? row.total_dividend : (row.total_amount != null ? row.total_amount : row.total_cash_amount)
+    );
+    const hasExplicit = explicit !== null && explicit > 0 ? 4 : 0;
+    const hasFiscal = (/^\d{4}/.test(String(row.fiscal_year || '').trim()) || /^\d{4}/.test(String(row.end_date || '').trim())) ? 2 : 0;
+    const hasAnn = normYmd(row.ann_date || row.imp_ann_date) ? 1 : 0;
+    return hasExplicit + hasFiscal + hasAnn;
+  }
+  const dedupedDividends = [];
+  const divEventBestMap = new Map();
+  for (const row of dividends) {
+    if (!isMeaningfulDividendRow(row)) continue;
+    const exYmd = normYmd(row.ex_date);
+    const cps = contract.finite(row.cash_per_share != null ? row.cash_per_share : (row.cash_div_tax != null ? row.cash_div_tax : row.cash_div));
+    const cur = String(row.currency || row.currency_code || currency).toUpperCase();
+    if (exYmd && cps !== null) {
+      const evKey = `${exYmd}|${Math.round(cps * 1e6)}|${cur}`;
+      const prev = divEventBestMap.get(evKey);
+      if (!prev || dividendRowQualityScore(row) > dividendRowQualityScore(prev)) {
+        divEventBestMap.set(evKey, row);
+      }
+    } else {
+      dedupedDividends.push(row);
+    }
+  }
+  const effectiveDividends = [...divEventBestMap.values(), ...dedupedDividends];
+
   const dividendByYear = new Map();
   const unconvertibleDividendYears = new Set();
+  const rawDividendHistoryEntries = [];
   let dividendEstimatedAny = false;
   let dividendEstimationBasis = null;
-  for (const row of dividends) {
+  for (const row of effectiveDividends) {
     const exRaw = row.ex_date || row.pay_date || row.ann_date || null;
     if (!exRaw) continue;
     const { year, inferred } = resolveEventFiscalYear(row);
@@ -606,14 +654,15 @@ function buildHkAnalysis(data, options = {}) {
     const explicitTotal = contract.finite(
       row.total_dividend != null ? row.total_dividend : (row.total_amount != null ? row.total_amount : row.total_cash_amount)
     );
-    const cashPerShare = contract.finite(row.cash_per_share != null ? row.cash_per_share : row.cash_div_tax);
+    const cashPerShare = contract.finite(row.cash_per_share != null ? row.cash_per_share : (row.cash_div_tax != null ? row.cash_div_tax : row.cash_div));
+    const cashPerShareInMarket = cashPerShare !== null ? convertToMarketCurrency(cashPerShare, eventCurrency) : null;
     let totalInMarket = null;
     let isEstimated = false;
-    if (explicitTotal !== null && explicitTotal >= 0) {
+    if (explicitTotal !== null && explicitTotal > 0) {
       totalInMarket = convertToMarketCurrency(explicitTotal, eventCurrency);
     } else {
       const shares = sharesAtDate(exRaw);
-      if (cashPerShare !== null && cashPerShare >= 0 && shares !== null && shares > 0) {
+      if (cashPerShare !== null && cashPerShare > 0 && shares !== null && shares > 0) {
         totalInMarket = convertToMarketCurrency(cashPerShare * shares, eventCurrency);
         isEstimated = true;
         dividendEstimatedAny = true;
@@ -626,19 +675,38 @@ function buildHkAnalysis(data, options = {}) {
       }
       continue;
     }
-    const prev = dividendByYear.get(year) || { total: 0, is_estimated: false, fiscal_year_inferred: false, details: [] };
-    prev.total += totalInMarket;
-    prev.is_estimated = prev.is_estimated || isEstimated;
-    prev.fiscal_year_inferred = prev.fiscal_year_inferred || inferred;
-    prev.details.push({
-      ex_date: String(exRaw),
-      cash_per_share: contract.finite(row.cash_per_share != null ? row.cash_per_share : row.cash_div_tax),
+    const annDate = normYmd(row.ann_date || row.imp_ann_date);
+    const exDate = normYmd(row.ex_date);
+    const payDate = normYmd(row.pay_date);
+    const recordDate = normYmd(row.record_date);
+    const endDate = normYmd(row.end_date) || `${year}1231`;
+    const divProc = String(row.div_proc || row.status || '实施');
+    const detailItem = {
+      ann_date: annDate,
+      ex_date: exDate || normYmd(exRaw),
+      pay_date: payDate,
+      record_date: recordDate,
+      end_date: endDate,
+      div_proc: divProc,
+      cash_per_share: cashPerShare,
+      cash_div: cashPerShareInMarket !== null ? cashPerShareInMarket : cashPerShare,
+      cash_div_original: cashPerShare,
+      cash_div_currency: eventCurrency,
+      stk_bo_rate: contract.finite(row.stk_bo_rate),
+      stk_co_rate: contract.finite(row.stk_co_rate),
+      stk_div: contract.finite(row.stk_div),
       amount: totalInMarket,
       is_estimated: isEstimated,
       basis: isEstimated ? 'estimated_from_shares' : 'official_total',
       fiscal_year_inferred: inferred,
-    });
+    };
+    const prev = dividendByYear.get(year) || { total: 0, is_estimated: false, fiscal_year_inferred: false, details: [] };
+    prev.total += totalInMarket;
+    prev.is_estimated = prev.is_estimated || isEstimated;
+    prev.fiscal_year_inferred = prev.fiscal_year_inferred || inferred;
+    prev.details.push(detailItem);
     dividendByYear.set(year, prev);
+    rawDividendHistoryEntries.push({ year, detail: detailItem });
   }
 
   const validAnnualProfits = annual
@@ -750,7 +818,7 @@ function buildHkAnalysis(data, options = {}) {
     }
   }
 
-  if (dividends.length === 0) {
+  if (effectiveDividends.length === 0) {
     if (latestYearCoverageVerified && contract.finite(latest.dv_ttm) === 0) {
       if (!payoutFromSource) {
         if (latestAnnualProfitInMarket !== null && latestAnnualProfitInMarket > 0) {
@@ -960,7 +1028,7 @@ function buildHkAnalysis(data, options = {}) {
       pb: contract.finite(row.pb),
     };
   });
-  const stabilityYears = annual.slice(0, 20).map(group => {
+  const stabilityYears = annual.slice(0, 50).map(group => {
     const yr = String(group.period_end).slice(0, 4);
     const divEntry = dividendByYear.get(yr);
     // 图表把利润与分红画在同一柱状图，两者必须同币种；统一折算到交易币种（港股为 HKD）。
@@ -983,6 +1051,38 @@ function buildHkAnalysis(data, options = {}) {
       dividend_details: divEntry ? divEntry.details : [],
     };
   });
+  const stabilityYearByYear = new Map(stabilityYears.map(item => [item.year, item]));
+  const dividendHistory = rawDividendHistoryEntries
+    .map(({ year, detail }) => {
+      const yearRow = stabilityYearByYear.get(year) || null;
+      const yearProfit = yearRow ? yearRow.profit : null;
+      const yearDiv = yearRow && yearRow.dividend != null ? yearRow.dividend : (dividendByYear.get(year)?.total ?? null);
+      return {
+        year,
+        end_date: detail.end_date,
+        ann_date: detail.ann_date,
+        record_date: detail.record_date,
+        ex_date: detail.ex_date,
+        pay_date: detail.pay_date,
+        div_proc: detail.div_proc,
+        stk_bo_rate: detail.stk_bo_rate,
+        stk_co_rate: detail.stk_co_rate,
+        stk_div: detail.stk_div,
+        cash_div: detail.cash_div,
+        cash_div_original: detail.cash_div_original,
+        cash_div_currency: detail.cash_div_currency,
+        amount: detail.amount,
+        profit: yearProfit,
+        payout_ratio: detail.amount != null && yearProfit != null && yearProfit > 0 ? detail.amount / yearProfit : null,
+        annual_payout_ratio: yearDiv != null && yearProfit != null && yearProfit > 0 ? yearDiv / yearProfit : null,
+        is_estimated: detail.is_estimated,
+        basis: detail.basis,
+      };
+    })
+    .sort((a, b) => String(b.ann_date || b.ex_date || b.end_date).localeCompare(String(a.ann_date || a.ex_date || a.end_date)));
+  const recentTenYears = stabilityYears.slice(0, 10);
+  const noProfitYears = recentTenYears.filter(r => r.profit == null || r.profit <= 0).map(r => r.year);
+  const noDividendYears = recentTenYears.filter(r => r.dividend === 0).map(r => r.year);
   const latestInterimForGrowth = latestFact && !isAnnual(latestFact) && ofKind(latestFact, 'income') ? latestFact : null;
   const priorInterimForGrowth = latestInterimForGrowth
     ? consolidatedFacts.find(group => ofKind(group, 'income')
@@ -1079,7 +1179,7 @@ function buildHkAnalysis(data, options = {}) {
       status: stability.status, covered_years: stability.coveredYears,
       profitable_each_year: stability.status === contract.FIELD_STATUS.AVAILABLE ? stability.value.profitable : null,
       dividend_each_year: stability.status === contract.FIELD_STATUS.AVAILABLE ? stability.value.dividends : null,
-      no_profit_years: [], no_dividend_years: [], years: stabilityYears, dividend_history: [], reason: '', reason_url: '',
+      no_profit_years: noProfitYears, no_dividend_years: noDividendYears, years: stabilityYears, dividend_history: dividendHistory, reason: '', reason_url: '',
     },
     percentiles: {
       price: null, pe: pePercentile.value, pb: pbPercentile.value,
@@ -1193,13 +1293,52 @@ function hasCoreData(analysis) {
 function safeSnapshotOf(analysis) {
   if (!analysis) return analysis;
   if (analysis.display && analysis.display.formula_version === FORMULA_VERSION) {
-    // 反馈 #157：兼容历史 hk-8 快照（此前 growth 为空壳），只读从已落库年度利润派生盈利增长，避免上线后存量港股仍显示全空。
+    // 反馈 #157 / #210：兼容存量 hk-8 快照，纯内存补齐缺失的 growth 与 stability.dividend_history，
+    // 避免上线后尚未重算的存量港股仍显示累计分红「--」或历史分红「未分红」。
     const hasPeriods = analysis.growth && analysis.growth.periods && Object.keys(analysis.growth.periods).length > 0;
     const years = analysis.stability && Array.isArray(analysis.stability.years) ? analysis.stability.years : [];
+    const existingHist = analysis.stability && Array.isArray(analysis.stability.dividend_history) ? analysis.stability.dividend_history : [];
+    let next = analysis;
     if (!hasPeriods && years.length > 0) {
-      return { ...analysis, growth: computeHkGrowthFromSeries(years) };
+      next = { ...next, growth: computeHkGrowthFromSeries(years) };
     }
-    return analysis;
+    if (existingHist.length === 0 && years.length > 0) {
+      const derivedHist = [];
+      const cleanedYears = years.map(yr => {
+        const rawDetails = Array.isArray(yr.dividend_details) ? yr.dividend_details : [];
+        const validDetails = rawDetails
+          .filter(d => (contract.finite(d.amount) || 0) > 0 || (contract.finite(d.cash_div) || 0) > 0 || (contract.finite(d.cash_per_share) || 0) > 0)
+          .map(d => ({ ...d, cash_div: d.cash_div != null ? d.cash_div : d.cash_per_share }));
+        validDetails.forEach(d => {
+          const amt = contract.finite(d.amount);
+          const profit = contract.finite(yr.profit);
+          derivedHist.push({
+            year: yr.year,
+            end_date: d.end_date || `${yr.year}1231`,
+            ann_date: d.ann_date || yr.report_ann_date || '',
+            record_date: d.record_date || '',
+            ex_date: d.ex_date || '',
+            pay_date: d.pay_date || '',
+            div_proc: d.div_proc || '实施',
+            stk_bo_rate: d.stk_bo_rate ?? null,
+            stk_co_rate: d.stk_co_rate ?? null,
+            stk_div: d.stk_div ?? null,
+            cash_div: d.cash_div,
+            amount: amt,
+            profit,
+            payout_ratio: amt != null && profit != null && profit > 0 ? amt / profit : null,
+            annual_payout_ratio: yr.annual_payout_ratio ?? yr.payout_ratio ?? null,
+            is_estimated: !!d.is_estimated,
+          });
+        });
+        return { ...yr, dividend_details: validDetails };
+      });
+      if (derivedHist.length > 0) {
+        derivedHist.sort((a, b) => String(b.ann_date || b.ex_date || b.end_date).localeCompare(String(a.ann_date || a.ex_date || a.end_date)));
+        next = { ...next, stability: { ...next.stability, years: cleanedYears, dividend_history: derivedHist } };
+      }
+    }
+    return next;
   }
   const unavailable = { value: null, status: contract.FIELD_STATUS.SOURCE_UNAVAILABLE, reason: 'source_currency_unverified' };
   const display = { ...(analysis.display || {}), field_status: {

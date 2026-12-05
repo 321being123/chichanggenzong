@@ -222,13 +222,14 @@ async function test(name, fn) {
     assert.ok(!memberJs.includes('确认提交申请'), '不得残留「确认提交申请」');
     assert.ok(!memberJs.includes('已估值'), '#204 会员端不得残留晦涩「已估值」文案');
     assert.ok(memberJs.includes('计价正常'), '#204 须改为直白「计价正常」');
-    assert.ok(memberJs.includes('data-hr-stock-note'), '#203 会员端须支持单只股票备注说明输入');
+    // #207 用户确认持仓分析不提供单股备注功能，改为每只股票行末直接填写/展示分析说明
+    assert.ok(!memberJs.includes('<th>备注说明（选填）</th>'), '#207 会员预览表不再展示单股备注输入框');
 
     const adminHrJs = read('public/js/admin-holdings-review.js');
     assert.ok(!adminHrJs.includes('已估值'), '#204 后台工作台不得残留晦涩「已估值」文案');
     assert.ok(adminHrJs.includes('计价正常'), '#204 后台工作台须改为「计价正常」');
-    assert.ok(adminHrJs.includes('<th>备注说明</th>'), '#203 后台工作台持仓表须含单股「备注说明」列');
-    assert.ok(adminHrJs.includes('会员备注：'), '#203 逐股分析卡片须回显会员备注');
+    assert.ok(adminHrJs.includes('<th>分析说明</th>'), '#207 后台工作台持仓表最右侧须为行内「分析说明」列');
+    assert.ok(!adminHrJs.includes('<th>备注说明</th>'), '#207 后台工作台不再展示冗余「备注说明」列');
   });
 
   await test('#205 标杆持仓使用 64 位字符串 accountId 切换成功（行为实测 + 后端路由校验）', async () => {

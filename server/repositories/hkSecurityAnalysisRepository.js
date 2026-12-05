@@ -99,8 +99,9 @@ const REPORT_SELECTS = Object.freeze({
 });
 const REPORT_KINDS = Object.freeze(['income', 'balance', 'cashflow']);
 
-async function readHkReportFacts(tsCode, limit = 12, tx) {
+async function readHkReportFacts(tsCode, limit = null, tx) {
   const runner = tx || pool;
+  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
   const results = await Promise.all(REPORT_KINDS.map(kind => runner.query(
     `SELECT '${kind}' AS kind,to_char(w.period_end,'YYYY-MM-DD') AS period_end,
             COALESCE(NULLIF(w.period_type,'unknown'),NULLIF(r.period_type,'unknown'),CASE lower(r.raw_payload->>'report_period_label') WHEN 'annual_report' THEN 'annual' WHEN 'annual' THEN 'annual' WHEN 'year_report' THEN 'annual' WHEN 'semi_annual_report' THEN 'semiannual' WHEN 'semiannual_report' THEN 'semiannual' WHEN 'interim_report' THEN 'semiannual' WHEN 'second_quarterly_report' THEN 'semiannual' WHEN 'first_quarterly_report' THEN 'q1' WHEN 'quarterly_report' THEN 'q1' WHEN 'q1' THEN 'q1' WHEN 'third_quarterly_report' THEN 'q3' WHEN 'q3' THEN 'q3' WHEN 'fourth_quarterly_report' THEN 'annual' WHEN 'q4' THEN 'annual' END,'unknown') AS period_type,
@@ -116,8 +117,8 @@ async function readHkReportFacts(tsCode, limit = 12, tx) {
        LEFT JOIN ops.data_sources ds ON ds.source_id=COALESCE(w.source_id,r.source_id)
       WHERE i.canonical_code=$1 AND ${reportMarketPredicate('r', 'w', "'HK'")}
         AND ${latestMarketReportPredicate('r', "'HK'", REPORT_TABLES[kind])}
-      ORDER BY w.period_end DESC,w.announced_at DESC NULLS LAST,w.report_id DESC LIMIT $2`,
-    [tsCode, limit]
+      ORDER BY w.period_end DESC,w.announced_at DESC NULLS LAST,w.report_id DESC${hasLimit ? ' LIMIT $2' : ''}`,
+    hasLimit ? [tsCode, Number(limit)] : [tsCode]
   )));
   return results.map((result, index) => ({ kind: REPORT_KINDS[index], rows: result.rows }));
 }

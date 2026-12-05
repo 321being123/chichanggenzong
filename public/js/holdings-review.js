@@ -237,7 +237,6 @@
         consentVersion: state.preview.consentVersion,
         consentConfirmed: true,
         memberNote: state.memberNote,
-        stockNotes: collectStockNotes(),
       });
       toast(res.idempotentReplay ? '该持仓分析已提交，已为您打开记录' : '持仓分析已提交');
       state.preview = null;
@@ -404,7 +403,7 @@
       + esc(snap.scopeNotice || '') + ' 快照计价时点：' + esc(fmtTime(snap.valuationAt))
       + ' · 组合净资产：<strong>' + esc(fmtMoney(snap.totalNetAssetCny)) + '</strong>'
       + '（证券市值 ' + esc(fmtMoney(snap.totalSecuritiesMvCny)) + ' · 现金 ' + esc(fmtMoney(snap.totalCashCny)) + '）。'
-      + '处理人将查看所选账户的真实持仓明细（含账户名、股数、现价、市值、现金与单股备注），不含成本与浮盈亏。</div>';
+      + '处理人将查看所选账户的真实持仓明细（含账户名、股数、现价、市值与现金），不含成本与浮盈亏。</div>';
     if (snap.valuationIncomplete) {
       html += '<div class="hr-banner hr-banner-warn">部分证券缺少已落库价格或对应币种汇率，以下占比口径为「' + esc(snap.ratioBaseLabel) + '」。</div>';
     }
@@ -417,32 +416,27 @@
 
     html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
       + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
-      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价状态</th><th>备注说明（选填）</th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价状态</th>'
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
-      var noteVal = Object.prototype.hasOwnProperty.call(state.stockNotes, h.secKey)
-        ? state.stockNotes[h.secKey]
-        : (h.memberNote || '');
       html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
         + '<td>' + esc(accountsLabel(h)) + '</td>'
         + '<td>' + esc(fmtPrice(h.price, h.currency)) + '</td>'
         + '<td>' + esc(fmtQty(h.quantity)) + '</td>'
         + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
         + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
-        + '<td>' + pricingStatusHtml(h) + '</td>'
-        + '<td class="hr-stock-note-cell"><input type="text" class="hr-stock-note-input" data-hr-stock-note="' + esc(h.secKey)
-        + '" maxlength="500" placeholder="可说明买入逻辑或关注点" value="' + esc(noteVal) + '"></td></tr>';
+        + '<td>' + pricingStatusHtml(h) + '</td></tr>';
     });
     html += '<tr><td colspan="6"><strong>现金</strong></td><td><strong>' + esc(fmtMoney(snap.totalCashCny)) + '</strong></td>'
       + '<td><strong>' + esc(fmtPct(snap.cashRatio)) + '</strong></td>'
-      + '<td>' + (snap.isLeveraged ? '融资负现金' : '正常') + '</td><td class="hr-muted">—</td></tr>';
+      + '<td>' + (snap.isLeveraged ? '融资负现金' : '正常') + '</td></tr>';
     html += '</tbody></table></div>';
 
     html += '<div class="hr-field hr-mt-14"><label for="hr-member-note">2. 补充背景说明（选填，例如投资目标、风险偏好）</label>'
       + '<textarea id="hr-member-note" placeholder="可简要说明本次重点关注的问题（勿填写账户密码或敏感隐私）">' + esc(state.memberNote) + '</textarea></div>';
 
     html += '<label class="hr-consent"><input type="checkbox" id="hr-consent-check"' + (state.consentConfirmed ? ' checked' : '') + '>'
-      + '<span>我已核对上述纳入范围与真实持仓快照，同意仅就本次分析授权平台处理人查看所选账户的真实持仓明细与单股备注，并知悉：' + esc(p.disclaimer || '') + '</span></label>';
+      + '<span>我已核对上述纳入范围与真实持仓快照，同意仅就本次分析授权平台处理人查看所选账户的真实持仓明细，并知悉：' + esc(p.disclaimer || '') + '</span></label>';
 
     html += '<div class="hr-actions">'
       + '<button type="button" class="btn btn-primary" data-hr-act="submit"' + (p.canSubmit ? '' : ' disabled') + '>确认提交（占用当前期 1 次额度）</button>'
@@ -491,9 +485,13 @@
         + '<div class="hr-actions"><button type="button" class="btn btn-primary btn-sm" data-hr-act="submit-supplement" data-id="' + esc(req.id) + '">提交补充说明</button></div></div>';
     }
 
+    var stockAnalysisMap = new Map();
     if (d.latestReport) {
       var rep = d.latestReport;
       var c = rep.content_payload || {};
+      (c.stockAnalyses || []).forEach(function (sa) {
+        if (sa && sa.secKey) stockAnalysisMap.set(sa.secKey, sa.commentary || sa.dataLimitation || '');
+      });
       html += '<div class="hr-card-title hr-mt-14"><span>已发布分析报告（v' + esc(rep.version) + '）</span>'
         + '<span class="hr-muted">发布时间：' + esc(fmtTime(rep.published_at)) + '</span></div>';
       html += '<div class="hr-field"><label>整体判断</label><div class="hr-report-block">' + esc(c.overallJudgement || '') + '</div></div>';
@@ -503,26 +501,24 @@
       if (c.reviewConditions) {
         html += '<div class="hr-field"><label>后续复核条件</label><div class="hr-report-block">' + esc(c.reviewConditions) + '</div></div>';
       }
-      if (Array.isArray(c.stockAnalyses) && c.stockAnalyses.length) {
-        html += '<div class="hr-field"><label>逐股分析与财报复核</label>';
-        c.stockAnalyses.forEach(function (sa) {
-          var fi = finMap.get(sa.secKey);
-          html += '<div class="hr-stock-card"><div class="hr-stock-card-head"><strong>' + esc(sa.code) + ' ' + esc(sa.name) + '</strong>'
-            + renderFinancialBadge(fi) + '</div>'
-            + '<div class="hr-stock-comment">' + esc(sa.commentary || sa.dataLimitation || '—') + '</div></div>';
-        });
-        html += '</div>';
-      }
       html += '<div class="hr-muted">' + esc(d.disclaimer || '') + '</div>';
     }
 
-    // 快照持仓明细
+    // 快照持仓明细（#207：不提供单股备注；报告已发布时，每只股票的分析说明直接紧跟同行最右侧展示）
+    var hasReport = Boolean(d.latestReport);
     html += '<div class="hr-card-title hr-mt-16"><span>冻结持仓快照</span><span class="hr-muted">' + esc(snap.scopeNotice || '')
       + (snap.totalNetAssetCny != null ? (' · 组合净资产 ' + esc(fmtMoney(snap.totalNetAssetCny)) + ' · 现金 ' + esc(fmtMoney(snap.totalCashCny))) : '')
       + '</span></div>';
+    var isLegacyV1 = !(Number(snap.schemaVersion) >= 2)
+      && (snap.holdings || []).length > 0
+      && (snap.holdings || []).every(function (h) { return h.price == null && h.quantity == null && h.marketValueCny == null; });
+    if (isLegacyV1) {
+      html += '<div class="hr-banner hr-banner-info">该单据提交于实名明细上线前（旧版匿名快照），未采集现价、数量与市值。</div>';
+    }
     html += '<div class="hr-table-scroll"><table class="hr-table"><thead><tr>'
       + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
-      + esc(snap.ratioBaseLabel || '占比') + '</th><th>财报复核</th><th>备注说明</th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>财报复核</th>'
+      + (hasReport ? '<th>分析说明</th>' : '')
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
       html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
@@ -532,7 +528,8 @@
         + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
         + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
         + '<td>' + renderFinancialBadge(finMap.get(h.secKey)) + '</td>'
-        + '<td class="hr-stock-note-text">' + esc(h.memberNote || '—') + '</td></tr>';
+        + (hasReport ? ('<td class="hr-stock-analysis-text">' + esc(stockAnalysisMap.get(h.secKey) || '—') + '</td>') : '')
+        + '</tr>';
     });
     html += '</tbody></table></div></div>';
     return html;

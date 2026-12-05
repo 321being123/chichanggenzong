@@ -214,33 +214,55 @@
   async function requestInfoAction() {
     var req = wb.activeDetail && wb.activeDetail.request;
     if (!req) return;
-    var promptText = window.prompt('请输入需要会员补充说明的内容：');
-    if (!promptText || !promptText.trim()) return;
-    try {
-      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/request-info', {
-        prompt: promptText.trim(),
+    var body = '<div class="hr-field"><label for="hr-modal-prompt">需要会员补充说明的内容</label>'
+      + '<textarea id="hr-modal-prompt" rows="3" placeholder="请输入需要会员补充说明的问题…"></textarea></div>';
+    var actions = '<button type="button" class="btn btn-primary btn-sm" id="hr-modal-confirm">发送通知</button>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-act="closeAdminModal">取消</button>';
+    openAdminModal('要求会员补充说明 #' + req.id, body, actions);
+    var btn = document.getElementById('hr-modal-confirm');
+    if (btn) {
+      btn.addEventListener('click', async function () {
+        var promptText = ((document.getElementById('hr-modal-prompt') || {}).value || '').trim();
+        if (!promptText) { showToast('请输入需要补充说明的内容'); return; }
+        try {
+          await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/request-info', {
+            prompt: promptText,
+          });
+          closeAdminModal();
+          showToast('已通知会员补充说明');
+          await openRequestDetail(req.id);
+        } catch (e) {
+          showToast(e.message || '操作失败');
+        }
       });
-      showToast('已通知会员补充说明');
-      await openRequestDetail(req.id);
-    } catch (e) {
-      showToast(e.message || '操作失败');
     }
   }
 
   async function declineAction() {
     var req = wb.activeDetail && wb.activeDetail.request;
     if (!req) return;
-    var reason = window.prompt('请输入无法受理的原因（确认后将返还原权益期额度）：');
-    if (!reason || !reason.trim()) return;
-    try {
-      await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/decline', {
-        reason: reason.trim(),
+    var body = '<div class="hr-field"><label for="hr-modal-decline">无法受理的原因（确认后将返还原权益期额度）</label>'
+      + '<textarea id="hr-modal-decline" rows="3" placeholder="请说明无法受理的原因…"></textarea></div>';
+    var actions = '<button type="button" class="btn btn-danger btn-sm" id="hr-modal-decline-ok">确认关闭并退回额度</button>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-act="closeAdminModal">取消</button>';
+    openAdminModal('无法受理持仓分析 #' + req.id, body, actions);
+    var btn = document.getElementById('hr-modal-decline-ok');
+    if (btn) {
+      btn.addEventListener('click', async function () {
+        var reason = ((document.getElementById('hr-modal-decline') || {}).value || '').trim();
+        if (!reason) { showToast('请填写无法受理的原因'); return; }
+        try {
+          await adminReq('POST', '/api/admin/holdings-review/requests/' + encodeURIComponent(req.id) + '/decline', {
+            reason: reason,
+          });
+          closeAdminModal();
+          showToast('已关闭并返还原期额度');
+          wb.activeDetail = null;
+          await loadWorkbench();
+        } catch (e) {
+          showToast(e.message || '关闭失败');
+        }
       });
-      showToast('已关闭并返还原期额度');
-      wb.activeDetail = null;
-      await loadWorkbench();
-    } catch (e) {
-      showToast(e.message || '关闭失败');
     }
   }
 
@@ -261,8 +283,17 @@
     } catch (e) {
       if (e.data && e.data.code === 'FINANCIAL_BASELINES_CHANGED') {
         var names = (e.data.changedItems || []).map(function (i) { return i.code + ' ' + i.name; }).join('、');
-        var ok = window.confirm('草稿锁定后以下标的披露了新财报或更正：' + names + '。是否已复核并按最新财报确认发布？');
-        if (ok) await publishAction(revisionKind, true);
+        var body = '<p class="hr-modal-text">草稿锁定后以下标的披露了新财报或更正：<strong>' + esc(names) + '</strong>。是否已复核并按最新财报确认发布？</p>';
+        var actions = '<button type="button" class="btn btn-primary btn-sm" id="hr-modal-pub-ok">确认按最新财报发布</button>'
+          + '<button type="button" class="btn btn-outline btn-sm" data-act="closeAdminModal">取消</button>';
+        openAdminModal('财报基线已更新', body, actions);
+        var btn = document.getElementById('hr-modal-pub-ok');
+        if (btn) {
+          btn.addEventListener('click', async function () {
+            closeAdminModal();
+            await publishAction(revisionKind, true);
+          });
+        }
         return;
       }
       showToast(e.message || '发布失败');
@@ -314,10 +345,19 @@
       html += '<div class="hr-field"><label>会员文字补充（' + esc(fmtTime(req.supplement_updated_at)) + '）</label><div class="hr-report-block">' + esc(req.supplement_note) + '</div></div>';
     }
 
-    // 真实持仓表（#202 展示真实账户/现价/数量/市值/占比；#203 最右侧展示单股备注；#204 改用直白「计价正常」文案）
+    var isLegacyV1Snapshot = !(Number(snap.schemaVersion) >= 2)
+      && (snap.holdings || []).length > 0
+      && (snap.holdings || []).every(function (h) { return h.price == null && h.quantity == null && h.marketValueCny == null; });
+    if (isLegacyV1Snapshot) {
+      html += '<div class="hr-banner hr-banner-warn"><strong>旧版匿名快照提示：</strong>该单据提交于实名真实持仓明细上线前，历史快照未采集现价、数量与市值；新提交的持仓分析单据将自动展示真实账户、现价、数量与市值。</div>';
+    }
+
+    var disabled = req.paused_by_revocation || req.status === 'withdrawn' || req.status === 'declined';
+
+    // 真实持仓表（#202 展示真实账户/现价/数量/市值/占比；#204 改用直白「计价正常」文案；#207 移除冗余备注列与下方逐股卡片，直接在每行最右侧填写分析说明）
     html += '<div class="hr-table-scroll hr-table-scroll-mb"><table class="hr-table"><thead><tr>'
       + '<th>代码</th><th>名称</th><th>分类</th><th>账户</th><th>现价</th><th>数量</th><th>市值（元）</th><th>'
-      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价 / 财报核对</th><th>备注说明</th>'
+      + esc(snap.ratioBaseLabel || '占比') + '</th><th>计价 / 财报核对</th><th>分析说明</th>'
       + '</tr></thead><tbody>';
     (snap.holdings || []).forEach(function (h) {
       var fi = finMap.get(h.secKey);
@@ -331,7 +371,8 @@
         + '<td>' + esc(fmtMoney(h.marketValueCny)) + '</td>'
         + '<td>' + esc(fmtPct(h.ratio)) + '</td>'
         + '<td>' + priceState + (fi ? (' · ' + esc(fi.label)) : '') + '</td>'
-        + '<td class="hr-stock-note-text">' + esc(h.memberNote || '—') + '</td></tr>';
+        + '<td class="hr-stock-analysis-cell"><textarea class="hr-stock-analysis-input" rows="2" data-hr-stock="' + esc(h.secKey)
+        + '" placeholder="填写该标的分析说明…"' + (disabled ? ' disabled' : '') + '>' + esc(stockDraftMap.get(h.secKey) || '') + '</textarea></td></tr>';
     });
     if (snap.totalCashCny != null || snap.cashRatio != null) {
       html += '<tr><td colspan="6"><strong>现金</strong></td><td><strong>' + esc(fmtMoney(snap.totalCashCny)) + '</strong></td>'
@@ -340,27 +381,14 @@
     }
     html += '</tbody></table></div>';
 
-    // 报告编写区
+    // 整体报告编写区（逐股分析已并入上方持仓表每行最右侧）
     html += '<div class="hr-field"><label for="hr-draft-overall">整体判断（必填）</label>'
-      + '<textarea id="hr-draft-overall">' + esc(draft.overallJudgement || '') + '</textarea></div>';
+      + '<textarea id="hr-draft-overall"' + (disabled ? ' disabled' : '') + '>' + esc(draft.overallJudgement || '') + '</textarea></div>';
     html += '<div class="hr-field"><label for="hr-draft-risks">风险暴露与提示</label>'
-      + '<textarea id="hr-draft-risks">' + esc(draft.riskHighlights || '') + '</textarea></div>';
+      + '<textarea id="hr-draft-risks"' + (disabled ? ' disabled' : '') + '>' + esc(draft.riskHighlights || '') + '</textarea></div>';
     html += '<div class="hr-field"><label for="hr-draft-conditions">复核条件</label>'
-      + '<textarea id="hr-draft-conditions">' + esc(draft.reviewConditions || '') + '</textarea></div>';
+      + '<textarea id="hr-draft-conditions"' + (disabled ? ' disabled' : '') + '>' + esc(draft.reviewConditions || '') + '</textarea></div>';
 
-    html += '<div class="hr-field"><label>逐股分析 / 资料不足说明</label>';
-    (snap.holdings || []).forEach(function (h) {
-      var noteHtml = h.memberNote
-        ? '<div class="hr-stock-member-note">会员备注：' + esc(h.memberNote) + '</div>'
-        : '';
-      html += '<div class="hr-stock-card"><div class="hr-stock-card-head"><strong>' + esc(h.code) + ' ' + esc(h.name)
-        + '（' + esc(fmtPct(h.ratio)) + (h.marketValueCny != null ? (' · ' + esc(fmtMoney(h.marketValueCny))) : '') + '）</strong></div>'
-        + noteHtml
-        + '<textarea data-hr-stock="' + esc(h.secKey) + '" placeholder="填写该标的分析与说明…">' + esc(stockDraftMap.get(h.secKey) || '') + '</textarea></div>';
-    });
-    html += '</div>';
-
-    var disabled = req.paused_by_revocation || req.status === 'withdrawn' || req.status === 'declined';
     html += '<div class="hr-actions">'
       + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="save-draft"' + (disabled ? ' disabled' : '') + '>保存草稿</button>';
     if (req.status !== 'published') {

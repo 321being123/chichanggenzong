@@ -842,6 +842,12 @@ async function syncOfficialDividends(client, instrumentId, sourceId, rows) {
     const declaredTotal = finite(row.total_cash_amount);
     const amount = declaredTotal != null ? declaredTotal
       : (cashPre != null && base != null ? cashPre * base * 10000 : null);
+    // #210：过滤理杏仁无分红季度公告占位行（无现金、无送转、无除权/派息日），避免重复写入 0 元脏记录污染分红明细与估算标识。
+    const stkBo = finite(row.stk_bo_rate);
+    const stkCo = finite(row.stk_co_rate);
+    if (!(cashPre > 0) && !(amount > 0) && !(stkBo > 0) && !(stkCo > 0) && !asDate(row.ex_date) && !asDate(row.pay_date)) {
+      continue;
+    }
     const newKey = officialDividendSourceKey(row, instrumentId);
     const { effectiveKey, skipWrite } = await resolveAndUpgradeDividendSourceKey(client, {
       instrumentId,

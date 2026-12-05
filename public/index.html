@@ -501,25 +501,25 @@
         <div id="ks-edit-view" class="hidden ks-studio-view">
           <div class="ks-edit-topbar ks-studio-topbar">
             <div class="ks-edit-back-group">
-              <button id="ks-edit-cancel" type="button" class="ks-back-btn">← 返回文章列表</button>
+              <button id="ks-edit-cancel" type="button" class="ks-icon-btn" title="返回文章列表" aria-label="返回文章列表"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
               <button id="ks-return-source" type="button" class="ks-back-btn" hidden>← 返回原分析页</button>
-              <button id="ks-studio-drawer-toggle" type="button" class="ks-btn-ghost" title="展开/收起左侧文集与草稿">☰ 文集</button>
+              <button id="ks-studio-drawer-toggle" type="button" class="ks-icon-btn" title="展开/收起左侧文集与草稿" aria-label="文集与草稿"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
             </div>
             <div class="ks-studio-status" id="ks-save-status" aria-live="polite">未修改</div>
             <div class="ks-edit-actions">
               <div class="ks-mode-switch" id="ks-mode-switch" role="group" aria-label="编辑模式切换">
-                <button type="button" class="ks-mode-btn is-active" data-ks-mode="wysiwyg">所见即所得</button>
-                <button type="button" class="ks-mode-btn" data-ks-mode="split">分屏</button>
-                <button type="button" class="ks-mode-btn" data-ks-mode="source">源码</button>
+                <button type="button" class="ks-mode-btn is-active" data-ks-mode="wysiwyg" title="所见即所得">所见即所得</button>
+                <button type="button" class="ks-mode-btn" data-ks-mode="split" title="源码分屏预览">分屏</button>
+                <button type="button" class="ks-mode-btn" data-ks-mode="source" title="纯 Markdown 源码">源码</button>
               </div>
-              <button id="ks-studio-wide-toggle" type="button" class="ks-btn-ghost" title="切换标准 840px / 宽表 1160px 版心">宽屏</button>
-              <button id="ks-studio-outline-toggle" type="button" class="ks-btn-ghost" title="展开/收起右侧大纲">大纲</button>
-              <button id="ks-studio-fullscreen-toggle" type="button" class="ks-btn-ghost" title="专注全屏">全屏</button>
-              <button id="ks-insert-snapshot" type="button" class="ks-btn-ghost" hidden>📌 插入客观快照</button>
-              <button id="ks-import-url" type="button" class="ks-btn-ghost">导入链接</button>
-              <button id="ks-import-file" type="button" class="ks-btn-ghost">导入文件</button>
-              <button id="ks-export-pdf" type="button" class="ks-btn-ghost">导出 PDF</button>
-              <button id="ks-export-md" type="button" class="ks-btn-ghost">下载 .md</button>
+              <button id="ks-studio-wide-toggle" type="button" class="ks-icon-btn" title="切换标准 / 宽屏版心" aria-label="切换宽屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 8 4 4-4 4"/><path d="m6 8-4 4 4 4"/><path d="M2 12h20"/></svg></button>
+              <button id="ks-studio-outline-toggle" type="button" class="ks-icon-btn" title="展开/收起右侧大纲" aria-label="目录大纲"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h1"/><path d="M3 12h1"/><path d="M3 19h1"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg></button>
+              <button id="ks-studio-fullscreen-toggle" type="button" class="ks-icon-btn" title="专注全屏" aria-label="专注全屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+              <button id="ks-insert-snapshot" type="button" class="ks-icon-btn" title="插入客观快照" aria-label="插入客观快照" hidden><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>
+              <button id="ks-import-url" type="button" class="ks-icon-btn" title="导入链接" aria-label="导入链接"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></button>
+              <button id="ks-import-file" type="button" class="ks-icon-btn" title="导入文件（.md / .txt / .docx）" aria-label="导入文件"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
+              <button id="ks-export-pdf" type="button" class="ks-icon-btn" title="导出 PDF / 打印" aria-label="导出 PDF"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg></button>
+              <button id="ks-export-md" type="button" class="ks-icon-btn" title="下载 Markdown (.md)" aria-label="下载 Markdown"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg></button>
               <span class="ks-toolbar-sep"></span>
               <button id="ks-save-draft" type="button">保存草稿</button>
               <button id="ks-publish" type="button">发布文章</button>

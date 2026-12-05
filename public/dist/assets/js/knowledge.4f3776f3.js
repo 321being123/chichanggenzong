@@ -1395,8 +1395,23 @@ async function ksReadEditorForm() {
   return { title: title, categoryId: categoryId, content: editor.getValue() };
 }
 
-// ---------- 导入（链接 / 文件） ----------
+// ---------- 导入（链接 / 文件，#209 统一使用网站通用弹框 projectModal） ----------
 function ksToggleImport(kind) {
+  if (typeof window.projectModal === 'function') {
+    const isUrl = kind === 'url';
+    window.projectModal({
+      title: isUrl ? '导入文章链接' : '导入本地文档',
+      confirmText: isUrl ? '开始抓取' : '上传解析',
+      contentHtml: isUrl
+        ? '<div class="project-modal-field"><label for="ks-modal-import-url">文章链接</label><input type="url" id="ks-modal-import-url" placeholder="粘贴文章链接，自动抓取正文"></div><div id="ks-modal-import-status" class="project-modal-status"></div>'
+        : '<div class="project-modal-field"><label for="ks-modal-import-file">选择文件（支持 .md / .markdown / .txt / .docx）</label><input type="file" id="ks-modal-import-file" accept=".md,.markdown,.txt,.docx"></div><div id="ks-modal-import-status" class="project-modal-status"></div>',
+      onConfirm: async function () {
+        const ok = isUrl ? await ksImportUrlGo() : await ksImportFileGo();
+        return ok ? true : false;
+      },
+    });
+    return;
+  }
   const panel = ksEl('ks-import-panel');
   if (!panel) return;
   const wasOpenSame = !panel.classList.contains('hidden') && panel.dataset.kind === kind;
@@ -1411,16 +1426,25 @@ function ksToggleImport(kind) {
 }
 
 function ksReadImportUrl() {
+  const modalInput = document.getElementById('ks-modal-import-url');
+  if (modalInput) return modalInput.value.trim();
   const input = ksEl('ks-import-url-input');
   return input ? input.value.trim() : '';
 }
 
 function ksReadImportFile() {
+  const modalInput = document.getElementById('ks-modal-import-file');
+  if (modalInput && modalInput.files && modalInput.files.length) return modalInput.files[0];
   const input = ksEl('ks-import-file-input');
   return (input && input.files && input.files.length) ? input.files[0] : null;
 }
 
 function ksSetImportStatus(text) {
+  const modalSt = document.getElementById('ks-modal-import-status');
+  if (modalSt) {
+    modalSt.textContent = text;
+    modalSt.classList.toggle('is-error', /失败/.test(String(text || '')));
+  }
   const st = ksEl('ks-import-status');
   if (st) st.textContent = text;
 }
@@ -1737,7 +1761,14 @@ function initKnowledgeEvents() {
   bind('ks-studio-fullscreen-toggle', 'click', function () {
     var on = document.body.classList.toggle('is-editor-fullscreen');
     var btn = ksEl('ks-studio-fullscreen-toggle');
-    if (btn) btn.textContent = on ? '退出全屏' : '全屏';
+    if (btn) {
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('title', on ? '退出专注全屏' : '专注全屏');
+      btn.setAttribute('aria-label', on ? '退出专注全屏' : '专注全屏');
+      btn.innerHTML = on
+        ? '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>'
+        : '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+    }
   });
   bind('ks-studio-new-note', 'click', function () { ksOpenEditor(null); });
 

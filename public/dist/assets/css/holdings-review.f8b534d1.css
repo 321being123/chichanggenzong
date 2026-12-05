@@ -51,9 +51,13 @@
 .hr-stock-note-cell { min-width: 180px; }
 .hr-stock-note-input { width: 100%; box-sizing: border-box; height: var(--btn-h-sm, 28px); padding: 0 8px; border: 1px solid var(--border-strong, #cbd5e1); border-radius: var(--r-sm, 6px); font-size: 12px; font-family: inherit; background: var(--bg-surface, #fff); color: var(--text-primary, #0f172a); }
 .hr-stock-note-text { min-width: 140px; max-width: 280px; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--text-secondary, #334155); }
+.hr-stock-analysis-cell { min-width: 240px; width: 28%; }
+.hr-stock-analysis-input { width: 100%; box-sizing: border-box; min-height: 54px; padding: 6px 8px; border: 1px solid var(--border-strong, #cbd5e1); border-radius: var(--r-sm, 6px); font-size: 13px; line-height: 1.5; font-family: inherit; resize: vertical; background: var(--bg-surface, #fff); color: var(--text-primary, #0f172a); }
+.hr-stock-analysis-text { min-width: 200px; max-width: 360px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.55; color: var(--text-primary, #0f172a); }
+.hr-modal-text { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--text-secondary, #334155); }
 .hr-stock-member-note { margin-bottom: 8px; padding: 6px 10px; border-radius: 6px; background: var(--bg-subtle, #f8fafc); border-left: 3px solid var(--primary, #2563eb); font-size: 12px; color: var(--text-secondary, #334155); white-space: pre-wrap; }
 @media (max-width: 760px) {
   .hr-card { padding: 12px; }
   .hr-actions button { min-height: 44px; }
-  .hr-stock-note-input { min-height: 44px; height: auto; font-size: 16px; }
+  .hr-stock-note-input, .hr-stock-analysis-input { min-height: 44px; font-size: 16px; }
 }

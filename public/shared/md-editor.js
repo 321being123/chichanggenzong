@@ -12,6 +12,42 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  // 语雀 / 简书 / Lucide 行业标准单色线性 SVG 图标（16×16，零文字、零系统 Emoji、零内联 style）
+  function svgIcon(inner) {
+    return '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+  }
+
+  var SE_ICONS = {
+    undo: svgIcon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>'),
+    redo: svgIcon('<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>'),
+    h1: svgIcon('<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/>'),
+    h2: svgIcon('<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/>'),
+    h3: svgIcon('<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/>'),
+    bold: svgIcon('<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>'),
+    italic: svgIcon('<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>'),
+    strike: svgIcon('<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>'),
+    highlight: svgIcon('<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>'),
+    inlineCode: svgIcon('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
+    bullet: svgIcon('<line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/>'),
+    ordered: svgIcon('<line x1="10" x2="21" y1="6" y2="6"/><line x1="10" x2="21" y1="12" y2="12"/><line x1="10" x2="21" y1="18" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>'),
+    task: svgIcon('<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>'),
+    quote: svgIcon('<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>'),
+    callout: svgIcon('<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>'),
+    warning: svgIcon('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'),
+    link: svgIcon('<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>'),
+    image: svgIcon('<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'),
+    table: svgIcon('<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>'),
+    video: svgIcon('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m10 8 6 4-6 4V8z"/>'),
+    math: svgIcon('<path d="M18 7V5H6l6 7-6 7h12v-2"/>'),
+    code: svgIcon('<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect width="18" height="18" x="3" y="3" rx="2"/>'),
+    hr: svgIcon('<line x1="5" x2="19" y1="12" y2="12"/>'),
+    help: svgIcon('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'),
+  };
+
+  function iconBtn(cmd, iconKey, label) {
+    return '<button type="button" class="se-tb-btn" data-se-cmd="' + cmd + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' + (SE_ICONS[iconKey] || '') + '</button>';
+  }
+
   function buildCustomExtensions(vendor) {
     var Node = vendor.Node;
     var Extension = vendor.Extension;
@@ -68,15 +104,25 @@
           render(ctx.node.attrs.latex);
           dom.addEventListener('click', function () {
             var cur = ctx.node.attrs.latex || '';
-            var next = global.prompt ? global.prompt('编辑行内 LaTeX 公式（无需外层 $）', cur) : null;
-            if (next !== null && next.trim() !== cur && typeof ctx.getPos === 'function') {
-              var pos = ctx.getPos();
-              if (typeof pos === 'number') {
-                ctx.editor.chain().focus().command(function (c) {
-                  c.tr.setNodeMarkup(pos, undefined, Object.assign({}, ctx.node.attrs, { latex: next.trim() }));
-                  return true;
-                }).run();
+            var applyLatex = function (next) {
+              if (next !== null && next !== undefined && String(next).trim() !== cur && typeof ctx.getPos === 'function') {
+                var pos = ctx.getPos();
+                if (typeof pos === 'number') {
+                  ctx.editor.chain().focus().command(function (c) {
+                    c.tr.setNodeMarkup(pos, undefined, Object.assign({}, ctx.node.attrs, { latex: String(next).trim() }));
+                    return true;
+                  }).run();
+                }
               }
+            };
+            if (typeof global.projectPrompt === 'function') {
+              global.projectPrompt('请输入行内 LaTeX 公式（无需外层 $）', { title: '编辑行内公式', value: cur }).then(applyLatex);
+            } else if (typeof global.projectModal === 'function') {
+              global.projectModal({
+                title: '编辑行内公式',
+                contentHtml: '<div class="project-modal-field"><label for="se-inline-math-input">LaTeX 公式（无需外层 $）</label><input type="text" id="se-inline-math-input" value="' + escapeHtml(cur) + '"></div>',
+                onConfirm: function (body) { return ((body.querySelector('#se-inline-math-input') || {}).value || '').trim(); },
+              }).then(applyLatex);
             }
           });
           return {
@@ -300,7 +346,7 @@
           function paint(attrs) {
             var lbl = attrs.providerLabel || '外部视频';
             var title = attrs.title || attrs.url || '';
-            info.innerHTML = '<span class="se-video-pill">🎬 ' + escapeHtml(lbl) + '</span>' +
+            info.innerHTML = '<span class="se-video-pill">' + SE_ICONS.video + ' ' + escapeHtml(lbl) + '</span>' +
               '<strong>' + escapeHtml(title) + '</strong>' +
               '<small>' + escapeHtml(attrs.url || '') + '</small>';
           }
@@ -345,7 +391,7 @@
           dom.className = 'se-raw-block';
           var bar = document.createElement('div');
           bar.className = 'se-atom-bar';
-          bar.innerHTML = '<span>🧩 复杂源码块（原样保留）</span>';
+          bar.innerHTML = '<span class="se-atom-label">' + SE_ICONS.code + ' 复杂源码块（原样保留）</span>';
           var editBtn = document.createElement('button');
           editBtn.type = 'button';
           editBtn.className = 'se-atom-btn';
@@ -465,21 +511,21 @@
 
   // ---------- 斜杠指令定义（支持中文与拼音首字母过滤） ----------
   var SLASH_COMMANDS = [
-    { id: 'h1', label: '一级标题', keys: 'h1 bt biaoti title', icon: 'H1' },
-    { id: 'h2', label: '二级标题', keys: 'h2 bt biaoti', icon: 'H2' },
-    { id: 'h3', label: '三级标题', keys: 'h3 bt biaoti', icon: 'H3' },
-    { id: 'bullet', label: '无序列表', keys: 'ul lb liebiao list', icon: '•' },
-    { id: 'ordered', label: '有序列表', keys: 'ol lb liebiao', icon: '1.' },
-    { id: 'task', label: '待办清单', keys: 'todo task db daiban', icon: '☑' },
-    { id: 'callout-tip', label: '核心逻辑提示块', keys: 'tip callout tishi luoji', icon: '💡' },
-    { id: 'callout-warning', label: '风险提示块', keys: 'warn warning fengxian fx', icon: '⚠️' },
-    { id: 'table', label: '插入表格', keys: 'table bg biaoge', icon: '⊞' },
-    { id: 'image', label: '上传图片', keys: 'img image tp tupian', icon: '🖼️' },
-    { id: 'video', label: '插入第三方视频流（B站等）', keys: 'video sp shipin bilibili bzhan', icon: '🎬' },
-    { id: 'math', label: '数学公式块', keys: 'math gs gongshi latex', icon: '∑' },
-    { id: 'code', label: '代码块', keys: 'code dm daima', icon: '</>' },
-    { id: 'quote', label: '引用块', keys: 'quote yy yinyong', icon: '❝' },
-    { id: 'hr', label: '分割线', keys: 'hr fgx fengexian', icon: '―' },
+    { id: 'h1', label: '一级标题', keys: 'h1 bt biaoti title', icon: SE_ICONS.h1 },
+    { id: 'h2', label: '二级标题', keys: 'h2 bt biaoti', icon: SE_ICONS.h2 },
+    { id: 'h3', label: '三级标题', keys: 'h3 bt biaoti', icon: SE_ICONS.h3 },
+    { id: 'bullet', label: '无序列表', keys: 'ul lb liebiao list', icon: SE_ICONS.bullet },
+    { id: 'ordered', label: '有序列表', keys: 'ol lb liebiao', icon: SE_ICONS.ordered },
+    { id: 'task', label: '待办清单', keys: 'todo task db daiban', icon: SE_ICONS.task },
+    { id: 'callout-tip', label: '核心逻辑提示块', keys: 'tip callout tishi luoji', icon: SE_ICONS.callout },
+    { id: 'callout-warning', label: '风险提示块', keys: 'warn warning fengxian fx', icon: SE_ICONS.warning },
+    { id: 'table', label: '插入表格', keys: 'table bg biaoge', icon: SE_ICONS.table },
+    { id: 'image', label: '上传图片', keys: 'img image tp tupian', icon: SE_ICONS.image },
+    { id: 'video', label: '插入第三方视频流（B站等）', keys: 'video sp shipin bilibili bzhan', icon: SE_ICONS.video },
+    { id: 'math', label: '数学公式块', keys: 'math gs gongshi latex', icon: SE_ICONS.math },
+    { id: 'code', label: '代码块', keys: 'code dm daima', icon: SE_ICONS.code },
+    { id: 'quote', label: '引用块', keys: 'quote yy yinyong', icon: SE_ICONS.quote },
+    { id: 'hr', label: '分割线', keys: 'hr fgx fengexian', icon: SE_ICONS.hr },
   ];
 
   // ---------- 编辑器工厂：createSiteMarkdownEditor(hostEl, options) ----------
@@ -505,43 +551,43 @@
     hostEl.innerHTML = '';
     hostEl.classList.add('se-host', 'se-preset-' + preset);
 
-    // 1. 顶部 5 组精简吸顶工具栏
+    // 1. 顶部 5 组纯图标吸顶工具栏（#209：语雀/简书风格单色线性图标，无混排文字与彩色 Emoji）
     var toolbar = document.createElement('div');
     toolbar.className = 'se-toolbar';
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', 'Markdown 编辑工具栏');
     toolbar.innerHTML =
       '<div class="se-tb-group">' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="undo" title="撤销 Ctrl+Z">↶</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="redo" title="重做 Ctrl+Y">↷</button>' +
+        iconBtn('undo', 'undo', '撤销 (Ctrl+Z)') +
+        iconBtn('redo', 'redo', '重做 (Ctrl+Y)') +
       '</div>' +
       '<div class="se-tb-group">' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="h1" title="一级标题">H1</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="h2" title="二级标题">H2</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="h3" title="三级标题">H3</button>' +
+        iconBtn('h1', 'h1', '一级标题') +
+        iconBtn('h2', 'h2', '二级标题') +
+        iconBtn('h3', 'h3', '三级标题') +
       '</div>' +
       '<div class="se-tb-group">' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="bold" title="加粗 Ctrl+B"><b>B</b></button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="italic" title="斜体 Ctrl+I"><i>I</i></button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="strike" title="删除线"><s>S</s></button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="highlight" title="高亮 ==文字==">高亮</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="inlineCode" title="行内代码">`</button>' +
+        iconBtn('bold', 'bold', '加粗 (Ctrl+B)') +
+        iconBtn('italic', 'italic', '斜体 (Ctrl+I)') +
+        iconBtn('strike', 'strike', '删除线') +
+        iconBtn('highlight', 'highlight', '高亮 (==文字==)') +
+        iconBtn('inlineCode', 'inlineCode', '行内代码') +
       '</div>' +
       '<div class="se-tb-group">' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="bullet" title="无序列表">• 列表</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="ordered" title="有序列表">1. 编号</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="task" title="待办清单">☑ 待办</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="quote" title="引用">❝</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="callout" title="投研提示块">💡 提示块</button>' +
+        iconBtn('bullet', 'bullet', '无序列表') +
+        iconBtn('ordered', 'ordered', '有序列表') +
+        iconBtn('task', 'task', '待办清单') +
+        iconBtn('quote', 'quote', '引用') +
+        iconBtn('callout', 'callout', '投研提示块') +
       '</div>' +
       '<div class="se-tb-group">' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="link" title="插入链接">🔗</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="image" title="上传图片（自动 WebP 压缩）">🖼️ 图片</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="table" title="插入表格">⊞ 表格</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="video" title="插入 B站/腾讯/优酷/YouTube 视频流">🎬 视频</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="math" title="插入数学公式">∑</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="code" title="代码块">&lt;/&gt;</button>' +
-        '<button type="button" class="se-tb-btn" data-se-cmd="help" title="快捷键与语法速查">?</button>' +
+        iconBtn('link', 'link', '插入链接') +
+        iconBtn('image', 'image', '上传图片（自动 WebP 压缩）') +
+        iconBtn('table', 'table', '插入表格') +
+        iconBtn('video', 'video', '插入第三方视频流（B站/腾讯/优酷/YouTube）') +
+        iconBtn('math', 'math', '插入数学公式') +
+        iconBtn('code', 'code', '代码块') +
+        iconBtn('help', 'help', '快捷键与语法速查') +
       '</div>';
 
     // 表格上下文操作条（仅光标落入表格时显示）
@@ -588,41 +634,36 @@
     fileInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
     fileInput.className = 'hidden';
 
-    // 3. 划词浮动气泡栏（CSSOM transform 定位，严守 style-src-attr 'none'）
+    // 3. 划词浮动气泡栏（CSSOM transform 定位，严守 style-src-attr 'none'，纯图标）
     var bubbleMenu = document.createElement('div');
     bubbleMenu.className = 'se-bubble hidden';
     bubbleMenu.innerHTML =
-      '<button type="button" data-se-cmd="bold" title="加粗"><b>B</b></button>' +
-      '<button type="button" data-se-cmd="italic" title="斜体"><i>I</i></button>' +
-      '<button type="button" data-se-cmd="strike" title="删除线"><s>S</s></button>' +
-      '<button type="button" data-se-cmd="highlight" title="高亮">高亮</button>' +
-      '<button type="button" data-se-cmd="inlineCode" title="行内代码">`</button>' +
-      '<button type="button" data-se-cmd="link" title="链接">🔗</button>';
+      iconBtn('bold', 'bold', '加粗') +
+      iconBtn('italic', 'italic', '斜体') +
+      iconBtn('strike', 'strike', '删除线') +
+      iconBtn('highlight', 'highlight', '高亮') +
+      iconBtn('inlineCode', 'inlineCode', '行内代码') +
+      iconBtn('link', 'link', '插入链接');
 
     // 4. 斜杠指令菜单
     var slashMenu = document.createElement('div');
     slashMenu.className = 'se-slash-menu hidden';
     slashMenu.setAttribute('role', 'listbox');
 
-    // 5. 内嵌辅助浮层（表格步进器 / 视频插入 / 快捷键速查）
-    var modalBar = document.createElement('div');
-    modalBar.className = 'se-inline-modal hidden';
-
-    // 6. 移动端软键盘伴随快捷条
+    // 5. 移动端软键盘伴随快捷条（纯图标）
     var mobileBar = document.createElement('div');
     mobileBar.className = 'se-mobile-bar hidden';
     mobileBar.innerHTML =
-      '<button type="button" data-se-cmd="h2">H2</button>' +
-      '<button type="button" data-se-cmd="bold"><b>B</b></button>' +
-      '<button type="button" data-se-cmd="bullet">列表</button>' +
-      '<button type="button" data-se-cmd="image">图片</button>' +
-      '<button type="button" data-se-cmd="video">视频</button>' +
-      '<button type="button" data-se-cmd="table">表格</button>' +
-      '<button type="button" data-se-cmd="undo">撤销</button>';
+      iconBtn('h2', 'h2', '二级标题') +
+      iconBtn('bold', 'bold', '加粗') +
+      iconBtn('bullet', 'bullet', '无序列表') +
+      iconBtn('image', 'image', '上传图片') +
+      iconBtn('video', 'video', '插入视频') +
+      iconBtn('table', 'table', '插入表格') +
+      iconBtn('undo', 'undo', '撤销');
 
     hostEl.appendChild(toolbar);
     hostEl.appendChild(tableBar);
-    hostEl.appendChild(modalBar);
     hostEl.appendChild(stage);
     hostEl.appendChild(bubbleMenu);
     hostEl.appendChild(slashMenu);
@@ -1012,96 +1053,158 @@
       });
     }
 
-    // ---------- 内嵌辅助弹窗（表格行列步进器 / 视频插入 / 快捷键帮助） ----------
-    function closeModal() {
-      modalBar.classList.add('hidden');
-      modalBar.innerHTML = '';
-    }
-
+    // ---------- 网站通用弹窗（#209：复用 window.projectModal，不再使用内嵌条或原生 prompt） ----------
     function openTableModal() {
-      modalBar.classList.remove('hidden');
-      modalBar.innerHTML =
-        '<div class="se-modal-row">' +
-          '<strong>插入表格</strong>' +
-          '<button type="button" class="se-chip-btn" data-tbl-preset="3x3">3×3</button>' +
-          '<button type="button" class="se-chip-btn" data-tbl-preset="4x4">4×4</button>' +
-          '<label>行 <input type="number" id="se-tbl-rows" min="2" max="20" value="3"></label>' +
-          '<label>列 <input type="number" id="se-tbl-cols" min="2" max="12" value="3"></label>' +
-          '<button type="button" class="ks-btn ks-btn-primary" data-tbl-confirm="1">插入</button>' +
-          '<button type="button" class="ks-btn" data-modal-close="1">取消</button>' +
-        '</div>';
+      if (typeof global.projectModal !== 'function') {
+        insertTableBySize(3, 3);
+        return;
+      }
+      global.projectModal({
+        title: '插入表格',
+        confirmText: '插入',
+        contentHtml:
+          '<div class="project-modal-field"><label>快捷尺寸</label>' +
+            '<div class="project-modal-chips">' +
+              '<button type="button" class="project-modal-chip" data-tbl-preset="3x3">3×3</button>' +
+              '<button type="button" class="project-modal-chip" data-tbl-preset="4x4">4×4</button>' +
+              '<button type="button" class="project-modal-chip" data-tbl-preset="5x4">5×4</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="project-modal-row">' +
+            '<div class="project-modal-field"><label for="se-tbl-rows">行数（2–20）</label><input type="number" id="se-tbl-rows" min="2" max="20" value="3"></div>' +
+            '<div class="project-modal-field"><label for="se-tbl-cols">列数（2–12）</label><input type="number" id="se-tbl-cols" min="2" max="12" value="3"></div>' +
+          '</div>',
+        buildContent: function (body, ctx) {
+          body.addEventListener('click', function (e) {
+            var presetBtn = e.target.closest('[data-tbl-preset]');
+            if (!presetBtn) return;
+            var parts = presetBtn.getAttribute('data-tbl-preset').split('x');
+            insertTableBySize(parseInt(parts[0], 10), parseInt(parts[1], 10));
+            ctx.close(true);
+          });
+        },
+        onConfirm: function (body) {
+          var r = parseInt((body.querySelector('#se-tbl-rows') || {}).value, 10) || 3;
+          var c = parseInt((body.querySelector('#se-tbl-cols') || {}).value, 10) || 3;
+          insertTableBySize(Math.min(Math.max(r, 2), 20), Math.min(Math.max(c, 2), 12));
+          return true;
+        },
+      });
     }
 
     function openVideoModal() {
-      modalBar.classList.remove('hidden');
-      modalBar.innerHTML =
-        '<div class="se-modal-row">' +
-          '<strong>🎬 插入第三方视频流（B站/腾讯/优酷/YouTube 或公开播客外链）</strong>' +
-          '<input type="url" id="se-vid-url" class="se-modal-input" placeholder="粘贴视频链接、b23.tv 短链或官方 iframe 嵌入代码">' +
-          '<input type="text" id="se-vid-title" class="se-modal-input se-modal-input-sm" placeholder="可选标题（如：业绩会解读）">' +
-          '<button type="button" class="ks-btn ks-btn-primary" data-vid-confirm="1">插入视频</button>' +
-          '<button type="button" class="ks-btn" data-modal-close="1">取消</button>' +
-        '</div>';
-      var inp = modalBar.querySelector('#se-vid-url');
-      if (inp) inp.focus();
+      if (typeof global.projectModal !== 'function') return;
+      global.projectModal({
+        title: '插入第三方视频流',
+        wide: true,
+        confirmText: '插入视频',
+        contentHtml:
+          '<div class="project-modal-field">' +
+            '<label for="se-vid-url">视频链接（支持 B站 / 腾讯 / 优酷 / YouTube、b23.tv 短链或官方 iframe 嵌入代码）</label>' +
+            '<input type="url" id="se-vid-url" placeholder="https://www.bilibili.com/video/BV...">' +
+          '</div>' +
+          '<div class="project-modal-field">' +
+            '<label for="se-vid-title">标题（选填）</label>' +
+            '<input type="text" id="se-vid-title" placeholder="例如：业绩会解读">' +
+          '</div>' +
+          '<div class="project-modal-status" id="se-vid-status"></div>',
+        onConfirm: async function (body) {
+          var raw = ((body.querySelector('#se-vid-url') || {}).value || '').trim();
+          var title = ((body.querySelector('#se-vid-title') || {}).value || '').trim();
+          var statusEl = body.querySelector('#se-vid-status');
+          if (!raw) {
+            if (statusEl) { statusEl.textContent = '请粘贴视频链接或官方 iframe 嵌入代码'; statusEl.className = 'project-modal-status is-error'; }
+            return false;
+          }
+          if (global.MdMedia && global.MdMedia.extractFromIframeHtml) {
+            var fromIf = global.MdMedia.extractFromIframeHtml(raw);
+            if (fromIf) {
+              return insertVideoNodeOrSyntax(fromIf.canonicalUrl, title);
+            }
+          }
+          if (global.MdMedia && global.MdMedia.extractShortVideoUrl) {
+            var shortU = global.MdMedia.extractShortVideoUrl(raw);
+            if (shortU && typeof opts.onResolveShortVideoUrl === 'function') {
+              if (statusEl) { statusEl.textContent = '正在解析短链…'; statusEl.className = 'project-modal-status'; }
+              try {
+                var resolved = await opts.onResolveShortVideoUrl(shortU);
+                if (resolved && resolved.canonicalUrl) {
+                  return insertVideoNodeOrSyntax(resolved.canonicalUrl, title);
+                }
+                if (statusEl) { statusEl.textContent = '短链解析失败，请改贴网页版视频链接'; statusEl.className = 'project-modal-status is-error'; }
+                return false;
+              } catch (e) {
+                if (statusEl) { statusEl.textContent = '短链解析失败，请改贴网页版视频链接'; statusEl.className = 'project-modal-status is-error'; }
+                return false;
+              }
+            }
+          }
+          if (!insertVideoNodeOrSyntax(raw, title)) {
+            if (statusEl) { statusEl.textContent = '不支持该视频链接，请使用 B站 / 腾讯 / 优酷 / YouTube 或公开 https 链接'; statusEl.className = 'project-modal-status is-error'; }
+            return false;
+          }
+          return true;
+        },
+      });
+    }
+
+    function openLinkModal() {
+      var applyHref = function (href) {
+        var clean = String(href || '').trim();
+        if (!clean) return false;
+        if (!/^https?:\/\//i.test(clean)) return false;
+        if (mode === 'wysiwyg') {
+          tiptap.chain().focus().extendMarkRange('link').setLink({ href: clean, target: '_blank', rel: 'noopener noreferrer' }).run();
+        } else {
+          insertTextInTextarea('[链接文字](' + clean + ')');
+        }
+        return true;
+      };
+      if (typeof global.projectModal === 'function') {
+        global.projectModal({
+          title: '插入超链接',
+          confirmText: '插入链接',
+          contentHtml:
+            '<div class="project-modal-field">' +
+              '<label for="se-link-url">链接地址（仅支持 http:// 或 https://）</label>' +
+              '<input type="url" id="se-link-url" placeholder="https://example.com" value="https://">' +
+            '</div>' +
+            '<div class="project-modal-status" id="se-link-status"></div>',
+          onConfirm: function (body) {
+            var val = ((body.querySelector('#se-link-url') || {}).value || '').trim();
+            var st = body.querySelector('#se-link-status');
+            if (!/^https?:\/\/\S+/i.test(val)) {
+              if (st) { st.textContent = '请输入以 http:// 或 https:// 开头的完整网址'; st.className = 'project-modal-status is-error'; }
+              return false;
+            }
+            return applyHref(val);
+          },
+        });
+      } else if (typeof global.projectPrompt === 'function') {
+        global.projectPrompt('请输入超链接地址（https://...）', { title: '插入超链接', value: 'https://' }).then(applyHref);
+      }
     }
 
     function openHelpModal() {
-      modalBar.classList.remove('hidden');
-      modalBar.innerHTML =
-        '<div class="se-modal-help">' +
-          '<div><strong>快捷键与语法速查</strong> · <code>Ctrl+S</code> 原地保存草稿 · <code>/</code> 唤出斜杠菜单 · <code>**加粗**</code> · <code>==高亮==</code> · <code>$公式$</code> · <code>[^1]</code> 脚注 · <code>@[video](链接)</code> 视频流</div>' +
-          '<button type="button" class="ks-btn" data-modal-close="1">关闭</button>' +
-        '</div>';
+      if (typeof global.projectModal !== 'function') return;
+      global.projectModal({
+        title: '快捷键与语法速查',
+        wide: true,
+        hideCancel: true,
+        confirmText: '知道了',
+        contentHtml:
+          '<div class="project-modal-help-list">' +
+            '<div class="project-modal-help-item"><span>原地保存草稿</span><code>Ctrl+S</code></div>' +
+            '<div class="project-modal-help-item"><span>唤出斜杠指令菜单</span><code>/</code></div>' +
+            '<div class="project-modal-help-item"><span>加粗 / 斜体</span><code>**文字**</code> / <code>*文字*</code></div>' +
+            '<div class="project-modal-help-item"><span>荧光高亮</span><code>==重点==</code></div>' +
+            '<div class="project-modal-help-item"><span>行内 / 块级公式</span><code>$x$</code> / <code>$$...$$</code></div>' +
+            '<div class="project-modal-help-item"><span>脚注引用</span><code>[^1]</code></div>' +
+            '<div class="project-modal-help-item"><span>第三方视频流</span><code>@[video](链接)</code></div>' +
+            '<div class="project-modal-help-item"><span>投研提示块</span><code>&gt; [!TIP]</code></div>' +
+          '</div>',
+      });
     }
-
-    modalBar.addEventListener('click', function (e) {
-      if (e.target.closest('[data-modal-close]')) { closeModal(); return; }
-      var presetBtn = e.target.closest('[data-tbl-preset]');
-      if (presetBtn) {
-        var parts = presetBtn.getAttribute('data-tbl-preset').split('x');
-        insertTableBySize(parseInt(parts[0], 10), parseInt(parts[1], 10));
-        closeModal();
-        return;
-      }
-      if (e.target.closest('[data-tbl-confirm]')) {
-        var r = parseInt((modalBar.querySelector('#se-tbl-rows') || {}).value, 10) || 3;
-        var c = parseInt((modalBar.querySelector('#se-tbl-cols') || {}).value, 10) || 3;
-        insertTableBySize(Math.min(Math.max(r, 2), 20), Math.min(Math.max(c, 2), 12));
-        closeModal();
-        return;
-      }
-      if (e.target.closest('[data-vid-confirm]')) {
-        var raw = ((modalBar.querySelector('#se-vid-url') || {}).value || '').trim();
-        var title = ((modalBar.querySelector('#se-vid-title') || {}).value || '').trim();
-        if (!raw) return;
-        if (global.MdMedia && global.MdMedia.extractFromIframeHtml) {
-          var fromIf = global.MdMedia.extractFromIframeHtml(raw);
-          if (fromIf) {
-            insertVideoNodeOrSyntax(fromIf.canonicalUrl, title);
-            closeModal();
-            return;
-          }
-        }
-        if (global.MdMedia && global.MdMedia.extractShortVideoUrl) {
-          var shortU = global.MdMedia.extractShortVideoUrl(raw);
-          if (shortU && typeof opts.onResolveShortVideoUrl === 'function') {
-            opts.onResolveShortVideoUrl(shortU).then(function (resolved) {
-              if (resolved && resolved.canonicalUrl) {
-                insertVideoNodeOrSyntax(resolved.canonicalUrl, title);
-                closeModal();
-              } else if (typeof opts.onNotify === 'function') {
-                opts.onNotify('短链解析失败，请改贴网页链接');
-              }
-            }).catch(function () {
-              if (typeof opts.onNotify === 'function') opts.onNotify('短链解析失败，请改贴网页链接');
-            });
-            return;
-          }
-        }
-        if (insertVideoNodeOrSyntax(raw, title)) closeModal();
-      }
-    });
 
     function insertTableBySize(rows, cols) {
       if (mode === 'wysiwyg') {
@@ -1134,6 +1237,7 @@
       if (cmd === 'table') { openTableModal(); return; }
       if (cmd === 'video') { openVideoModal(); return; }
       if (cmd === 'help') { openHelpModal(); return; }
+      if (cmd === 'link') { openLinkModal(); return; }
 
       if (mode !== 'wysiwyg') {
         var snippets = {
@@ -1178,13 +1282,9 @@
         case 'math':
           ch.insertContent([{ type: 'mathBlock', attrs: { latex: 'PE = \\frac{P}{EPS}' } }, { type: 'paragraph' }]).run();
           break;
-        case 'link': {
-          var href = global.prompt ? global.prompt('输入超链接地址（https://...）', 'https://') : '';
-          if (href && /^https?:\/\//i.test(href.trim())) {
-            ch.extendMarkRange('link').setLink({ href: href.trim(), target: '_blank', rel: 'noopener noreferrer' }).run();
-          }
+        case 'link':
+          openLinkModal();
           break;
-        }
       }
     }
 

@@ -164,7 +164,7 @@ router.get('/position-comparisons/benchmarks/:accountId/positions', requireLogin
     valuationTime: new Date().toISOString(),
     hkRate: side.hkRate,
     cashRatio: side.cashRatio,
-    missingQuotes: missingQuotePositions(side.positions),
+    missingQuotes: side.missingQuotes || [],
     positions,
   };
   if (!isSemi) {

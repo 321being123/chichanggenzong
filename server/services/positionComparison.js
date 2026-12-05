@@ -122,8 +122,9 @@ async function estimatePositions(positions, cashInfo, quotes, hkRate) {
 
 // 无有效行情、未参与正式对比的证券（异常提示）
 function missingQuotePositions(positions, estimateResult) {
-  const keys = new Set(estimateResult.positions.map(p => secKey(p)));
-  return positions.filter(p => !keys.has(secKey(p))).map(p => ({
+  const estPositions = (estimateResult && Array.isArray(estimateResult.positions)) ? estimateResult.positions : [];
+  const keys = new Set(estPositions.map(p => secKey(p)));
+  return (Array.isArray(positions) ? positions : []).filter(p => !keys.has(secKey(p))).map(p => ({
     code: p.code, name: p.name || p.code, type: p.type, subtype: p.subtype,
   }));
 }

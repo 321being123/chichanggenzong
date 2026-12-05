@@ -146,6 +146,26 @@ async function test(name, fn) {
     assert.match(await svc.getWatermarkVersion(), /\|rt\|\d+\|/, '开盘后 ETag 必须进入实时分钟桶');
   });
 
+  await test('发布功能验收探针：开盘无实时判 FUNC_FAIL，开盘有实时判 FUNC_OK，休市判 FUNC_CLOSED', async () => {
+    stub('repositories/tencentQuoteCacheRepository.js', { loadCache: async () => new Map(), saveCache: async () => {} });
+    const { evaluateIndicesAcceptance } = require('../scripts/acceptMarketCycleIndices');
+    const openState = { status: 'open', isTradingNow: true, time: '10:05', businessDate: '2026-12-04' };
+    const closedState = { status: 'closed', time: '00:20', businessDate: '2026-12-05' };
+    const mk = (isRealtime, latestDate = '2026-12-03') => ({
+      marketOpen: true,
+      indices: require('../domain/marketIndexCatalog').MARKET_INDICES.map(m => ({ indexCode: m.indexCode, isRealtime, latestDate })),
+    });
+    const bad = evaluateIndicesAcceptance({ states: { CN: openState, HK: openState }, overview: mk(false) });
+    assert.strictEqual(bad.verdict, 'FUNC_FAIL', '修复前生产形态（开盘却无实时）必须判失败');
+    assert.strictEqual(bad.failures.length, 10);
+    assert.strictEqual(evaluateIndicesAcceptance({ states: { CN: openState, HK: openState }, overview: mk(true) }).verdict, 'FUNC_OK');
+    assert.strictEqual(evaluateIndicesAcceptance({ states: { CN: openState, HK: openState }, overview: mk(false, '2026-12-04') }).verdict, 'FUNC_OK', '已落当日收盘可不走实时');
+    const closed = evaluateIndicesAcceptance({ states: { CN: closedState, HK: closedState }, overview: { ...mk(false), marketOpen: false } });
+    assert.strictEqual(closed.verdict, 'FUNC_CLOSED');
+    const noFlag = evaluateIndicesAcceptance({ states: { CN: openState, HK: closedState }, overview: { ...mk(true), marketOpen: false } });
+    assert.ok(noFlag.failures.includes('overview_marketOpen_false'));
+  });
+
   console.log(`\n结果：${passed} 通过，${failed} 失败`);
   if (failed) process.exit(1);
 })();

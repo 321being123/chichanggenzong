@@ -53,8 +53,10 @@ case "$action" in
         pg_dump --host=/var/run/postgresql --username=postgres --dbname=portfolio \
         --format=custom --no-password | encrypt_stream
     else
+      # 统一归档受管附件目录（反馈截图 + 知识库受控图片附件），确保目录幂等存在且排除临时写盘文件
+      runuser -u portfolio-app -- mkdir -p /opt/portfolio/data/feedback-uploads /opt/portfolio/data/knowledge-uploads
       runuser -u portfolio-app -- tar -czf - --exclude='*.tmp' --exclude='*.part' \
-        --exclude='*.upload' -C /opt/portfolio/data/feedback-uploads . | encrypt_stream
+        --exclude='*.upload' -C /opt/portfolio/data feedback-uploads knowledge-uploads | encrypt_stream
     fi
     ;;
   *) fail 'Usage: list | latest | group:<timestamp> | fresh-db | fresh-attachments' ;;

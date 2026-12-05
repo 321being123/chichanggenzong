@@ -69,13 +69,12 @@ check('#21 编辑器图标不被 CSP 挤成占位块', () => {
   assert.ok(/body\s*>\s*svg\[version="1\.1"\]\s*\{[^}]*height:\s*0/.test(css), '图标 sprite 高度必须为 0');
 });
 
-check('#22 编辑器高度跟随正文', () => {
-  const js = read('public/js/knowledge.js');
-  const cfg = js.match(/new Vditor\('ks-editor',\s*\{([\s\S]*?)placeholder:/);
-  assert.ok(cfg, '缺少编辑器初始化配置');
-  assert.ok(/height:\s*'auto'/.test(cfg[1]), '编辑器高度应随正文自适应，不写死固定高度');
-  assert.ok(/minHeight:\s*\d+/.test(cfg[1]), '空文章时编辑区仍需保留最小高度');
-  assert.ok(!/height:\s*460/.test(cfg[1]), '固定 460 会让短文章下方留一大片空白');
+check('#22 编辑器高度跟随正文（2026-12-05 迁至 Tiptap 自适应画布）', () => {
+  const css = read('public/css/knowledge.css');
+  const rule = css.match(/\.se-prosemirror \{[^}]*\}/);
+  assert.ok(rule, '缺少 .se-prosemirror 编辑区样式');
+  assert.ok(/height:\s*auto/.test(rule[0]), '编辑器高度应随正文自适应，不写死固定高度');
+  assert.ok(/min-height:\s*\d+px/.test(rule[0]), '空文章时编辑区仍需保留最小高度');
 });
 
 const failed = tests.filter(t => t[0] === 'FAIL');

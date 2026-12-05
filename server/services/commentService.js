@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const txControl = require('../repositories/transactionControl');
 const knowledgeRepository = require('../repositories/knowledgeRepository');
+const knowledgeAttachmentRepository = require('../repositories/knowledgeAttachmentRepository');
+const mdMedia = require('../../public/shared/md-media');
 const store = require('../db/notifications');
 const notificationService = require('./notificationService');
 
@@ -15,10 +17,11 @@ const INVALIDATED_REASON = '内容已不可用';
 
 // code 供前端判断错误的性质（例如「同编号已处理」不能当成「明确没提交」），
 // 不改变 HTTP 语义与既有 error 文案。
-function createError(status, message, code) {
+function createError(status, message, code, extra) {
   const err = new Error(message);
   err.status = status;
   if (code) err.code = code;
+  if (extra && typeof extra === 'object') Object.assign(err, extra);
   return err;
 }
 
@@ -225,8 +228,8 @@ async function deleteComment(commentId) {
   }
 }
 
-// 文章删除：级联删除会带走评论，必须先按文章失效通知。
-// 同样先取文章排它锁，挡住正在提交的评论（否则失效之后才插入的评论通知会变成孤儿）。
+// 文章删除：级联删除会带走评论与附件引用，必须先锁定文章与关联附件、失效通知、再删除，
+// 删除后把不再被任何文章引用的附件置 orphaned_at = now() 开始 48h 回收倒计时。
 async function deleteArticle(articleId) {
   const id = parseInt(articleId, 10);
   const client = await pool.connect();
@@ -234,9 +237,13 @@ async function deleteArticle(articleId) {
     await txControl.begin(client);
     const locked = await knowledgeRepository.lockArticleForWrite({ id: id }, client);
     if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
+    const attachedIds = await knowledgeAttachmentRepository.lockArticleAttachmentsForDelete({ articleId: id }, client);
     await store.invalidateCommentNotificationsByArticle(client, id, INVALIDATED_REASON);
     await store.invalidateArticleNotifications(client, id, INVALIDATED_REASON);
     await knowledgeRepository.deleteArticle({ id: id }, client);
+    if (attachedIds.length) {
+      await knowledgeAttachmentRepository.markOrphanedIfUnreferenced({ attachmentIds: attachedIds }, client);
+    }
     await txControl.commit(client);
     return { ok: true };
   } catch (e) {
@@ -257,9 +264,9 @@ async function unpublishArticle(articleId) {
     if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
     await store.invalidateCommentNotificationsByArticle(client, id, INVALIDATED_REASON);
     await store.invalidateArticleNotifications(client, id, INVALIDATED_REASON);
-    await knowledgeRepository.unpublishArticle({ id: id }, client);
+    const updated = await knowledgeRepository.unpublishArticle({ id: id }, client);
     await txControl.commit(client);
-    return { ok: true };
+    return { ok: true, revision: updated ? updated.revision : locked.revision, updatedAt: updated ? updated.updated_at : locked.updated_at };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -336,22 +343,112 @@ async function notifyWatchersOnPublish(client, articleId) {
   });
 }
 
-// 新建文章（含关联）：文章、关联、首发通知同事务
+// 新建文章（含关联、受控附件引用与事务级请求幂等墓碑）：文章、关联、附件、首发通知同事务
 async function createArticle(params) {
   const p = params || {};
   const normalized = normalizeEntityLinks(p.entityLinks);
+  const clientRequestId = p.clientRequestId ? String(p.clientRequestId).trim().slice(0, 64) : '';
+  const requestHash = hashRequest({
+    title: String(p.title || ''),
+    content: String(p.content || ''),
+    categoryId: p.categoryId || null,
+    status: p.status === 'published' ? 'published' : 'draft',
+    articleKind: p.articleKind === 'research' ? 'research' : 'note',
+    entityLinks: normalized ? {
+      codes: (normalized.codes || []).slice().sort(),
+      caseIds: (normalized.caseIds || []).slice().sort(),
+    } : [],
+  });
+
   const client = await pool.connect();
   try {
     await txControl.begin(client);
+    let authorSubjectId = p.authorSubjectId ? String(p.authorSubjectId).trim().toLowerCase() : null;
+    if (p.authorUsername) {
+      const author = await store.readAccountByUsername(client, p.authorUsername);
+      if (!author || author.status !== 'active') throw createError(401, '登录状态已失效');
+      if (authorSubjectId && author.subjectId.toLowerCase() !== authorSubjectId) {
+        throw createError(401, '登录状态已失效');
+      }
+      authorSubjectId = author.subjectId;
+    }
+
+    if (clientRequestId && authorSubjectId) {
+      await knowledgeRepository.lockArticleCreateRequestKey({
+        subjectId: authorSubjectId,
+        clientRequestId: clientRequestId,
+      }, client);
+      const existingReq = await knowledgeRepository.findArticleCreateRequest({
+        subjectId: authorSubjectId,
+        clientRequestId: clientRequestId,
+      }, client);
+      if (existingReq) {
+        if (!existingReq.article_id) {
+          throw createError(409, '该文章创建后已被删除，不会重复创建', 'REQUEST_ARTICLE_DELETED');
+        }
+        const replay = await knowledgeRepository.readArticleCreateReplay({ id: existingReq.article_id }, client);
+        if (!replay) {
+          throw createError(409, '该文章创建后已被删除，不会重复创建', 'REQUEST_ARTICLE_DELETED');
+        }
+        if (String(existingReq.request_hash || '').trim() === requestHash) {
+          await txControl.commit(client);
+          return {
+            id: replay.id,
+            shareToken: replay.share_token,
+            status: replay.status,
+            revision: replay.revision,
+            updatedAt: replay.updated_at,
+            reused: true,
+            notified: 0,
+          };
+        }
+        throw createError(409, '文稿已创建，正在同步后续增量修改', 'CREATE_REQUEST_ALREADY_COMMITTED', {
+          extra: {
+            id: replay.id,
+            share_token: replay.share_token,
+            status: replay.status,
+            revision: replay.revision,
+          },
+        });
+      }
+    }
+
     const links = normalized ? await resolveLinks(client, normalized) : [];
-    const created = await knowledgeRepository.insertArticle(p, client);
+    const created = await knowledgeRepository.insertArticle(Object.assign({}, p, { authorSubjectId: authorSubjectId }), client);
     if (links.length) await knowledgeRepository.replaceArticleEntityLinks({ articleId: created.id, links: links }, client);
+
+    const attachmentIds = mdMedia.extractAttachmentIdsFromMarkdown(p.content || '');
+    if (attachmentIds.length) {
+      await knowledgeAttachmentRepository.syncArticleAttachments({
+        articleId: created.id,
+        actorSubjectId: authorSubjectId,
+        nextAttachmentIds: attachmentIds,
+      }, client);
+    }
+
+    if (clientRequestId && authorSubjectId) {
+      await knowledgeRepository.insertArticleCreateRequest({
+        subjectId: authorSubjectId,
+        clientRequestId: clientRequestId,
+        requestHash: requestHash,
+        articleId: created.id,
+      }, client);
+    }
+
     let notified = 0;
     if (p.status === 'published') {
       notified = (await notifyWatchersOnPublish(client, created.id)).notified;
     }
     await txControl.commit(client);
-    return { id: created.id, notified: notified };
+    return {
+      id: created.id,
+      shareToken: created.share_token || p.shareToken,
+      status: created.status || p.status,
+      revision: created.revision || 1,
+      updatedAt: created.updated_at || null,
+      reused: false,
+      notified: notified,
+    };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -369,11 +466,11 @@ async function publishArticle(params) {
     await txControl.begin(client);
     const locked = await knowledgeRepository.lockArticleForWrite({ id: id }, client);
     if (!locked) { await txControl.rollback(client); return { ok: false, missing: true }; }
-    await knowledgeRepository.publishArticle({ token: p.token, id: id }, client);
+    const pub = await knowledgeRepository.publishArticle({ token: p.token, id: id }, client);
     let notified = 0;
     if (locked.status !== 'published') notified = (await notifyWatchersOnPublish(client, id)).notified;
     await txControl.commit(client);
-    return { ok: true, notified: notified };
+    return { ok: true, notified: notified, revision: pub ? pub.revision : locked.revision, updatedAt: pub ? pub.updated_at : locked.updated_at };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -382,16 +479,32 @@ async function publishArticle(params) {
   }
 }
 
-// 编辑文章：状态改为草稿时同事务失效评论通知与新文章通知；草稿首次发布时同事务通知关注者。
-// 统一先取文章排它锁读当前状态，避免「撤回期间提交的评论」在失效之后落库，也保证只在状态真正切换时通知。
+// 编辑文章：排它锁校验 expectedRevision 乐观锁、同事务同步附件引用与关联标的、
+// 状态改为草稿时失效通知、草稿首次发布时通知关注者。
 async function updateArticle(params) {
   const p = params || {};
   const normalized = normalizeEntityLinks(p.entityLinks);
+  const hasExpectedRevision = p.expectedRevision !== undefined && p.expectedRevision !== null && p.expectedRevision !== '';
+  const expectedRevision = hasExpectedRevision ? parseInt(p.expectedRevision, 10) : null;
+  if (hasExpectedRevision && (!Number.isInteger(expectedRevision) || expectedRevision <= 0)) {
+    throw createError(400, '文章版本参数 expected_revision 无效');
+  }
+
   const client = await pool.connect();
   try {
     await txControl.begin(client);
     const locked = await knowledgeRepository.lockArticleForWrite({ id: p.id }, client);
     if (!locked) { await txControl.rollback(client); return { ok: true, missing: true }; }
+
+    if (hasExpectedRevision && Number(locked.revision) !== expectedRevision) {
+      throw createError(409, '该文章已在其他窗口更新，已为你保留当前本地文稿，请核对后再保存', 'ARTICLE_REVISION_CONFLICT', {
+        extra: {
+          current_revision: Number(locked.revision),
+          server_updated_at: locked.updated_at || null,
+        },
+      });
+    }
+
     if (p.status === 'draft') {
       await store.invalidateCommentNotificationsByArticle(client, p.id, INVALIDATED_REASON);
       await store.invalidateArticleNotifications(client, p.id, INVALIDATED_REASON);
@@ -401,13 +514,30 @@ async function updateArticle(params) {
       links = await resolveLinks(client, normalized);
       await knowledgeRepository.replaceArticleEntityLinks({ articleId: p.id, links: links }, client);
     }
-    await knowledgeRepository.updateArticle(p, client);
+    const updated = await knowledgeRepository.updateArticle(p, client);
+
+    if (p.content != null) {
+      let actorSubjectId = p.actorSubjectId ? String(p.actorSubjectId).trim().toLowerCase() : null;
+      if (!actorSubjectId && locked.author_subject_id) actorSubjectId = locked.author_subject_id;
+      const nextAttachmentIds = mdMedia.extractAttachmentIdsFromMarkdown(p.content);
+      await knowledgeAttachmentRepository.syncArticleAttachments({
+        articleId: p.id,
+        actorSubjectId: actorSubjectId,
+        nextAttachmentIds: nextAttachmentIds,
+      }, client);
+    }
+
     let notified = 0;
     if (p.status === 'published' && locked.status !== 'published') {
       notified = (await notifyWatchersOnPublish(client, p.id)).notified;
     }
     await txControl.commit(client);
-    return { ok: true, notified: notified };
+    return {
+      ok: true,
+      notified: notified,
+      revision: updated ? updated.revision : (Number(locked.revision) + 1),
+      updatedAt: updated ? updated.updated_at : null,
+    };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;

@@ -125,11 +125,13 @@ async function readArticleAuthor(params, tx) {
   return rows[0] || null;
 }
 
-// 写作/发布裁决所需的最小字段：作者、状态与栏目类型（2026-11-29 统一授权）
+// 写作/发布裁决所需的最小字段：作者、主体标识、状态、版本与栏目类型（2026-11-29 / 2026-12-05）
 async function readArticleAccess(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT author_username, status, article_kind FROM articles WHERE id=$1', [params.id]);
+    'SELECT author_username, author_subject_id::text AS author_subject_id, status, article_kind, revision FROM articles WHERE id=$1',
+    [params.id],
+  );
   return rows[0] || null;
 }
 
@@ -171,28 +173,29 @@ async function listMyDrafts(params, tx) {
   return { items: rows, total: counted.rows[0].c };
 }
 
-// 新建：发布时间由 publishNow 布尔决定（不再拼接 now()/NULL 字面量）
+// 新建：发布时间由 publishNow 布尔决定（不再拼接 now()/NULL 字面量）；同步写入不可复用主体与初始 revision=1
 async function insertArticle(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `INSERT INTO articles
-      (title, content, html_content, summary, category_id, status, share_token, author_username, published_at, sort_order, article_kind)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
-             CASE WHEN $9 THEN now() ELSE NULL END,
+      (title, content, html_content, summary, category_id, status, share_token, author_username, author_subject_id, published_at, sort_order, article_kind, revision)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,
+             CASE WHEN $10 THEN now() ELSE NULL END,
              COALESCE((SELECT MAX(sort_order) + 10 FROM articles), 10),
-             $10)
-     RETURNING id`,
+             $11, 1)
+     RETURNING id, share_token, status, revision, updated_at`,
     [params.title, params.content, params.htmlContent, params.summary, params.categoryId,
-      params.status, params.shareToken, params.authorUsername, params.status === 'published',
+      params.status, params.shareToken, params.authorUsername, params.authorSubjectId || null,
+      params.status === 'published',
       params.articleKind === 'research' ? 'research' : 'note'],
   );
   return rows[0];
 }
 
-// 编辑：published_at 仅在“草稿首次发布”时置 now()，其余保持原值
+// 编辑：published_at 仅在“草稿首次发布”时置 now()，其余保持原值；每次更新 revision + 1
 async function updateArticle(params, tx) {
   const runner = tx || pool;
-  await runner.query(
+  const { rows } = await runner.query(
     `UPDATE articles SET
        title=COALESCE($1, title),
        content=COALESCE($2, content),
@@ -200,11 +203,14 @@ async function updateArticle(params, tx) {
        category_id=CASE WHEN $4::boolean THEN $5 ELSE category_id END,
        status=$6,
        published_at=CASE WHEN $8::boolean THEN now() ELSE published_at END,
+       revision=revision + 1,
        updated_at=now()
-     WHERE id=$7`,
+     WHERE id=$7
+     RETURNING revision, updated_at`,
     [params.title, params.content, params.summary, params.hasCategoryId, params.categoryId,
       params.status, params.id, params.setPublishedNow === true],
   );
+  return rows[0] || null;
 }
 
 async function deleteArticle(params, tx) {
@@ -214,18 +220,20 @@ async function deleteArticle(params, tx) {
 
 async function publishArticle(params, tx) {
   const runner = tx || pool;
-  await runner.query(
-    "UPDATE articles SET status='published', published_at=COALESCE(published_at, now()), share_token=$1, updated_at=now() WHERE id=$2",
+  const { rows } = await runner.query(
+    "UPDATE articles SET status='published', published_at=COALESCE(published_at, now()), share_token=$1, revision=revision + 1, updated_at=now() WHERE id=$2 RETURNING revision, updated_at",
     [params.token, params.id],
   );
+  return rows[0] || null;
 }
 
 async function unpublishArticle(params, tx) {
   const runner = tx || pool;
-  await runner.query(
-    "UPDATE articles SET status='draft', published_at=NULL, updated_at=now() WHERE id=$1",
+  const { rows } = await runner.query(
+    "UPDATE articles SET status='draft', published_at=NULL, revision=revision + 1, updated_at=now() WHERE id=$1 RETURNING revision, updated_at",
     [params.id],
   );
+  return rows[0] || null;
 }
 
 async function incrementArticleView(params, tx) {
@@ -420,12 +428,50 @@ async function lockArticleForComment(params, tx) {
   return rows[0] || null;
 }
 
-// 顶层文章排它锁：评论创建持共享锁（lockArticleForComment），删除/撤回/改草稿持排它锁，
-// 两者互斥才不会有「先失效、后插入」的竞态（并发回复插在子树查询之后、被级联删除但通知仍有效）。
+// 顶层文章排它锁：评论创建持共享锁（lockArticleForComment），删除/撤回/改草稿/编辑持排它锁，
+// 两者互斥才不会有「先失效、后插入」的竞态，同时为 revision 乐观锁提供一致快照。
 async function lockArticleForWrite(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT id, status, watcher_notified_at FROM articles WHERE id=$1 FOR UPDATE', [params.id],
+    'SELECT id, status, revision, author_subject_id::text AS author_subject_id, watcher_notified_at, updated_at FROM articles WHERE id=$1 FOR UPDATE',
+    [params.id],
+  );
+  return rows[0] || null;
+}
+
+// ---------- 文章创建请求幂等墓碑表（2026-12-05，对齐 article_comment_requests） ----------
+async function lockArticleCreateRequestKey(params, tx) {
+  const runner = tx || pool;
+  const key = String(params.subjectId || '') + ':' + String(params.clientRequestId || '');
+  await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+}
+
+async function findArticleCreateRequest(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT id, subject_id::text AS subject_id, client_request_id, request_hash, article_id, created_at
+       FROM public.article_create_requests
+      WHERE subject_id = $1::uuid AND client_request_id = $2`,
+    [params.subjectId, params.clientRequestId],
+  );
+  return rows[0] || null;
+}
+
+async function insertArticleCreateRequest(params, tx) {
+  const runner = tx || pool;
+  await runner.query(
+    `INSERT INTO public.article_create_requests (subject_id, client_request_id, request_hash, article_id)
+     VALUES ($1::uuid, $2, $3, $4)
+     ON CONFLICT (subject_id, client_request_id) DO NOTHING`,
+    [params.subjectId, params.clientRequestId, params.requestHash, params.articleId],
+  );
+}
+
+async function readArticleCreateReplay(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    'SELECT id, share_token, status, revision, updated_at FROM public.articles WHERE id = $1',
+    [params.id],
   );
   return rows[0] || null;
 }
@@ -667,6 +713,10 @@ module.exports = {
   searchLinkableEntities,
   lockArticleForComment,
   lockArticleForWrite,
+  lockArticleCreateRequestKey,
+  findArticleCreateRequest,
+  insertArticleCreateRequest,
+  readArticleCreateReplay,
   lockCommentParentFull,
   readCommentBrief,
   listCommentSubtreeIds,

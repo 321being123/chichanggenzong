@@ -8,6 +8,9 @@ const dns = require('dns').promises;
 const { pool, auditLog } = require('../db');
 const knowledgeRepository = require('../repositories/knowledgeRepository');
 const commentService = require('../services/commentService');
+const knowledgeAttachmentService = require('../application/knowledgeAttachmentService');
+const knowledgeSource = require('../services/knowledgeSource');
+const mdMedia = require('../../public/shared/md-media');
 const { requireLogin, optionalLogin, setPrivateNoStore, setAuthVaryCache } = require('../middleware/auth');
 const accessControl = require('../services/accessControl');
 const rateLimit = require('../middleware/rateLimit');
@@ -43,15 +46,18 @@ const LIMITS = {
   imageTotal: 20 * 1024 * 1024,  // 单篇图片总大小 20MB（P2-4）
 };
 
-// P2-1：摘要由服务端根据正文生成，不被客户端伪造或超长写入
+// P2-1：摘要由服务端根据正文生成，不被客户端伪造或超长写入（跳过视频指令、Callout 头部与图片）
 function deriveSummary(md) {
   let s = (md || '').toString();
-  s = s.replace(/```[\s\S]*?```/g, ' ');      // 代码块
-  s = s.replace(/`[^`]*`/g, ' ');             // 行内代码
-  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' '); // 图片
-  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'); // 链接保留文字
-  s = s.replace(/^[#>*_~\-]+/gm, ' ');         // 标题/引用/列表标记
-  s = s.replace(/[*_~`>#]/g, ' ');            // 残余标记
+  s = s.replace(/```[\s\S]*?```/g, ' ');               // 代码块
+  s = s.replace(/`[^`]*`/g, ' ');                      // 行内代码
+  s = s.replace(/@\[video\]\([^)\r\n]*\)/g, ' ');      // 第三方视频嵌入指令
+  s = s.replace(/^\s*>\s*\[!(?:TIP|NOTE|WARNING|CAUTION|IMPORTANT)\]\s*$/gim, ' ');
+  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');         // 图片
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');       // 链接保留文字
+  s = s.replace(/==([^=\r\n]+)==/g, '$1');             // 高亮保留文字
+  s = s.replace(/^[#>*_~\-]+/gm, ' ');                 // 标题/引用/列表标记
+  s = s.replace(/[*_~`>#]/g, ' ');                     // 残余标记
   s = s.replace(/\s+/g, ' ').trim();
   if (s.length > LIMITS.summary) s = s.slice(0, LIMITS.summary);
   return s;
@@ -150,12 +156,25 @@ function canWriteKind(info, kind) {
   return normalizeKind(kind) === 'research' ? info.canWriteResearch : info.canWriteNotes;
 }
 
+function isArticleOwner(article, req, username) {
+  if (!article || !username || article.author_username !== username) return false;
+  const currentSubj = req && req.authUser && req.authUser.subject_identity
+    ? String(req.authUser.subject_identity).trim().toLowerCase()
+    : null;
+  const articleSubj = article.author_subject_id
+    ? String(article.author_subject_id).trim().toLowerCase()
+    : null;
+  // 若文章已绑定不可复用主体 UUID，则同名重建账号（subject_id 不同）不得继承原作者草稿或操作权
+  if (articleSubj && currentSubj && articleSubj !== currentSubj) return false;
+  return true;
+}
+
 // 栏目动作真值表（2026-11-30 权限二期 §9.3.1）：
 // 草稿：有栏目写作权时 can_edit/can_delete 生效；同时有栏目写作与发布权时 can_publish 生效；can_unpublish=false。
 // 已发布：有栏目发布权时 can_edit/can_delete/can_unpublish 生效；can_publish=false。
 function projectArticleActions(article, req, username) {
   const kind = normalizeKind(article && article.article_kind);
-  const owner = !!username && article && article.author_username === username;
+  const owner = isArticleOwner(article, req, username);
   const hasWrite = owner && canDo(req, kindPermission(kind, 'write'));
   const hasPublish = owner && canDo(req, kindPermission(kind, 'publish'));
   const isPublished = article && article.status === 'published';
@@ -182,7 +201,7 @@ function computeOrderVersion(rows) {
   return crypto.createHash('sha256').update(sig).digest('hex').slice(0, 16);
 }
 
-// 文章访问校验：本人文章 + 栏目对应的动作权限（与真值表完全同源）。
+// 文章访问校验：本人文章 + 不可复用主体校验 + 栏目对应的动作权限（与真值表完全同源）。
 function requireArticleAccess(action) {
   // 具名函数：静态回归与路由检视都按名字识别文章作者+栏目权限校验
   return async function requireArticleAccessGuard(req, res, next) {
@@ -193,7 +212,7 @@ function requireArticleAccess(action) {
       if (!Number.isInteger(id)) return res.status(400).json({ error: '文章参数无效' });
       const row = await knowledgeRepository.readArticleAccess({ id });
       if (!row) return res.status(404).json({ error: '文章不存在' });
-      if (row.author_username !== username) return res.status(403).json({ error: '无权操作该文章' });
+      if (!isArticleOwner(row, req, username)) return res.status(403).json({ error: '无权操作该文章' });
       const kind = normalizeKind(row.article_kind);
       const writePerm = kindPermission(kind, 'write');
       const publishPerm = kindPermission(kind, 'publish');
@@ -565,17 +584,18 @@ router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
     const username = req.authUser && req.authUser.username;
     const isLogin = !!username;
     const me = isLogin ? await getUserKsInfo(req) : { isAdmin: false, username: null };
-    // 草稿仅作者（含失权后本人只读）或内容审核员可见
-    if (article.status !== 'published' && !(me.isAdmin || article.author_username === username)) {
+    // 草稿仅作者本人主体（含失权后本人只读）或内容审核员可见
+    if (article.status !== 'published' && !(me.isAdmin || isArticleOwner(article, req, username))) {
       return res.status(404).json({ error: '文章不存在或未发布' });
     }
     const actions = projectArticleActions(article, req, username);
-    const out = { ...article, article_kind: normalizeKind(article.article_kind) };
+    const out = { ...article, article_kind: normalizeKind(article.article_kind), revision: Number(article.revision || 1) };
     delete out.share_token;
+    delete out.author_subject_id;
     out.entity_links = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [id] });
     Object.assign(out, actions);
     // 已发布文章分享口令：作者本人或审核员可读，公开分享仍按文章可见性判断
-    if (article.status === 'published' && (article.author_username === username || me.isAdmin)) {
+    if (article.status === 'published' && (isArticleOwner(article, req, username) || me.isAdmin)) {
       out.share_token = article.share_token;
     }
     res.json(out);
@@ -636,18 +656,37 @@ router.post('/articles', requireLogin, requireArticleCreate, asyncHandler(async 
       return res.status(400).json({ error: '研究文章必须关联至少一个证券、公司或套利案例' });
     }
     const shareToken = genToken();
+    const clientRequestId = req.body.client_request_id ? String(req.body.client_request_id).trim().slice(0, 64) : '';
     const created = await commentService.createArticle({
       title, content, htmlContent, summary, categoryId, status,
       shareToken, authorUsername: req.session.user,
+      authorSubjectId: (req.authUser && req.authUser.subject_identity) || null,
+      clientRequestId: clientRequestId,
       entityLinks: req.body.entity_links,
       articleKind: kind,
     });
     const newId = created.id;
-    await auditLog(req.session.user, 'ks_article_create', newId,
-      '新建' + (kind === 'research' ? '研究' : '笔记') + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
-    res.json({ id: newId, share_token: shareToken, status, notified: created.notified || 0 });
+    if (!created.reused) {
+      await auditLog(req.session.user, 'ks_article_create', newId,
+        '新建' + (kind === 'research' ? '研究' : '笔记') + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
+    }
+    res.json({
+      ok: true,
+      id: newId,
+      share_token: created.shareToken || shareToken,
+      status: created.status || status,
+      revision: Number(created.revision || 1),
+      updated_at: created.updatedAt || null,
+      reused: !!created.reused,
+      notified: created.notified || 0,
+    });
   } catch (e) {
-    if (e && e.status) return res.status(e.status).json({ error: e.message });
+    if (e && e.status) {
+      const payload = { error: e.message };
+      if (e.code) payload.code = e.code;
+      if (e.extra && typeof e.extra === 'object') Object.assign(payload, e.extra);
+      return res.status(e.status).json(payload);
+    }
     res.status(500).json({ error: '新建文章失败' });
   }
 }));
@@ -777,17 +816,39 @@ router.put('/articles/:id', requireLogin, requireArticleAccess('edit'), asyncHan
     }
     // P1-2：已发布文章普通编辑保留原发布时间；草稿首次发布才设为 now()
     const publishedAtSql = (status === 'published' && !curRow.published_at) ? 'now()' : 'published_at';
+    // 版本乐观锁（§4.3）：HTTP 编辑必须提供 expected_revision 整数，冲突返回 409 保留本地文稿
+    const rawExpectedRev = req.body.expected_revision;
+    if (rawExpectedRev === undefined || rawExpectedRev === null || rawExpectedRev === '') {
+      return res.status(400).json({ error: '缺少文章并发版本 expected_revision', code: 'MISSING_EXPECTED_REVISION' });
+    }
+    const expectedRevision = parseInt(rawExpectedRev, 10);
+    if (!Number.isInteger(expectedRevision) || expectedRevision <= 0) {
+      return res.status(400).json({ error: '文章版本参数 expected_revision 无效', code: 'INVALID_EXPECTED_REVISION' });
+    }
     // 编辑同时可能改状态：改草稿时在通知同事务内失效；草稿首发布时同事务通知关注者（commentService.updateArticle）
     const hasEntityLinks = Object.prototype.hasOwnProperty.call(req.body, 'entity_links');
     const updated = await commentService.updateArticle({
       title, content, summary, hasCategoryId, categoryId, status, id,
+      expectedRevision,
+      actorSubjectId: (req.authUser && req.authUser.subject_identity) || null,
       setPublishedNow: publishedAtSql === 'now()',
       entityLinks: hasEntityLinks ? req.body.entity_links : undefined,
     });
     await auditLog(req.session.user, 'ks_article_update', id, '编辑文章（状态：' + status + '）').catch(() => {});
-    res.json({ ok: true, status, notified: updated.notified || 0 });
+    res.json({
+      ok: true,
+      status,
+      revision: Number(updated.revision || 1),
+      updated_at: updated.updatedAt || null,
+      notified: updated.notified || 0,
+    });
   } catch (e) {
-    if (e && e.status) return res.status(e.status).json({ error: e.message });
+    if (e && e.status) {
+      const payload = { error: e.message };
+      if (e.code) payload.code = e.code;
+      if (e.extra && typeof e.extra === 'object') Object.assign(payload, e.extra);
+      return res.status(e.status).json(payload);
+    }
     res.status(500).json({ error: '更新文章失败' });
   }
 }));
@@ -815,7 +876,7 @@ router.post('/articles/:id/publish', requireLogin, requireArticleAccess('publish
     // 保留原有发布时间；撤回后再发布则使用当前时间；同事务通知关注者（去重）
     const pub = await commentService.publishArticle({ token, id });
     await auditLog(req.session.user, 'ks_article_publish', id, '发布文章').catch(() => {});
-    res.json({ ok: true, share_token: token, notified: pub.notified || 0 });
+    res.json({ ok: true, share_token: token, revision: pub.revision || null, notified: pub.notified || 0 });
   } catch (e) {
     if (e && e.status) return res.status(e.status).json({ error: e.message });
     res.status(500).json({ error: '发布失败' });
@@ -826,9 +887,9 @@ router.post('/articles/:id/unpublish', requireLogin, requireArticleAccess('unpub
   try {
     const id = parseInt(req.params.id, 10);
     // 撤回为草稿：同事务失效该文章的评论通知（重新发布不自动恢复）
-    await commentService.unpublishArticle(id);
+    const unpub = await commentService.unpublishArticle(id);
     await auditLog(req.session.user, 'ks_article_unpublish', id, '撤回文章').catch(() => {});
-    res.json({ ok: true });
+    res.json({ ok: true, revision: unpub.revision || null });
   } catch (e) {
     res.status(500).json({ error: '撤回失败' });
   }
@@ -1137,6 +1198,167 @@ router.post('/import-file', requireLogin, requireImportKind('query'), importFile
     res.json({ title: title, content: content, article_kind: req.importKind });
   } catch (e) {
     res.status(500).json({ error: '文件解析失败' });
+  }
+}));
+
+// ---------- 受控图片附件上传 / 外链转存 / 实时回源鉴权读取（§6.1–§6.2） ----------
+const attachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: knowledgeAttachmentService.MAX_UPLOAD_BYTES, files: 1, fields: 4 },
+}).single('file');
+
+function attachmentUploadMiddleware(req, res, next) {
+  attachmentUpload(req, res, function (err) {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '单张图片不能超过 5MB' });
+    return res.status(400).json({ error: '图片上传内容无法解析' });
+  });
+}
+
+const attachmentUploadLimiter = rateLimit({
+  prefix: 'ks-att-upload',
+  windowMs: 60 * 1000,
+  max: 30,
+  getKey: importSubjectKey,
+  message: '图片上传过于频繁，请稍后再试',
+});
+
+const attachmentRemoteLimiter = rateLimit({
+  prefix: 'ks-att-remote',
+  windowMs: 60 * 1000,
+  max: 20,
+  getKey: importSubjectKey,
+  message: '外链图片转存过于频繁，请稍后再试',
+});
+
+const videoResolveLimiter = rateLimit({
+  prefix: 'ks-video-resolve',
+  windowMs: 60 * 1000,
+  max: 20,
+  getKey: importSubjectKey,
+  message: '视频链接解析过于频繁，请稍后再试',
+});
+
+router.post('/attachments', requireLogin, requireKsWrite, attachmentUploadLimiter, attachmentUploadMiddleware, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    if (!req.file || !req.file.buffer) return res.status(400).json({ error: '未收到图片文件' });
+    const subjectId = req.authUser && req.authUser.subject_identity;
+    if (!subjectId) return res.status(401).json({ error: '登录状态已失效' });
+    const result = await knowledgeAttachmentService.storeImageBuffer({
+      buffer: req.file.buffer,
+      originalName: req.file.originalname || '',
+      uploaderSubjectId: subjectId,
+      uploaderUsername: req.session.user,
+      sourceKind: 'upload',
+    });
+    res.status(result.reused ? 200 : 201).json(result);
+  } catch (e) {
+    if (e && e.status) {
+      const body = { error: e.message };
+      if (e.code) body.code = e.code;
+      return res.status(e.status).json(body);
+    }
+    res.status(500).json({ error: '图片上传失败' });
+  }
+}));
+
+router.post('/attachments/from-url', requireLogin, requireKsWrite, attachmentRemoteLimiter, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const url = String((req.body && req.body.url) || '').trim();
+    if (!url) return res.status(400).json({ error: '缺少外链图片地址' });
+    const subjectId = req.authUser && req.authUser.subject_identity;
+    if (!subjectId) return res.status(401).json({ error: '登录状态已失效' });
+    const sourceKind = req.body && req.body.source_kind === 'import_remote' ? 'import_remote' : 'paste_remote';
+    const result = await knowledgeAttachmentService.storeRemoteImage({
+      url,
+      uploaderSubjectId: subjectId,
+      uploaderUsername: req.session.user,
+      sourceKind,
+    }, {
+      resolveSafeTarget,
+      createPinnedDispatcher,
+    });
+    res.status(result.reused ? 200 : 201).json(result);
+  } catch (e) {
+    if (e && e.status) {
+      const body = { error: e.message };
+      if (e.code) body.code = e.code;
+      return res.status(e.status).json(body);
+    }
+    res.status(500).json({ error: '外链图片转存失败' });
+  }
+}));
+
+// 受控附件读取：严格先判实时可见性与主体权限，再处理 If-None-Match 304；撤回后同一浏览器复访立即 404
+router.get('/attachments/:id', optionalLogin, asyncHandler(async (req, res) => {
+  const viewerSubjectId = (req.authUser && req.authUser.subject_identity) || null;
+  const canModerate = canDo(req, 'articles.moderate');
+  try {
+    const file = await knowledgeAttachmentService.readAttachmentForRequest({
+      attachmentId: req.params.id,
+      viewerSubjectId,
+      canModerate,
+    });
+    res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+    res.setHeader('Vary', 'Cookie');
+    res.setHeader('ETag', file.etag);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline');
+    const inm = String(req.headers['if-none-match'] || '').trim();
+    if (inm && (inm === file.etag || inm === 'W/' + file.etag)) {
+      return res.status(304).end();
+    }
+    res.setHeader('Content-Type', file.mimeType || 'image/webp');
+    return res.sendFile(file.filePath);
+  } catch (e) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Cookie');
+    const status = (e && e.status) || 404;
+    return res.status(status).json({ error: (e && e.message) || '附件不存在或无权访问' });
+  }
+}));
+
+// b23.tv 手机短链受控首跳解析（防 SSRF：仅允许 https://b23.tv/*，固定公网 IP，禁用重定向、零响应体下载）
+router.post('/resolve-video-url', requireLogin, requireKsWrite, videoResolveLimiter, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const raw = String((req.body && req.body.url) || '').trim();
+    if (!raw || raw.length > 512) return res.status(400).json({ error: '视频短链无效' });
+    let u;
+    try { u = new URL(raw); } catch (e) { return res.status(400).json({ error: '视频短链格式无效' }); }
+    if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'b23.tv' || !/^\/[0-9A-Za-z_-]{4,32}$/.test(u.pathname)) {
+      return res.status(400).json({ error: '仅支持解析 https://b23.tv/ 哔哩哔哩短链' });
+    }
+    const target = await resolveSafeTarget(u.toString());
+    if (!target) return res.status(400).json({ error: '目标短链不可访问' });
+    const pinnedDispatcher = createPinnedDispatcher(target);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    try {
+      const redir = await knowledgeSource.resolveRedirectLocation(u.toString(), {
+        dispatcher: pinnedDispatcher,
+        signal: ctrl.signal,
+      });
+      if (!redir.ok || !redir.location) {
+        return res.status(422).json({ error: '无法解析该 B 站短链，请直接粘贴网页视频链接' });
+      }
+      let resolvedLocation;
+      try { resolvedLocation = new URL(redir.location, 'https://www.bilibili.com').toString(); }
+      catch (e) { return res.status(422).json({ error: '短链目标地址无效' }); }
+      const parsed = mdMedia.parseVideoUrl(resolvedLocation, { embedOnly: true });
+      if (!parsed || parsed.provider !== 'bilibili') {
+        return res.status(400).json({ error: '短链未指向受支持的哔哩哔哩视频页' });
+      }
+      res.json(Object.assign({ ok: true }, parsed));
+    } finally {
+      clearTimeout(timer);
+      await pinnedDispatcher.close().catch(() => {});
+    }
+  } catch (e) {
+    res.status(500).json({ error: '视频短链解析失败' });
   }
 }));
 

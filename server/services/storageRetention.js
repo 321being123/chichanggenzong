@@ -124,6 +124,19 @@ async function purgeStorageData(options = {}) {
     }
   }
 
+  let deletedKnowledgeAttachments = { deletedRows: 0, deletedFiles: 0 };
+  if (booleanOption(options.cleanupKnowledgeAttachments, true)) {
+    try {
+      const knowledgeAttachmentService = require('../application/knowledgeAttachmentService');
+      deletedKnowledgeAttachments = await knowledgeAttachmentService.cleanupOrphanKnowledgeAttachments({
+        graceHours: clampInt(options.knowledgeAttachmentGraceHours ?? process.env.KS_ATTACHMENT_ORPHAN_HOURS, 48, 0, 720),
+        batchSize: clampInt(options.knowledgeAttachmentBatchSize, 100, 10, 500),
+      });
+    } catch (error) {
+      deletedKnowledgeAttachments = { ok: false, error: error.message };
+    }
+  }
+
   return {
     ok: true,
     rawRetentionDays,
@@ -133,6 +146,7 @@ async function purgeStorageData(options = {}) {
     protectedDatasets: [...PROTECTED_RAW_DATASETS],
     deletedRawRecords,
     deletedSelectionRuns,
+    deletedKnowledgeAttachments,
     selectionRetention,
     pbProjectionReconcile,
   };

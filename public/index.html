@@ -17,7 +17,6 @@
 <link rel="stylesheet" href="css/share.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/market-volatility.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/stock-selection.css?v=__APP_VERSION__">
-<link rel="stylesheet" href="vendor/vditor/dist/index.css?v=20260904">
 <link rel="stylesheet" href="css/knowledge.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/feedback.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/holdings-review.css?v=__APP_VERSION__">
@@ -498,49 +497,84 @@
           </div>
         </div>
 
-        <!-- 编辑视图 -->
-        <div id="ks-edit-view" class="hidden">
-          <div class="ks-edit-topbar">
+        <!-- 编辑视图：语雀无边白纸画布 + 简书三栏高效工作台 -->
+        <div id="ks-edit-view" class="hidden ks-studio-view">
+          <div class="ks-edit-topbar ks-studio-topbar">
             <div class="ks-edit-back-group">
-              <button id="ks-edit-cancel" class="ks-back-btn">← 返回文章列表</button>
+              <button id="ks-edit-cancel" type="button" class="ks-back-btn">← 返回文章列表</button>
               <button id="ks-return-source" type="button" class="ks-back-btn" hidden>← 返回原分析页</button>
+              <button id="ks-studio-drawer-toggle" type="button" class="ks-btn-ghost" title="展开/收起左侧文集与草稿">☰ 文集</button>
             </div>
+            <div class="ks-studio-status" id="ks-save-status" aria-live="polite">未修改</div>
             <div class="ks-edit-actions">
+              <div class="ks-mode-switch" id="ks-mode-switch" role="group" aria-label="编辑模式切换">
+                <button type="button" class="ks-mode-btn is-active" data-ks-mode="wysiwyg">所见即所得</button>
+                <button type="button" class="ks-mode-btn" data-ks-mode="split">分屏</button>
+                <button type="button" class="ks-mode-btn" data-ks-mode="source">源码</button>
+              </div>
+              <button id="ks-studio-wide-toggle" type="button" class="ks-btn-ghost" title="切换标准 840px / 宽表 1160px 版心">宽屏</button>
+              <button id="ks-studio-outline-toggle" type="button" class="ks-btn-ghost" title="展开/收起右侧大纲">大纲</button>
+              <button id="ks-studio-fullscreen-toggle" type="button" class="ks-btn-ghost" title="专注全屏">全屏</button>
               <button id="ks-insert-snapshot" type="button" class="ks-btn-ghost" hidden>📌 插入客观快照</button>
-              <button id="ks-import-url" class="ks-btn-ghost">导入链接</button>
-              <button id="ks-import-file" class="ks-btn-ghost">导入文件</button>
+              <button id="ks-import-url" type="button" class="ks-btn-ghost">导入链接</button>
+              <button id="ks-import-file" type="button" class="ks-btn-ghost">导入文件</button>
+              <button id="ks-export-pdf" type="button" class="ks-btn-ghost">导出 PDF</button>
+              <button id="ks-export-md" type="button" class="ks-btn-ghost">下载 .md</button>
               <span class="ks-toolbar-sep"></span>
-              <button id="ks-save-draft">保存草稿</button>
-              <button id="ks-publish">发布文章</button>
+              <button id="ks-save-draft" type="button">保存草稿</button>
+              <button id="ks-publish" type="button">发布文章</button>
             </div>
           </div>
-          <section class="ks-editor-card">
-            <div id="ks-edit-kind-tip" class="u-tip-box" hidden></div>
-            <div class="ks-edit-fields">
-              <input id="ks-edit-title" placeholder="输入文章标题">
-              <select id="ks-edit-cat" aria-label="选择文章分类"></select>
-            </div>
-            <div class="ks-entity-picker" id="ks-entity-picker">
-              <span class="ks-entity-picker-label">关联证券 / 套利</span>
-              <div id="ks-entity-chips" class="ks-entity-chips"></div>
-              <div class="ks-entity-input-wrap">
-                <input id="ks-entity-input" type="search" placeholder="搜索股票、可转债或套利标的以绑定（可选）" autocomplete="off">
-                <div id="ks-entity-suggestions" class="ks-entity-suggestions" hidden></div>
+          <div id="ks-draft-restore-bar" class="ks-draft-restore-bar hidden">
+            <span id="ks-draft-restore-text"></span>
+            <button type="button" class="ks-btn ks-btn-primary" id="ks-draft-restore-apply">恢复本地草稿</button>
+            <button type="button" class="ks-btn" id="ks-draft-restore-discard">丢弃</button>
+          </div>
+          <div class="ks-studio-shell" id="ks-studio-shell">
+            <aside class="ks-studio-drawer hidden" id="ks-studio-drawer" aria-label="文集与草稿抽屉">
+              <div class="ks-studio-drawer-head">
+                <strong>文集与草稿</strong>
+                <button type="button" class="ks-btn-ghost" id="ks-studio-new-note">＋ 新建</button>
               </div>
-            </div>
-            <div id="ks-import-panel" class="ks-import-panel hidden">
-              <div id="ks-import-url-box">
-                <input id="ks-import-url-input" placeholder="粘贴文章链接，自动抓取正文">
-                <button id="ks-import-url-go" class="ks-btn ks-btn-primary">开始抓取</button>
+              <div class="ks-studio-drawer-tabs" role="tablist">
+                <button type="button" class="ks-drawer-tab is-active" data-drawer-tab="drafts">我的草稿</button>
+                <button type="button" class="ks-drawer-tab" data-drawer-tab="local">本地未同步</button>
+                <button type="button" class="ks-drawer-tab" data-drawer-tab="readonly">失权只读</button>
               </div>
-              <div id="ks-import-file-box" class="hidden">
-                <input id="ks-import-file-input" type="file" accept=".md,.markdown,.txt,.docx">
-                <button id="ks-import-file-go" class="ks-btn ks-btn-primary">上传解析</button>
+              <div id="ks-studio-drawer-list" class="ks-studio-drawer-list"></div>
+            </aside>
+            <section class="ks-editor-card ks-studio-canvas">
+              <div id="ks-edit-kind-tip" class="u-tip-box" hidden></div>
+              <div class="ks-edit-fields">
+                <input id="ks-edit-title" class="ks-studio-title-input" placeholder="输入文章标题">
+                <select id="ks-edit-cat" aria-label="选择文章分类"></select>
               </div>
-              <div id="ks-import-status" class="ks-import-status"></div>
-            </div>
-            <div id="ks-editor"></div>
-          </section>
+              <div class="ks-entity-picker" id="ks-entity-picker">
+                <span class="ks-entity-picker-label">关联证券 / 套利</span>
+                <div id="ks-entity-chips" class="ks-entity-chips"></div>
+                <div class="ks-entity-input-wrap">
+                  <input id="ks-entity-input" type="search" placeholder="搜索股票、可转债或套利标的以绑定（可选）" autocomplete="off">
+                  <div id="ks-entity-suggestions" class="ks-entity-suggestions" hidden></div>
+                </div>
+              </div>
+              <div id="ks-import-panel" class="ks-import-panel hidden">
+                <div id="ks-import-url-box">
+                  <input id="ks-import-url-input" placeholder="粘贴文章链接，自动抓取正文">
+                  <button id="ks-import-url-go" type="button" class="ks-btn ks-btn-primary">开始抓取</button>
+                </div>
+                <div id="ks-import-file-box" class="hidden">
+                  <input id="ks-import-file-input" type="file" accept=".md,.markdown,.txt,.docx">
+                  <button id="ks-import-file-go" type="button" class="ks-btn ks-btn-primary">上传解析</button>
+                </div>
+                <div id="ks-import-status" class="ks-import-status"></div>
+              </div>
+              <div id="ks-editor"></div>
+            </section>
+            <aside class="ks-studio-outline" id="ks-studio-outline-wrap" aria-label="实时目录大纲">
+              <div class="ks-outline-title">实时大纲</div>
+              <div id="ks-studio-outline" class="ks-studio-outline-body"></div>
+            </aside>
+          </div>
         </div>
       </main>
     </div>
@@ -1492,8 +1526,10 @@
 <script src="shared/core-earnings.js?v=__APP_VERSION__" defer></script>
 <script src="shared/core-account.js?v=__APP_VERSION__" defer></script>
 <script src="shared/date-range-control.js?v=__APP_VERSION__" defer></script>
-<script type="text/lazy" data-lazy-section="knowledge" src="vendor/marked.min.js?v=20260904"></script>
-<script type="text/lazy" data-lazy-section="knowledge" src="vendor/dompurify.min.js?v=3.5.1"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="vendor/marked.min.js?v=20260904"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="vendor/dompurify.min.js?v=3.5.1"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="vendor/site-editor/katex-mathml.min.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="shared/md-media.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="ipo" src="js/ipo.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="ipo" src="js/presenters/ipo-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="bond-safety" src="shared/bond-marks.js?v=__APP_VERSION__"></script>
@@ -1534,10 +1570,12 @@
 <script type="text/lazy" data-lazy-section="position-compare holdings" src="js/presenters/position-comparison-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="position-compare holdings" src="js/position-comparison.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="holdings-review holdings" src="js/holdings-review.js?v=__APP_VERSION__"></script>
-<script type="text/lazy" data-lazy-section="knowledge" src="vendor/vditor/dist/index.min.js?v=20260904"></script>
-<script type="text/lazy" data-lazy-section="knowledge" src="shared/md-safe.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="shared/md-safe.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="knowledge" src="js/presenters/knowledge-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="knowledge" src="js/knowledge.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge-editor" src="vendor/site-editor/site-editor.min.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge-editor" src="shared/md-roundtrip.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge-editor" src="shared/md-editor.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="feedback" src="js/presenters/feedback-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="feedback" src="js/feedback.js?v=__APP_VERSION__"></script>
 <script src="js/access-policy.js?v=__APP_VERSION__" defer></script>

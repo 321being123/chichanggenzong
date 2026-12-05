@@ -691,6 +691,20 @@
       "note": "上市可转债列与文本/百分比格式定义：浏览器 View 与 Node 导出共用，0 SQL/0 联网/0 DOM"
     },
     {
+      "path": "public/shared/md-media.js",
+      "role": "shared_pure",
+      "batch": 4,
+      "status": "registered",
+      "note": "第三方视频流白名单解析与附件 UUID 提取纯函数：Node 与浏览器同源，0 SQL/0 联网/0 DOM"
+    },
+    {
+      "path": "public/shared/md-roundtrip.js",
+      "role": "shared_pure",
+      "batch": 4,
+      "status": "registered",
+      "note": "Markdown 三态往返逐字保真词法/切片引擎：Node 与浏览器同源，0 SQL/0 联网/0 DOM"
+    },
+    {
       "path": "public/shared/core-returns.js",
       "role": "shared_render",
       "batch": 4,
@@ -2192,6 +2206,10 @@
           {
             "name": "stock-analysis",
             "scripts": [
+              "public/vendor/marked.min.js",
+              "public/vendor/dompurify.min.js",
+              "public/vendor/site-editor/katex-mathml.min.js",
+              "public/shared/md-media.js",
               "public/js/api/stock-analysis-api.js",
               "public/js/stock-analysis.js",
               "public/js/presenters/stock-analysis-presenter.js",
@@ -2200,7 +2218,8 @@
               "public/js/stock-analysis-statements.js",
               "public/js/presenters/stock-analysis-statements-presenter.js",
               "public/js/stock-analysis-chart.js",
-              "public/js/stock-analysis-valuation-chart.js"
+              "public/js/stock-analysis-valuation-chart.js",
+              "public/shared/md-safe.js"
             ],
             "requiredSymbols": [
               "stockAnalysisState",
@@ -2284,6 +2303,9 @@
           "public/shared/ui-actions.js",
           "public/vendor/marked.min.js",
           "public/vendor/dompurify.min.js",
+          "public/vendor/site-editor/katex-mathml.min.js",
+          "public/shared/md-media.js",
+          "public/shared/md-safe.js",
           "public/shared/mobile-ui.js",
           "public/shared/telemetry.js",
           "public/js/api/client.js"
@@ -2291,7 +2313,7 @@
         "requiredSymbols": [
           "siteApi"
         ],
-        "note": "打新日报整页脚本契约；markdown 渲染走 vendor，无懒加载段"
+        "note": "打新日报整页脚本契约；markdown 渲染统一收口 md-safe + katex-mathml，无懒加载段"
       },
       {
         "page": "public/share-knowledge.html",
@@ -2302,9 +2324,10 @@
           "public/shared/ui-actions.js",
           "public/shared/mobile-ui.js",
           "public/shared/telemetry.js",
-          "public/vendor/vditor/dist/index.min.js",
           "public/vendor/marked.min.js",
           "public/vendor/dompurify.min.js",
+          "public/vendor/site-editor/katex-mathml.min.js",
+          "public/shared/md-media.js",
           "public/shared/md-safe.js",
           "public/shared/dialog.js",
           "public/js/api/client.js"
@@ -2312,7 +2335,7 @@
         "requiredSymbols": [
           "siteApi"
         ],
-        "note": "知识分享整页脚本契约；编辑器与渲染经 vendor 及 md-safe，无懒加载段"
+        "note": "知识分享整页脚本契约；彻底移除 Vditor，统一收口 md-safe + md-media + katex-mathml"
       },
       {
         "page": "public/bond-revision-motive.html",

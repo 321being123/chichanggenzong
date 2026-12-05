@@ -50,4 +50,66 @@ async function requestWithLimits(url, { dispatcher, signal, headers, method, max
   }
 }
 
-module.exports = { requestWithLimits };
+// 流式拉取受控外链图片字节（最大 maxBytes、严格校验非 SVG 的 image/* 类型）
+async function fetchImageBuffer(url, { dispatcher, signal, headers, maxBytes = 5 * 1024 * 1024 } = {}) {
+  try {
+    const requestOptions = { signal, maxRedirections: 0 };
+    if (headers) requestOptions.headers = headers;
+    if (dispatcher) requestOptions.dispatcher = dispatcher;
+    const r = await undici.request(url, requestOptions);
+    const statusCode = r.statusCode;
+    const respHeaders = r.headers || {};
+    if (statusCode < 200 || statusCode >= 300) {
+      safeClose(r.body);
+      return { ok: false, status: statusCode, buffer: null };
+    }
+    const ct = String(respHeaders['content-type'] || respHeaders['Content-Type'] || '').toLowerCase();
+    const len = parseInt(respHeaders['content-length'] || '0', 10);
+    if (len > maxBytes) {
+      safeClose(r.body);
+      return { ok: false, status: 413, buffer: null };
+    }
+    if (ct && (!ct.startsWith('image/') || ct.indexOf('svg') >= 0)) {
+      safeClose(r.body);
+      return { ok: false, status: 415, buffer: null };
+    }
+    const chunks = [];
+    let received = 0;
+    const body = r.body;
+    if (body) {
+      for await (const chunk of body) {
+        received += chunk.length;
+        if (received > maxBytes) {
+          safeClose(body);
+          return { ok: false, status: 413, buffer: null };
+        }
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+    }
+    return { ok: true, status: statusCode, contentType: ct, buffer: Buffer.concat(chunks) };
+  } catch (e) {
+    return { ok: false, status: 0, buffer: null, error: String((e && e.message) || '') };
+  }
+}
+
+// 仅读取首跳 3xx Location 响应头（禁用重定向、零响应体下载），供 b23.tv 受控短链解析使用
+async function resolveRedirectLocation(url, { dispatcher, signal, headers } = {}) {
+  try {
+    const requestOptions = {
+      method: 'GET',
+      signal,
+      maxRedirections: 0,
+      headers: headers || { 'User-Agent': 'Mozilla/5.0 (compatible; KnowledgeVideoResolver/1.0)' },
+    };
+    if (dispatcher) requestOptions.dispatcher = dispatcher;
+    const r = await undici.request(url, requestOptions);
+    const statusCode = r.statusCode;
+    const location = r.headers && (r.headers.location || r.headers.Location) ? String(r.headers.location || r.headers.Location) : '';
+    safeClose(r.body);
+    return { ok: statusCode >= 300 && statusCode < 400 && !!location, status: statusCode, location };
+  } catch (e) {
+    return { ok: false, status: 0, location: '', error: String((e && e.message) || '') };
+  }
+}
+
+module.exports = { requestWithLimits, fetchImageBuffer, resolveRedirectLocation };

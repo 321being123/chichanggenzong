@@ -33,8 +33,9 @@ data/document_pdf_cache/
 data/arbitrage_pdf_cache/
 data/rebuild-cache/
 
-# 意见反馈截图（非公开目录：只有受保护接口按权限读取，不映射静态 URL）
+# 意见反馈截图与知识库受控附件（非公开目录：只有受保护接口按权限读取，不映射静态 URL）
 data/feedback-uploads/
+data/knowledge-uploads/
 
 # 打新日历模块：SQLite 迁移源（仅本地迁移用，不入库）
 ipo-report/data/*.db

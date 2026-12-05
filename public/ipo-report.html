@@ -6,6 +6,7 @@
 <title>打新日报 · 报告详情</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="shared/style.css?v=__APP_VERSION__">
+<link rel="stylesheet" href="css/knowledge.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/ipo-report.css?v=__APP_VERSION__">
 <link rel="preload" href="/vendor/marked.min.js?v=20260904" as="script">
 <link rel="preload" href="/vendor/dompurify.min.js?v=3.5.1" as="script">
@@ -13,6 +14,9 @@
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
 <script defer src="vendor/marked.min.js?v=20260904"></script>
 <script defer src="vendor/dompurify.min.js?v=3.5.1"></script>
+<script defer src="vendor/site-editor/katex-mathml.min.js?v=__APP_VERSION__"></script>
+<script defer src="shared/md-media.js?v=__APP_VERSION__"></script>
+<script defer src="shared/md-safe.js?v=__APP_VERSION__"></script>
 
 <script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
 <script src="shared/telemetry.js?v=__APP_VERSION__" defer></script>
@@ -25,7 +29,7 @@
     <span class="date" id="rpt-date"></span>
   </div>
   <div class="wrap">
-    <div class="md" id="md-content"><div class="state">加载中…</div></div>
+    <div class="md ks-content" id="md-content"><div class="state">加载中…</div></div>
   </div>
 
 <script src="js/api/client.js?v=__APP_VERSION__"></script>
@@ -108,8 +112,12 @@ function ipoReportBack() { document.referrer && new URL(document.referrer).origi
       } else if (d.report_date) {
         dateEl.textContent = '报告日期 ' + d.report_date;
       }
-      // Markdown 渲染结果经 DOMPurify 白名单净化后再写入，杜绝存储型 XSS
-      if (content) content.innerHTML = DOMPurify.sanitize(marked.parse(d.md || ''), { USE_PROFILES: { html: true } });
+      // 统一收口至全站 md-safe.js（marked + DOMPurify 单一防线 + 宽表/公式/代码复制/灯箱/视频门面）
+      if (content && typeof renderMarkdownSafe === 'function') {
+        renderMarkdownSafe(content, d.md || '');
+      } else if (content) {
+        content.innerHTML = DOMPurify.sanitize(marked.parse(d.md || ''), { USE_PROFILES: { html: true } });
+      }
       if (window.SiteTelemetry) window.SiteTelemetry.trackEvent('detail_open', { page_key: 'ipo.report', module: 'ipo', entry: 'report', properties: { detail_type: code ? 'stock_report' : 'daily_report' } });
     } catch (e) {
       setState('加载失败：' + (e.message || e), true);

@@ -67,7 +67,9 @@ app.use('/api/vision-parse', largeJsonParser);
 app.use('/api/vision-upload', largeJsonParser);
 app.use('/api/excel-parse', largeJsonParser);
 app.use('/api/excel-history-parse', largeJsonParser);
-app.use('/api/knowledge/articles', largeJsonParser); // 文章可内嵌 base64 图片（单张≤5MB）
+// 文章新建/更新兼容存量 Base64（精确匹配，避免大体积解析泄露到 /comments 与 /view 子路径）
+app.post('/api/knowledge/articles', largeJsonParser);
+app.put(/^\/api\/knowledge\/articles\/\d+$/, largeJsonParser);
 app.use(/^\/api\/accounts\/[^/]+\/import-snapshot$/, largeJsonParser); // 整包恢复
 app.use(express.json({ limit: '1mb', verify: function (req, res, buffer) {
   if (req.method === 'POST' && req.path === '/api/telemetry/events' && buffer.length > 32 * 1024) {

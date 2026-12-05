@@ -88,6 +88,8 @@ function securityHeaders(req, res, next) {
     "style-src-attr 'none'",
     // blob: 供反馈表单本地预览（URL.createObjectURL）使用，不放开外部来源
     "img-src 'self' data: blob: https:",
+    // 第三方视频流最小白名单（B站/腾讯视频/优酷/YouTube 无痕域）；本站不托管音视频故不放宽 media-src
+    "frame-src 'self' https://player.bilibili.com https://v.qq.com https://player.youku.com https://www.youtube-nocookie.com",
     "connect-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'"

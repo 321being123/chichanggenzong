@@ -393,7 +393,7 @@
         + '<button type="button" class="btn btn-primary btn-sm" data-hub-comment-send="' + Number(article.id) + '" data-hub-parent="" data-hub-host="' + esc(hostId) + '" data-hub-box-key="' + esc(mainBoxKey) + '">发表评论</button></div>'
       : '<div class="hub-articles-empty">登录后可参与评论讨论</div>';
     reader.innerHTML = '<div class="hub-reader-tools"><button type="button" class="hub-inline-link" data-hub-reader-close="1">收起全文</button></div>'
-      + '<div class="hub-reader-body" id="hub-reader-md-' + esc(hostId) + '-' + Number(article.id) + '"></div>'
+      + '<div class="hub-reader-body ks-content" id="hub-reader-md-' + esc(hostId) + '-' + Number(article.id) + '"></div>'
       + '<div class="hub-reader-comments"><h4>评论讨论</h4>' + formHtml + '<div class="hub-comment-list">' + commentsHtml + '</div></div>';
     var mdBox = byId('hub-reader-md-' + hostId + '-' + Number(article.id));
     if (mdBox) {

@@ -13,14 +13,24 @@ let ksState = {
   currentArticle: null,
   editingId: null,   // 正在编辑的文章 id（新建为 null）
   editingStatus: 'draft',
-  vditor: null,
-  vditorReady: null,
+  editingRevision: null, // 乐观锁并发版本（§4.3）
+  draftSessionId: '',    // 每份未落库新稿的独立本地草稿会话 ID
+  createRequestId: '',   // 新建文章服务端事务幂等键
+  docChangeSeq: 0,       // 编辑代次水位（非 IME 变更 +1）
+  savedChangeSeq: 0,     // 服务端已确认落库的代次水位
+  saving: false,         // 前端单飞保存锁
+  editor: null,
+  editorReady: null,
   canWrite: false,   // 当前用户是否有任一栏目的写作权限（兼容字段）
   editingKind: 'note', // 本次编辑的栏目：note=投资笔记 / research=研究讨论
   canWriteNotes: false, canPublishNotes: false,
   canWriteResearch: false, canPublishResearch: false,
   draftOnly: false,  // 「我的草稿」视图：只列本人可编辑的草稿
   draftKind: '',     // 草稿视图的栏目筛选：''=全部 note=投资笔记 research=研究讨论
+  myDrafts: [],
+  myReadonlyDrafts: [],
+  readonlyDraftTotal: 0,
+  drawerTab: 'drafts',
   isAdmin: false,
   categoryActionId: null,
   categoryActionMode: null,
@@ -33,6 +43,162 @@ let ksState = {
   snapshotMarkdown: '',
   linkSearchSeq: 0,
 };
+
+function ksGenUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'ks-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function ksAccountDraftIdentity() {
+  if (typeof window !== 'undefined' && window.SiteAuth && typeof window.SiteAuth.getAccountIdentity === 'function') {
+    const id = window.SiteAuth.getAccountIdentity();
+    if (id) return String(id);
+  }
+  if (typeof accountIdentity !== 'undefined' && accountIdentity) return String(accountIdentity);
+  if (typeof username !== 'undefined' && username) return 'u:' + String(username);
+  return '';
+}
+
+function ksBuildLocalDraftKey(opts) {
+  const o = opts || {};
+  const subj = ksAccountDraftIdentity();
+  if (!subj) return '';
+  const target = o.editingId
+    ? ('art:' + String(o.editingId))
+    : ('new:' + (o.editingKind === 'research' ? 'research' : 'note') + ':' + String(o.draftSessionId || ksState.draftSessionId || 'default'));
+  return 'ks-article-draft|subj:' + subj + '|target:' + target;
+}
+
+function ksSaveLocalDraft(payload, keyOverride) {
+  const key = keyOverride || ksBuildLocalDraftKey({
+    editingId: ksState.editingId,
+    editingKind: ksState.editingKind,
+    draftSessionId: ksState.draftSessionId,
+  });
+  if (!key || typeof localStorage === 'undefined') return null;
+  try {
+    const rec = {
+      key: key,
+      editingId: ksState.editingId || null,
+      editingKind: ksState.editingKind || 'note',
+      draftSessionId: ksState.draftSessionId || '',
+      createRequestId: ksState.createRequestId || '',
+      editingRevision: ksState.editingRevision || null,
+      title: String((payload && payload.title) || ''),
+      content: String((payload && payload.content) || ''),
+      categoryId: (payload && payload.categoryId) || null,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(key, JSON.stringify(rec));
+    return rec;
+  } catch (e) {
+    return null;
+  }
+}
+
+function ksLoadLocalDraft(keyOverride) {
+  const key = keyOverride || ksBuildLocalDraftKey({
+    editingId: ksState.editingId,
+    editingKind: ksState.editingKind,
+    draftSessionId: ksState.draftSessionId,
+  });
+  if (!key || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function ksClearLocalDraft(keyOverride) {
+  const key = keyOverride || ksBuildLocalDraftKey({
+    editingId: ksState.editingId,
+    editingKind: ksState.editingKind,
+    draftSessionId: ksState.draftSessionId,
+  });
+  if (!key || typeof localStorage === 'undefined') return;
+  try { localStorage.removeItem(key); } catch (e) {}
+}
+
+function ksListLocalDrafts() {
+  const subj = ksAccountDraftIdentity();
+  if (!subj || typeof localStorage === 'undefined') return [];
+  const prefix = 'ks-article-draft|subj:' + subj + '|target:';
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k.indexOf(prefix) !== 0) continue;
+      try {
+        const rec = JSON.parse(localStorage.getItem(k) || 'null');
+        if (rec && (rec.title || rec.content)) out.push(rec);
+      } catch (_) {}
+    }
+  } catch (e) {}
+  out.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+  return out;
+}
+
+function ksIsEditorDirty() {
+  return ksState.docChangeSeq > ksState.savedChangeSeq;
+}
+
+function ksMarkEditorChanged() {
+  ksState.docChangeSeq += 1;
+  if (typeof window.ksUpdateSaveStatus === 'function') window.ksUpdateSaveStatus();
+}
+
+async function ksLoadMyDrafts() {
+  if (!username) { ksState.myDrafts = []; ksState.readonlyDraftTotal = 0; return []; }
+  try {
+    const q = ksState.draftKind ? ('?kind=' + encodeURIComponent(ksState.draftKind) + '&limit=100') : '?limit=100';
+    const r = await window.siteApi.get('/api/knowledge/my-drafts' + q);
+    if (r.ok && r.payload) {
+      ksState.myDrafts = Array.isArray(r.payload.items) ? r.payload.items : [];
+      ksState.readonlyDraftTotal = Number(r.payload.readonlyTotal || 0);
+    }
+  } catch (_) {}
+  if (typeof window.ksRenderStudioDrawer === 'function') window.ksRenderStudioDrawer();
+  return ksState.myDrafts;
+}
+
+async function ksLoadMyReadonlyDrafts() {
+  if (!username) { ksState.myReadonlyDrafts = []; return []; }
+  try {
+    const r = await window.siteApi.get('/api/knowledge/my-readonly-drafts?limit=100');
+    if (r.ok && r.payload) {
+      ksState.myReadonlyDrafts = Array.isArray(r.payload.items) ? r.payload.items : [];
+    }
+  } catch (_) {}
+  if (typeof window.ksRenderStudioDrawer === 'function') window.ksRenderStudioDrawer();
+  return ksState.myReadonlyDrafts;
+}
+
+async function ksUploadAttachmentFile(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  const r = await window.siteApi.request('/api/knowledge/attachments', { method: 'POST', body: fd });
+  if (!r.ok) {
+    const msg = (r.payload && r.payload.error) || ksWriteErrMsg(r.status);
+    throw new Error(msg);
+  }
+  return r.payload;
+}
+
+async function ksUploadRemoteImage(url) {
+  const r = await window.siteApi.post('/api/knowledge/attachments/from-url', { url: url, source_kind: 'paste_remote' });
+  if (!r.ok) return null;
+  return r.payload;
+}
+
+async function ksResolveShortVideoUrl(url) {
+  const r = await window.siteApi.post('/api/knowledge/resolve-video-url', { url: url });
+  if (!r.ok) return null;
+  return r.payload;
+}
 
 // 写操作失败的统一友好提示（不回显服务器内部错误）
 function ksWriteErrMsg(status) {
@@ -671,8 +837,13 @@ async function ksSearchLinkTargets(q) {
   }
 }
 
-async function ksOpenEditor(id) {
+async function ksOpenEditor(id, openOpts) {
   if (!ksState.canWrite) { showToast('你暂无写文章权限'); return; }
+  const opts = openOpts || {};
+  if (!opts.skipDirtyCheck && ksIsEditorDirty() && typeof window.ksConfirmLeaveEditor === 'function') {
+    const ok = await window.ksConfirmLeaveEditor();
+    if (!ok) return;
+  }
   let article = null;
   if (id) {
     try {
@@ -687,6 +858,13 @@ async function ksOpenEditor(id) {
   }
   ksState.editingId = article ? article.id : null;
   ksState.editingStatus = article ? article.status : 'draft';
+  ksState.editingRevision = article ? Number(article.revision || 1) : null;
+  ksState.draftSessionId = opts.draftSessionId || ksGenUuid();
+  ksState.createRequestId = opts.createRequestId || ksGenUuid();
+  ksState.docChangeSeq = 0;
+  ksState.savedChangeSeq = 0;
+  ksState.saving = false;
+
   var draft = (!article && window.__ksContextualDraft) ? window.__ksContextualDraft : null;
   window.__ksContextualDraft = null;
   ksState.editingEntityLinks = article && Array.isArray(article.entity_links)
@@ -698,55 +876,129 @@ async function ksOpenEditor(id) {
   // 否则为投资笔记。服务端按这个字段校验对应栏目的写作/发布权限。
   ksState.editingKind = article
     ? (article.article_kind || 'note')
-    : ((draft && Array.isArray(draft.entityLinks) && draft.entityLinks.length) ? 'research' : 'note');
-  await window.ksPaintEditor(article);
+    : (opts.articleKind || ((draft && Array.isArray(draft.entityLinks) && draft.entityLinks.length) ? 'research' : 'note'));
+  await window.ksPaintEditor(article, opts);
+  ksLoadMyDrafts();
 }
 
-async function ksSave(status) {
+async function ksSave(status, saveOpts) {
+  const opts = saveOpts || {};
+  if (ksState.saving) return { ok: false, busy: true };
   const form = await window.ksReadEditorForm();
   if (!form) {
-    showToast('编辑器尚未加载完成，请刷新后重试');
-    return;
+    if (!opts.silent) showToast('编辑器尚未加载完成，请刷新后重试');
+    return { ok: false };
   }
   const content = form.content;
-  const summary = content.replace(/[#>*`\-\s]/g, ' ').slice(0, 120).trim();
   const entityLinksPayload = (ksState.editingEntityLinks || []).map(function (l) {
     return l.entity_type === 'arbitrage_case'
       ? { entity_type: 'arbitrage_case', case_id: String(l.case_id) }
       : { entity_type: 'instrument', code: String(l.code || '') };
   });
   const editingKind = ksState.editingKind === 'research' ? 'research' : 'note';
-  const body = JSON.stringify({
+  const seqAtSend = ksState.docChangeSeq;
+  const isCreate = !ksState.editingId;
+  const draftKeyBeforeSave = ksBuildLocalDraftKey({
+    editingId: ksState.editingId,
+    editingKind: editingKind,
+    draftSessionId: ksState.draftSessionId,
+  });
+
+  // 不再发送后端丢弃的 html_content，根治双倍 Base64 体积上传（BUG-10）
+  const reqPayload = {
     title: form.title || '无标题',
     content: content,
-    html_content: form.html,
-    summary: summary,
-    // 投资笔记与研究讨论均支持归入所属分类（线上反馈 #151）
     category_id: form.categoryId || null,
     status: status,
     entity_links: entityLinksPayload,
     article_kind: editingKind,
-  });
-  // body 已是序列化好的 JSON 串：这里透传，不再二次序列化。
-  const r = ksState.editingId
-    ? await window.siteApi.request('/api/knowledge/articles/' + ksState.editingId, { method: 'PUT', headers: window.siteApi.jsonHeaders(), body: body })
-    : await window.siteApi.request('/api/knowledge/articles', { method: 'POST', headers: window.siteApi.jsonHeaders(), body: body });
-  if (!r.ok) {
-    if (!r.status) { showToast('网络异常，请检查后重试'); return; }
-    if (r.status === 400) { const d = r.payload || {}; showToast(d.error || ksWriteErrMsg(r.status)); }
-    else showToast(ksWriteErrMsg(r.status));
-    return;
+  };
+  if (isCreate) {
+    if (!ksState.createRequestId) ksState.createRequestId = ksGenUuid();
+    reqPayload.client_request_id = ksState.createRequestId;
+  } else {
+    reqPayload.expected_revision = Number(opts.overrideRevision || ksState.editingRevision || 1);
   }
-  const d = r.payload || {};
-  if (status === 'published' && d.share_token) showToast('已发布，分享链接已生成');
-  else showToast(status === 'draft' ? '草稿已保存' : '已保存');
-  ksState.editingId = d.id || ksState.editingId;
-  ksState.editingStatus = status;
-  ksLoadArticles();
-  window.ksShowView('list');
+
+  ksState.saving = true;
+  if (typeof window.ksSetSaveBusy === 'function') window.ksSetSaveBusy(true);
+  try {
+    let r = ksState.editingId
+      ? await window.siteApi.request('/api/knowledge/articles/' + ksState.editingId, {
+        method: 'PUT', headers: window.siteApi.jsonHeaders(), body: JSON.stringify(reqPayload),
+      })
+      : await window.siteApi.request('/api/knowledge/articles', {
+        method: 'POST', headers: window.siteApi.jsonHeaders(), body: JSON.stringify(reqPayload),
+      });
+
+    // 首次创建响应丢失后用户又编辑并重试：绑定已建 article_id 与 revision，自动转调 PUT 同步增量
+    if (!r.ok && r.status === 409 && r.payload && r.payload.code === 'CREATE_REQUEST_ALREADY_COMMITTED' && r.payload.id) {
+      ksState.editingId = r.payload.id;
+      ksState.editingRevision = Number(r.payload.revision || 1);
+      delete reqPayload.client_request_id;
+      reqPayload.expected_revision = ksState.editingRevision;
+      r = await window.siteApi.request('/api/knowledge/articles/' + ksState.editingId, {
+        method: 'PUT', headers: window.siteApi.jsonHeaders(), body: JSON.stringify(reqPayload),
+      });
+    }
+
+    if (!r.ok) {
+      // 多标签页并发编辑冲突：保留当前本地全文并另存冲突备份，交由用户核对
+      if (r.status === 409 && r.payload && r.payload.code === 'ARTICLE_REVISION_CONFLICT') {
+        ksSaveLocalDraft(form, draftKeyBeforeSave + '|conflict');
+        if (typeof window.ksHandleRevisionConflict === 'function') {
+          window.ksHandleRevisionConflict(r.payload, form, status);
+        } else {
+          showToast(r.payload.error || '文章已在其他窗口更新，已保留本地文稿');
+        }
+        return { ok: false, conflict: true, payload: r.payload };
+      }
+      if (!opts.silent) {
+        if (!r.status) showToast('网络异常，本地草稿已保留，请稍后重试');
+        else if (r.status === 400 || r.status === 409 || r.status === 429) {
+          showToast((r.payload && r.payload.error) || ksWriteErrMsg(r.status));
+        } else {
+          showToast(ksWriteErrMsg(r.status));
+        }
+      }
+      return { ok: false, status: r.status, payload: r.payload };
+    }
+
+    const d = r.payload || {};
+    ksState.editingId = d.id || ksState.editingId;
+    ksState.editingStatus = d.status || status;
+    if (d.revision != null) ksState.editingRevision = Number(d.revision);
+    // 仅确认本次发送瞬间的水位：飞行途中新敲入的字符仍保持脏态（docChangeSeq > savedChangeSeq）
+    ksState.savedChangeSeq = Math.max(ksState.savedChangeSeq, seqAtSend);
+    if (ksState.editor && typeof ksState.editor.markSavedAt === 'function') {
+      ksState.editor.markSavedAt(ksState.savedChangeSeq);
+    }
+    if (ksState.docChangeSeq <= ksState.savedChangeSeq) {
+      ksClearLocalDraft(draftKeyBeforeSave);
+      ksClearLocalDraft();
+    } else {
+      ksSaveLocalDraft(form);
+    }
+
+    if (typeof window.ksUpdateSaveStatus === 'function') window.ksUpdateSaveStatus();
+    if (!opts.silent) {
+      if (status === 'published' && d.share_token) showToast('已发布，分享链接已生成');
+      else showToast(status === 'draft' ? '草稿已原地保存' : '已保存');
+    }
+    ksLoadArticles();
+    ksLoadMyDrafts();
+    // BUG-09：保存草稿 / Ctrl+S 原地停留不打断心流；仅显式点击「发布文章」才返回列表
+    if (opts.leaveAfterSave) {
+      window.ksShowView('list');
+    }
+    return { ok: true, payload: d };
+  } finally {
+    ksState.saving = false;
+    if (typeof window.ksSetSaveBusy === 'function') window.ksSetSaveBusy(false);
+  }
 }
 
-// ---------- 导入（链接 / 文件；2026-11-30 §9.3.1：显式传递 article_kind，保持当前栏目） ----------
+// ---------- 导入（链接 / 文件；BUG-13 修复：已有文章下绝不静默清空 editingId） ----------
 async function ksImportUrlGo() {
   const url = window.ksReadImportUrl();
   if (!url) { showToast('请先粘贴链接'); return; }
@@ -755,10 +1007,9 @@ async function ksImportUrlGo() {
   const r = await window.siteApi.post('/api/knowledge/import-url', { url: url, article_kind: editingKind });
   if (!r.ok) { const d = r.payload || {}; window.ksSetImportStatus('抓取失败：' + (d.error || '')); return; }
   const d = r.payload || {};
-  window.ksSetImportStatus('已抓取，已填入编辑器（请检查后发布）');
-  ksState.editingId = null;
+  window.ksSetImportStatus('已抓取，已填入编辑器（保留原文章 ID）');
   ksState.editingKind = d.article_kind || editingKind;
-  await window.ksPaintImportedArticle(d.title || '', d.content || '');
+  await window.ksPaintImportedArticle(d.title || '', d.content || '', { hasExisting: !!ksState.editingId });
 }
 
 async function ksImportFileGo() {
@@ -772,10 +1023,9 @@ async function ksImportFileGo() {
   const r = await window.siteApi.request('/api/knowledge/import-file?article_kind=' + encodeURIComponent(editingKind), { method: 'POST', body: fd });
   if (!r.ok) { const d = r.payload || {}; window.ksSetImportStatus('解析失败：' + (d.error || '')); return; }
   const d = r.payload || {};
-  window.ksSetImportStatus('已解析，已填入编辑器（请检查后发布）');
-  ksState.editingId = null;
+  window.ksSetImportStatus('已解析，已填入编辑器（保留原文章 ID）');
   ksState.editingKind = d.article_kind || editingKind;
-  await window.ksPaintImportedArticle(d.title || '', d.content || '');
+  await window.ksPaintImportedArticle(d.title || '', d.content || '', { hasExisting: !!ksState.editingId });
 }
 
 // ---------- 分类管理 ----------

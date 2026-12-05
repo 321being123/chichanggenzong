@@ -102,14 +102,18 @@ function ksApplyMyDraftsUI() {
       btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
       ksApplyDraftKindVisibility();
       window.ksRenderTree();
-      window.ksRenderList();
+      if (ksState.draftOnly && typeof ksLoadMyDrafts === 'function') {
+        ksLoadMyDrafts().then(function () { window.ksRenderList(); });
+      } else {
+        window.ksRenderList();
+      }
     });
     host.appendChild(btn);
   }
   btn.style.display = '';
   btn.textContent = ksState.draftOnly ? '全部文章' : '我的草稿';
 
-  // 草稿视图下追加栏目筛选：后端 my-drafts 同样支持 kind，这里按已加载列表过滤
+  // 草稿视图下追加栏目筛选：联动后端 /api/knowledge/my-drafts?kind=...（BUG-16）
   var kindSelect = ksEl('ks-draft-kind');
   if (!kindSelect) {
     kindSelect = document.createElement('select');
@@ -121,7 +125,11 @@ function ksApplyMyDraftsUI() {
       + '<option value="research">研究讨论</option>';
     kindSelect.addEventListener('change', function () {
       ksState.draftKind = kindSelect.value || '';
-      window.ksRenderList();
+      if (ksState.draftOnly && typeof ksLoadMyDrafts === 'function') {
+        ksLoadMyDrafts().then(function () { window.ksRenderList(); });
+      } else {
+        window.ksRenderList();
+      }
     });
     host.appendChild(kindSelect);
   }
@@ -229,13 +237,20 @@ function ksCollectCategoryIds(node, result) {
   return ids;
 }
 
-// 「我的草稿」视图的数据：只列当前账号有权编辑的本人草稿（草稿失权后自动消失）
+// 「我的草稿」视图的数据：优先使用后端分页专用接口 /api/knowledge/my-drafts（BUG-16）
 function ksListSource() {
   if (!ksState.draftOnly) return ksState.articles;
-  var kind = ksState.draftKind || '';
+  if (Array.isArray(ksState.myDrafts) && ksState.myDrafts.length) {
+    var kind = ksState.draftKind || '';
+    return ksState.myDrafts.filter(function (a) {
+      if (kind && (a.article_kind || 'note') !== kind) return false;
+      return true;
+    });
+  }
+  var fallbackKind = ksState.draftKind || '';
   return ksState.articles.filter(function (a) {
     if (a.status !== 'draft' || a.can_edit !== true) return false;
-    if (kind && (a.article_kind || 'note') !== kind) return false;
+    if (fallbackKind && (a.article_kind || 'note') !== fallbackKind) return false;
     return true;
   });
 }
@@ -360,26 +375,6 @@ function ksBindArticleDrag(box) {
 }
 
 // ---------- 阅读视图渲染（ksOpenArticle 的 DOM 段，取数在 Presenter） ----------
-function ksBindOutlineToggles(outline) {
-  outline.querySelectorAll('svg.vditor-outline__action').forEach(function (icon) {
-    const children = icon.parentElement.nextElementSibling;
-    if (!children || children.tagName !== 'UL') return;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ks-outline-toggle';
-    button.setAttribute('aria-expanded', 'true');
-    button.setAttribute('aria-label', '收起子目录');
-    button.addEventListener('click', function (event) {
-      event.stopPropagation();
-      const expanded = button.getAttribute('aria-expanded') !== 'true';
-      button.setAttribute('aria-expanded', String(expanded));
-      button.setAttribute('aria-label', expanded ? '收起子目录' : '展开子目录');
-      children.hidden = !expanded;
-    });
-    icon.replaceWith(button);
-  });
-}
-
 function ksSyncMetaCollapse(metaEl) {
   if (!metaEl) return;
   var existingToggle = metaEl.querySelector('[data-ks-meta-toggle]');
@@ -460,39 +455,37 @@ function ksPaintArticle(a) {
   } else {
     ksSyncMetaCollapse(readMeta);
   }
-  // 渲染正文（统一安全渲染：Vditor 优先，marked+DOMPurify 兜底净化）
+  // 渲染正文（全站统一安全渲染：单次成型 + 原生轻量目录大纲）
   const content = ksEl('ks-read-content');
   const outlineWrap = ksEl('ks-read-outline-wrap');
   const outline = ksEl('ks-read-outline');
   if (outlineWrap) outlineWrap.classList.add('hidden');
   if (outline) outline.innerHTML = '';
-  // 快显优先：备用渲染立即可见；Vditor 后台渲完替换，每次内容更新后重建大纲
   renderMarkdownSafe(content, a.content || '', { onUpdate: function () {
-    if (!outlineWrap || !outline || typeof Vditor === 'undefined' || !Vditor.outlineRender) return;
+    if (!outlineWrap || !outline || typeof buildMarkdownOutline !== 'function') return;
     try {
-      outline.innerHTML = '';
-      const outlineHtml = Vditor.outlineRender(content, outline);
-      outline.querySelectorAll('li > span').forEach(function (item) {
+      const count = buildMarkdownOutline(content, outline);
+      outline.querySelectorAll('.md-outline-btn').forEach(function (item) {
         item.dataset.overflowTitle = item.textContent.trim();
       });
-      ksBindOutlineToggles(outline);
-      outlineWrap.classList.toggle('hidden', !outlineHtml || !outline.textContent.trim());
+      outlineWrap.classList.toggle('hidden', count === 0);
     } catch (e) {
       outlineWrap.classList.add('hidden');
     }
   } });
 
-  // 操作按钮（有写权限可编辑/分享/删除）
+  // 操作按钮（全员可导出 PDF；有写权限可编辑/分享/删除）
   const ops = ksEl('ks-read-ops');
-  if (a.can_edit) {
-    let html = '<button class="ks-btn" data-act="ksOpenEditor" data-arg1="' + a.id + '">编辑文章</button>';
-    if (a.status === 'published' && a.share_token) {
-      html += '<button class="ks-btn" data-act="ksCopyShare" data-arg1="' + a.share_token + '">复制分享链接</button>';
+  if (ops) {
+    let html = '<button type="button" class="ks-btn" data-act="ksExportReadPdf">导出 PDF</button>';
+    if (a.can_edit) {
+      html = '<button class="ks-btn" data-act="ksOpenEditor" data-arg1="' + a.id + '">编辑文章</button>' + html;
+      if (a.status === 'published' && a.share_token) {
+        html += '<button class="ks-btn" data-act="ksCopyShare" data-arg1="' + a.share_token + '">复制分享链接</button>';
+      }
+      html += '<button class="ks-btn ks-danger" data-act="ksDeleteArticle" data-arg1="' + a.id + '">删除文章</button>';
     }
-    html += '<button class="ks-btn ks-danger" data-act="ksDeleteArticle" data-arg1="' + a.id + '">删除文章</button>';
     ops.innerHTML = html;
-  } else {
-    ops.innerHTML = '';
   }
   // 评论表单：未登录提示登录，已登录显示输入框
   const commentForm = ksEl('ks-comment-form');
@@ -958,134 +951,10 @@ function ksClearCommentInput() {
   if (main) main.value = '';
 }
 
-// ---------- 编辑器 ----------
-let ksTablePickerOutsideHandler = null;
-
-function ksCloseTablePicker() {
-  const picker = document.querySelector('.ks-table-picker');
-  if (picker) picker.remove();
-  if (ksTablePickerOutsideHandler) {
-    document.removeEventListener('mousedown', ksTablePickerOutsideHandler);
-    ksTablePickerOutsideHandler = null;
-  }
-}
-
-function ksBuildTableMarkdown(rows, columns) {
-  const header = [];
-  const divider = [];
-  const body = [];
-  for (let column = 1; column <= columns; column++) {
-    header.push('列' + column);
-    divider.push('---');
-  }
-  for (let row = 1; row < rows; row++) {
-    body.push('| ' + new Array(columns).fill(' ').join(' | ') + ' |');
-  }
-  return '| ' + header.join(' | ') + ' |\n| ' + divider.join(' | ') + ' |\n' +
-    (body.length ? body.join('\n') + '\n' : '');
-}
-
-function ksOpenTablePicker(event) {
-  const toolbarButton = event.currentTarget;
-  const toolbarItem = toolbarButton && toolbarButton.parentElement;
-  if (!toolbarItem) return;
-  if (toolbarItem.querySelector('.ks-table-picker')) {
-    ksCloseTablePicker();
-    return;
-  }
-
-  const selection = window.getSelection();
-  const selectedNode = selection && selection.anchorNode;
-  const selectedElement = selectedNode && (selectedNode.nodeType === 1 ? selectedNode : selectedNode.parentElement);
-  if (selectedElement && selectedElement.closest && selectedElement.closest('table')) {
-    showToast('请先将光标移到表格外，再插入新表格');
-    return;
-  }
-
-  ksCloseTablePicker();
-  const picker = document.createElement('div');
-  picker.className = 'ks-table-picker';
-  picker.addEventListener('mousedown', function (pickerEvent) {
-    pickerEvent.preventDefault();
-    pickerEvent.stopPropagation();
-  });
-
-  const label = document.createElement('div');
-  label.className = 'ks-table-picker-label';
-  label.textContent = '选择表格行列';
-  picker.appendChild(label);
-
-  const grid = document.createElement('div');
-  grid.className = 'ks-table-picker-grid';
-  for (let row = 1; row <= 10; row++) {
-    for (let column = 1; column <= 10; column++) {
-      const cell = document.createElement('button');
-      cell.type = 'button';
-      cell.dataset.row = String(row);
-      cell.dataset.column = String(column);
-      cell.setAttribute('aria-label', row + ' 行 × ' + column + ' 列');
-      cell.addEventListener('mouseenter', function () {
-        label.textContent = row + ' 行 × ' + column + ' 列';
-        grid.querySelectorAll('button').forEach(function (item) {
-          item.classList.toggle(
-            'active',
-            Number(item.dataset.row) <= row && Number(item.dataset.column) <= column
-          );
-        });
-      });
-      cell.addEventListener('click', function () {
-        const editor = ksState.vditor;
-        if (!editor) return;
-        editor.insertMD(ksBuildTableMarkdown(row, column));
-        editor.focus();
-        ksCloseTablePicker();
-        showToast('表格已插入，点击单元格可继续增删行列');
-      });
-      grid.appendChild(cell);
-    }
-  }
-  picker.appendChild(grid);
-  toolbarItem.appendChild(picker);
-
-  ksTablePickerOutsideHandler = function (outsideEvent) {
-    if (!picker.contains(outsideEvent.target) && outsideEvent.target !== toolbarButton) {
-      ksCloseTablePicker();
-    }
-  };
-  setTimeout(function () {
-    document.addEventListener('mousedown', ksTablePickerOutsideHandler);
-  }, 0);
-}
-
-// 反馈 #26：本站 CSP 只允许同源外部脚本，Vditor 默认会先下载图标代码、再塞进动态
-// 内联 <script> 执行（会被拦），结果工具栏按钮生成了、图标却全是空白。改成先加载
-// 同源外部脚本，确认图标符号真的注册成功，再初始化编辑器。
-const KS_VDITOR_CDN = '/vendor/vditor';
-const KS_VDITOR_ICON_SRC = '/vendor/vditor/dist/js/icons/ant.js';
-
-function ksVditorIconsRegistered() {
-  return !!document.getElementById('vditor-icon-bold') && !!document.getElementById('vditor-icon-table');
-}
-
-function ksLoadVditorIcons() {
-  return new Promise(function (resolve, reject) {
-    if (ksVditorIconsRegistered()) { resolve(); return; }
-    const stale = document.getElementById('vditorIconScript');
-    if (stale) stale.remove();
-    const script = document.createElement('script');
-    script.id = 'vditorIconScript';
-    script.src = KS_VDITOR_ICON_SRC;
-    script.onload = function () {
-      if (ksVditorIconsRegistered()) resolve();
-      else { script.remove(); reject(new Error('编辑器图标未注册')); }
-    };
-    script.onerror = function () {
-      script.remove();
-      reject(new Error('编辑器图标加载失败'));
-    };
-    document.head.appendChild(script);
-  });
-}
+// ---------- 新一代同源双模编辑器（Tiptap Headless + 分屏/源码，零 Vditor） ----------
+let ksLocalDraftTimer = null;
+let ksCloudAutoSaveTimer = null;
+let ksPendingRestoreDraft = null;
 
 function ksShowEditorError(message, retry) {
   const host = ksEl('ks-editor');
@@ -1105,158 +974,257 @@ function ksShowEditorError(message, retry) {
   host.appendChild(box);
 }
 
-let ksExportBridgeBound = false;
-
-// 反馈 #26：Vditor 导出 PDF 往 iframe 写的内联 <script> 被本站 CSP 拦下，
-// 预览渲染和打印都不会发生；而 iframe 的 document.open() 还会清掉挂在它 window 上的监听，
-// 所以不能靠预挂消息监听。父页面是外部脚本、不受此限：在点「导出 PDF」的捕获阶段
-// 排队，等 Vditor 同步写完 iframe 后，用 iframe 里已加载的预览引擎自己渲染正文并打印。
-// CSP 一个字都不放宽。
-function ksBridgeExportPdf() {
-  if (ksExportBridgeBound) return;
-  ksExportBridgeBound = true;
-  document.addEventListener('click', function (event) {
-    const btn = event.target && event.target.closest ? event.target.closest('[data-type="pdf"]') : null;
-    if (!btn) return;
-    setTimeout(function () {
-      const iframe = document.getElementById('vditorExportIframe');
-      const editor = ksState.vditor;
-      if (!iframe || !iframe.contentWindow || !editor) return;
-      const win = iframe.contentWindow;
-      let tries = 0;
-      const render = function () {
-        // iframe 里的 HTML 是 document.write 写进去的，解析与预览脚本加载是异步的，
-        // 刚点完按钮时容器可能还不存在；最多等 1 秒，避免抢在解析前面扑空。
-        const preview = win.document.getElementById('preview');
-        if ((!preview || !win.Vditor) && tries++ < 20) {
-          setTimeout(render, 50);
-          return;
-        }
-        if (!preview || !win.Vditor) {
-          showToast('导出预览没加载好，请重试');
-          return;
-        }
-        win.Vditor.preview(preview, editor.getValue(), {
-          cdn: KS_VDITOR_CDN,
-          markdown: { theme: editor.vditor.options.preview.theme },
-          hljs: { style: editor.vditor.options.preview.hljs.style },
-        });
-        // 打印计时器挂在父页面，不随 iframe 的文档重置丢失。
-        setTimeout(function () { win.print(); }, 3600);
-      };
-      render();
-    }, 0);
-  }, true);
+function ksScheduleLocalDraftBackup() {
+  clearTimeout(ksLocalDraftTimer);
+  ksLocalDraftTimer = setTimeout(function () {
+    if (!ksState.editor || !ksIsEditorDirty()) return;
+    const titleEl = ksEl('ks-edit-title');
+    const catEl = ksEl('ks-edit-cat');
+    ksSaveLocalDraft({
+      title: titleEl ? titleEl.value.trim() : '',
+      categoryId: catEl ? (catEl.value || null) : null,
+      content: ksState.editor.getValue(),
+    });
+    ksUpdateSaveStatus();
+  }, 1500);
 }
 
-function ksCreateVditor() {
-  return new Promise(function (resolve, reject) {
-    if (typeof Vditor === 'undefined') {
-      reject(new Error('Vditor 未加载'));
+function ksStartCloudAutoSaveLoop() {
+  clearInterval(ksCloudAutoSaveTimer);
+  ksCloudAutoSaveTimer = setInterval(function () {
+    const editView = ksEl('ks-edit-view');
+    if (!editView || editView.classList.contains('hidden')) return;
+    if (!ksState.editingId || ksState.editingStatus !== 'draft') return;
+    if (!ksIsEditorDirty() || ksState.saving) return;
+    if (ksState.editor && ksState.editor.isComposing && ksState.editor.isComposing()) return;
+    ksSave('draft', { silent: true, leaveAfterSave: false });
+  }, 30000);
+}
+
+function ksUpdateSaveStatus() {
+  const el = ksEl('ks-save-status');
+  if (!el) return;
+  const content = ksState.editor ? ksState.editor.getValue() : '';
+  const words = content.replace(/\s+/g, '').length;
+  const mins = Math.max(1, Math.ceil(words / 400));
+  const ver = ksState.editingRevision ? ('v' + ksState.editingRevision + ' · ') : '';
+  if (ksState.saving) {
+    el.textContent = '正在保存… · ' + words + ' 字';
+    el.className = 'ks-studio-status is-saving';
+  } else if (ksIsEditorDirty()) {
+    const extra = ksState.savedChangeSeq > 0 ? '上次版本已存 · 新输入待同步' : '本地草稿自动备份中（未同步云端）';
+    el.textContent = '● ' + extra + ' · ' + words + ' 字 · 约 ' + mins + ' 分钟阅读';
+    el.className = 'ks-studio-status is-dirty';
+  } else if (ksState.editingId) {
+    const now = new Date();
+    const hm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    el.textContent = '✓ 已保存（' + ver + hm + '）· ' + words + ' 字 · 约 ' + mins + ' 分钟阅读';
+    el.className = 'ks-studio-status is-saved';
+  } else {
+    el.textContent = '新文稿 · ' + words + ' 字';
+    el.className = 'ks-studio-status';
+  }
+}
+
+function ksSetSaveBusy(busy) {
+  ['ks-save-draft', 'ks-publish'].forEach(function (id) {
+    const b = ksEl(id);
+    if (b) b.disabled = !!busy;
+  });
+  ksUpdateSaveStatus();
+}
+
+function ksRenderStudioOutline(headings) {
+  const box = ksEl('ks-studio-outline');
+  if (!box) return;
+  const list = Array.isArray(headings) ? headings : [];
+  if (!list.length) {
+    box.innerHTML = '<div class="ks-studio-outline-empty">输入标题（# / ##）后自动生成目录</div>';
+    return;
+  }
+  box.innerHTML = '';
+  const ul = document.createElement('ul');
+  ul.className = 'md-outline-list';
+  list.forEach(function (h) {
+    const li = document.createElement('li');
+    li.className = 'md-outline-item md-outline-lv' + Math.min(Math.max(h.level || 2, 1), 4);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'md-outline-btn';
+    btn.textContent = h.text || '';
+    btn.addEventListener('click', function () {
+      if (h.el && typeof h.el.scrollIntoView === 'function') {
+        h.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    li.appendChild(btn);
+    ul.appendChild(li);
+  });
+  box.appendChild(ul);
+}
+
+function ksRenderStudioDrawer() {
+  const box = ksEl('ks-studio-drawer-list');
+  if (!box) return;
+  const tab = ksState.drawerTab || 'drafts';
+  if (tab === 'local') {
+    const locals = ksListLocalDrafts();
+    if (!locals.length) {
+      box.innerHTML = '<div class="ks-studio-drawer-empty">暂无未同步的本地草稿</div>';
       return;
     }
-    let settled = false;
-    const timer = setTimeout(function () {
-      if (settled) return;
-      settled = true;
-      ksState.vditor = null;
-      reject(new Error('Vditor 初始化超时'));
-    }, 15000);
-    try {
-      let editor;
-      editor = new Vditor('ks-editor', {
-        mode: 'wysiwyg',
-        cache: { enable: false },
-        height: 'auto',
-        minHeight: 200,
-        placeholder: '开始写作…（支持 Markdown，所见即所得）',
-        cdn: KS_VDITOR_CDN,
-        customWysiwygToolbar: function (type, element) {
-          element.classList.toggle('ks-vditor-table-tools', type === 'table');
-        },
-        toolbar: [
-          'emoji', 'headings', 'bold', 'italic', 'strike', 'link', '|',
-          'list', 'ordered-list', 'check', 'outdent', 'indent', '|',
-          'quote', 'line', 'code', 'inline-code', 'insert-before', 'insert-after', '|',
-          'upload',
-          {
-            name: 'table-picker',
-            tip: '插入表格（选择行列）',
-            tipPosition: 'n',
-            icon: '<svg><use xlink:href="#vditor-icon-table"></use></svg>',
-            click: ksOpenTablePicker,
-          },
-          '|', 'undo', 'redo', '|', 'fullscreen', 'edit-mode',
-          {
-            name: 'more',
-            toolbar: ['both', 'preview', 'outline', 'content-theme', 'code-theme', 'export', 'help'],
-          },
-        ],
-        upload: { url: '', linkToImgUrl: '', handler: ksUploadHandler },
-        after: function () {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (!ksVditorIconsRegistered()) {
-            ksState.vditor = null;
-            reject(new Error('编辑器图标未注册'));
-            return;
-          }
-          ksState.vditor = editor;
-          ksBridgeExportPdf();
-          resolve(editor);
-        },
-      });
-      ksState.vditor = editor;
-    } catch (e) {
-      settled = true;
-      clearTimeout(timer);
-      ksState.vditor = null;
-      reject(e);
+    box.innerHTML = locals.map(function (d, idx) {
+      const t = new Date(d.updatedAt || Date.now()).toLocaleString();
+      return '<div class="ks-drawer-item" data-local-draft-idx="' + idx + '">' +
+        '<strong>' + escapeHtml(d.title || '无标题本地草稿') + '</strong>' +
+        '<small>' + escapeHtml(t) + (d.editingId ? (' · 文章 #' + d.editingId) : ' · 新建') + '</small>' +
+      '</div>';
+    }).join('');
+    box.__localDrafts = locals;
+    return;
+  }
+  if (tab === 'readonly') {
+    const ro = ksState.myReadonlyDrafts || [];
+    if (!ro.length) {
+      box.innerHTML = '<div class="ks-studio-drawer-empty">暂无失权历史只读草稿</div>';
+      return;
     }
+    box.innerHTML = ro.map(function (a) {
+      return '<div class="ks-drawer-item is-readonly" data-ro-article-id="' + a.id + '">' +
+        '<strong>' + escapeHtml(a.title || '无标题') + '</strong>' +
+        '<small>只读 · ' + escapeHtml((a.updated_at || '').toString().slice(0, 16).replace('T', ' ')) + '</small>' +
+      '</div>';
+    }).join('');
+    return;
+  }
+  const drafts = ksState.myDrafts || [];
+  if (!drafts.length) {
+    box.innerHTML = '<div class="ks-studio-drawer-empty">暂无云端草稿</div>';
+    return;
+  }
+  box.innerHTML = drafts.map(function (a) {
+    const active = ksState.editingId && Number(ksState.editingId) === Number(a.id) ? ' is-active' : '';
+    return '<div class="ks-drawer-item' + active + '" data-edit-article-id="' + a.id + '">' +
+      '<strong>' + escapeHtml(a.title || '无标题') + '</strong>' +
+      '<small>' + escapeHtml(a.category_name || '未分类') + ' · ' + escapeHtml((a.updated_at || '').toString().slice(0, 16).replace('T', ' ')) + '</small>' +
+    '</div>';
+  }).join('');
+}
+
+function ksSyncModeButtons(mode) {
+  document.querySelectorAll('#ks-mode-switch .ks-mode-btn').forEach(function (btn) {
+    btn.classList.toggle('is-active', btn.getAttribute('data-ks-mode') === mode);
   });
 }
 
-function ksEnsureVditor() {
-  if (ksState.vditorReady) return ksState.vditorReady;
-  // 图标先于编辑器加载；失败时统一清缓存与残留 DOM，再点「写文章」或点错误提示里的
-  // 「重试」都会重新走一次完整加载（反馈 #23/#24/#26）。
-  ksState.vditorReady = ksLoadVditorIcons().then(ksCreateVditor).catch(function (error) {
-    ksState.vditorReady = null;
-    ksState.vditor = null;
-    const host = document.getElementById('ks-editor');
-    if (host) host.innerHTML = '';
-    throw error;
-  });
-  return ksState.vditorReady;
-}
-
-// 图片以 base64 内嵌（免服务器存储，兼容 CSP）
-function ksUploadHandler(files) {
-  return new Promise(function (resolve) {
-    const succMap = {};
-    const errFiles = [];
-    let pending = files.length;
-    if (!pending) return resolve({ code: 0, data: { errFiles: [], succMap: {} } });
-    Array.prototype.forEach.call(files, function (file) {
-      const reader = new FileReader();
-      reader.onload = function () {
-        succMap[file.name] = reader.result;
-        pending -= 1;
-        if (pending === 0) resolve({ code: 0, data: { errFiles: errFiles, succMap: succMap } });
-      };
-      reader.onerror = function () {
-        errFiles.push(file.name);
-        pending -= 1;
-        if (pending === 0) resolve({ code: 0, data: { errFiles: errFiles, succMap: succMap } });
-      };
-      reader.readAsDataURL(file);
+function ksEnsureEditor() {
+  if (ksState.editorReady) return ksState.editorReady;
+  // 按需懒加载同源编辑器包（阅读页 0 KB）；失败清缓存与残留 DOM，支持一键重试（反馈 #23/#24/#26）
+  ksState.editorReady = Promise.resolve()
+    .then(function () {
+      if (window.LazySections && (!window.SiteEditorVendor || !window.MdRoundtrip || !window.SiteMarkdownEditor)) {
+        return window.LazySections.ensureSection('knowledge-editor');
+      }
+    })
+    .then(function () {
+      const host = ksEl('ks-editor');
+      if (!host) throw new Error('缺少编辑器挂载容器');
+      if (!window.SiteMarkdownEditor || !window.SiteEditorVendor) {
+        throw new Error('同源编辑器资源未就绪');
+      }
+      const editor = window.SiteMarkdownEditor.create(host, {
+        preset: 'full',
+        initialMode: 'wysiwyg',
+        onChange: function () {
+          ksMarkEditorChanged();
+          ksScheduleLocalDraftBackup();
+        },
+        onOutlineChange: ksRenderStudioOutline,
+        onModeChange: ksSyncModeButtons,
+        onUploadImage: ksUploadAttachmentFile,
+        onUploadRemoteImage: ksUploadRemoteImage,
+        onResolveShortVideoUrl: ksResolveShortVideoUrl,
+        onNotify: function (msg) { if (msg) showToast(msg); },
+      });
+      ksState.editor = editor;
+      ksStartCloudAutoSaveLoop();
+      return editor;
+    })
+    .catch(function (error) {
+      ksState.editorReady = null;
+      ksState.editor = null;
+      const host = document.getElementById('ks-editor');
+      if (host) host.innerHTML = '';
+      throw error;
     });
+  return ksState.editorReady;
+}
+
+// 兼容导出 PDF（阅读页与编辑页共用原生 @media print，零 iframe、零内联脚本）
+function ksExportReadPdf() {
+  const a = ksState.currentArticle;
+  if (!a || typeof printMarkdownArticle !== 'function') return;
+  const date = (a.published_at || a.updated_at || '').toString().slice(0, 19).replace('T', ' ');
+  printMarkdownArticle({
+    title: a.title || '无标题',
+    metaText: (a.author_nickname || a.author_username || '') + ' · ' + date,
+    markdown: a.content || '',
   });
+}
+
+function ksExportEditorPdf() {
+  if (!ksState.editor || typeof printMarkdownArticle !== 'function') {
+    showToast('编辑器尚未就绪');
+    return;
+  }
+  const title = (ksEl('ks-edit-title') && ksEl('ks-edit-title').value.trim()) || '无标题';
+  printMarkdownArticle({
+    title: title,
+    metaText: new Date().toLocaleDateString(),
+    markdown: ksState.editor.getValue(),
+  });
+}
+
+function ksDownloadEditorMd() {
+  if (!ksState.editor) return;
+  const title = ((ksEl('ks-edit-title') && ksEl('ks-edit-title').value.trim()) || 'article').replace(/[\\/:*?"<>|]/g, '_');
+  const blob = new Blob([ksState.editor.getValue()], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = title + '.md';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+}
+
+async function ksConfirmLeaveEditor() {
+  if (!ksIsEditorDirty()) return true;
+  if (typeof projectConfirm === 'function') {
+    return await projectConfirm('当前文稿有尚未保存到云端的修改（本地草稿已备份），确认离开编辑页吗？');
+  }
+  return typeof window.confirm === 'function' ? window.confirm('当前文稿有未保存修改，确认离开？') : true;
+}
+
+async function ksHandleRevisionConflict(payload, form, status) {
+  const curRev = payload && payload.current_revision;
+  const msg = (payload && payload.error) || '该文章已在其他窗口更新，已为你保留当前本地文稿。';
+  if (typeof projectConfirm === 'function') {
+    const overwrite = await projectConfirm(
+      msg + '（服务端最新为 v' + (curRev || '?') + '）。点击「确定」以当前本地内容覆盖保存至最新版本，点击「取消」留在当前页面继续核对。'
+    );
+    if (overwrite && curRev) {
+      await ksSave(status, { overrideRevision: curRev, leaveAfterSave: false });
+    }
+  } else {
+    showToast(msg);
+  }
 }
 
 // ---------- 编辑器填充（ksOpenEditor 的 DOM 段，取数在 Presenter） ----------
-async function ksPaintEditor(article) {
+async function ksPaintEditor(article, openOpts) {
+  const opts = openOpts || {};
   const sel = ksEl('ks-edit-cat');
   const categoryOptions = ksFlattenCategories(ksState.categories, 0, [])
     .map(function (category) {
@@ -1264,15 +1232,14 @@ async function ksPaintEditor(article) {
         escapeHtml('　'.repeat(category.depth) + category.name) + '</option>';
     }).join('');
   sel.innerHTML = '<option value="">未分类</option>' + categoryOptions;
-  ksEl('ks-edit-title').value = article ? (article.title || '') : '';
-  // 投资笔记与研究讨论均支持选择所属分类（线上反馈 #151）
+  ksEl('ks-edit-title').value = opts.overrideTitle != null ? opts.overrideTitle : (article ? (article.title || '') : '');
   const isResearch = ksState.editingKind === 'research';
   sel.style.display = '';
-  sel.value = article ? (article.category_id || '') : (ksState.currentCategory || '');
+  sel.value = opts.overrideCategoryId != null ? (opts.overrideCategoryId || '') : (article ? (article.category_id || '') : (ksState.currentCategory || ''));
+
   const draftButton = ksEl('ks-save-draft');
   const publishButton = ksEl('ks-publish');
   if (draftButton) draftButton.textContent = article && article.status === 'published' ? '保存修改' : '保存草稿';
-  // 发布按钮按该栏目的发布权限显隐：只有写作权限时只展示「保存草稿」并说明原因
   const isPublished = !!(article && article.status === 'published');
   const articleKind = article ? (article.article_kind || 'note') : (ksState.editingKind || 'note');
   const canPublish = articleKind === 'research' ? !!ksState.canPublishResearch : !!ksState.canPublishNotes;
@@ -1280,7 +1247,6 @@ async function ksPaintEditor(article) {
     publishButton.textContent = isPublished ? '更新发布' : '发布文章';
     publishButton.style.display = canPublish ? '' : 'none';
   }
-  // 顶部标出当前栏目，避免从证券详情进来还以为在写投资笔记
   const kindTip = document.getElementById('ks-edit-kind-tip');
   if (kindTip) {
     kindTip.textContent = isResearch ? '研究讨论（可关联标的并归入分类）' : '投资笔记';
@@ -1301,23 +1267,50 @@ async function ksPaintEditor(article) {
     publishTip.textContent = '';
   }
 
+  // 重置导入面板状态，避免残留上次导入内容
+  const importPanel = ksEl('ks-import-panel');
+  if (importPanel) importPanel.classList.add('hidden');
+  ksSetImportStatus('');
+
   ksShowView('edit');
   let editor;
   try {
-    editor = await ksEnsureVditor();
+    editor = await ksEnsureEditor();
   } catch (e) {
-    // 栏目脚本偶发加载失败时自愈一次：重新加载脚本并重建编辑器，不再直接要求刷新整页（反馈 #23）。
+    // 栏目脚本偶发加载失败时自愈一次（反馈 #23）
     try {
-      if (window.LazySections) await window.LazySections.ensureSection('knowledge');
-      editor = await ksEnsureVditor();
+      if (window.LazySections) await window.LazySections.ensureSection('knowledge-editor');
+      editor = await ksEnsureEditor();
     } catch (retryError) {
       showToast('编辑器加载失败，请重试');
-      ksShowEditorError('编辑器资源没加载好，请检查网络后重试。', function () { ksPaintEditor(article); });
+      ksShowEditorError('编辑器资源没加载好，请检查网络后重试。', function () { ksPaintEditor(article, openOpts); });
       return;
     }
   }
-  editor.setValue(article ? normalizeInlineEmphasis(article.content || '') : '');
+
+  // BUG-15 & P0-1 修复：严禁在打开编辑器时调用 normalizeInlineEmphasis 篡改作者原文！
+  const initialMd = opts.overrideContent != null ? opts.overrideContent : (article ? (article.content || '') : '');
+  editor.setValue(initialMd, { markDirty: !!opts.markDirty });
+  ksSyncModeButtons(editor.getMode());
   ksRenderEditorEntities();
+  ksUpdateSaveStatus();
+
+  // 检查是否命中该文章未提交的本地草稿（意外断网/关闭标签页恢复）
+  const restoreBar = ksEl('ks-draft-restore-bar');
+  ksPendingRestoreDraft = null;
+  if (restoreBar) restoreBar.classList.add('hidden');
+  if (!opts.skipRestoreCheck && article && article.id) {
+    const localRec = ksLoadLocalDraft();
+    if (localRec && localRec.content && localRec.content !== initialMd) {
+      ksPendingRestoreDraft = localRec;
+      const restoreText = ksEl('ks-draft-restore-text');
+      if (restoreText) {
+        restoreText.textContent = '检测到本地自动草稿（' + new Date(localRec.updatedAt || Date.now()).toLocaleString() + '），与当前云端正文不同，是否恢复？';
+      }
+      if (restoreBar) restoreBar.classList.remove('hidden');
+    }
+  }
+
   var snapBtn = ksEl('ks-insert-snapshot');
   if (snapBtn) snapBtn.hidden = !ksState.snapshotMarkdown;
   var retBtn = ksEl('ks-return-source');
@@ -1352,16 +1345,16 @@ function ksRenderEntitySuggestions(rows) {
   box.__rows = rows;
 }
 
+// BUG-14 修复：光标处事务级插入客观快照，保留 Undo 撤销栈
 async function ksInsertSnapshot() {
   if (!ksState.snapshotMarkdown) return;
   try {
-    var editor = await ksEnsureVditor();
-    var cur = editor.getValue() || '';
-    editor.setValue(normalizeInlineEmphasis(ksState.snapshotMarkdown + cur));
+    var editor = await ksEnsureEditor();
+    editor.insertMarkdownAtCursor(ksState.snapshotMarkdown);
     ksState.snapshotMarkdown = '';
     var snapBtn = ksEl('ks-insert-snapshot');
     if (snapBtn) snapBtn.hidden = true;
-    showToast('已插入当前客观数据快照');
+    showToast('已在当前光标位置插入客观数据快照');
   } catch (_) {
     showToast('编辑器尚未就绪');
   }
@@ -1382,27 +1375,33 @@ window.ksRenderEditorEntities = ksRenderEditorEntities;
 window.ksRenderEntitySuggestions = ksRenderEntitySuggestions;
 window.ksInsertSnapshot = ksInsertSnapshot;
 window.ksReturnToSource = ksReturnToSource;
+window.ksUpdateSaveStatus = ksUpdateSaveStatus;
+window.ksSetSaveBusy = ksSetSaveBusy;
+window.ksRenderStudioDrawer = ksRenderStudioDrawer;
+window.ksConfirmLeaveEditor = ksConfirmLeaveEditor;
+window.ksHandleRevisionConflict = ksHandleRevisionConflict;
+window.ksExportReadPdf = ksExportReadPdf;
 
-// 读取编辑表单与编辑器内容（ksSave 的 DOM 段）；返回 null 表示编辑器未就绪
+// 读取编辑表单与编辑器内容（ksSave 的 DOM 段；不再读取无用的 html，根治双倍上传）
 async function ksReadEditorForm() {
   const title = ksEl('ks-edit-title').value.trim();
   const categoryId = ksEl('ks-edit-cat').value || null;
   let editor;
   try {
-    editor = await ksEnsureVditor();
+    editor = await ksEnsureEditor();
   } catch (e) {
     return null;
   }
-  return { title: title, categoryId: categoryId, content: editor.getValue(), html: editor.getHTML() };
+  return { title: title, categoryId: categoryId, content: editor.getValue() };
 }
 
 // ---------- 导入（链接 / 文件） ----------
 function ksToggleImport(kind) {
   const panel = ksEl('ks-import-panel');
   if (!panel) return;
-  panel.classList.toggle('hidden', panel.classList.contains('hidden') ? false : (panel.dataset.kind !== kind));
-  if (panel.classList.contains('hidden')) { panel.dataset.kind = kind; panel.classList.remove('hidden'); }
-  else { panel.dataset.kind = kind; }
+  const wasOpenSame = !panel.classList.contains('hidden') && panel.dataset.kind === kind;
+  panel.classList.toggle('hidden', wasOpenSame);
+  panel.dataset.kind = kind;
   const urlBox = ksEl('ks-import-url-box');
   const fileBox = ksEl('ks-import-file-box');
   if (urlBox) urlBox.classList.toggle('hidden', kind !== 'url');
@@ -1411,7 +1410,6 @@ function ksToggleImport(kind) {
   if (st) st.textContent = '';
 }
 
-// 导入面板的 DOM 段（ksImportUrlGo / ksImportFileGo 的输入读取与状态回显，取数在 Presenter）
 function ksReadImportUrl() {
   const input = ksEl('ks-import-url-input');
   return input ? input.value.trim() : '';
@@ -1427,16 +1425,33 @@ function ksSetImportStatus(text) {
   if (st) st.textContent = text;
 }
 
-async function ksPaintImportedArticle(title, content) {
+// BUG-13 修复：已有文章下导入可选择光标处追加或替换正文（始终保留原 editingId 与 revision）
+async function ksPaintImportedArticle(title, content, importOpts) {
   let editor;
   try {
-    editor = await ksEnsureVditor();
+    editor = await ksEnsureEditor();
   } catch (e) {
     ksSetImportStatus('编辑器加载失败，请重新进入写文章页面重试');
     return;
   }
-  ksEl('ks-edit-title').value = title;
-  editor.setValue(normalizeInlineEmphasis(content));
+  const hasExisting = !!(importOpts && importOpts.hasExisting);
+  const currentContent = editor.getValue().trim();
+  if (hasExisting && currentContent) {
+    let appendMode = true;
+    if (typeof projectConfirm === 'function') {
+      appendMode = await projectConfirm('当前正在编辑已有文章（保留原文章 ID）。点击「确定」在光标处追加导入内容，点击「取消」替换整篇正文。');
+    }
+    if (appendMode) {
+      editor.insertMarkdownAtCursor(content);
+      ksShowView('edit');
+      return;
+    }
+  }
+  if (title && (!hasExisting || !ksEl('ks-edit-title').value.trim())) {
+    ksEl('ks-edit-title').value = title;
+  }
+  editor.setValue(content, { markDirty: true });
+  ksMarkEditorChanged();
   ksShowView('edit');
 }
 
@@ -1674,10 +1689,139 @@ function initKnowledgeEvents() {
   });
   bind('ks-back', 'click', function () { ksShowView('list'); });
   bind('ks-save-draft', 'click', function () {
-    ksSave(ksState.editingStatus === 'published' ? 'published' : 'draft');
+    ksSave(ksState.editingStatus === 'published' ? 'published' : 'draft', { leaveAfterSave: false });
   });
-  bind('ks-publish', 'click', function () { ksSave('published'); });
-  bind('ks-edit-cancel', 'click', function () { ksShowView('list'); });
+  bind('ks-publish', 'click', function () { ksSave('published', { leaveAfterSave: true }); });
+  bind('ks-edit-cancel', 'click', async function () {
+    if (await ksConfirmLeaveEditor()) {
+      document.body.classList.remove('is-editor-fullscreen');
+      ksShowView('list');
+    }
+  });
+  bind('ks-edit-title', 'input', function () { ksMarkEditorChanged(); ksScheduleLocalDraftBackup(); });
+  bind('ks-edit-cat', 'change', function () { ksMarkEditorChanged(); ksScheduleLocalDraftBackup(); });
+  bind('ks-export-pdf', 'click', ksExportEditorPdf);
+  bind('ks-export-md', 'click', ksDownloadEditorMd);
+
+  // 三栏工作台切换：模式 / 宽屏 / 左抽屉 / 右大纲 / 专注全屏
+  var modeSwitch = ksEl('ks-mode-switch');
+  if (modeSwitch) {
+    modeSwitch.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-ks-mode]');
+      if (!btn || !ksState.editor) return;
+      ksState.editor.setMode(btn.getAttribute('data-ks-mode'));
+    });
+  }
+  bind('ks-studio-wide-toggle', 'click', function () {
+    var shell = ksEl('ks-studio-shell');
+    if (!shell) return;
+    var wide = shell.classList.toggle('is-wide');
+    var btn = ksEl('ks-studio-wide-toggle');
+    if (btn) btn.classList.toggle('is-active', wide);
+  });
+  bind('ks-studio-drawer-toggle', 'click', function () {
+    var drawer = ksEl('ks-studio-drawer');
+    if (!drawer) return;
+    var opening = drawer.classList.contains('hidden');
+    drawer.classList.toggle('hidden', !opening);
+    if (opening) {
+      ksLoadMyDrafts();
+      ksLoadMyReadonlyDrafts();
+      ksRenderStudioDrawer();
+    }
+  });
+  bind('ks-studio-outline-toggle', 'click', function () {
+    var outline = ksEl('ks-studio-outline-wrap');
+    if (outline) outline.classList.toggle('hidden');
+  });
+  bind('ks-studio-fullscreen-toggle', 'click', function () {
+    var on = document.body.classList.toggle('is-editor-fullscreen');
+    var btn = ksEl('ks-studio-fullscreen-toggle');
+    if (btn) btn.textContent = on ? '退出全屏' : '全屏';
+  });
+  bind('ks-studio-new-note', 'click', function () { ksOpenEditor(null); });
+
+  var drawerTabs = document.querySelector('.ks-studio-drawer-tabs');
+  if (drawerTabs) {
+    drawerTabs.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-drawer-tab]');
+      if (!btn) return;
+      ksState.drawerTab = btn.getAttribute('data-drawer-tab');
+      drawerTabs.querySelectorAll('.ks-drawer-tab').forEach(function (t) {
+        t.classList.toggle('is-active', t === btn);
+      });
+      if (ksState.drawerTab === 'drafts') ksLoadMyDrafts();
+      else if (ksState.drawerTab === 'readonly') ksLoadMyReadonlyDrafts();
+      ksRenderStudioDrawer();
+    });
+  }
+  var drawerList = ksEl('ks-studio-drawer-list');
+  if (drawerList) {
+    drawerList.addEventListener('click', function (e) {
+      var editItem = e.target.closest('[data-edit-article-id]');
+      if (editItem) {
+        ksOpenEditor(parseInt(editItem.getAttribute('data-edit-article-id'), 10));
+        return;
+      }
+      var roItem = e.target.closest('[data-ro-article-id]');
+      if (roItem) {
+        ksOpenArticle(parseInt(roItem.getAttribute('data-ro-article-id'), 10));
+        return;
+      }
+      var localItem = e.target.closest('[data-local-draft-idx]');
+      if (localItem && drawerList.__localDrafts) {
+        var rec = drawerList.__localDrafts[parseInt(localItem.getAttribute('data-local-draft-idx'), 10)];
+        if (rec) {
+          ksOpenEditor(rec.editingId || null, {
+            draftSessionId: rec.draftSessionId,
+            createRequestId: rec.createRequestId,
+            articleKind: rec.editingKind,
+            overrideTitle: rec.title,
+            overrideContent: rec.content,
+            overrideCategoryId: rec.categoryId,
+            markDirty: true,
+            skipRestoreCheck: true,
+          });
+        }
+      }
+    });
+  }
+
+  // 本地草稿恢复条
+  bind('ks-draft-restore-apply', 'click', function () {
+    if (!ksPendingRestoreDraft || !ksState.editor) return;
+    if (ksPendingRestoreDraft.title) ksEl('ks-edit-title').value = ksPendingRestoreDraft.title;
+    ksState.editor.setValue(ksPendingRestoreDraft.content || '', { markDirty: true });
+    ksMarkEditorChanged();
+    ksPendingRestoreDraft = null;
+    var bar = ksEl('ks-draft-restore-bar');
+    if (bar) bar.classList.add('hidden');
+    showToast('已恢复本地草稿');
+  });
+  bind('ks-draft-restore-discard', 'click', function () {
+    ksClearLocalDraft();
+    ksPendingRestoreDraft = null;
+    var bar = ksEl('ks-draft-restore-bar');
+    if (bar) bar.classList.add('hidden');
+  });
+
+  // Ctrl+S / Cmd+S 原地保存 + 未保存离开浏览器拦截（BUG-07 / BUG-09）
+  document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
+      var editView = ksEl('ks-edit-view');
+      if (editView && !editView.classList.contains('hidden')) {
+        e.preventDefault();
+        ksSave(ksState.editingStatus === 'published' ? 'published' : 'draft', { leaveAfterSave: false });
+      }
+    }
+  });
+  window.addEventListener('beforeunload', function (e) {
+    var editView = ksEl('ks-edit-view');
+    if (editView && !editView.classList.contains('hidden') && ksIsEditorDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
   bind('ks-search', 'input', function () { clearTimeout(ksState._t); ksState._t = setTimeout(ksLoadArticles, 300); });
   bind('ks-entity-filter', 'input', function () { clearTimeout(ksState._et); ksState._et = setTimeout(ksLoadArticles, 300); });
   bind('ks-filter', 'change', ksLoadArticles);

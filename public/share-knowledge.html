@@ -6,7 +6,6 @@
 <title>投资笔记 · 存在小站</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="shared/style.css?v=__APP_VERSION__">
-<link rel="stylesheet" href="vendor/vditor/dist/index.css?v=20260904">
 <link rel="stylesheet" href="css/knowledge.css?v=__APP_VERSION__">
 <script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
@@ -19,13 +18,21 @@
   <div class="share-top">
     <a href="/">← 返回存在小站</a>
     <h2>📖 投资笔记</h2>
+    <button type="button" class="ks-btn" id="s-export-pdf" hidden>导出 PDF</button>
   </div>
   <div id="status" class="share-status">正在加载文章…</div>
   <div id="article" class="hidden">
-    <div class="ks-article">
-      <h1 id="s-title"></h1>
-      <div id="s-meta" class="ks-meta"></div>
-      <div id="s-content" class="ks-content"></div>
+    <div class="ks-read-body share-read-body">
+      <div class="ks-article">
+        <h1 id="s-title"></h1>
+        <div id="s-meta" class="ks-meta"></div>
+        <div id="s-entity-links" class="ks-entity-links hidden"></div>
+        <div id="s-content" class="ks-content"></div>
+      </div>
+      <aside id="s-outline-wrap" class="ks-outline-wrap hidden" aria-label="文章目录">
+        <div class="ks-outline-title">文章目录</div>
+        <div id="s-outline"></div>
+      </aside>
     </div>
     <section class="ks-comments">
       <h3>💬 评论</h3>
@@ -35,9 +42,10 @@
   </div>
 </div>
 
-<script src="vendor/vditor/dist/index.min.js?v=20260904"></script>
 <script src="vendor/marked.min.js?v=20260904"></script>
 <script src="vendor/dompurify.min.js?v=3.5.1"></script>
+<script src="vendor/site-editor/katex-mathml.min.js?v=__APP_VERSION__"></script>
+<script src="shared/md-media.js?v=__APP_VERSION__"></script>
 <script src="shared/md-safe.js?v=__APP_VERSION__"></script>
 <script src="shared/dialog.js?v=__APP_VERSION__"></script>
 <script src="js/api/client.js?v=__APP_VERSION__"></script>
@@ -78,8 +86,42 @@ async function loadArticle() {
       '<span>👤 ' + escapeHtml(a.author_nickname || a.author_username || '') + '</span>' +
       '<span>🕒 ' + date + '</span><span>👁 ' + (a.view_count || 0) + '</span>';
     const content = document.getElementById('s-content');
-    // 统一安全渲染：Vditor 优先，marked+DOMPurify 兜底净化
-    renderMarkdownSafe(content, a.content || '');
+    const entityWrap = document.getElementById('s-entity-links');
+    if (entityWrap) {
+      const links = Array.isArray(a.entity_links) ? a.entity_links : [];
+      if (links.length) {
+        entityWrap.innerHTML = links.map(function (l) {
+          const label = l.entity_type === 'arbitrage_case'
+            ? ('套利 · ' + (l.name || l.code || l.case_id))
+            : ((l.name ? (l.name + ' ') : '') + (l.code || ''));
+          return '<span class="ks-entity-pill">' + escapeHtml(label) + '</span>';
+        }).join('');
+        entityWrap.classList.remove('hidden');
+      } else {
+        entityWrap.classList.add('hidden');
+      }
+    }
+    // 统一安全渲染：单次成型 + 原生目录大纲
+    renderMarkdownSafe(content, a.content || '', {
+      onUpdate: function () {
+        const outlineWrap = document.getElementById('s-outline-wrap');
+        const outlineEl = document.getElementById('s-outline');
+        if (outlineWrap && outlineEl && typeof buildMarkdownOutline === 'function') {
+          const cnt = buildMarkdownOutline(content, outlineEl);
+          outlineWrap.classList.toggle('hidden', cnt === 0);
+        }
+      },
+    });
+    const pdfBtn = document.getElementById('s-export-pdf');
+    if (pdfBtn) {
+      pdfBtn.hidden = false;
+      pdfBtn.onclick = null;
+      pdfBtn.addEventListener('click', function () {
+        if (typeof printMarkdownArticle === 'function') {
+          printMarkdownArticle({ title: a.title || '无标题', metaText: (a.author_nickname || a.author_username || '') + ' · ' + date, markdown: a.content || '' });
+        }
+      }, { once: false });
+    }
     if (window.SiteTelemetry) {
       window.SiteTelemetry.trackPage('knowledge.share', 'knowledge', 'share');
       window.SiteTelemetry.trackEvent('detail_open', { page_key: 'knowledge.share', module: 'knowledge', entry: 'share', properties: { detail_type: 'article' } });

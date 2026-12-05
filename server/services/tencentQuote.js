@@ -207,8 +207,10 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   const cached = await loadCache(symbols);
   const ttlMs = Math.max(1000, Number(options.ttlMs || process.env.TENCENT_QUOTE_TTL_MS) || DEFAULT_TTL_MS);
   const force = options.force === true;
+  // cacheOnly：只读已落库的最后成功报价，零外采（休市时页面展示最近收盘用）。
+  const cacheOnly = options.cacheOnly === true;
   const now = Date.now();
-  const staleSymbols = force ? symbols : symbols.filter(symbol => {
+  const staleSymbols = cacheOnly ? [] : force ? symbols : symbols.filter(symbol => {
     const row = cached.get(symbol);
     return !row || !row.fetched_at || now - new Date(row.fetched_at).getTime() >= ttlMs;
   });

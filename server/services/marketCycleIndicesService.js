@@ -5,6 +5,7 @@ const { buildIndexOverviewItem } = require('../domain/marketCycleIndices');
 const marketStrategyRepository = require('../repositories/marketStrategyRepository');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const marketState = require('./marketState');
+const CoreDate = require('../../public/shared/core-date.js');
 
 const STORAGE_CODES = MARKET_INDICES.map(item => item.storageCode);
 // 默认 15 分钟共享缓存（全站共用一份 market_quote_cache，最多每 15 分钟合并发 1 次请求）
@@ -24,19 +25,21 @@ function isMarketOpenedToday(state) {
   return typeof state.time === 'string' && state.time >= '09:30';
 }
 
+// 报价时间可能是腾讯解析出的 ISO 文本，也可能是缓存表读回的 Date；统一换算为上海时间文本，
+// 不能对 Date 直接 String() 再正则截取（会得到 "Fri Dec 04 ..." 导致日期校验失效）。
+function quoteDateTimeText(quoteTime) {
+  if (quoteTime == null || quoteTime === '') return null;
+  return CoreDate.dateTimeInZone(quoteTime, 'Asia/Shanghai') || null;
+}
+
 function quoteDateCN(quoteTime) {
-  if (!quoteTime) return null;
-  const s = String(quoteTime);
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
+  const text = quoteDateTimeText(quoteTime);
+  return text ? text.slice(0, 10) : null;
 }
 
 function formatDateTimeCN(quoteTime) {
-  if (!quoteTime) return null;
-  const s = String(quoteTime);
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/);
-  if (m) return `${m[1]} ${m[2]}`;
-  return s.slice(0, 16).replace('T', ' ');
+  const text = quoteDateTimeText(quoteTime);
+  return text ? text.slice(0, 16) : null;
 }
 
 function pickQuoteForIndex(quoteMap, meta) {
@@ -55,12 +58,43 @@ function pickQuoteForIndex(quoteMap, meta) {
   return null;
 }
 
+// marketState.getCurrentMarketStates() 返回 { businessDate, time, markets: { CN, HK } }；
+// 这里统一拆成按市场取值的 { CN, HK }。直接读 states.CN 会永远拿到 undefined，
+// 使「当日已开盘」判定恒为 false、实时行情链路完全不触发（INC：0.9.6.22 常见指数不实时）。
+function normalizeMarketStates(raw) {
+  const markets = raw && raw.markets && typeof raw.markets === 'object' ? raw.markets : (raw || {});
+  return {
+    CN: markets.CN || { status: 'unknown' },
+    HK: markets.HK || { status: 'unknown' },
+  };
+}
+
 async function getSafeMarketStates() {
   try {
-    return await marketState.getCurrentMarketStates();
+    return normalizeMarketStates(await marketState.getCurrentMarketStates());
   } catch (_) {
     return { CN: { status: 'unknown' }, HK: { status: 'unknown' } };
   }
+}
+
+// 休市（含周末、次日凌晨日终入库前）只读缓存表里的最后成功报价，零外采。
+async function readCachedIndexQuotes(metaList) {
+  const codes = metaList.map(m => m.tencentCode).filter(Boolean);
+  if (!codes.length) return new Map();
+  try {
+    return await marketDatasets.readRealtimeQuotes({ codes, cacheOnly: true });
+  } catch (_) {
+    return new Map();
+  }
+}
+
+function latestCachedQuoteText(quoteMap) {
+  let latest = null;
+  for (const quote of quoteMap.values()) {
+    const text = quoteDateTimeText(quote && quote.quote_time);
+    if (text && (!latest || text > latest)) latest = text;
+  }
+  return latest;
 }
 
 async function getWatermarkVersion() {
@@ -71,7 +105,11 @@ async function getWatermarkVersion() {
   const base = wm ? `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}` : 'empty';
   const cnOpen = isMarketOpenedToday(states.CN);
   const hkOpen = isMarketOpenedToday(states.HK);
-  if (!cnOpen && !hkOpen) return `${base}|closed`;
+  if (!cnOpen && !hkOpen) {
+    // 休市版本纳入缓存最后报价时间：日终入库前用缓存收盘补位，缓存变化必须产生新 ETag。
+    const cachedAt = latestCachedQuoteText(await readCachedIndexQuotes(MARKET_INDICES)) || 'none';
+    return `${base}|closed|q:${cachedAt}`;
+  }
   // 当日开盘后，把实时缓存桶（按分钟）与手动刷新时间纳入水位，避免 304 锁死实时刷新
   const minuteBucket = Math.floor(Date.now() / 60000);
   return `${base}|rt|${minuteBucket}|${_lastManualRefreshAt}`;
@@ -94,6 +132,29 @@ async function getIndicesOverview(options = {}) {
     });
   }
   const indices = MARKET_INDICES.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
+
+  // 休市市场：历史库尚未落最近交易日收盘时（周末/凌晨日终任务前），用缓存中更晚的收盘报价补位，零外采。
+  const closedMetaIdx = [];
+  for (let i = 0; i < MARKET_INDICES.length; i++) {
+    if (!isMarketOpenedToday(states[MARKET_INDICES[i].market]) && MARKET_INDICES[i].tencentCode) closedMetaIdx.push(i);
+  }
+  if (closedMetaIdx.length) {
+    const cached = await readCachedIndexQuotes(closedMetaIdx.map(i => MARKET_INDICES[i]));
+    for (const i of closedMetaIdx) {
+      const meta = MARKET_INDICES[i];
+      const item = indices[i];
+      const quote = pickQuoteForIndex(cached, meta);
+      const qDate = quote ? quoteDateCN(quote.quote_time) : null;
+      const bizDate = states[meta.market] && states[meta.market].businessDate;
+      if (!qDate || !item.latestDate || qDate <= item.latestDate || (bizDate && qDate > bizDate)) continue;
+      const history = (byStorage.get(meta.storageCode) || []).concat([{ date: qDate, close: Number(quote.price), pe: null, pb: null }]);
+      const rebuilt = buildIndexOverviewItem(meta, history);
+      rebuilt.historyLatestDate = item.latestDate;
+      rebuilt.closeSource = 'quote_cache';
+      rebuilt.closeQuoteTime = formatDateTimeCN(quote.quote_time);
+      indices[i] = rebuilt;
+    }
+  }
 
   // 仅对“当日已开盘且历史库尚未落当日收盘”的指数走 15 分钟共享实时缓存（未开盘/已落收盘零外采）
   const realtimeMetaList = [];
@@ -262,6 +323,7 @@ module.exports = {
   refreshIndicesRealtime,
   getIndexHistory,
   isMarketOpenedToday,
+  normalizeMarketStates,
   formatDateTimeCN,
   resetRefreshCooldownForTest,
   DEFAULT_INDEX_REALTIME_TTL_MS,

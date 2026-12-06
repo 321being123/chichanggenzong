@@ -164,9 +164,9 @@ async function main() {
     assert.ok(modalBodyEl && modalBodyEl.textContent.includes('预览效果'), '真实弹窗正文必须挂载提示横幅而非空白');
     assert.ok(modalBodyEl && modalBodyEl.textContent.includes('我的现金流实操草稿正文_PREVIEW_CHECK'), '真实弹窗正文必须展示当前作业草稿内容');
 
-    // 登录页静态顶栏同步包含在线课程入口
+    // 登录页静态顶栏在灰度期不得暴露在线课程入口
     const loginHtml = fs.readFileSync(path.join(PUBLIC_DIR, 'login.html'), 'utf8');
-    assert.ok(loginHtml.includes('href="/?main=courses"'), 'login.html 顶栏必须包含在线课程入口');
+    assert.ok(!loginHtml.includes('href="/?main=courses"'), '灰度期 login.html 静态顶栏不得向未登录游客暴露在线课程入口');
 
     // 严格 CSP 守卫：零内联 style= / onclick=
     assert.strictEqual(body.querySelectorAll('[style]').length, 0, '严禁生成内联 style');
@@ -229,6 +229,139 @@ async function main() {
     assert.ok(mgrRoot.querySelector('[data-acrs-act="sub-manage"]'), '教务应看到课程与名单管理');
     assert.strictEqual(mgrRoot.querySelector('[data-acrs-act="sub-grading"]'), null, '无 course.grade 的纯教务不得看到作业批改工作台');
     assert.strictEqual(mgrEnv.errors.length, 0);
+  });
+
+  await check('后台弹窗真实接缝（反馈 #217）：openAdminModal HTML 合同下新建课程与新增课时零 [object HTMLDivElement]', async () => {
+    const postCalls = [];
+    const adminFetch = async (url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      if (url === '/api/admin/courses' && method === 'GET') {
+        return jsonResponse({
+          capabilities: { adminAll: true, canManageAny: true, canGradeAny: true },
+          items: [{ id: '1', title: '既有课程', canManage: true, canGrade: true, status: 'draft', accessLevel: 'paid_member', lessonCount: 0 }],
+        });
+      }
+      if (url === '/api/admin/courses' && method === 'POST') {
+        postCalls.push({ url, body });
+        return jsonResponse({ course: { id: '2', title: body.title, accessLevel: body.accessLevel, status: 'draft' } }, 201);
+      }
+      if ((url === '/api/admin/courses/1' || url === '/api/admin/courses/2') && method === 'GET') {
+        const cid = url.endsWith('/2') ? '2' : '1';
+        return jsonResponse({
+          course: { id: cid, title: cid === '2' ? '浏览器回归新建课' : '既有课程', summary: '', accessLevel: 'paid_member', status: 'draft', showBilibiliLink: true },
+          chapters: [{ id: '10', title: '第一章', status: 'published', lessons: [] }],
+          staff: [], enrollments: [],
+        });
+      }
+      if ((url === '/api/admin/courses/1/lessons' || url === '/api/admin/courses/2/lessons') && method === 'POST') {
+        postCalls.push({ url, body });
+        return jsonResponse({ lesson: { id: '20', title: body.title } }, 201);
+      }
+      return jsonResponse({}, 200);
+    };
+
+    const env = createDom(
+      '<section id="view-courses"></section>'
+      + '<div id="admin-modal"><div id="admin-modal-box"><h3 id="admin-modal-title"></h3>'
+      + '<div id="admin-modal-body"></div><div id="admin-modal-actions"></div></div></div>',
+      adminFetch,
+      'http://localhost:3000/admin.html?view=courses'
+    );
+    // 严格复用 public/js/admin.js:74-87 的真实 openAdminModal/closeAdminModal 实现（innerHTML 字符串合同）
+    env.win.openAdminModal = function (title, bodyHtml, actionsHtml, options) {
+      const m = env.win.document.getElementById('admin-modal');
+      const box = env.win.document.getElementById('admin-modal-box');
+      if (box) box.classList.toggle('admin-modal--wide', !!(options && options.wide));
+      env.win.document.getElementById('admin-modal-title').textContent = title;
+      env.win.document.getElementById('admin-modal-body').innerHTML = bodyHtml;
+      env.win.document.getElementById('admin-modal-actions').innerHTML = actionsHtml || '';
+      m.classList.add('show');
+    };
+    env.win.closeAdminModal = function () {
+      env.win.document.getElementById('admin-modal').classList.remove('show');
+    };
+
+    loadScript(env.win, 'js/api/client.js');
+    loadScript(env.win, 'shared/course-editor-adapter.js');
+    loadScript(env.win, 'js/api/courses-api.js');
+    loadScript(env.win, 'js/presenters/admin-courses-presenter.js');
+    loadScript(env.win, 'js/views/admin-courses-view.js');
+    env.win.renderAdminCourses();
+    await flush(60);
+
+    const root = env.win.document.getElementById('view-courses');
+    // 1) 点击「+ 新建课程」
+    root.querySelector('[data-acrs-act="open-new-course"]').click();
+    const modalBody = env.win.document.getElementById('admin-modal-body');
+    const modalActions = env.win.document.getElementById('admin-modal-actions');
+    assert.ok(!modalBody.textContent.includes('[object HTMLDivElement]'), '新建课程弹窗正文不得出现 [object HTMLDivElement]');
+    assert.ok(!modalActions.textContent.includes('[object Object]'), '新建课程弹窗按钮不得出现 [object Object]');
+    const titleInput = env.win.document.getElementById('m-crs-title');
+    assert.ok(titleInput, '新建课程弹窗必须渲染标题输入框 #m-crs-title');
+    titleInput.value = '浏览器回归新建课';
+    const confirmBtn = env.win.document.getElementById('acrs-modal-confirm');
+    assert.ok(confirmBtn, '新建课程弹窗必须渲染确认按钮 #acrs-modal-confirm');
+    confirmBtn.click();
+    await flush(60);
+    assert.ok(postCalls.some((c) => c.url === '/api/admin/courses' && c.body && c.body.title === '浏览器回归新建课'), '点击创建必须真实提交 POST /api/admin/courses');
+
+    // 2) 点击「+ 新增课时」
+    root.querySelector('[data-acrs-act="open-new-lesson"]').click();
+    assert.ok(!modalBody.textContent.includes('[object HTMLDivElement]'), '新增课时弹窗正文不得出现 [object HTMLDivElement]');
+    assert.ok(!modalActions.textContent.includes('[object Object]'), '新增课时弹窗按钮不得出现 [object Object]');
+    const lsTitle = env.win.document.getElementById('m-ls-title');
+    assert.ok(lsTitle, '新增课时弹窗必须渲染课时标题输入框 #m-ls-title');
+    lsTitle.value = '第1节 测试课时';
+    env.win.document.getElementById('acrs-modal-confirm').click();
+    await flush(60);
+    assert.ok(postCalls.some((c) => /\/api\/admin\/courses\/(1|2)\/lessons$/.test(c.url) && c.body && c.body.title === '第1节 测试课时'), '点击保存课时必须真实提交 POST /api/admin/courses/:id/lessons');
+    assert.strictEqual(env.win.document.getElementById('admin-modal').querySelectorAll('[onclick]').length, 0, '后台弹窗严禁内联 onclick');
+    assert.strictEqual(env.errors.length, 0);
+  });
+
+  await check('在线课程灰度功能权限（course.access）：默认隐藏顶栏，授权后立即可见并可进页', async () => {
+    const env = createDom(
+      '<nav class="main-nav">'
+      + '<button class="main-tab" data-main="home">首页</button>'
+      + '<button class="main-tab" data-main="courses" hidden>在线课程</button>'
+      + '</nav>'
+      + '<div class="main-page" id="main-home"></div>'
+      + '<div class="main-page" id="main-courses"><div id="courses-page-body"></div></div>',
+      async () => jsonResponse({})
+    );
+    env.win.username = 'gray_user';
+    env.win.api = (p) => p;
+    env.win.loadHomeDashboard = () => {};
+    let loadCoursesCalls = 0;
+    env.win.loadCoursesPage = () => { loadCoursesCalls += 1; };
+    let grantedActions = {};
+    env.win.SiteAuth = {
+      hasAction: (code) => !!grantedActions[code],
+      hasAnyAction: (codes) => codes.some((c) => !!grantedActions[c]),
+    };
+
+    loadScript(env.win, 'js/access-policy.js');
+    loadScript(env.win, 'js/navigation.js');
+    env.win.setupMainNav();
+
+    const coursesTab = env.win.document.querySelector('.main-tab[data-main="courses"]');
+    assert.strictEqual(coursesTab.hidden, true, '未开通 course.access 灰度权限时，顶栏必须隐藏在线课程');
+    assert.strictEqual(env.win.ACCESS_POLICY.isPublic('courses'), false, '灰度期 courses 不得属于公开页');
+    assert.strictEqual(env.win.ACCESS_POLICY.requiresLogin('courses'), true, '灰度期 courses 必须要求登录');
+
+    // 未开通权限直达 /?main=courses：不调用 loadCoursesPage，展示未开通提示
+    await env.win.switchMain('courses', true);
+    assert.strictEqual(loadCoursesCalls, 0, '未开通灰度权限时不得发起课程页加载');
+    assert.ok(env.win.document.getElementById('courses-page-body').textContent.includes('未开通'), '应展示未开通灰度权限提示');
+
+    // 开通 course.access 权限并触发 site:permissions-updated -> 顶栏立即显示且可正常加载
+    grantedActions = { 'course.access': true };
+    env.win.dispatchEvent(new env.win.CustomEvent('site:permissions-updated'));
+    assert.strictEqual(coursesTab.hidden, false, '开通 course.access 后顶栏应立即显示在线课程');
+    await env.win.switchMain('courses', true);
+    assert.strictEqual(loadCoursesCalls, 1, '开通 course.access 后进入在线课程应调用 loadCoursesPage');
+    assert.strictEqual(env.errors.length, 0);
   });
 
   const failed = results.filter((r) => !r.ok);

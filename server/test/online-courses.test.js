@@ -197,17 +197,21 @@ async function main() {
       return { username, subjectId, cli };
     }
 
-    // 自定义仅批改助教角色 & 仅排课教务角色（无 course.grade）
+    // 自定义仅批改助教角色、仅排课教务角色（无 course.grade）与在线课程灰度访问角色（course.access）
     await pool.query(
       `INSERT INTO public.auth_roles (code, name, kind, description, is_active)
        VALUES
          ('custom.course_ta', '课程助教', 'custom', '仅批改', TRUE),
-         ('custom.course_ops', '课程教务', 'custom', '仅排课无批改权', TRUE)
+         ('custom.course_ops', '课程教务', 'custom', '仅排课无批改权', TRUE),
+         ('custom.course_gray', '在线课程灰度体验', 'custom', '仅开通前台在线课程灰度权限', TRUE)
        ON CONFLICT (code) DO NOTHING`
     );
     await pool.query(
       `INSERT INTO public.auth_role_permissions (role_code, permission)
-       VALUES ('custom.course_ta', 'course.grade'), ('custom.course_ops', 'course.manage')
+       VALUES
+         ('custom.course_ta', 'course.grade'),
+         ('custom.course_ops', 'course.manage'),
+         ('custom.course_gray', 'course.access')
        ON CONFLICT DO NOTHING`
     );
 
@@ -215,13 +219,15 @@ async function main() {
     const teacher1 = await createUserAndLogin('teacher1_u', '讲师甲', ['role.course_teacher']);
     const ta1 = await createUserAndLogin('ta1_u', '助教甲', ['custom.course_ta']);
     const pureManager = await createUserAndLogin('ops_mgr_u', '教务丙', ['custom.course_ops']);
-    const studentA = await createUserAndLogin('stu_a', '学员小张', ['custom.paid_member'], {
+    const studentA = await createUserAndLogin('stu_a', '学员小张', ['custom.course_gray', 'custom.paid_member'], {
       'custom.paid_member': new Date(Date.now() + 86400_000 * 30).toISOString(),
     });
-    const studentB = await createUserAndLogin('stu_b', '学员小李', ['custom.paid_member'], {
+    const studentB = await createUserAndLogin('stu_b', '学员小李', ['custom.course_gray', 'custom.paid_member'], {
       'custom.paid_member': new Date(Date.now() + 86400_000 * 30).toISOString(),
     });
-    const freeUser = await createUserAndLogin('free_u', '免费游客甲', []);
+    const freeUser = await createUserAndLogin('free_u', '免费灰度体验甲', ['custom.course_gray']);
+    const nonGrayUser = await createUserAndLogin('nongray_u', '未开灰度普通用户', []);
+    const guestCli = makeClient(baseUrl);
 
     // 基础课程 1（由讲师甲创建，付费会员课）与课程 2（由站长创建，用于跨课隔离测试）
     const c1Res = await teacher1.cli.post('/api/admin/courses', {
@@ -481,13 +487,22 @@ async function main() {
       const mgrDetail = await pureManager.cli.get(`/api/admin/courses/homeworks/${stuAHwId}`);
       assert.strictEqual(mgrDetail.status, 403);
       const mgrImg = await pureManager.cli.get(`/api/courses/attachments/${stuAImgId}`);
-      assert.strictEqual(mgrImg.status, 404);
+      assert.ok(mgrImg.status === 403 || mgrImg.status === 404, '纯教务无批改权必须被拒绝读取学生作业图片');
 
       // ③ 混传课程 1 的 courseId + 课程 2 的 lessonId -> 404
       const mixedLesson = await studentA.cli.get(`/api/courses/${course1Id}/lessons/${lesson2Id}`);
       assert.strictEqual(mixedLesson.status, 404);
 
-      // ④ 免费试看节：未授权免费用户可看视频与讲义，但交作业返 403
+      // ④ 灰度门禁：未登录游客 401，已登录未授权 course.access 返回 403 denied=permission
+      const guestList = await guestCli.get('/api/courses');
+      assert.strictEqual(guestList.status, 401, '灰度期未登录游客访问课程大厅必须返 401');
+      const nonGrayList = await nonGrayUser.cli.get('/api/courses');
+      assert.strictEqual(nonGrayList.status, 403, '灰度期未开通 course.access 的登录账号访问课程大厅必须返 403');
+      assert.strictEqual(nonGrayList.data.denied, 'permission');
+      const nonGrayLesson = await nonGrayUser.cli.get(`/api/courses/${course1Id}/lessons/${lesson1Id}`);
+      assert.strictEqual(nonGrayLesson.status, 403, '灰度期未开通 course.access 的账号即使试看节也须返 403');
+
+      // ⑤ 免费试看节：已开通灰度的免费用户可看视频与讲义，但交作业返 403
       const freeWatch = await freeUser.cli.get(`/api/courses/${course1Id}/lessons/${lesson1Id}`);
       assert.strictEqual(freeWatch.status, 200);
       assert.strictEqual(freeWatch.data.permissions.canSubmitHomework, false);

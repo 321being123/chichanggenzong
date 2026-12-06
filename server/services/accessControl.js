@@ -55,6 +55,10 @@ const PERMISSIONS = {
     feature: '持仓分析', scope: 'frontend', assignableToCustomRole: true,
     label: '作为有效社群会员提交整体持仓分析申请（仅授权动作不自动成为社群会员）',
   },
+  'course.access': {
+    feature: '在线课程', scope: 'frontend', assignableToCustomRole: true,
+    label: '访问在线课程前台栏目、学习课程与提交作业（灰度功能权限，授权后在前端显示）',
+  },
 
   // ---- 持仓分析工作台（scope: 'admin'）----
   'holdings_review.handle': {
@@ -244,7 +248,7 @@ const SYSTEM_ADMIN_PERMISSIONS = [
   'jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts',
   'arbitrage.read', 'arbitrage.review', 'arbitrage.sync',
   'holdings_review.handle', 'holdings_review.assign',
-  'course.admin_all', 'course.manage', 'course.grade',
+  'course.access', 'course.admin_all', 'course.manage', 'course.grade',
   'ops.manage', 'benchmark.publish', 'feedback.release', 'feedback.verify',
 ];
 
@@ -293,8 +297,8 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.course_teacher', name: '课程讲师',
-    description: '可创建并管理本人负责的在线课程、章节、课时与单课名单，并批改本人负责或被指派课程的学生作业。',
-    permissions: ['course.manage', 'course.grade'],
+    description: '可访问在线课程前台、创建并管理本人负责的在线课程/章节/课时与单课名单，并批改本人负责或被指派课程的学生作业。',
+    permissions: ['course.access', 'course.manage', 'course.grade'],
   },
   {
     code: 'role.system_admin', name: '系统管理员',

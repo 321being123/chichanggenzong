@@ -92,7 +92,14 @@ function switchMain(main, noPushState, bondSub) {
       }
       loadKnowledge();
     }
-    if (main === 'courses' && typeof loadCoursesPage === 'function') loadCoursesPage();
+    if (main === 'courses') {
+      if (ACCESS_POLICY.requiredAction && ACCESS_POLICY.requiredAction('courses') && !ACCESS_POLICY.hasRequiredAction('courses')) {
+        var crsBody = document.getElementById('courses-page-body');
+        if (crsBody) crsBody.innerHTML = '<div class="crs-card"><div class="crs-empty">当前账号暂未开通「在线课程」灰度测试权限，如需体验请联系站点管理员授权。</div></div>';
+      } else if (typeof loadCoursesPage === 'function') {
+        loadCoursesPage();
+      }
+    }
     if (main === 'home') loadHomeDashboard();
     if (main === 'holdings' && username && typeof doAutoRefresh === 'function') {
       if (window.HoldingsReview && typeof window.HoldingsReview.initHoldingsEntry === 'function') {
@@ -121,7 +128,28 @@ function switchMain(main, noPushState, bondSub) {
   });
 }
 
+function syncNavPermissions() {
+  if (typeof ACCESS_POLICY === 'undefined' || !ACCESS_POLICY.requiredAction) return;
+  document.querySelectorAll('.main-tab[data-main]').forEach(function (tab) {
+    var main = tab.dataset.main;
+    if (!main || !ACCESS_POLICY.requiredAction(main)) return;
+    tab.hidden = !ACCESS_POLICY.hasRequiredAction(main);
+  });
+  if (window.MobileUI && typeof window.MobileUI.syncNavigation === 'function') {
+    window.MobileUI.syncNavigation();
+  }
+}
+
+window.syncNavPermissions = syncNavPermissions;
+
 function setupMainNav() {
+  syncNavPermissions();
+  if (!window.__navPermEventsBound) {
+    window.__navPermEventsBound = true;
+    window.addEventListener('site:auth-changed', syncNavPermissions);
+    window.addEventListener('site:permissions-updated', syncNavPermissions);
+    window.addEventListener('site:permission-refreshed', syncNavPermissions);
+  }
   document.querySelectorAll('.main-tab').forEach(function (tab) {
     tab.addEventListener('click', function () { switchMain(tab.dataset.main); });
   });

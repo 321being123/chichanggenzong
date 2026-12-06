@@ -256,37 +256,46 @@
     return html;
   }
 
+  // 统一适配 public/js/admin.js:74 的 openAdminModal(title, bodyHtml, actionsHtml, options) 字符串合同（零内联 onclick）
+  function openCourseAdminModal(title, bodyHtml, confirmLabel, onConfirm, options) {
+    if (typeof global.openAdminModal !== 'function') return;
+    var actionsHtml = '<button type="button" class="btn btn-outline" data-act="closeAdminModal">取消</button>'
+      + '<button type="button" class="btn btn-primary" id="acrs-modal-confirm">' + esc(confirmLabel || '确定') + '</button>';
+    global.openAdminModal(title, bodyHtml, actionsHtml, options);
+    var confirmBtn = document.getElementById('acrs-modal-confirm');
+    if (confirmBtn && typeof onConfirm === 'function') {
+      confirmBtn.addEventListener('click', function () { onConfirm(); });
+    }
+  }
+
   function openCourseCreateModal() {
-    var box = document.createElement('div');
-    box.className = 'crs-form-grid';
-    box.innerHTML = '<div class="crs-field"><label>课程标题</label><input class="crs-input" id="m-crs-title" placeholder="例如：可转债投资实操课"></div>'
+    var bodyHtml = '<div class="crs-form-grid">'
+      + '<div class="crs-field"><label>课程标题</label><input class="crs-input" id="m-crs-title" placeholder="例如：可转债投资实操课"></div>'
       + '<div class="crs-field"><label>访问档位</label><select class="crs-select" id="m-crs-access">'
       + '<option value="paid_member">付费社群会员 (paid_member)</option>'
       + '<option value="public">公开免费 (public)</option>'
       + '<option value="login">登录免费 (login)</option>'
       + '<option value="enrolled_only">指定白名单 (enrolled_only)</option></select></div>'
-      + '<div class="crs-field"><label>课程简介</label><textarea class="crs-textarea" id="m-crs-summary" rows="3"></textarea></div>';
-    if (typeof global.openAdminModal === 'function') {
-      global.openAdminModal('新建在线课程', box, [{
-        label: '创建',
-        cls: 'btn btn-primary',
-        onClick: function () {
-          var title = document.getElementById('m-crs-title').value.trim();
-          var accessLevel = document.getElementById('m-crs-access').value;
-          var summary = document.getElementById('m-crs-summary').value.trim();
-          if (!title) return;
-          if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
-          global.AdminCoursesPresenter.createCourse({ title: title, accessLevel: accessLevel, summary: summary, status: 'draft' });
-        },
-      }]);
-    }
+      + '<div class="crs-field"><label>课程简介</label><textarea class="crs-textarea" id="m-crs-summary" rows="3"></textarea></div>'
+      + '</div>';
+    openCourseAdminModal('新建在线课程', bodyHtml, '创建', function () {
+      var title = (document.getElementById('m-crs-title') || {}).value || '';
+      title = title.trim();
+      if (!title) {
+        if (typeof global.showToast === 'function') global.showToast('请输入课程标题');
+        return;
+      }
+      var accessLevel = (document.getElementById('m-crs-access') || {}).value || 'paid_member';
+      var summary = ((document.getElementById('m-crs-summary') || {}).value || '').trim();
+      if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
+      global.AdminCoursesPresenter.createCourse({ title: title, accessLevel: accessLevel, summary: summary, status: 'draft' });
+    });
   }
 
   function openLessonModal(courseId, chapterId, lesson) {
     var isEdit = !!lesson;
-    var box = document.createElement('div');
-    box.className = 'crs-form-grid';
-    box.innerHTML = '<div class="crs-field"><label>课时标题</label><input class="crs-input" id="m-ls-title" value="' + esc(isEdit ? lesson.title : '') + '"></div>'
+    var bodyHtml = '<div class="crs-form-grid">'
+      + '<div class="crs-field"><label>课时标题</label><input class="crs-input" id="m-ls-title" value="' + esc(isEdit ? lesson.title : '') + '"></div>'
       + '<div class="crs-field"><label>状态</label><select class="crs-select" id="m-ls-status">'
       + '<option value="draft"' + (!isEdit || lesson.status === 'draft' ? ' selected' : '') + '>草稿</option>'
       + '<option value="published"' + (isEdit && lesson.status === 'published' ? ' selected' : '') + '>已发布</option>'
@@ -302,50 +311,47 @@
       + '<option value="required"' + (isEdit && lesson.assignmentMode === 'required' ? ' selected' : '') + '>必做作业（通过后完课）</option></select></div>'
       + '<div class="crs-field"><label class="crs-checkbox-label"><input type="checkbox" id="m-ls-preview"' + (isEdit && lesson.isFreePreview ? ' checked' : '') + '> 允许免费试看视频与讲义</label></div>'
       + '<div class="crs-field"><label>配套图文讲义（Markdown）</label><textarea class="crs-textarea" id="m-ls-lecture" rows="5">' + esc(isEdit ? (lesson.lectureMarkdown || '') : '') + '</textarea></div>'
-      + '<div class="crs-field"><label>课后作业题目与模板（Markdown）</label><textarea class="crs-textarea" id="m-ls-prompt" rows="4">' + esc(isEdit ? (lesson.assignmentPromptMd || '') : '') + '</textarea></div>';
+      + '<div class="crs-field"><label>课后作业题目与模板（Markdown）</label><textarea class="crs-textarea" id="m-ls-prompt" rows="4">' + esc(isEdit ? (lesson.assignmentPromptMd || '') : '') + '</textarea></div>'
+      + '</div>';
 
-    if (typeof global.openAdminModal === 'function') {
-      global.openAdminModal(isEdit ? '编辑课时' : '新增课时', box, [{
-        label: '保存课时',
-        cls: 'btn btn-primary',
-        onClick: function () {
-          var payload = {
-            chapterId: isEdit ? lesson.chapterId : chapterId,
-            title: document.getElementById('m-ls-title').value.trim(),
-            status: document.getElementById('m-ls-status').value,
-            isFreePreview: document.getElementById('m-ls-preview').checked,
-            videoInput: document.getElementById('m-ls-video').value.trim(),
-            videoPage: Number(document.getElementById('m-ls-page').value) || 1,
-            videoStartSec: Number(document.getElementById('m-ls-start').value) || 0,
-            videoDurationLabel: document.getElementById('m-ls-dur').value.trim(),
-            assignmentMode: document.getElementById('m-ls-amode').value,
-            lectureMarkdown: document.getElementById('m-ls-lecture').value,
-            assignmentPromptMd: document.getElementById('m-ls-prompt').value,
-          };
-          if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
-          global.AdminCoursesPresenter.saveLesson(courseId, isEdit ? lesson.id : null, payload);
-        },
-      }]);
-    }
+    openCourseAdminModal(isEdit ? '编辑课时' : '新增课时', bodyHtml, '保存课时', function () {
+      var title = ((document.getElementById('m-ls-title') || {}).value || '').trim();
+      if (!title) {
+        if (typeof global.showToast === 'function') global.showToast('请输入课时标题');
+        return;
+      }
+      var payload = {
+        chapterId: isEdit ? lesson.chapterId : chapterId,
+        title: title,
+        status: document.getElementById('m-ls-status').value,
+        isFreePreview: document.getElementById('m-ls-preview').checked,
+        videoInput: document.getElementById('m-ls-video').value.trim(),
+        videoPage: Number(document.getElementById('m-ls-page').value) || 1,
+        videoStartSec: Number(document.getElementById('m-ls-start').value) || 0,
+        videoDurationLabel: document.getElementById('m-ls-dur').value.trim(),
+        assignmentMode: document.getElementById('m-ls-amode').value,
+        lectureMarkdown: document.getElementById('m-ls-lecture').value,
+        assignmentPromptMd: document.getElementById('m-ls-prompt').value,
+      };
+      if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
+      global.AdminCoursesPresenter.saveLesson(courseId, isEdit ? lesson.id : null, payload);
+    }, { wide: true });
   }
 
   function openErrataModal(attemptNo, latestVer, latestRes) {
-    var box = document.createElement('div');
-    box.className = 'crs-form-grid';
-    box.innerHTML = '<div class="crs-field"><label>补充/勘误评语（将追加为第 ' + (Number(latestVer) + 1) + ' 版，保留原版历史）</label>'
-      + '<textarea class="crs-textarea" id="m-errata-md" rows="5" placeholder="输入补充或勘误评语…"></textarea></div>';
-    if (typeof global.openAdminModal === 'function') {
-      global.openAdminModal('追加评语勘误（第 ' + attemptNo + ' 轮）', box, [{
-        label: '发布勘误版本',
-        cls: 'btn btn-primary',
-        onClick: function () {
-          var md = document.getElementById('m-errata-md').value.trim();
-          if (!md) return;
-          if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
-          global.AdminCoursesPresenter.appendErrata(Number(attemptNo), Number(latestVer), latestRes, md);
-        },
-      }]);
-    }
+    var bodyHtml = '<div class="crs-form-grid">'
+      + '<div class="crs-field"><label>补充/勘误评语（将追加为第 ' + (Number(latestVer) + 1) + ' 版，保留原版历史）</label>'
+      + '<textarea class="crs-textarea" id="m-errata-md" rows="5" placeholder="输入补充或勘误评语…"></textarea></div>'
+      + '</div>';
+    openCourseAdminModal('追加评语勘误（第 ' + attemptNo + ' 轮）', bodyHtml, '发布勘误版本', function () {
+      var md = ((document.getElementById('m-errata-md') || {}).value || '').trim();
+      if (!md) {
+        if (typeof global.showToast === 'function') global.showToast('请输入补充或勘误评语');
+        return;
+      }
+      if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
+      global.AdminCoursesPresenter.appendErrata(Number(attemptNo), Number(latestVer), latestRes, md);
+    });
   }
 
   function hydrateGrading(root, state) {
@@ -467,23 +473,21 @@
         var lid = btn.getAttribute('data-lesson-id');
         var next = btn.getAttribute('data-next');
         var res = await P.setPeerShareState(state.selectedCourseId, lid, next);
-        if (res && res.needsOverrideConfirm && typeof global.openAdminModal === 'function') {
-          var box = document.createElement('div');
-          box.innerHTML = '<p>' + esc(res.message) + '</p>'
-            + '<input class="crs-input" id="m-override-reason" placeholder="填写例外开放说明原因（必填，记入审计）">';
-          global.openAdminModal('确认例外开放同学互看', box, [{
-            label: '确认强制开放',
-            cls: 'btn btn-primary',
-            onClick: function () {
-              var reason = document.getElementById('m-override-reason').value.trim();
-              if (!reason) return;
-              if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
-              P.setPeerShareState(state.selectedCourseId, lid, 'shared', {
-                forceOverrideUnfinishedRevision: true,
-                overrideReason: reason,
-              });
-            },
-          }]);
+        if (res && res.needsOverrideConfirm) {
+          var overrideHtml = '<div class="crs-form-grid"><p>' + esc(res.message) + '</p>'
+            + '<input class="crs-input" id="m-override-reason" placeholder="填写例外开放说明原因（必填，记入审计）"></div>';
+          openCourseAdminModal('确认例外开放同学互看', overrideHtml, '确认强制开放', function () {
+            var reason = ((document.getElementById('m-override-reason') || {}).value || '').trim();
+            if (!reason) {
+              if (typeof global.showToast === 'function') global.showToast('请填写例外开放说明原因');
+              return;
+            }
+            if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
+            P.setPeerShareState(state.selectedCourseId, lid, 'shared', {
+              forceOverrideUnfinishedRevision: true,
+              overrideReason: reason,
+            });
+          });
         }
         return;
       }

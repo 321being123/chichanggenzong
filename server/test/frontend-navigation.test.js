@@ -31,13 +31,13 @@ const allowedPages = publicPages.concat(protectedPages);
 
 // 1) 访问矩阵口径与整改报告 ACCESS-01 一致
 // 2026-10-23：原「版本记录」一级页并入「反馈」，feedback 成为公开页；changelog 保留为旧址公开别名
-// 2026-12-06：新增一级栏目「在线课程」（courses），大厅与试看课时支持游客只读访问
-const expectedPublic = ['home', 'knowledge', 'courses', 'stock-analysis', 'bond-safety', 'market-volatility', 'ipo', 'arbitrage', 'feedback', 'changelog'];
+// 2026-12-06：在线课程（courses）进入灰度测试，移入受限页并受 course.access 权限门禁控制
+const expectedPublic = ['home', 'knowledge', 'stock-analysis', 'bond-safety', 'market-volatility', 'ipo', 'arbitrage', 'feedback', 'changelog'];
 ok(JSON.stringify(publicPages) === JSON.stringify(expectedPublic),
   '公开页面应为 ' + expectedPublic.join(',') + '，实际为 ' + publicPages.join(','));
 
-// 站内通知属本人数据，必须登录（2026-10-25）；股票筛选含个人资金设置与个人测算，接口全部要求登录（2026-11-03）；持仓分析属会员私密数据，必须登录（2026-12-04）
-const expectedProtected = ['holdings', 'profile', 'position-compare', 'holdings-review', 'notifications', 'stock-selection'];
+// 站内通知属本人数据，必须登录（2026-10-25）；股票筛选含个人资金设置与个人测算，接口全部要求登录（2026-11-03）；持仓分析属会员私密数据，必须登录（2026-12-04）；在线课程灰度测试需登录并具备 course.access（2026-12-06）
+const expectedProtected = ['courses', 'holdings', 'profile', 'position-compare', 'holdings-review', 'notifications', 'stock-selection'];
 ok(JSON.stringify(protectedPages) === JSON.stringify(expectedProtected),
   '受限页面应为 ' + expectedProtected.join(',') + '，实际为 ' + protectedPages.join(','));
 

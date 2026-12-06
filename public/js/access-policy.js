@@ -6,7 +6,6 @@
   var publicPages = [
     'home',             // 首页
     'knowledge',        // 已发布投资笔记
-    'courses',          // 在线课程大厅与公开/试看课时
     'stock-analysis',   // 个券分析已有快照
     'bond-safety',      // 可转债安全性 / 周期 / 估值
     'market-volatility',// 市场周期
@@ -16,8 +15,9 @@
     'changelog'         // 旧「版本记录」公开别名，前端归一化到 feedback/sub=versions
   ];
 
-  // 需要登录的页面（本人资产 / 个人中心 / 仓位对比 / 站内通知 / 股票筛选）
+  // 需要登录的页面（本人资产 / 个人中心 / 仓位对比 / 站内通知 / 股票筛选 / 在线课程灰度）
   var protectedPages = [
+    'courses',
     'holdings',
     'profile',
     'position-compare',
@@ -26,9 +26,10 @@
     'stock-selection'
   ];
 
-  // 页面级附加动作权限（2026-11-30 权限二期 §9.2）：仓位对比整项由 benchmark.view 授权
+  // 页面级附加动作权限：仓位对比由 benchmark.view 授权；在线课程灰度期由 course.access（或 course.admin_all）授权
   var pagePermissions = {
-    'position-compare': 'benchmark.view'
+    'position-compare': 'benchmark.view',
+    'courses': ['course.access', 'course.admin_all']
   };
 
   // 所有可作为 ?main= 的页面（公开 + 受限的并集）
@@ -41,8 +42,13 @@
   function hasRequiredAction(page) {
     var action = requiredAction(page);
     if (!action) return true;
-    if (typeof window !== 'undefined' && window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
-      return window.SiteAuth.hasAction(action);
+    if (typeof window !== 'undefined' && window.SiteAuth) {
+      if (Array.isArray(action)) {
+        if (typeof window.SiteAuth.hasAnyAction === 'function') return window.SiteAuth.hasAnyAction(action);
+        if (typeof window.SiteAuth.hasAction === 'function') return action.some(function (a) { return window.SiteAuth.hasAction(a); });
+      } else if (typeof window.SiteAuth.hasAction === 'function') {
+        return window.SiteAuth.hasAction(action);
+      }
     }
     return false;
   }

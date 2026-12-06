@@ -1,7 +1,7 @@
 # 任务：独立 Markdown 编辑器 cunzaimarkdown 回接与上游防呆门禁
 
-状态：进行中
-交接阶段：待整合
+状态：已完成
+交接阶段：已发布闭环
 任务标识：docs/tasks/active/20261205-独立Markdown编辑器cunzaimarkdown回接.md @ 9814b1fd
 负责人/对话标识：Antigravity / 48ce646f-373f-421a-bc62-de67241aaea8
 工作目录/分支：D:\Users\存在小站\portfolio-server\.worktrees\adopt-cunzaimarkdown；feat/adopt-cunzaimarkdown
@@ -55,4 +55,6 @@ Git 基线：9814b1fd
 
 ## 整合与发布回执
 
-（待发布对话填写）
+- **上线版本与提交**：已于 2026-12-06 合并至 `master` 并直接同步上游 `cunzaimarkdown v1.0.10`（`7346585`），随 `0.9.6.26`（`d30ee666d532e82c5e7bd7cbafefda01a5711685`，部署标识 `682606b6-b233-4300-a452-e4be038860d9`）完成标准生产上线（零新增迁移）。
+- **全量与线上核验**：最终树全量 `test-all-20261206031124-35252-ce4829` **423/0/0 通过**，GitHub Actions CI `47603264514` 6/6 `success`（含 `knowledge-governance` SHA256 校验与 `.gitattributes` `-text` 跨平台防换行）；公网 `/vendor/cunzaimarkdown/manifest.json`（`1.0.10` / `7346585`）与 JS/CSS 产物均 `200`，旧 `/vendor/site-editor/site-editor.min.js` 与 `/shared/md-editor.js` 均 `404`。
+- **未验范围与跨项目提示**：真实浏览器多尺寸与物理手机（iOS/Android/微信）原生 IME/软键盘及图片浮层交互待实测；关联项目 `D:\Users\chaishubang` 仍停留在 `v1.0.0`（`46d6004`），未动。详见[生产部署历史](../../生产部署历史记录_截至20261124.md)。

@@ -10,8 +10,32 @@ const contract = require('../domain/securityAnalysisContract');
 // 必需域决定「核心可用性」；官方未提供的域标客观不可得，不算失败也不伪装完成。
 const REQUIRED_DOMAINS = Object.freeze(['master', 'bars', 'valuation', 'reports', 'snapshot']);
 const OPTIONAL_DOMAINS = Object.freeze(['dividends', 'announcements']);
-const NOT_APPLICABLE_DOMAINS = Object.freeze(['adjustment']);
+const NOT_APPLICABLE_DOMAINS = Object.freeze([]);
 const ALL_DOMAINS = Object.freeze([...REQUIRED_DOMAINS, ...OPTIONAL_DOMAINS]);
+const FULL_HISTORY_FLOOR = '1990-01-01';
+
+function resolveHistoryStartDate(coverage) {
+  const raw = coverage && coverage.listDate ? String(coverage.listDate).slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  return raw < FULL_HISTORY_FLOOR ? FULL_HISTORY_FLOOR : raw;
+}
+
+function isAdjustmentTailStale(coverage) {
+  if (!coverage) return true;
+  if (!coverage.barsDate) return false;
+  if (!coverage.adjustmentsDate) return Number(coverage.adjustments || 0) === 0;
+  return String(coverage.adjustmentsDate).slice(0, 10) < String(coverage.barsDate).slice(0, 10);
+}
+
+function needsEarlierFullHistory(coverage, historyStartDate, fullHistoryDone) {
+  if (fullHistoryDone || !historyStartDate) return false;
+  // 若本地最早财报或最早日线比上市日晚超过 1 年，说明仍处于 11/12 年选股窗口，需向下补齐至上市日（#212/#213）。
+  const threshold = shiftIsoDate(historyStartDate, 370);
+  if (!threshold) return false;
+  const reportsTooLate = !coverage.reportsMinDate || String(coverage.reportsMinDate).slice(0, 10) > threshold;
+  const barsTooLate = !coverage.barsMinDate || String(coverage.barsMinDate).slice(0, 10) > threshold;
+  return reportsTooLate || barsTooLate;
+}
 
 function coverageOf(domain, coverage) {
   switch (domain) {
@@ -32,25 +56,33 @@ function cursorSucceeded(cursor, targetDate) {
   return String(cursor.last_success_date || '').slice(0, 10) >= String(targetDate).slice(0, 10);
 }
 
-async function collectMissingDomains({ tsCode, asOfDate, missing, inputs, coverage }) {
+async function collectMissingDomains({ tsCode, asOfDate, missing, inputs, coverage, historyStartDate = null, fullHistoryDone = false }) {
   // 复用现役港股补数入口（已准入来源 + 统一 Guard + 标准层落库），不新建采集器。
   // 只按单只证券调用，不启动整个选股补数流程；helper 的 ok 不等于分析完整，下面仍按本地覆盖复查。
   const syncInputs = inputs || require('./stockSelectionInputsSync');
   const attempts = [];
-  // 个股分析页需要完整十年股价与复权因子（反馈 #115/#117/#118）；若缺复权因子或历史日线不足 2 年则补齐 11 年行情与复权因子。
-  const needsAdjustment = !coverage || Number(coverage.adjustments || 0) === 0 || Number(coverage.bars || 0) < 500;
+  const needFullHistory = needsEarlierFullHistory(coverage, historyStartDate, fullHistoryDone);
+  // 个股分析页需要完整历史股价与复权因子（反馈 #115/#117/#118/#212/#213）：
+  // 缺复权因子、历史日线不足 500 交易日、复权尾部滞后于最新日线或尚未覆盖上市日起全历史时，触发补齐。
+  const needsAdjustment = !coverage || Number(coverage.adjustments || 0) === 0 || Number(coverage.bars || 0) < 500
+    || isAdjustmentTailStale(coverage) || needFullHistory;
   const needsMarket = needsAdjustment || missing.some(domain => domain === 'bars' || domain === 'valuation');
-  const needsFacts = missing.some(domain => domain === 'reports' || domain === 'dividends');
+  const needsFacts = needFullHistory || missing.some(domain => domain === 'reports' || domain === 'dividends');
   if (needsMarket) {
     try {
+      const marketGap = { code: tsCode, historyYears: 11, includeAdjustments: true };
+      if (historyStartDate && needFullHistory) marketGap.historyStartDate = historyStartDate;
       attempts.push({ domain: 'hk_market', result: await syncInputs.collectHkMarketData(
-        { code: tsCode, historyYears: 11, includeAdjustments: true }, asOfDate,
+        marketGap, asOfDate,
       ) });
     } catch (error) { attempts.push({ domain: 'hk_market', error: error.message }); }
   }
   if (needsFacts) {
-    try { attempts.push({ domain: 'hk_facts', result: await syncInputs.collectOne({ code: tsCode }, asOfDate) }); }
-    catch (error) { attempts.push({ domain: 'hk_facts', error: error.message }); }
+    try {
+      const factGap = { code: tsCode };
+      if (historyStartDate && needFullHistory) factGap.historyStartDate = historyStartDate;
+      attempts.push({ domain: 'hk_facts', result: await syncInputs.collectOne(factGap, asOfDate) });
+    } catch (error) { attempts.push({ domain: 'hk_facts', error: error.message }); }
   }
   return attempts;
 }
@@ -144,8 +176,10 @@ async function runHkSingleStockRefresh(options = {}) {
     ? options.expectedMarketDate
     : await resolveExpectedHkMarketDate({ targetDate, time: checkTime, marketStateFn: deps.getMarketState });
   const scope = datasetScope('hk_stock_analysis', tsCode);
-  const cursors = await cursorsApi.getDatasetCursors(scope, ALL_DOMAINS);
+  const cursors = await cursorsApi.getDatasetCursors(scope, [...ALL_DOMAINS, 'full_history']);
   let coverage = await readCoverage(tsCode);
+  const historyStartDate = options.historyStartDate || resolveHistoryStartDate(coverage);
+  const fullHistoryDone = options.fullHistory === true ? false : cursorSucceeded(cursors.get('full_history'));
 
   const isCursorFresh = (domain) => cursorSucceeded(cursors.get(domain), targetDate)
     && isDomainFresh(domain, coverage, expectedMarketDate, targetDate);
@@ -156,10 +190,18 @@ async function runHkSingleStockRefresh(options = {}) {
     missing: pending.filter(domain => ['bars', 'valuation', 'reports', 'dividends'].includes(domain)),
     inputs: deps.inputs,
     coverage,
+    historyStartDate,
+    fullHistoryDone,
   });
   const attemptFailures = attemptFailuresByDomain(attempts);
   // 采集后重查本地事实：接口成功但没落库不算覆盖。
   coverage = await readCoverage(tsCode);
+  if (historyStartDate && !fullHistoryDone && !attemptFailures.has('bars') && !attemptFailures.has('reports')) {
+    await cursorsApi.markDatasetSuccess(scope, 'full_history', {
+      lastSuccessDate: targetDate,
+      cursorPayload: { historyStartDate, barsMinDate: coverage.barsMinDate || null, reportsMinDate: coverage.reportsMinDate || null },
+    });
+  }
 
   const marketAttempt = attempts.find(item => item.domain === 'hk_market');
   const rawFactsAttempt = attempts.find(item => item.domain === 'hk_facts');
@@ -215,10 +257,17 @@ async function runHkSingleStockRefresh(options = {}) {
       stageResults.push({ domain, status: 'failed', targetDate });
     }
   }
-  for (const domain of NOT_APPLICABLE_DOMAINS) {
-    stageResults.push({ domain, status: 'not_applicable', reason: coverage.adjustments > 0
-      ? '已有复权因子' : '港股官方现金流/复权暂未提供可靠因子，相关指标按未复权展示' });
-  }
+  const adjCovered = Number(coverage.adjustments || 0) > 0 && !isAdjustmentTailStale(coverage);
+  stageResults.push({
+    domain: 'adjustment',
+    status: adjCovered ? 'succeeded' : 'pending',
+    targetDate,
+    reason: adjCovered
+      ? `已有理杏仁比例前复权因子（${coverage.adjustments} 日，最新 ${coverage.adjustmentsDate || '--'}）`
+      : (Number(coverage.adjustments || 0) > 0
+        ? `复权因子尾部滞后（最新 ${coverage.adjustmentsDate || '--'} < 日线 ${coverage.barsDate || '--'}）`
+        : '尚无理杏仁比例前复权因子，股价暂按未复权展示'),
+  });
 
   // 快照：核心域齐备才只读重算；失败保留上次完整快照，不登记整股同步成功。
   let analysisVersion = null, snapshotStatus = 'retained_previous';

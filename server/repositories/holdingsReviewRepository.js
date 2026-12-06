@@ -324,7 +324,7 @@ async function lockRequestById(client, requestId) {
             member_note, supplement_note, supplement_updated_at, supplement_updated_by,
             needs_info_prompt, decline_reason,
             selected_accounts_count, excluded_accounts_count,
-            snapshot_version, snapshot_at, snapshot_payload,
+            snapshot_version, snapshot_at, snapshot_payload, member_scope_payload,
             consent_version, consented_at,
             draft_revision, draft_payload, draft_financial_baselines, draft_updated_by, draft_updated_at,
             latest_report_version, published_at, created_at, updated_at
@@ -424,7 +424,7 @@ async function selectRequestForWorkbench(requestId, executor) {
             r.member_note, r.supplement_note, r.supplement_updated_at,
             r.needs_info_prompt, r.decline_reason,
             r.selected_accounts_count, r.excluded_accounts_count,
-            r.snapshot_version, r.snapshot_at, r.snapshot_payload,
+            r.snapshot_version, r.snapshot_at, r.snapshot_payload, r.member_scope_payload,
             r.consent_version, r.consented_at,
             r.draft_revision, r.draft_payload, r.draft_financial_baselines,
             r.draft_updated_by, r.draft_updated_at,
@@ -799,6 +799,38 @@ async function selectFinancialSyncWatermarks(companyIds, executor) {
   return rows;
 }
 
+// #214：查询旧版 v1 匿名快照单据（schemaVersion 缺失或 < 2），供受控补齐脚本升级为 v2 真实持仓明细
+async function selectLegacyV1Requests(requestId, executor) {
+  const params = [];
+  const where = ["COALESCE((snapshot_payload->>'schemaVersion')::int, 1) < 2"];
+  if (requestId != null && String(requestId).trim() !== '') {
+    params.push(String(requestId).trim());
+    where.push('id = $' + params.length + '::bigint');
+  }
+  const { rows } = await runner(executor).query(
+    `SELECT id::text AS id, subject_id::text AS subject_id, username, status,
+            snapshot_version, snapshot_at, snapshot_payload, member_scope_payload,
+            consent_version, created_at, updated_at
+       FROM public.holdings_review_requests
+      WHERE ${where.join(' AND ')}
+      ORDER BY id ASC`,
+    params
+  );
+  return rows;
+}
+
+async function updateRequestSnapshotPayload(client, row) {
+  const { rows } = await client.query(
+    `UPDATE public.holdings_review_requests
+        SET snapshot_payload = $2::jsonb,
+            updated_at = now()
+      WHERE id = $1::bigint
+      RETURNING id::text AS id, snapshot_version, updated_at`,
+    [row.id, JSON.stringify(row.snapshotPayload || {})]
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
   lockUserBySubjectId,
   selectUserByUsername,
@@ -823,6 +855,8 @@ module.exports = {
   selectWorkbenchRequests,
   countWorkbenchPending,
   selectRequestForWorkbench,
+  selectLegacyV1Requests,
+  updateRequestSnapshotPayload,
   updateRequestState,
   updateRequestAssignee,
   updateRequestSupplement,

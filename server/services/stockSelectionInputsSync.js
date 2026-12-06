@@ -223,14 +223,20 @@ function collectionWindowOf(gap, asOfDate) {
   const periods = (Array.isArray(plan.report_periods) ? plan.report_periods : [])
     .map(String).filter(year => /^\d{4}$/.test(year)).sort();
   const fallbackStart = dashDate(shiftYears(asOfDate, HISTORY_YEARS)) || '2000-01-01';
-  const plannedStart = periods.length ? `${periods[0]}-01-01` : fallbackStart;
+  // #212：个股分析单股刷新可传 historyStartDate（上市日起，兜底 1990-01-01），
+  // 选股批量不传时仍保持 HISTORY_YEARS=12，避免放大 689 只全市场选股批次。
+  const requestedHistoryStart = dashDate(gap && gap.historyStartDate);
+  const effectiveFallbackStart = requestedHistoryStart && requestedHistoryStart < fallbackStart
+    ? requestedHistoryStart
+    : fallbackStart;
+  const plannedStart = periods.length ? `${periods[0]}-01-01` : effectiveFallbackStart;
   return {
     kinds: onlyDividends ? [] : (planned.length ? planned : [...REPORT_KINDS]),
-    // 缺口年份比 12 年窗口更早时以窗口为准，不能把该覆盖的历史丢掉。
-    startDate: plannedStart < fallbackStart ? fallbackStart : plannedStart,
+    // 缺口年份比窗口更早时以窗口为准，不能把该覆盖的历史丢掉。
+    startDate: plannedStart < effectiveFallbackStart ? effectiveFallbackStart : plannedStart,
     // 分红游标与财报缺口年份无关：财报只缺 2020 年时，分红不能被收窄成「2020 年起」，
     // 否则港股 dividends 的成功水位会被写成 2020-01-01，2020 年以前永远不再补。
-    dividendStartDate: fallbackStart,
+    dividendStartDate: effectiveFallbackStart,
     needDividends,
     narrowed: periods.length > 0 || planned.length > 0,
     onlyDividends,
@@ -435,10 +441,17 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
   const officialId = sources.lixinger_official;
   if (!officialId) return { code: gap.code, ok: false, reason: 'valuation_source_missing' };
 
-  const valuationStart = dashDate(shiftYears(asOfDate, HK_VALUATION_YEARS)) || '2000-01-01';
-  // 单股分析刷新传入 historyYears=11 时才拉十年日线；选股补数仍按一年，避免放大全市场批次。
+  const defaultValuationStart = dashDate(shiftYears(asOfDate, HK_VALUATION_YEARS)) || '2000-01-01';
+  // 单股分析刷新传入 historyYears=11 / historyStartDate（上市日起）时扩展至上市日全历史；选股补数仍按 11/1 年，不放大全市场批次。
+  const requestedHistoryStart = dashDate(gap && gap.historyStartDate);
+  const valuationStart = requestedHistoryStart && requestedHistoryStart < defaultValuationStart
+    ? requestedHistoryStart
+    : defaultValuationStart;
   const priceYears = Number(gap.historyYears) > 0 ? Number(gap.historyYears) : HK_PRICE_YEARS;
-  const priceStart = dashDate(shiftYears(asOfDate, priceYears)) || valuationStart;
+  const defaultPriceStart = dashDate(shiftYears(asOfDate, priceYears)) || valuationStart;
+  const priceStart = requestedHistoryStart && requestedHistoryStart < defaultPriceStart
+    ? requestedHistoryStart
+    : defaultPriceStart;
   const includeAdjustments = gap.includeAdjustments === true && priceYears >= HK_ANALYSIS_PRICE_YEARS;
   // B2-3：历史估值也按 fsTableType 分流；选股批量调用已传入 fsTableTypeByCode 时未知类型直接留缺口，
   // 单股刷新直调（未传 fsTableTypeByCode / fsTableType）则复用 resolveBatchFsTableTypes 先读本地主档/财报再按需补查档案（#115/#117/#118）。
@@ -881,6 +894,21 @@ async function syncHkTargetDaySnapshot({ asOfDate, maxCodes = null, deps = {} } 
     ? snapshot.gaps.missingCodes.slice(0, 20) : [];
   const missingAfter = await listMissing({ codes, asOfDate: date });
   const valuationFilled = snapshot && snapshot.filledCodes ? snapshot.filledCodes.size : 0;
+
+  // #213：对已跟踪港股（持仓 ∪ 自选，仅约 20 余只，不放大 689 只选股池）同步尾部比例前复权因子，
+  // 并在检测到除权除息重锚时自动重算完整复权序列，消除最新交易日 adj_factor=null。
+  let adjustmentSync = null;
+  const shouldSyncTrackedAdj = typeof deps.syncTrackedHkAdjustments === 'function'
+    || (!deps.listHkReadyTargetCodes && deps.skipTrackedAdjustments !== true);
+  if (shouldSyncTrackedAdj) {
+    try {
+      const adjFn = deps.syncTrackedHkAdjustments || syncTrackedHkAdjustments;
+      adjustmentSync = await adjFn({ asOfDate: date, deps });
+    } catch (error) {
+      adjustmentSync = { ok: false, error: String(error && error.message || error).slice(0, 200) };
+    }
+  }
+
   // 判定口径：当日行情必须全齐；估值允许少数标的本身没有 PB（由就绪检查按比例容忍），
   // 但快照自身报错视为未完成，交给下一轮续跑。
   const ok = missingAfter.length === 0 && !(snapshot && snapshot.error);
@@ -896,7 +924,117 @@ async function syncHkTargetDaySnapshot({ asOfDate, maxCodes = null, deps = {} } 
     valuationWritten: (snapshot && snapshot.written) || 0,
     valuationFilled,
     missingPbCodes,
+    adjustmentSync,
     elapsedMs: Date.now() - started,
+  };
+}
+
+/**
+ * #213：跟踪港股（持仓 ∪ 自选）日终比例前复权因子增量维护与除权日自动重锚。
+ * 复用既有 `readStockForwardAdjustedSeries`（理杏仁 `lxr_fc_rights`）与 `saveAdjustmentFactors`：
+ * - 无新增交易日且最新因子已对齐时 0 外采；
+ * - 正常交易日仅拉 `[latestAdj.trade_date, asOfDate]` 极短尾部并校验重叠日比值；
+ * - 若重叠日 `forwardClose/rawClose` 相对已落库 `adj_factor` 变化超过 0.01%（发生新除权除息导致历史前复权锚点整体下移），
+ *   或本地尚无复权因子，则触发该单股全历史复权因子重锚，确保无价格断崖。
+ */
+async function syncTrackedHkAdjustments({ asOfDate, codes = null, deps = {} } = {}) {
+  const date = dashDate(asOfDate);
+  if (!date) return { ok: false, reason: 'invalid_as_of_date', targetCount: 0, updated: 0, reanchored: 0, failures: [] };
+  const hkRepo = deps.hkRepo || require('../repositories/hkSecurityAnalysisRepository');
+  const listTracked = deps.listTrackedHkCodes || hkRepo.listTrackedHkCodes;
+  const trackedCodes = Array.isArray(codes) ? codes : await listTracked();
+  if (!trackedCodes.length) {
+    return { ok: true, targetCount: 0, skipped: 0, updated: 0, reanchored: 0, failures: [] };
+  }
+  const readMetaFn = deps.readMeta || readMeta;
+  const readForward = deps.readStockForwardAdjustedSeries || require('../dataAccess/marketDatasets').readStockForwardAdjustedSeries;
+  const readLatestAdj = deps.readLatestAdjustmentFactor || hkRepo.readLatestAdjustmentFactor;
+  const readBarsRange = deps.readDailyBarsRange || hkRepo.readDailyBarsRange;
+  const saveAdj = deps.saveAdjustmentFactors || hkRepo.saveAdjustmentFactors;
+  const readCoverage = deps.readHkCoverage || hkRepo.readHkCoverage;
+  const collectFull = deps.collectHkMarketData || collectHkMarketData;
+  const store = deps.store || require('./convertibleBondAnalysisStore');
+  const sources = await (deps.sourceIds ? deps.sourceIds() : store.sourceIds());
+  const officialId = sources && sources.lixinger_official;
+  if (!officialId) {
+    return { ok: false, reason: 'valuation_source_missing', targetCount: trackedCodes.length, updated: 0, reanchored: 0, failures: [] };
+  }
+
+  let skipped = 0;
+  let updated = 0;
+  let reanchored = 0;
+  const failures = [];
+  for (const code of trackedCodes) {
+    try {
+      const cov = await readCoverage(code);
+      if (!cov || !cov.barsDate) { skipped += 1; continue; }
+      const targetBarDate = cov.barsDate > date ? date : cov.barsDate;
+      const meta = await readMetaFn(code);
+      const instrumentId = meta && meta.instrument_id != null ? Number(meta.instrument_id) : null;
+      if (!instrumentId) { failures.push(`${code}:instrument_missing`); continue; }
+
+      const listIso = dashDate(meta.list_date || cov.listDate);
+      const historyStartDate = listIso && listIso < '1990-01-01' ? '1990-01-01' : (listIso || null);
+      const latestAdj = await readLatestAdj(instrumentId);
+
+      // 情况 1：完全缺失复权因子 → 走单股全量补齐
+      if (!latestAdj || !latestAdj.trade_date || !(Number(latestAdj.adj_factor) > 0)) {
+        await collectFull({ code, historyYears: HK_ANALYSIS_PRICE_YEARS, historyStartDate, includeAdjustments: true }, targetBarDate, null, deps);
+        reanchored += 1;
+        continue;
+      }
+      // 情况 2：已追平最新日线，无需外采
+      if (latestAdj.trade_date >= targetBarDate) {
+        skipped += 1;
+        continue;
+      }
+      // 情况 3：尾部缺口，拉取重叠日起至目标日的比例前复权序列
+      const overlapDate = latestAdj.trade_date;
+      const [forwardRows, localBars] = await Promise.all([
+        readForward({ tsCode: code, startDate: overlapDate, endDate: targetBarDate, market: 'hk' }),
+        readBarsRange({ instrumentId, startDate: overlapDate, endDate: targetBarDate }),
+      ]);
+      const rawCloseByDate = new Map((localBars || []).map(r => [normalizeTradeDate(r.trade_date), finite(r.close)]));
+      const computed = [];
+      let overlapNewFactor = null;
+      for (const row of (forwardRows || [])) {
+        const td = normalizeTradeDate(row.trade_date);
+        const fc = finite(row.close);
+        const rc = rawCloseByDate.get(td);
+        if (!td || fc === null || fc <= 0 || rc === null || rc <= 0) continue;
+        const factor = fc / rc;
+        if (td === overlapDate) overlapNewFactor = factor;
+        computed.push({ tradeDate: td, adjFactor: factor });
+      }
+      const storedOverlap = Number(latestAdj.adj_factor);
+      const shifted = overlapNewFactor !== null && storedOverlap > 0
+        && Math.abs(overlapNewFactor - storedOverlap) / storedOverlap > 1e-4;
+      if (shifted) {
+        // 期间发生除权除息导致历史前复权基准移动 → 重锚该股全历史复权因子
+        await collectFull({ code, historyYears: HK_ANALYSIS_PRICE_YEARS, historyStartDate, includeAdjustments: true }, targetBarDate, null, deps);
+        reanchored += 1;
+      } else if (computed.length) {
+        const tailRows = computed.filter(r => r.tradeDate > overlapDate);
+        if (tailRows.length) {
+          await saveAdj({ instrumentId, sourceId: officialId, rows: tailRows });
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      } else {
+        failures.push(`${code}:forward_empty`);
+      }
+    } catch (error) {
+      failures.push(`${code}:${String(error && error.message || error).slice(0, 120)}`);
+    }
+  }
+  return {
+    ok: failures.length === 0,
+    targetCount: trackedCodes.length,
+    skipped,
+    updated,
+    reanchored,
+    failures: failures.slice(0, 10),
   };
 }
 
@@ -1498,7 +1636,7 @@ function blockedOnlyByValuation(remaining) {
 
 module.exports = {
   syncSelectionInputs, collectOne, collectIndustryOne, classifyGaps, collectionWindowOf, REPORT_KINDS, HISTORY_YEARS,
-  collectHkMarketData, syncHkTargetPoolBars, syncHkTargetDaySnapshot, resolveHkTargetPool, writeHkBars,
+  collectHkMarketData, syncHkTargetPoolBars, syncHkTargetDaySnapshot, syncTrackedHkAdjustments, resolveHkTargetPool, writeHkBars,
   collectHkValuationSnapshot, needsHistoricalValuation,
   classifyUnavailableHkCodes,
   resolveBatchFsTableTypes, missingDateSegments,

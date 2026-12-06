@@ -9,18 +9,24 @@ async function readHkCoverage(tsCode, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `WITH target AS (
-       SELECT i.instrument_id,ci.company_id FROM core.instruments i
+       SELECT i.instrument_id,ci.company_id,to_char(i.list_date,'YYYY-MM-DD') AS list_date FROM core.instruments i
        LEFT JOIN core.company_instruments ci ON ci.instrument_id=i.instrument_id
       WHERE upper(i.canonical_code)=upper($1) AND i.market='HK' LIMIT 1
      )
      SELECT
        (SELECT count(*) FROM target) AS master,
+       (SELECT list_date FROM target LIMIT 1) AS list_date,
        (SELECT count(*) FROM market.daily_bars b JOIN target t ON t.instrument_id=b.instrument_id) AS bars,
+       (SELECT to_char(min(b.trade_date),'YYYY-MM-DD') FROM market.daily_bars b JOIN target t ON t.instrument_id=b.instrument_id) AS bars_min_date,
        (SELECT to_char(max(b.trade_date),'YYYY-MM-DD') FROM market.daily_bars b JOIN target t ON t.instrument_id=b.instrument_id) AS bars_date,
        (SELECT count(*) FROM market.daily_valuations v JOIN target t ON t.instrument_id=v.instrument_id) AS valuations,
+       (SELECT to_char(min(v.trade_date),'YYYY-MM-DD') FROM market.daily_valuations v JOIN target t ON t.instrument_id=v.instrument_id) AS valuation_min_date,
        (SELECT to_char(max(v.trade_date),'YYYY-MM-DD') FROM market.daily_valuations v JOIN target t ON t.instrument_id=v.instrument_id) AS valuation_date,
        (SELECT count(*) FROM market.adjustment_factors a JOIN target t ON t.instrument_id=a.instrument_id) AS adjustments,
+       (SELECT to_char(min(a.trade_date),'YYYY-MM-DD') FROM market.adjustment_factors a JOIN target t ON t.instrument_id=a.instrument_id) AS adjustments_min_date,
+       (SELECT to_char(max(a.trade_date),'YYYY-MM-DD') FROM market.adjustment_factors a JOIN target t ON t.instrument_id=a.instrument_id) AS adjustments_date,
        (SELECT count(*) FROM fundamental.statement_income_hkfrs w JOIN target t ON t.company_id=w.company_id) AS income_rows,
+       (SELECT to_char(min(w.period_end),'YYYY-MM-DD') FROM fundamental.statement_income_hkfrs w JOIN target t ON t.company_id=w.company_id) AS reports_min_date,
        (SELECT count(*) FROM fundamental.statement_balance_hkfrs w JOIN target t ON t.company_id=w.company_id) AS balance_rows,
        (SELECT count(*) FROM fundamental.statement_cashflow_hkfrs w JOIN target t ON t.company_id=w.company_id) AS cashflow_rows,
        (SELECT count(*) FROM fundamental.corporate_actions a JOIN target t ON t.instrument_id=a.instrument_id
@@ -33,10 +39,12 @@ async function readHkCoverage(tsCode, tx) {
   const count = key => Number(row[key] || 0);
   return {
     master: count('master') > 0,
-    bars: count('bars'), barsDate: row.bars_date || null,
-    valuations: count('valuations'), valuationDate: row.valuation_date || null,
-    adjustments: count('adjustments'),
+    listDate: row.list_date || null,
+    bars: count('bars'), barsMinDate: row.bars_min_date || null, barsDate: row.bars_date || null,
+    valuations: count('valuations'), valuationMinDate: row.valuation_min_date || null, valuationDate: row.valuation_date || null,
+    adjustments: count('adjustments'), adjustmentsMinDate: row.adjustments_min_date || null, adjustmentsDate: row.adjustments_date || null,
     reports: count('income_rows') + count('balance_rows') + count('cashflow_rows'),
+    reportsMinDate: row.reports_min_date || null,
     dividends: count('dividends'),
     snapshots: count('snapshots'),
   };
@@ -175,8 +183,39 @@ async function saveAdjustmentFactors({ instrumentId, sourceId, rows = [] }, tx) 
   return valid.length;
 }
 
+// 读取最新一条官方复权因子，用于日终增量校验重叠日是否发生除权除息重锚（#213）。
+async function readLatestAdjustmentFactor(instrumentId, tx) {
+  if (!instrumentId) return null;
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT to_char(trade_date,'YYYY-MM-DD') AS trade_date, adj_factor::double precision AS adj_factor
+       FROM market.adjustment_factors
+      WHERE instrument_id=$1::bigint
+      ORDER BY trade_date DESC
+      LIMIT 1`,
+    [instrumentId],
+  );
+  return rows[0] || null;
+}
+
+// 读取指定日期区间内的已落库不复权收盘价（用于尾部复权因子计算，避免重复外采日线）。
+async function readDailyBarsRange({ instrumentId, startDate, endDate }, tx) {
+  if (!instrumentId || !startDate || !endDate) return [];
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT DISTINCT ON (trade_date)
+            to_char(trade_date,'YYYY-MM-DD') AS trade_date,
+            close::double precision AS close
+       FROM market.daily_bars
+      WHERE instrument_id=$1::bigint AND trade_date BETWEEN $2::date AND $3::date AND close > 0
+      ORDER BY trade_date ASC, ingested_at DESC`,
+    [instrumentId, startDate, endDate],
+  );
+  return rows;
+}
+
 module.exports = {
   readHkCoverage, listTrackedHkCodes, readRefreshSlotForUser,
   readHkReportFacts, listHkStatementRows, searchInstrumentCandidates,
-  saveAdjustmentFactors,
+  saveAdjustmentFactors, readLatestAdjustmentFactor, readDailyBarsRange,
 };

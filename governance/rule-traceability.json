@@ -7540,6 +7540,10 @@
         {
           "file": "server/test/feedback-online-115-118.test.js",
           "pattern": "#117: 禁止再截断成 2025093"
+        },
+        {
+          "file": "server/test/feedback-online-212-214.test.js",
+          "pattern": "结束日期必须自动归一化为 YYYY-MM-DD 而非留空"
         }
       ],
       "owner": "证券分析",

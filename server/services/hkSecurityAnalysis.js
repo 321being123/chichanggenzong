@@ -369,13 +369,8 @@ function buildHkAnalysis(data, options = {}) {
   });
   const sourceDividendYield = contract.finite(latest.dv_ttm) === null ? null : contract.finite(latest.dv_ttm) / 100;
 
-  // 十年稳定性：逐财年必须有实际报告证据；不足十年或缺年份均为资料不足，不判失败。
-  const stability = contract.tenYearStability(annual.slice(0, 10).map(group => ({
-    year: String(group.period_end).slice(0, 4),
-    profit: group.profit,
-    dividend: null,
-    evidence: group.profit !== null && Boolean(group.period_end) && isAnnual(group),
-  })));
+  // 十年稳定性：先保留原占位，待 stabilityYears 完成年度分红四级判定后再统一计算，
+  // 避免传入 dividend: null 导致持续分红结论恒为 false（#212）。
 
   // 正估值分位：只用可比有效正样本，当前 PE/PB 非正不输出。
   const peSamples = valuations.map(row => contract.finite(row.pe_ttm));
@@ -623,8 +618,21 @@ function buildHkAnalysis(data, options = {}) {
   }
   const dedupedDividends = [];
   const divEventBestMap = new Map();
+  // #212：保留来源显式标注为 0 分红的财年集合（lixingerDatasetAdapter 将官方「无股息」落为 cash=0），
+  // 仅作该财年确为零分红的证据，不污染有效分红明细与估算标识。
+  const explicitZeroDividendYears = new Set();
   for (const row of dividends) {
-    if (!isMeaningfulDividendRow(row)) continue;
+    if (!isMeaningfulDividendRow(row)) {
+      if (row) {
+        const zeroCps = contract.finite(row.cash_per_share != null ? row.cash_per_share : (row.cash_div_tax != null ? row.cash_div_tax : row.cash_div));
+        const zeroTotal = contract.finite(row.total_dividend != null ? row.total_dividend : (row.total_amount != null ? row.total_amount : row.total_cash_amount));
+        if (zeroCps === 0 || zeroTotal === 0) {
+          const { year: zeroYear } = resolveEventFiscalYear(row);
+          if (zeroYear) explicitZeroDividendYears.add(zeroYear);
+        }
+      }
+      continue;
+    }
     const exYmd = normYmd(row.ex_date);
     const cps = contract.finite(row.cash_per_share != null ? row.cash_per_share : (row.cash_div_tax != null ? row.cash_div_tax : row.cash_div));
     const cur = String(row.currency || row.currency_code || currency).toUpperCase();
@@ -1016,18 +1024,37 @@ function buildHkAnalysis(data, options = {}) {
   const average5Operating = averageOf(operatingValues, 5);
   const freeCashReason = capexMissing ? 'capex_not_disclosed' : 'capex_or_operating_missing';
 
+  // #213：日期统一输出 ISO YYYY-MM-DD（与 A 股 stockValuation 口径一致），避免 DateRangeControl 与字符串区间比较失效。
+  function toIsoDate(raw) {
+    const s = normYmd(raw);
+    return /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : String(raw || '');
+  }
+
   // 图表标为「前复权股价」：有官方复权因子时用 close×factor；没有因子时保留原始收盘价，
   // 由 priceSeriesStatus 标注未复权，不能把缺失因子伪装成已复权。
   const historySeries = valuations.map(row => {
     const close = contract.finite(row.close);
     const factor = contract.finite(row.adj_factor);
     return {
-      date: row.trade_date,
+      date: toIsoDate(row.trade_date),
       price: close !== null && factor !== null && factor > 0 ? close * factor : close,
       pe: contract.finite(row.pe_ttm),
       pb: contract.finite(row.pb),
     };
   });
+  const latestSeriesPrice = historySeries.length && historySeries[historySeries.length - 1].price !== null
+    ? historySeries[historySeries.length - 1].price
+    : price;
+  const pricePercentile = priceStatus.prices.adjusted
+    ? contract.positiveValuationPercentile(historySeries.map(row => row.price), latestSeriesPrice)
+    : contract.metric(null, contract.FIELD_STATUS.SOURCE_UNAVAILABLE, 'missing_adj_factor');
+  const percentileNote = priceStatus.prices.adjusted
+    ? '分位点曲线从所选起始日开始累计计算，每个日期只使用该日及之前的有效样本；港股股价使用理杏仁前复权价格，PE/PB 估值分位仅采用有效正样本（当前值非正时不输出）。'
+    : '港股正估值分位只用可比的有效正样本；当前值为非正时不输出。价格与估值独立读取，当前缺少复权因子，股价按未复权展示且不计算依赖复权的分位。';
+
+  // #212：年度分红四级判定（移除误用当前 latest.dv_ttm===0 判定历史零分红的缺陷）：
+  // 1) 正向分红事件合计 -> 2) 官方年报 ps.da（含明确 0 分红与缺事件行补回）
+  // -> 3) 显式零分红事件或已完整覆盖该财年的分红采集水位 -> 4) 无覆盖证据保持 null（严守 F-04）。
   const stabilityYears = annual.slice(0, 50).map(group => {
     const yr = String(group.period_end).slice(0, 4);
     const divEntry = dividendByYear.get(yr);
@@ -1036,8 +1063,33 @@ function buildHkAnalysis(data, options = {}) {
     const profitInMarket = !group.currency_unverified && group.profit !== null
       ? convertToMarketCurrency(group.profit, group.currency)
       : null;
-    const divAmt = divEntry ? divEntry.total : (dividendRangeVerified && contract.finite(latest.dv_ttm) === 0 ? 0 : null);
-    const yrPayout = divAmt !== null && profitInMarket !== null && profitInMarket > 0 ? divAmt / profitInMarket : null;
+    const sourceDivRaw = !group.currency_unverified ? contract.finite(group.dividendAmount) : null;
+    const sourceDivInMarket = sourceDivRaw !== null && sourceDivRaw >= 0
+      ? convertToMarketCurrency(sourceDivRaw, group.currency)
+      : null;
+    const periodEndIso = toIsoDate(group.period_end);
+    const yearCoveredBySync = Boolean(
+      dividendRangeVerified
+      && /^\d{4}-\d{2}-\d{2}$/.test(periodEndIso)
+      && dividendCovStart <= periodEndIso
+      && dividendSyncDate >= periodEndIso
+    );
+    let divAmt = null;
+    if (divEntry) {
+      divAmt = divEntry.total;
+    } else if (sourceDivInMarket !== null) {
+      divAmt = sourceDivInMarket;
+    } else if (explicitZeroDividendYears.has(yr) || yearCoveredBySync) {
+      divAmt = 0;
+    }
+    let yrPayout = null;
+    if (divAmt !== null) {
+      if (divAmt === 0 && profitInMarket !== null) {
+        yrPayout = 0;
+      } else if (profitInMarket !== null && profitInMarket > 0) {
+        yrPayout = divAmt / profitInMarket;
+      }
+    }
     return {
       year: yr,
       report_ann_date: group.announced_at || '',
@@ -1052,6 +1104,16 @@ function buildHkAnalysis(data, options = {}) {
     };
   });
   const stabilityYearByYear = new Map(stabilityYears.map(item => [item.year, item]));
+  const stability = contract.tenYearStability(annual.slice(0, 10).map(group => {
+    const yr = String(group.period_end).slice(0, 4);
+    const yrRow = stabilityYearByYear.get(yr);
+    return {
+      year: yr,
+      profit: group.profit,
+      dividend: yrRow ? yrRow.dividend : null,
+      evidence: group.profit !== null && Boolean(group.period_end) && isAnnual(group),
+    };
+  }));
   const dividendHistory = rawDividendHistoryEntries
     .map(({ year, detail }) => {
       const yearRow = stabilityYearByYear.get(year) || null;
@@ -1182,14 +1244,13 @@ function buildHkAnalysis(data, options = {}) {
       no_profit_years: noProfitYears, no_dividend_years: noDividendYears, years: stabilityYears, dividend_history: dividendHistory, reason: '', reason_url: '',
     },
     percentiles: {
-      price: null, pe: pePercentile.value, pb: pbPercentile.value,
-      pe_status: pePercentile.status, pb_status: pbPercentile.status,
+      price: pricePercentile.value, pe: pePercentile.value, pb: pbPercentile.value,
+      price_status: pricePercentile.status, pe_status: pePercentile.status, pb_status: pbPercentile.status,
       history: historySeries, bands: {}, current: {
-        price: historySeries.length && historySeries[historySeries.length - 1].price !== null
-          ? historySeries[historySeries.length - 1].price : price,
+        price: latestSeriesPrice,
         pe: peTtm, pb,
       },
-      note: '港股正估值分位只用可比的有效正样本；当前值为非正时不输出。价格与估值独立读取，缺复权因子时标注未复权且不计算依赖复权的分位。',
+      note: percentileNote,
     },
     growth: hkGrowth,
     safety: {
@@ -1336,6 +1397,31 @@ function safeSnapshotOf(analysis) {
       if (derivedHist.length > 0) {
         derivedHist.sort((a, b) => String(b.ann_date || b.ex_date || b.end_date).localeCompare(String(a.ann_date || a.ex_date || a.end_date)));
         next = { ...next, stability: { ...next.stability, years: cleanedYears, dividend_history: derivedHist } };
+      }
+    }
+    // #213：兼容存量 hk-8 快照，纯内存将 percentiles.history[].date 统一为 YYYY-MM-DD，并在已复权时更新过时静态文案。
+    if (next.percentiles && Array.isArray(next.percentiles.history)) {
+      const needsDateNorm = next.percentiles.history.some(row => row && /^\d{8}$/.test(String(row.date || '')));
+      const isAdjusted = Boolean(next.data_quality && next.data_quality.prices_adjusted === true);
+      const staleNote = typeof next.percentiles.note === 'string' && next.percentiles.note.includes('缺复权因子时标注未复权');
+      if (needsDateNorm || (isAdjusted && staleNote)) {
+        const normalizedHistory = needsDateNorm
+          ? next.percentiles.history.map(row => {
+            if (!row) return row;
+            const s = String(row.date || '').replace(/-/g, '').slice(0, 8);
+            return /^\d{8}$/.test(s) ? { ...row, date: `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` } : row;
+          })
+          : next.percentiles.history;
+        next = {
+          ...next,
+          percentiles: {
+            ...next.percentiles,
+            history: normalizedHistory,
+            note: isAdjusted
+              ? '分位点曲线从所选起始日开始累计计算，每个日期只使用该日及之前的有效样本；港股股价使用理杏仁前复权价格，PE/PB 估值分位仅采用有效正样本（当前值非正时不输出）。'
+              : next.percentiles.note,
+          },
+        };
       }
     }
     return next;

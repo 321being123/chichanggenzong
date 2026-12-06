@@ -757,13 +757,181 @@ async function submitRequest(authUser, params) {
   }
 }
 
+// ---------- #214：旧版 v1 匿名快照受控补齐（严格校验 holdingsVersion，不含成本与浮盈亏）----------
+function isLegacyV1Snapshot(snap) {
+  if (!snap || typeof snap !== 'object') return false;
+  if (Number(snap.schemaVersion) >= 2) return false;
+  const holdings = Array.isArray(snap.holdings) ? snap.holdings : [];
+  if (!holdings.length) return false;
+  return holdings.every(function (h) {
+    return h && h.price == null && h.quantity == null && h.marketValueCny == null;
+  });
+}
+
+async function tryBuildUpgradedV2Snapshot(req, executor) {
+  if (!req || !isLegacyV1Snapshot(req.snapshot_payload)) {
+    return { eligible: false, matched: false, reason: 'not_legacy_v1' };
+  }
+  const username = String(req.username || '').trim();
+  const expectedVersion = String(req.snapshot_version || '').trim();
+  if (!username || !expectedVersion) {
+    return { eligible: true, matched: false, reason: 'missing_identity_or_version' };
+  }
+  const scope = req.member_scope_payload && typeof req.member_scope_payload === 'object'
+    ? req.member_scope_payload
+    : null;
+  const selectedAccounts = scope && Array.isArray(scope.selectedAccounts) && scope.selectedAccounts.length
+    ? scope.selectedAccounts
+    : undefined;
+  const preview = await snapshotSvc.buildPortfolioPreview({
+    username: username,
+    selectedAccounts: selectedAccounts,
+  }, executor);
+  if (!preview || preview.holdingsVersion !== expectedVersion) {
+    return {
+      eligible: true,
+      matched: false,
+      reason: 'holdings_version_mismatch',
+      expectedVersion: expectedVersion,
+      currentVersion: preview ? preview.holdingsVersion : '',
+    };
+  }
+  const origSnap = req.snapshot_payload || {};
+  const upgraded = Object.assign({}, preview.snapshotPayload, {
+    schemaVersion: 2,
+    valuationAt: origSnap.valuationAt || req.snapshot_at || preview.snapshotPayload.valuationAt,
+    upgradedFromV1: true,
+  });
+  return {
+    eligible: true,
+    matched: true,
+    reason: 'matched',
+    snapshotPayload: upgraded,
+    holdingsVersion: preview.holdingsVersion,
+  };
+}
+
+async function enrichLegacySnapshotForRead(req) {
+  if (!req || !isLegacyV1Snapshot(req.snapshot_payload)) return req;
+  try {
+    const res = await tryBuildUpgradedV2Snapshot(req);
+    if (res && res.matched && res.snapshotPayload) {
+      return Object.assign({}, req, { snapshot_payload: res.snapshotPayload });
+    }
+  } catch (_) {
+    // 只读补齐失败不阻断详情查看，保留原 v1 快照与横幅提示
+  }
+  return req;
+}
+
+async function upgradeLegacyRequestSnapshots(options) {
+  const opts = options || {};
+  const apply = opts.apply === true;
+  const actorUsername = cleanText(opts.actorUsername || 'system', 64) || 'system';
+  const requestId = opts.requestId != null && String(opts.requestId).trim() !== ''
+    ? normalizeId(opts.requestId, '申请编号')
+    : null;
+
+  const candidates = await repo.selectLegacyV1Requests(requestId);
+  const results = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const row = candidates[i];
+    if (!apply) {
+      let check;
+      try {
+        check = await tryBuildUpgradedV2Snapshot(row);
+      } catch (err) {
+        check = { eligible: true, matched: false, reason: 'preview_error:' + (err && err.message ? err.message : String(err)) };
+      }
+      results.push({
+        requestId: row.id,
+        username: row.username,
+        status: row.status,
+        applied: false,
+        matched: Boolean(check && check.matched),
+        reason: (check && check.reason) || 'unknown',
+        holdingsCount: check && check.snapshotPayload ? check.snapshotPayload.holdingsCount : (row.snapshot_payload && row.snapshot_payload.holdings ? row.snapshot_payload.holdings.length : 0),
+        totalNetAssetCny: check && check.snapshotPayload ? check.snapshotPayload.totalNetAssetCny : null,
+        totalCashCny: check && check.snapshotPayload ? check.snapshotPayload.totalCashCny : null,
+      });
+      continue;
+    }
+
+    const client = await pool.connect();
+    try {
+      await txControl.begin(client);
+      const locked = await repo.lockRequestById(client, row.id);
+      if (!locked || !isLegacyV1Snapshot(locked.snapshot_payload)) {
+        await txControl.rollback(client);
+        results.push({ requestId: row.id, username: row.username, applied: false, matched: false, reason: 'already_upgraded_or_missing' });
+        continue;
+      }
+      const check = await tryBuildUpgradedV2Snapshot(locked, client);
+      if (!check.matched || !check.snapshotPayload) {
+        await txControl.rollback(client);
+        results.push({
+          requestId: locked.id,
+          username: locked.username,
+          applied: false,
+          matched: false,
+          reason: check.reason || 'holdings_version_mismatch',
+          expectedVersion: check.expectedVersion || locked.snapshot_version,
+          currentVersion: check.currentVersion || '',
+        });
+        continue;
+      }
+      await repo.updateRequestSnapshotPayload(client, {
+        id: locked.id,
+        snapshotPayload: check.snapshotPayload,
+      });
+      await repo.insertEvent(client, {
+        requestId: locked.id,
+        eventType: 'legacy_snapshot_upgraded',
+        actorUsername: actorUsername,
+        detail: '按精确匹配的 holdingsVersion 从库内补齐旧版 v1 持仓快照的真实账户、现价、数量与市值（不含成本与浮盈亏）',
+        metadata: {
+          holdingsVersion: check.holdingsVersion,
+          holdingsCount: check.snapshotPayload.holdingsCount,
+          totalNetAssetCny: check.snapshotPayload.totalNetAssetCny,
+          totalCashCny: check.snapshotPayload.totalCashCny,
+        },
+      });
+      await txControl.commit(client);
+      results.push({
+        requestId: locked.id,
+        username: locked.username,
+        status: locked.status,
+        applied: true,
+        matched: true,
+        reason: 'upgraded',
+        holdingsCount: check.snapshotPayload.holdingsCount,
+        totalNetAssetCny: check.snapshotPayload.totalNetAssetCny,
+        totalCashCny: check.snapshotPayload.totalCashCny,
+      });
+    } catch (e) {
+      await txControl.rollback(client).catch(function () {});
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  return {
+    apply: apply,
+    scanned: candidates.length,
+    upgraded: results.filter(function (r) { return r.applied; }).length,
+    matched: results.filter(function (r) { return r.matched; }).length,
+    items: results,
+  };
+}
+
 async function getMemberRequestDetail(authUser, requestIdRaw) {
   const subjectId = authUser && authUser.subject_identity;
   if (!subjectId) throw createError(401, '未登录');
   const requestId = normalizeId(requestIdRaw, '申请编号');
 
-  const req = await repo.selectRequestForMember(requestId, subjectId);
-  if (!req) throw createError(404, '未找到对应的持仓分析申请');
+  const rawReq = await repo.selectRequestForMember(requestId, subjectId);
+  if (!rawReq) throw createError(404, '未找到对应的持仓分析申请');
+  const req = await enrichLegacySnapshotForRead(rawReq);
 
   const reports = await repo.selectReportsByRequest(requestId);
   const latestReport = reports[0] || null;
@@ -946,15 +1114,19 @@ async function getWorkbenchRequestDetail(authUser, requestIdRaw) {
     });
   }
   const requestId = normalizeId(requestIdRaw, '申请编号');
-  const req = await repo.selectRequestForWorkbench(requestId);
-  if (!req) throw createError(404, '未找到对应的持仓分析申请');
+  const rawReq = await repo.selectRequestForWorkbench(requestId);
+  if (!rawReq) throw createError(404, '未找到对应的持仓分析申请');
 
   // 严格范围校验：处理人只能查看分派给自己的快照与草稿；待领单需先经事务领取
-  if (!req.assigned_handler_subject_id || req.assigned_handler_subject_id !== actorSubjectId) {
-    throw createError(403, req.assigned_handler_subject_id
+  if (!rawReq.assigned_handler_subject_id || rawReq.assigned_handler_subject_id !== actorSubjectId) {
+    throw createError(403, rawReq.assigned_handler_subject_id
       ? '该申请当前分派给其他处理人，您无权查看持仓快照与草稿'
       : '该申请尚在待领队列，请先领取后再查看持仓快照与草稿');
   }
+  const enrichedReq = await enrichLegacySnapshotForRead(rawReq);
+  // 工作台响应保持不暴露 member_scope_payload 内部字段
+  const req = Object.assign({}, enrichedReq);
+  delete req.member_scope_payload;
 
   const [reports, events] = await Promise.all([
     repo.selectReportsByRequest(requestId),
@@ -1625,4 +1797,7 @@ module.exports = {
   publishReport,
   listAdminPeriods,
   grantManualPeriod,
+  isLegacyV1Snapshot,
+  tryBuildUpgradedV2Snapshot,
+  upgradeLegacyRequestSnapshots,
 };

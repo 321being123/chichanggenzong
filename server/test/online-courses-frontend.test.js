@@ -63,7 +63,6 @@ async function flush(ms = 30) {
 async function main() {
   await check('前台接缝：课程大厅 -> 学习页播放器 -> 课后作业互看预览 -> 零内联属性与加载收口', async () => {
     let viewPostCount = 0;
-    let openedModalTitle = '';
     const fetchImpl = async (url, opts = {}) => {
       const method = (opts.method || 'GET').toUpperCase();
       if (url === '/api/courses' && method === 'GET') {
@@ -117,7 +116,7 @@ async function main() {
 
     const { win, errors } = createDom('<div id="main-courses"><div id="courses-page-body">正在加载…</div></div>', fetchImpl);
     win.username = 'stu_demo';
-    win.projectModal = (opts) => { openedModalTitle = opts.title; };
+    loadScript(win, 'shared/dialog.js');
     loadScript(win, 'js/api/client.js');
     loadScript(win, 'shared/course-editor-adapter.js');
     loadScript(win, 'js/api/courses-api.js');
@@ -149,13 +148,25 @@ async function main() {
     await flush(30);
     assert.strictEqual(viewPostCount, 1, '展开/收起目录不得额外请求后端');
 
-    // 切课后作业页签 -> 预览同学互看效果弹窗
+    // 切课后作业页签 -> 输入草稿 -> 经真实 shared/dialog.js 预览同学互看效果弹窗（禁止桩掉 projectModal）
     body.querySelector('[data-crs-act="tab"][data-tab="homework"]').click();
     await flush(50);
+    const ta = body.querySelector('.crs-fallback-textarea');
+    assert.ok(ta, '测试环境回退文本域应存在');
+    ta.value = '我的现金流实操草稿正文_PREVIEW_CHECK';
+    ta.dispatchEvent(new win.Event('input', { bubbles: true }));
     const previewBtn = body.querySelector('[data-crs-act="preview-peer-view"]');
     assert.ok(previewBtn, '应展示「👁 预览同学互看效果」按钮');
     previewBtn.click();
-    assert.strictEqual(openedModalTitle, '同学互看视角预览');
+    const modalTitleEl = win.document.getElementById('project-modal-title');
+    const modalBodyEl = win.document.getElementById('project-modal-body');
+    assert.ok(modalTitleEl && modalTitleEl.textContent === '同学互看视角预览', '真实弹窗标题应为同学互看视角预览');
+    assert.ok(modalBodyEl && modalBodyEl.textContent.includes('预览效果'), '真实弹窗正文必须挂载提示横幅而非空白');
+    assert.ok(modalBodyEl && modalBodyEl.textContent.includes('我的现金流实操草稿正文_PREVIEW_CHECK'), '真实弹窗正文必须展示当前作业草稿内容');
+
+    // 登录页静态顶栏同步包含在线课程入口
+    const loginHtml = fs.readFileSync(path.join(PUBLIC_DIR, 'login.html'), 'utf8');
+    assert.ok(loginHtml.includes('href="/?main=courses"'), 'login.html 顶栏必须包含在线课程入口');
 
     // 严格 CSP 守卫：零内联 style= / onclick=
     assert.strictEqual(body.querySelectorAll('[style]').length, 0, '严禁生成内联 style');

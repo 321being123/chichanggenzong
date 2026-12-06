@@ -470,7 +470,13 @@
     content.appendChild(note);
     content.appendChild(body);
     if (typeof global.projectModal === 'function') {
-      global.projectModal({ title: '同学互看视角预览', content: content, confirmText: '关闭预览', hideCancel: true });
+      global.projectModal({
+        title: '同学互看视角预览',
+        wide: true,
+        buildContent: function (bodyEl) { bodyEl.appendChild(content); },
+        confirmText: '关闭预览',
+        hideCancel: true,
+      });
     } else if (typeof global.showToast === 'function') {
       global.showToast('同学互看视角展示昵称：' + masked);
     }

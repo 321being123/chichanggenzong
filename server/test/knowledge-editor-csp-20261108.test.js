@@ -16,17 +16,21 @@ function check(name, fn) {
 }
 
 check('同源编辑器静态产物真实存在且已彻底移除 Vditor', () => {
-  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/site-editor/site-editor.min.js')),
-    '缺少同源编辑器产物 public/vendor/site-editor/site-editor.min.js');
-  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/site-editor/katex-mathml.min.js')),
-    '缺少同源 MathML 公式产物 public/vendor/site-editor/katex-mathml.min.js');
+  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/editor.iife.min.js')),
+    '缺少同源编辑器产物 public/vendor/cunzaimarkdown/editor.iife.min.js');
+  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/reader.iife.min.js')),
+    '缺少同源阅读渲染产物 public/vendor/cunzaimarkdown/reader.iife.min.js');
+  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/katex-mathml.iife.min.js')),
+    '缺少同源 MathML 公式产物 public/vendor/cunzaimarkdown/katex-mathml.iife.min.js');
+  assert.ok(fs.existsSync(path.join(ROOT, 'public/vendor/cunzaimarkdown/manifest.json')),
+    '缺少上游同步 SHA256 清单 public/vendor/cunzaimarkdown/manifest.json');
   assert.ok(!fs.existsSync(path.join(ROOT, 'public/vendor/vditor')),
     '废弃目录 public/vendor/vditor 必须已清退');
 });
 
 check('Tiptap Headless 强制 injectCSS: false，零动态内联样式或脚本注入', () => {
-  const ed = read('public/shared/md-editor.js');
-  assert.ok(/injectCSS:\s*false/.test(ed), 'Tiptap 必须显式关闭 injectCSS');
+  const ed = read('public/vendor/cunzaimarkdown/editor.iife.min.js');
+  assert.ok(/injectCSS:\s*!1|injectCSS:\s*false/.test(ed), 'Tiptap 必须显式关闭 injectCSS');
   assert.ok(!/setAttribute\(\s*['"]style['"]/.test(ed), '不得使用 setAttribute("style") 触发 style-src-attr 拦截');
   assert.ok(!/\bonclick\s*=/.test(ed), '不得拼接 HTML 内联 onclick 属性');
 });
@@ -43,10 +47,10 @@ check('编辑器加载失败清理残留 DOM 并提供可点击重试按钮（#2
 });
 
 check('导出 PDF 改走同源原生 @media print（零导出 iframe、零内联脚本）', () => {
-  const safe = read('public/shared/md-safe.js');
+  const safe = read('public/vendor/cunzaimarkdown/reader.iife.min.js');
   const css = read('public/css/knowledge.css');
-  assert.ok(/function printMarkdownArticle/.test(safe) && /global\.print\(\)/.test(safe),
-    'md-safe.js 必须提供同源 printMarkdownArticle 打印导出');
+  assert.ok(/printMarkdownArticle/.test(safe) && /\.print\(\)/.test(safe),
+    'reader.iife.min.js 必须提供同源 printMarkdownArticle 打印导出');
   assert.ok(/@media print/.test(css) && /#md-print-stage/.test(css),
     'knowledge.css 必须提供 @media print 专用打印样式');
   assert.ok(!/#vditorExportIframe/.test(css), '不再残留废弃的 #vditorExportIframe');

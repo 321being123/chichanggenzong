@@ -111,7 +111,7 @@ async function test(name, fn) {
     assert.match(css, /#ks-read-outline \.ks-outline-toggle::before[\s\S]*border-right: 2px solid/);
     assert.match(css, /#ks-read-outline ul\[hidden\]\s*\{\s*display: none/);
     const dom = new JSDOM('<!DOCTYPE html><html><body><div id="content"><h1>父标题</h1><h2>子标题</h2><h3>末级标题</h3></div><div id="outline"></div></body></html>', { runScripts: 'outside-only' });
-    dom.window.eval(read('public/shared/md-safe.js'));
+    dom.window.eval(read('public/vendor/cunzaimarkdown/reader.iife.min.js'));
     const content = dom.window.document.getElementById('content');
     const outline = dom.window.document.getElementById('outline');
     const count = dom.window.buildMarkdownOutline(content, outline);

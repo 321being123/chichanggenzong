@@ -1,4 +1,4 @@
-Site Editor 同源静态产物第三方开源许可声明（由 scripts/build-editor-vendor.js 生成）
+cunzaimarkdown v1.0.10 第三方开源许可声明（由 scripts/build.mjs 生成）
 
 1. Tiptap (@tiptap/core, @tiptap/pm, @tiptap/starter-kit, @tiptap/extension-table,
    @tiptap/extension-image, @tiptap/extension-highlight, @tiptap/extension-list)
@@ -9,3 +9,6 @@ Site Editor 同源静态产物第三方开源许可声明（由 scripts/build-ed
 
 3. KaTeX (katex, MathML output mode)
    License: MIT License (Copyright (c) Khan Academy)
+
+4. marked — License: MIT License
+5. DOMPurify — License: Apache-2.0 / MPL-2.0

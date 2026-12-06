@@ -27,7 +27,7 @@
     "acceptance:repo-sql": "node server/scripts/acceptanceRepositorySql.js",
     "check:types": "tsc --noEmit",
     "build:frontend": "node scripts/build-frontend.js",
-    "build:editor-vendor": "node scripts/build-editor-vendor.js"
+    "sync:editor": "node ../../cunzaimarkdown/scripts/sync.mjs site"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",

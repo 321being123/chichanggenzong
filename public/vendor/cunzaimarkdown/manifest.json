@@ -1,0 +1,37 @@
+{
+  "package": "cunzaimarkdown",
+  "version": "1.0.10",
+  "upstreamRepo": "https://github.com/321being123/cunzaimarkdown",
+  "gitCommit": "7346585",
+  "syncedAt": "2026-12-06T03:06:15.019Z",
+  "files": {
+    "reader.iife.min.js": {
+      "bytes": 97787,
+      "sha256": "f494794083da4b9ea679edfe60b6871397273da217fba49fbf4b2e3a4f5c9748"
+    },
+    "editor.iife.min.js": {
+      "bytes": 704450,
+      "sha256": "0b8992f6814102640f9865d8add2d0b036dfa9b1fa1d059c65757b59e593ce76"
+    },
+    "katex-mathml.iife.min.js": {
+      "bytes": 268545,
+      "sha256": "dbc2a07b67632ac40ba399f5d0f6b2c4e2c627b1998dbfcc3e668bd66521dabb"
+    },
+    "reader.css": {
+      "bytes": 28150,
+      "sha256": "8adaa6047dcfef2350c95114957fd8c1d864b9d81b65da2545747e549329a037"
+    },
+    "editor.css": {
+      "bytes": 46740,
+      "sha256": "aa6675e7e32eda76a9f77f9361e952811029585cf11a639fa97f196954619e30"
+    },
+    "core.cjs": {
+      "bytes": 66549,
+      "sha256": "5c3fcfa88c0c380ee41395916f0c34d2710027ce8c0372a5f69b27ad11a5de9c"
+    },
+    "LICENSE.txt": {
+      "bytes": 582,
+      "sha256": "0e24eb1ddb52b91afadec36aa2e2c218494e9e7da869300e97e53123c8360b6c"
+    }
+  }
+}

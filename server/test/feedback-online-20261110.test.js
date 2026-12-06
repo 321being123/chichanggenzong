@@ -112,11 +112,12 @@ check('#31 编辑工具栏吸顶且避开一级导航', () => {
 });
 
 check('#31 中文紧贴星号能渲染成粗体，正常写法与幂等性不变且编辑态不篡改原文', () => {
-  global.window = global;
-  require(path.join(ROOT, 'public', 'shared', 'md-safe.js'));
-  const normalize = global.normalizeInlineEmphasis;
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { runScripts: 'outside-only' });
+  dom.window.eval(read('public/vendor/cunzaimarkdown/reader.iife.min.js'));
+  const normalize = dom.window.normalizeInlineEmphasis;
   const marked = require(path.join(ROOT, 'public', 'vendor', 'marked.min.js'));
-  assert.strictEqual(typeof normalize, 'function', 'md-safe 要导出共用的强调归一化函数');
+  assert.strictEqual(typeof normalize, 'function', 'reader.iife.min.js 要导出共用的强调归一化函数');
 
   const tight = '**没有对手方，就没有提价博弈。**ST新潮文里';
   const normalized = normalize(tight);
@@ -128,8 +129,9 @@ check('#31 中文紧贴星号能渲染成粗体，正常写法与幂等性不变
     assert.strictEqual(normalize(plain), plain, '正常写法不能被改动：' + plain);
   }
   // BUG-15 合同：阅读端渲染走 normalizeInlineEmphasis，而编辑态不再在 setValue 时篡改作者原文
-  const mdSafe = read('public/shared/md-safe.js');
-  assert.ok(mdSafe.includes('normalizeInlineEmphasis('), '阅读链路必须继续归一化中文紧贴星号粗体');
+  const mdSafe = read('public/vendor/cunzaimarkdown/reader.iife.min.js');
+  assert.ok(mdSafe.includes('normalizeInlineEmphasis'), '阅读链路必须继续归一化中文紧贴星号粗体');
+  dom.window.close();
 });
 
 const failed = tests.filter(t => t[0] === 'FAIL');

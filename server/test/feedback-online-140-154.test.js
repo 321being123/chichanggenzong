@@ -247,15 +247,10 @@ async function test(name, fn) {
   });
 
   await test('#152 Markdown 加粗归一覆盖中文紧贴符号与误带空格且跳过代码块，宽表自动包滚动容器', () => {
-    const dom = new JSDOM('<!doctype html><html><body><div id="content"></div></body></html>');
-    const ctx = {
-      window: dom.window,
-      document: dom.window.document,
-      requestAnimationFrame: (fn) => fn(),
-    };
-    ctx.window.requestAnimationFrame = ctx.requestAnimationFrame;
-    vm.runInNewContext(read('public/shared/md-safe.js'), ctx);
-    const { normalizeInlineEmphasis, enhanceArticleTables } = ctx.window;
+    const dom = new JSDOM('<!doctype html><html><body><div id="content"></div></body></html>', { runScripts: 'outside-only' });
+    dom.window.requestAnimationFrame = (fn) => fn();
+    dom.window.eval(read('public/vendor/cunzaimarkdown/reader.iife.min.js'));
+    const { normalizeInlineEmphasis, enhanceArticleTables } = dom.window;
 
     const samples = [
       '首披次日涨停**+10.03%**；缩量至5.65%次日跌**-3.52%**',

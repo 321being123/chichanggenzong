@@ -1,3 +1,4 @@
 public/vendor/dompurify.min.js -text
+public/vendor/cunzaimarkdown/* -text
 deploy/portfolio-backup-export.sh text eol=lf
 deploy/nas-backup/* text eol=lf

@@ -8,7 +8,9 @@
  *  2. 破坏性反例 A：新增纯 `fs.readFileSync` 正则伪测试文件时，门禁必红；
  *  3. 破坏性反例 B：前端调用 `client.js` 不存在的方法（如 `siteApi.patchJson`）或裸传 `body: { a: 1 }` 时，门禁必红；
  *  4. 破坏性反例 C：`regression-harness.js` 的 `selectOption` 在点击 `<select>` 误触发销毁节点时必红，
- *     `assertSettledUI` 在遗留「正在读取...」或 `[hidden]` 被 `display:flex` 覆盖时必红。
+ *     `assertSettledUI` 在遗留「正在读取...」、`[hidden]` 被 `display:flex` 覆盖或渲染出 `[object HTMLDivElement]`/`[object Object]` 时必红；
+ *  5. 破坏性反例 D：前端向 `openAdminModal` 传入 DOM 节点或按钮对象数组（`#217` 根因）、或向 `projectModal` 传入未支持字段 `content` 时，
+ *     `check-regression-quality` 的 `SHARED_MODAL_CONTRACT` 门禁必红，改为合规 HTML 字符串与 `buildContent` 后必绿。
  */
 
 const assert = require('assert');
@@ -42,6 +44,11 @@ function createTempRepoSkeleton() {
   fs.copyFileSync(
     path.join(ROOT, 'public', 'js', 'api', 'client.js'),
     path.join(dir, 'public', 'js', 'api', 'client.js')
+  );
+  fs.mkdirSync(path.join(dir, 'public', 'shared'), { recursive: true });
+  fs.copyFileSync(
+    path.join(ROOT, 'public', 'shared', 'dialog.js'),
+    path.join(dir, 'public', 'shared', 'dialog.js')
   );
   fs.writeFileSync(
     path.join(dir, 'governance', 'regression-static-test-baseline.json'),
@@ -145,8 +152,60 @@ function createTempRepoSkeleton() {
         /计算 display 为 "flex"/,
         '必须捕获 #205 类 [hidden] 被覆盖缺陷'
       );
+
+      // 模拟 #217 缺陷：向 innerHTML 传入 DOM 节点或对象数组渲染出 [object HTMLDivElement] / [object Object]
+      const broken = env.document.createElement('div');
+      broken.id = 'modal-body';
+      broken.textContent = '[object HTMLDivElement]';
+      env.document.body.appendChild(broken);
+      assert.throws(
+        () => assertSettledUI(env, { checkHiddenComputed: false }),
+        /非法对象序列化文本.*\[object HTMLDivElement\]/,
+        '必须捕获 #217 类 [object HTMLDivElement] 渲染灾难'
+      );
+      broken.textContent = '正常表单内容';
+      assertSettledUI(env, { checkHiddenComputed: false });
     } finally {
       env.close();
+    }
+  });
+
+  await check('反例 D：openAdminModal 误传 DOM/数组（#217 根因）与 projectModal 错键必须被 SHARED_MODAL_CONTRACT 拦截', () => {
+    const tmp = createTempRepoSkeleton();
+    try {
+      fs.writeFileSync(
+        path.join(tmp, 'public', 'js', 'bad-modal.js'),
+        [
+          'function openBad() {',
+          '  var wrap = document.createElement("div");',
+          '  window.openAdminModal("新建课程", wrap, [{ label: "创建", onClick: function () {} }]);',
+          '  window.projectModal({ title: "预览", content: wrap, hideCancel: true });',
+          '}',
+        ].join('\n'),
+        'utf8'
+      );
+      const bad = auditRegressionQuality({ rootDir: tmp });
+      assert.strictEqual(bad.ok, false, '错误弹窗传参必须失败');
+      assert.ok(bad.errors.some((e) => e.includes('SHARED_MODAL_CONTRACT') && e.includes('第 2 参数 bodyHtml')), '必须拦截 DOM 节点传给 bodyHtml');
+      assert.ok(bad.errors.some((e) => e.includes('SHARED_MODAL_CONTRACT') && e.includes('第 3 参数 actionsHtml')), '必须拦截数组传给 actionsHtml');
+      assert.ok(bad.errors.some((e) => e.includes('SHARED_MODAL_CONTRACT') && e.includes('未支持的字段 "content"')), '必须拦截 projectModal 错键 content');
+
+      // 改为合规 HTML 字符串与 buildContent 后立即转绿
+      fs.writeFileSync(
+        path.join(tmp, 'public', 'js', 'bad-modal.js'),
+        [
+          'function openGood() {',
+          '  var wrap = document.createElement("div");',
+          '  window.openAdminModal("新建课程", "<div><input id=\\"m-title\\"></div>", "<button data-act=\\"closeAdminModal\\">取消</button>", { wide: true });',
+          '  window.projectModal({ title: "预览", wide: true, buildContent: function (b) { b.appendChild(wrap); }, hideCancel: true });',
+          '}',
+        ].join('\n'),
+        'utf8'
+      );
+      const good = auditRegressionQuality({ rootDir: tmp });
+      assert.strictEqual(good.ok, true, good.errors.join('\n'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 

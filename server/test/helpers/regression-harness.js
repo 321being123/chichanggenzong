@@ -330,12 +330,38 @@ const userEvents = {
 };
 
 const LOADING_PATTERNS = /正在读取|正在加载|加载中|处理中|提交中|请稍候/;
+const BROKEN_OBJECT_TEXT_PATTERN = /\[object\s+[A-Za-z]+\]/;
+
+function collectVisibleText(win, root) {
+  if (!root) return '';
+  const chunks = [];
+  const skipTags = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT']);
+  function visit(node) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const txt = String(node.nodeValue || '').trim();
+      if (txt) chunks.push(txt);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (skipTags.has(String(node.tagName || '').toUpperCase())) return;
+    if (node.hidden) return;
+    if (win && typeof win.getComputedStyle === 'function') {
+      const disp = win.getComputedStyle(node).display;
+      if (disp === 'none') return;
+    }
+    for (const child of node.childNodes || []) visit(child);
+  }
+  visit(root);
+  return chunks.join(' ');
+}
 
 /**
- * 校验异步加载收口后的「负向后置不变量」（消灭 #195/#205 类低级残留）：
+ * 校验异步加载收口后的「负向后置不变量」（消灭 #195/#205/#217 类低级残留）：
  *  1. 状态栏不再残留「正在读取/加载中」提示；
  *  2. 所有带 `[hidden]` 属性的元素计算样式 `display` 必须为 `'none'`（未被 `display: flex/grid` 覆盖）；
- *  3. 页面无未捕获异常或 Promise 拒绝。
+ *  3. 可见 DOM 文本严禁出现 `[object HTMLDivElement]` / `[object Object]` 等对象序列化灾难；
+ *  4. 页面无未捕获异常或 Promise 拒绝。
  */
 function assertSettledUI(env, options = {}) {
   const { window: win, document: doc, errors } = env;
@@ -353,18 +379,24 @@ function assertSettledUI(env, options = {}) {
       );
     }
   }
-  if (options.checkHiddenComputed !== false) {
-    const scope = options.rootSelector ? doc.querySelector(options.rootSelector) : doc;
-    if (scope) {
-      for (const el of scope.querySelectorAll('[hidden]')) {
-        const disp = win.getComputedStyle(el).display;
-        assert.strictEqual(
-          disp,
-          'none',
-          `元素 <${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}> 声明了 [hidden]，但计算 display 为 "${disp}"（被样式覆盖）`
-        );
-      }
+  const scope = options.rootSelector ? doc.querySelector(options.rootSelector) : doc.body || doc;
+  if (options.checkHiddenComputed !== false && scope) {
+    for (const el of scope.querySelectorAll('[hidden]')) {
+      const disp = win.getComputedStyle(el).display;
+      assert.strictEqual(
+        disp,
+        'none',
+        `元素 <${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}> 声明了 [hidden]，但计算 display 为 "${disp}"（被样式覆盖）`
+      );
     }
+  }
+  if (options.checkBrokenRenderText !== false && scope) {
+    const visibleText = collectVisibleText(win, scope);
+    const badMatch = visibleText.match(BROKEN_OBJECT_TEXT_PATTERN);
+    assert.ok(
+      !badMatch,
+      `页面可见 DOM 渲染出非法对象序列化文本 "${badMatch ? badMatch[0] : ''}"（典型原因：向 innerHTML 传入 DOM 节点或对象数组，#217 回归）`
+    );
   }
 }
 

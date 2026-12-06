@@ -31,7 +31,8 @@ const allowedPages = publicPages.concat(protectedPages);
 
 // 1) 访问矩阵口径与整改报告 ACCESS-01 一致
 // 2026-10-23：原「版本记录」一级页并入「反馈」，feedback 成为公开页；changelog 保留为旧址公开别名
-const expectedPublic = ['home', 'knowledge', 'stock-analysis', 'bond-safety', 'market-volatility', 'ipo', 'arbitrage', 'feedback', 'changelog'];
+// 2026-12-06：新增一级栏目「在线课程」（courses），大厅与试看课时支持游客只读访问
+const expectedPublic = ['home', 'knowledge', 'courses', 'stock-analysis', 'bond-safety', 'market-volatility', 'ipo', 'arbitrage', 'feedback', 'changelog'];
 ok(JSON.stringify(publicPages) === JSON.stringify(expectedPublic),
   '公开页面应为 ' + expectedPublic.join(',') + '，实际为 ' + publicPages.join(','));
 

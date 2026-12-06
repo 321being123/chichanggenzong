@@ -2219,6 +2219,22 @@
             "requiredSymbols": [
               "ssState"
             ]
+          },
+          {
+            "name": "courses",
+            "scripts": [
+              "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
+              "public/vendor/cunzaimarkdown/reader.iife.min.js",
+              "public/shared/course-editor-adapter.js",
+              "public/js/api/courses-api.js",
+              "public/js/presenters/courses-presenter.js",
+              "public/js/views/courses-view.js"
+            ],
+            "requiredSymbols": [
+              "CoursesApi",
+              "CoursesPresenter",
+              "loadCoursesPage"
+            ]
           }
         ]
       },
@@ -2242,6 +2258,12 @@
           "public/js/presenters/admin-analytics-presenter.js",
           "public/js/admin-membership.js",
           "public/js/admin-holdings-review.js",
+          "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
+          "public/vendor/cunzaimarkdown/reader.iife.min.js",
+          "public/shared/course-editor-adapter.js",
+          "public/js/api/courses-api.js",
+          "public/js/presenters/admin-courses-presenter.js",
+          "public/js/views/admin-courses-view.js",
           "public/js/admin-access.js",
           "public/js/admin-feedback.js",
           "public/js/presenters/admin-feedback-presenter.js",

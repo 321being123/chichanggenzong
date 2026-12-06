@@ -137,6 +137,20 @@ async function purgeStorageData(options = {}) {
     }
   }
 
+  let deletedCourseAttachments = { ok: true, claimedCount: 0, deletedFiles: 0, failedFiles: 0, stubbornFailures: 0 };
+  if (booleanOption(options.cleanupCourseAttachments, true)) {
+    try {
+      const courseAttachmentService = require('../application/courseAttachmentService');
+      deletedCourseAttachments = await courseAttachmentService.cleanupOrphanCourseAttachments({
+        graceHours: clampInt(options.courseAttachmentGraceHours ?? process.env.COURSE_ATTACHMENT_ORPHAN_HOURS, 48, 0, 720),
+        batchSize: clampInt(options.courseAttachmentBatchSize, 200, 10, 200),
+        unlinkFn: options.courseAttachmentUnlinkFn,
+      });
+    } catch (error) {
+      deletedCourseAttachments = { ok: false, error: error.message };
+    }
+  }
+
   return {
     ok: true,
     rawRetentionDays,
@@ -147,6 +161,7 @@ async function purgeStorageData(options = {}) {
     deletedRawRecords,
     deletedSelectionRuns,
     deletedKnowledgeAttachments,
+    deletedCourseAttachments,
     selectionRetention,
     pbProjectionReconcile,
   };

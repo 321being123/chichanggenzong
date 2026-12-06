@@ -9,8 +9,12 @@ const NOTIFICATION_COLUMNS = `
   n.target_kind AS "targetKind", n.target_id AS "targetId",
   n.feedback_id::text AS "feedbackId",
   n.release_run_id::text AS "releaseRunId",
-  -- 评论通知的站内定位需要文章编号（只取必要字段，不整体暴露 payload）
+  -- 评论与在线课程通知的站内定位字段（只取必要字段，不整体暴露 payload）
   n.payload->>'articleId' AS "targetArticleId",
+  n.payload->>'courseId' AS "targetCourseId",
+  n.payload->>'lessonId' AS "targetLessonId",
+  n.payload->>'homeworkId' AS "targetHomeworkId",
+  n.payload->>'attemptNo' AS "targetAttemptNo",
   n.schema_version AS "schemaVersion",
   n.created_at AS "createdAt",
   (n.invalidated_at IS NOT NULL) AS invalidated,
@@ -733,6 +737,8 @@ const PREFERENCE_COLUMNS = `
   feedback_implemented AS "feedbackImplemented",
   watched_security_article AS "watchedSecurityArticle",
   arbitrage_unread_badge AS "arbitrageUnreadBadge",
+  course_homework_reviewed AS "courseHomeworkReviewed",
+  course_homework_submitted AS "courseHomeworkSubmitted",
   version::text AS version,
   updated_at AS "updatedAt"`;
 
@@ -773,13 +779,17 @@ async function updatePreferences(db, subjectId, values, expectedVersion) {
             feedback_implemented = $5,
             watched_security_article = COALESCE($7::boolean, watched_security_article),
             arbitrage_unread_badge = COALESCE($8::boolean, arbitrage_unread_badge),
+            course_homework_reviewed = COALESCE($9::boolean, course_homework_reviewed),
+            course_homework_submitted = COALESCE($10::boolean, course_homework_submitted),
             version = version + 1, updated_at = now()
       WHERE subject_id = $1 AND version = $6
       RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
       values.feedbackImplemented, expectedVersion,
       typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
-      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null,
+      typeof values.courseHomeworkReviewed === 'boolean' ? values.courseHomeworkReviewed : null,
+      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null]
   );
   return rows[0] || null;
 }
@@ -788,16 +798,77 @@ async function insertPreferences(db, subjectId, values) {
   const { rows } = await db.query(
     `INSERT INTO public.notification_preferences
        (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented,
-        watched_security_article, arbitrage_unread_badge)
-     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, FALSE))
+        watched_security_article, arbitrage_unread_badge,
+        course_homework_reviewed, course_homework_submitted)
+     VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, FALSE),
+             COALESCE($8::boolean, TRUE),COALESCE($9::boolean, TRUE))
      ON CONFLICT (subject_id) DO NOTHING
      RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
       values.feedbackImplemented,
       typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
-      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null]
+      typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null,
+      typeof values.courseHomeworkReviewed === 'boolean' ? values.courseHomeworkReviewed : null,
+      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null]
   );
   return rows[0] || null;
+}
+
+// ---------- 在线课程作业工作台通知失效（同事务写入，§5.3） ----------
+// 1) 按作业+轮次失效（学生批改前撤回、老师批改完毕关闭旧待办）
+async function invalidateCourseWorkbenchByAttempt(db, homeworkId, attemptNo, reason) {
+  const { rowCount } = await db.query(
+    `UPDATE public.notifications
+        SET invalidated_at = COALESCE(invalidated_at, now()),
+            invalidation_reason = $3
+      WHERE target_kind = 'course_homework_workbench'
+        AND target_id = $1::text
+        AND payload->>'attemptNo' = $2::text
+        AND invalidated_at IS NULL`,
+    [String(homeworkId), String(attemptNo), String(reason || '').slice(0, 200)]
+  );
+  return rowCount;
+}
+
+// 2) 按工作人员主体（可选限定课程）失效其未读的课程工作台通知（被移出本课或全局失去 course.grade 时调用）
+async function invalidateCourseWorkbenchForStaff(db, { subjectIds = [], courseId = null, reason = 'staff_revoked' } = {}) {
+  const list = Array.from(new Set((subjectIds || []).map(String).filter(Boolean)));
+  if (!list.length) return 0;
+  const params = [list, String(reason || 'staff_revoked').slice(0, 200)];
+  let courseCond = '';
+  if (courseId != null && courseId !== '') {
+    params.push(String(courseId));
+    courseCond = `AND n.payload->>'courseId' = $${params.length}`;
+  }
+  const { rowCount } = await db.query(
+    `UPDATE public.notifications n
+        SET invalidated_at = COALESCE(n.invalidated_at, now()),
+            invalidation_reason = $2
+       FROM public.notification_recipients r
+      WHERE r.notification_id = n.id
+        AND n.target_kind = 'course_homework_workbench'
+        AND r.recipient_subject_id = ANY($1::uuid[])
+        AND r.status = 'delivered'
+        AND r.read_at IS NULL
+        AND n.invalidated_at IS NULL
+        ${courseCond}`,
+    params
+  );
+  return rowCount;
+}
+
+// 3) 按课程或课时失效工作台通知（草稿课/课时无作业物理删等场景）
+async function invalidateCourseNotificationsByLesson(db, lessonId, reason) {
+  const { rowCount } = await db.query(
+    `UPDATE public.notifications
+        SET invalidated_at = COALESCE(invalidated_at, now()),
+            invalidation_reason = $2
+      WHERE target_kind IN ('course_homework_workbench', 'course_homework_review')
+        AND payload->>'lessonId' = $1::text
+        AND invalidated_at IS NULL`,
+    [String(lessonId), String(reason || '').slice(0, 200)]
+  );
+  return rowCount;
 }
 
 // ---------- 评论请求幂等 ----------
@@ -889,6 +960,7 @@ module.exports = {
   invalidateCommentNotificationsByComments, invalidateCommentNotificationsByArticle,
   invalidateArticleNotifications, listArticleWatchRecipients, insertArticleNotificationBatch, readArbitrageBadgePreference,
   readPreferences, lockPreferences, updatePreferences, insertPreferences,
+  invalidateCourseWorkbenchByAttempt, invalidateCourseWorkbenchForStaff, invalidateCourseNotificationsByLesson,
   findCommentRequest, insertCommentRequest,
   listAccountsByUsernames, listAccountsBySubjects, readAccountByUsername, listMentionCandidates,
 };

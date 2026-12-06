@@ -154,7 +154,7 @@ async function settingsPanel() {
     await tick();
 
     const boxes = w.document.querySelectorAll('[data-nt-pref]');
-    assert.strictEqual(boxes.length, 6, '设置面板应有六项开关');
+    assert.strictEqual(boxes.length, 8, '设置面板应有八项开关（含课程作业两项）');
     assert.ok(w.document.querySelector('[data-nt-pref="feedbackImplemented"]').checked, '默认开启时应勾选');
     assert.ok(w.document.querySelector('[data-nt-pref="watchedSecurityArticle"]').checked, '关注标的新文章提醒默认开启');
     assert.ok(w.document.querySelector('[data-nt-pref="arbitrageUnreadBadge"]').checked, '套利导航小红点默认开启');

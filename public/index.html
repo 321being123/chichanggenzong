@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="css/knowledge.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/feedback.css?v=__APP_VERSION__">
 <link rel="stylesheet" href="css/holdings-review.css?v=__APP_VERSION__">
+<link rel="stylesheet" href="css/courses.css?v=__APP_VERSION__">
 <script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
 <script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
@@ -37,6 +38,7 @@
       <nav class="main-nav">
         <button class="main-tab" data-main="home">首页</button>
         <button class="main-tab" data-main="knowledge">投资笔记</button>
+        <button class="main-tab" data-main="courses">在线课程</button>
         <button class="main-tab" data-main="holdings">持仓管理</button>
         <button class="main-tab" data-main="ipo">打新日历</button>
         <button class="main-tab" data-main="bond-safety">可转债</button>
@@ -349,6 +351,11 @@
     </div>
     <div id="holdings-review-page-body"><div class="hr-card"><div class="hr-muted">正在加载…</div></div></div>
   </div>
+</div>
+
+<!-- 在线课程与作业批改（一级页：课程大厅 / 课程学习与作业 / 我的作业历史回看） -->
+<div class="main-page" id="main-courses">
+  <div id="courses-page-body"><div class="crs-card"><div class="crs-empty">正在加载在线课程…</div></div></div>
 </div>
 
 <!-- 反馈（一级页：全部反馈 / 我的反馈 / 反馈排名 / 版本更新） -->
@@ -1528,8 +1535,12 @@
 <script src="shared/core-earnings.js?v=__APP_VERSION__" defer></script>
 <script src="shared/core-account.js?v=__APP_VERSION__" defer></script>
 <script src="shared/date-range-control.js?v=__APP_VERSION__" defer></script>
-<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="vendor/cunzaimarkdown/katex-mathml.iife.min.js?v=__APP_VERSION__"></script>
-<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety" src="vendor/cunzaimarkdown/reader.iife.min.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety courses" src="vendor/cunzaimarkdown/katex-mathml.iife.min.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="knowledge stock-analysis bond-safety courses" src="vendor/cunzaimarkdown/reader.iife.min.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="courses" src="shared/course-editor-adapter.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="courses" src="js/api/courses-api.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="courses" src="js/presenters/courses-presenter.js?v=__APP_VERSION__"></script>
+<script type="text/lazy" data-lazy-section="courses" src="js/views/courses-view.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="ipo" src="js/ipo.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="ipo" src="js/presenters/ipo-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="bond-safety" src="shared/bond-marks.js?v=__APP_VERSION__"></script>

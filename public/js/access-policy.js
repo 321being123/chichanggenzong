@@ -6,6 +6,7 @@
   var publicPages = [
     'home',             // 首页
     'knowledge',        // 已发布投资笔记
+    'courses',          // 在线课程大厅与公开/试看课时
     'stock-analysis',   // 个券分析已有快照
     'bond-safety',      // 可转债安全性 / 周期 / 估值
     'market-volatility',// 市场周期

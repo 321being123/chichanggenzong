@@ -1958,6 +1958,83 @@
           "### 测试分级与全量结果复用"
         ]
       }
+    },
+    {
+      "id": "online-courses",
+      "risk": "high",
+      "paths": [
+        "docs/在线课程与作业批改研发方案_*.md",
+        "server/domain/courseRules.js",
+        "server/application/course*.js",
+        "server/application/adminCourseService.js",
+        "server/repositories/course*.js",
+        "server/routes/courses.js",
+        "server/routes/adminCourses.js",
+        "server/db/migrations/era25OnlineCourses.js",
+        "public/shared/course-editor-adapter.js",
+        "public/js/api/courses-api.js",
+        "public/js/presenters/courses-presenter.js",
+        "public/js/presenters/admin-courses-presenter.js",
+        "public/js/views/courses-view.js",
+        "public/js/views/admin-courses-view.js",
+        "public/css/courses.css",
+        "server/test/online-courses*.test.js"
+      ],
+      "keywords": [
+        "在线课程",
+        "录播课",
+        "视频课",
+        "B站嵌入",
+        "课后作业",
+        "作业批改",
+        "完结互看",
+        "同学互看",
+        "我的作业",
+        "course-uploads"
+      ],
+      "read": [
+        "docs/在线课程与作业批改研发方案_20261205.md",
+        "docs/技术架构.md",
+        "docs/后台功能权限研发方案_20261129.md",
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "docs/生产部署流程.md",
+        "docs/知识索引.md"
+      ],
+      "update": [
+        "docs/在线课程与作业批改研发方案_20261205.md",
+        "docs/技术架构.md"
+      ],
+      "checks": [
+        "npm.cmd run check:knowledge",
+        "npm.cmd run check:data-architecture -- --static"
+      ],
+      "expandOn": [
+        "单调轮次与targetAttemptNo行锁",
+        "收件与互看正交状态及看答案防回流",
+        "课程级负责人与助教范围隔离",
+        "归档禁删与本人历史永久回看及勘误版本链",
+        "附件前置准入闸门与两阶段可重试垃圾回收",
+        "NAS三目录备份恢复与失效通知标题脱敏"
+      ],
+      "readSections": {
+        "docs/在线课程与作业批改研发方案_20261205.md": [
+          "## 1. 产品定位与用户已确认的六项核心决策",
+          "## 4. 编辑器解耦适配与附件全生命周期、备份恢复设计",
+          "## 5. 作业生命周期、完结互看双状态与双向站内通知详细设计",
+          "## 6. 权限矩阵、课程人员范围与六项统一访问裁决",
+          "## 7. PostgreSQL 数据模型、API 协议与前后端分层落点",
+          "## 8. 分阶段实施路线、跨层回归矩阵与需同步的权威文档"
+        ],
+        "docs/技术架构.md": [
+          "### 7.1 页面级访问矩阵（ACCESS-01）",
+          "### 8.1 Schema 分工",
+          "### 9.11 在线课程与作业批改（2026-12-06 本地实施，待整合部署）",
+          "#### NAS 独立周备份"
+        ],
+        "docs/生产部署流程.md": [
+          "### 测试分级与全量结果复用"
+        ]
+      }
     }
   ]
 }

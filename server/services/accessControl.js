@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { pool } = require('../db/connection');
 const repo = require('../repositories/accessControlRepository');
 const txControl = require('../repositories/transactionControl');
+const notifStore = require('../db/notifications');
 
 function createError(status, message, extra) {
   const err = new Error(message);
@@ -63,6 +64,20 @@ const PERMISSIONS = {
   'holdings_review.assign': {
     feature: '持仓分析', scope: 'admin', assignableToCustomRole: true,
     label: '查看持仓分析分派元数据、配置默认接单人及改派申请',
+  },
+
+  // ---- 在线课程与作业批改（scope: 'admin'）----
+  'course.admin_all': {
+    feature: '在线课程', scope: 'admin', assignableToCustomRole: false,
+    label: '查看与管理全站所有课程，为任意课程指派或移除课程负责人与助教',
+  },
+  'course.manage': {
+    feature: '在线课程', scope: 'admin', assignableToCustomRole: true,
+    label: '在本人负责的课程范围内编排课程、章节、课时、白名单、本课助教及收件/互看开关（不含读取学生作业权限）',
+  },
+  'course.grade': {
+    feature: '在线课程', scope: 'admin', assignableToCustomRole: true,
+    label: '在本人被指派的课程范围内进入批改工作台、批改作业、追加评语勘误及隐藏单篇互看内容',
   },
 
   // ---- 内容审核与反馈（scope: 'admin'）----
@@ -229,6 +244,7 @@ const SYSTEM_ADMIN_PERMISSIONS = [
   'jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts',
   'arbitrage.read', 'arbitrage.review', 'arbitrage.sync',
   'holdings_review.handle', 'holdings_review.assign',
+  'course.admin_all', 'course.manage', 'course.grade',
   'ops.manage', 'benchmark.publish', 'feedback.release', 'feedback.verify',
 ];
 
@@ -276,14 +292,19 @@ const BUILTIN_ROLES = [
     permissions: ['feedback.read_private'],
   },
   {
+    code: 'role.course_teacher', name: '课程讲师',
+    description: '可创建并管理本人负责的在线课程、章节、课时与单课名单，并批改本人负责或被指派课程的学生作业。',
+    permissions: ['course.manage', 'course.grade'],
+  },
+  {
     code: 'role.system_admin', name: '系统管理员',
     description: '管理已分配的后台运营、用户、数据运维、概览、审计、反馈验收与发布回写；不含授权管理、群发与沙盘授课。',
     permissions: SYSTEM_ADMIN_PERMISSIONS,
   },
   {
     code: 'role.site_owner', name: '站点所有者',
-    description: '始终拥有用户与权限管理入口、群发权限和保护账号所需的权限；其余业务能力按需另授。',
-    permissions: ['access.manage', 'notifications.broadcast'],
+    description: '始终拥有用户与权限管理入口、群发权限、全局课程管理权和保护账号所需的权限；其余业务能力按需另授。',
+    permissions: ['access.manage', 'notifications.broadcast', 'course.admin_all'],
   },
 ];
 
@@ -808,6 +829,17 @@ async function applyCustomRoleMutation(params) {
 
     if (usernames.length) {
       await repo.bumpAccessVersionForUsers(client, usernames);
+      const lostCourseGradeSubjects = (impact.affectedMembers || [])
+        .filter(function (m) {
+          return Array.isArray(m.lostPermissions) && m.lostPermissions.indexOf('course.grade') >= 0 && m.subjectId;
+        })
+        .map(function (m) { return m.subjectId; });
+      if (lostCourseGradeSubjects.length) {
+        await notifStore.invalidateCourseWorkbenchForStaff(client, {
+          subjectIds: lostCourseGradeSubjects,
+          reason: isToggle ? 'role_disabled' : 'course_grade_revoked',
+        });
+      }
     }
 
     let privatizedBenchmarks = [];
@@ -992,6 +1024,14 @@ async function setMemberRoles(params) {
 
     const lostPublish = beforePerms.has('benchmark.publish') && !afterPerms.has('benchmark.publish');
     const lostTeach = beforePerms.has('classroom.teach') && !afterPerms.has('classroom.teach');
+    const lostCourseGrade = beforePerms.has('course.grade') && !afterPerms.has('course.grade');
+
+    if (lostCourseGrade && user.subject_id) {
+      await notifStore.invalidateCourseWorkbenchForStaff(client, {
+        subjectIds: [user.subject_id],
+        reason: 'course_grade_revoked',
+      });
+    }
 
     if (lostTeach) {
       pausedSubjects = [user.subject_id];

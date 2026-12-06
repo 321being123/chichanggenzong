@@ -22,11 +22,18 @@ function switchMain(main, noPushState, bondSub) {
     if (main === 'home') { while (params.toString()) { params.delete(params.keys().next().value); } }
     else {
       params.set('main', main);
-      if (main !== 'bond-safety' && main !== 'feedback') params.delete('sub');
+      if (main !== 'bond-safety' && main !== 'feedback' && main !== 'courses') params.delete('sub');
       else if (bondSub) params.set('sub', bondSub);
       if (main !== 'feedback') params.delete('feedback');
       if (main !== 'holdings-review') params.delete('request');
-      if (main !== 'notifications' && main !== 'holdings-review') params.delete('notification');
+      if (main !== 'courses') {
+        params.delete('course');
+        params.delete('lesson');
+        params.delete('homework');
+        params.delete('tab');
+        params.delete('attempt');
+      }
+      if (main !== 'notifications' && main !== 'holdings-review' && main !== 'courses') params.delete('notification');
       if (main !== 'notifications') params.delete('unread');
       if (main !== 'stock-analysis' && main !== 'bond-safety') params.delete('code');
     }
@@ -54,7 +61,7 @@ function switchMain(main, noPushState, bondSub) {
   }
   var lazySection = { 'bond-safety': 'bond-safety', 'stock-analysis': 'stock-analysis',
     'stock-selection': 'stock-selection',
-    'market-volatility': 'market-volatility', knowledge: 'knowledge', ipo: 'ipo',
+    'market-volatility': 'market-volatility', knowledge: 'knowledge', courses: 'courses', ipo: 'ipo',
     feedback: 'feedback', 'position-compare': 'position-compare',
     'holdings-review': 'holdings-review', holdings: 'holdings' }[main];
   var ready = (lazySection && window.LazySections) ? LazySections.ensureSection(lazySection) : Promise.resolve();
@@ -85,6 +92,7 @@ function switchMain(main, noPushState, bondSub) {
       }
       loadKnowledge();
     }
+    if (main === 'courses' && typeof loadCoursesPage === 'function') loadCoursesPage();
     if (main === 'home') loadHomeDashboard();
     if (main === 'holdings' && username && typeof doAutoRefresh === 'function') {
       if (window.HoldingsReview && typeof window.HoldingsReview.initHoldingsEntry === 'function') {

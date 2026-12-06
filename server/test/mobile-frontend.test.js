@@ -46,7 +46,7 @@ async function navigation() {
   w.setupMainNav(); load(w, 'shared/mobile-ui.js');
   const panel = d.querySelector('.mobile-nav-panel'), toggle = d.querySelector('.mobile-nav-toggle');
   ok(panel.querySelector('.main-nav') === originalNav, '手机复用原导航，不复制栏目');
-  ok(panel.querySelectorAll('[data-main]').length === 10, '9 个原有栏目＋股票筛选完整保留');
+  ok(panel.querySelectorAll('[data-main]').length === 11, '9 个原有栏目＋股票筛选＋在线课程完整保留');
   ok(d.querySelector('.mobile-account-tools #account-select') === account, '账户控件移动时保留原节点和状态');
   w.renderTopUser(null);
   ok(panel.querySelector('.guest-avatar') && !panel.querySelector('[href="/admin.html"]'), '游客保持登录入口与原权限');
@@ -91,11 +91,12 @@ async function standaloneAndDialogs() {
     load(dom.window, 'shared/mobile-ui.js');
     if (file === 'admin.html') {
       const button = d.querySelector('.mobile-nav-toggle'); button.click();
-      // 2026-12-04 社群会员持仓分析新增独立工作台一级菜单，菜单数为 13
-      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 13,
-        '后台 13 个菜单保留完整名字，含社群会员与持仓分析一级入口，券商与休市日历已归入全局参数');
+      // 2026-12-06 在线课程与作业批改新增独立工作台一级菜单，菜单数为 14
+      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 14,
+        '后台 14 个菜单保留完整名字，含社群会员、持仓分析与在线课程一级入口，券商与休市日历已归入全局参数');
       ok(d.querySelector('.admin-menu-item[data-view="access"]'), '后台菜单应包含用户与权限入口');
       ok(d.querySelector('.admin-menu-item[data-view="membership"]'), '后台菜单应包含社群会员独立入口');
+      ok(d.querySelector('.admin-menu-item[data-view="courses"]'), '后台菜单应包含在线课程独立入口');
       d.querySelector('.admin-menu-item').click();
       ok(d.querySelector('.mobile-nav-panel').hidden, '后台选择菜单后收起');
     }

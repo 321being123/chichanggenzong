@@ -8,7 +8,12 @@ const store = require('../db/notifications');
 
 // 原四项必须显式给出；新两项允许旧客户端省略（保留库内现值），给了就必须是布尔值。
 const CORE_FIELDS = ['articleComment', 'commentReply', 'commentMention', 'feedbackImplemented'];
-const OPTIONAL_FIELDS = ['watchedSecurityArticle', 'arbitrageUnreadBadge'];
+const OPTIONAL_FIELDS = [
+  'watchedSecurityArticle',
+  'arbitrageUnreadBadge',
+  'courseHomeworkReviewed',
+  'courseHomeworkSubmitted',
+];
 const FIELDS = CORE_FIELDS.concat(OPTIONAL_FIELDS);
 const DEFAULTS = {
   articleComment: true,
@@ -17,6 +22,8 @@ const DEFAULTS = {
   feedbackImplemented: true,
   watchedSecurityArticle: true,
   arbitrageUnreadBadge: false,
+  courseHomeworkReviewed: true,
+  courseHomeworkSubmitted: true,
 };
 
 function createError(status, message) {

@@ -20,6 +20,8 @@
     { key: 'feedbackImplemented', label: '自己反馈的处理结果', hint: '反馈确认解决并随版本发布时提醒' },
     { key: 'watchedSecurityArticle', label: '我持仓或自选的标的有新分析文章', hint: '关联证券或同公司发布新研究文章时提醒' },
     { key: 'arbitrageUnreadBadge', label: '套利机会导航小红点提醒', hint: '在顶部导航栏显示未看套利数量红点；关闭后仅隐藏小红点，页内标记保留' },
+    { key: 'courseHomeworkReviewed', label: '我的课程作业收到老师批改或勘误', hint: '老师发布作业批改结论或补充评语时提醒' },
+    { key: 'courseHomeworkSubmitted', label: '我负责批改的课程收到新作业提交', hint: '本课学员提交或订正重交作业时提醒批改老师/助教' },
   ];
 
   function esc(v) { return escapeHtml(String(v == null ? '' : v)); }
@@ -279,8 +281,9 @@
       window.location.href = api(target.path);
       return;
     }
-    // 持仓分析报告与工作台待办：打开已鉴权详情后再由目标页回标已读（§12.2）
-    if ((target.kind === 'holdings_review_report' || target.kind === 'holdings_review_workbench') && target.path) {
+    // 持仓分析报告与工作台待办、在线课程作业批改与工作台：打开目标页定位渲染后再回标已读
+    if ((target.kind === 'holdings_review_report' || target.kind === 'holdings_review_workbench'
+      || target.kind === 'course_homework_review' || target.kind === 'course_homework_workbench') && target.path) {
       saveSnapshot();
       window.location.href = api(target.path);
       return;

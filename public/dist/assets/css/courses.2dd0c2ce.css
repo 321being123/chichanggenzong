@@ -1,0 +1,503 @@
+/* ========== 在线课程与作业批改样式（桌面 + 760px/900px 移动端适配） ========== */
+/* 遵循 docs/技术架构.md §5.3：零内联样式，手机操作区 >= 44px、输入字号 >= 16px */
+
+.crs-shell {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap, 16px);
+}
+
+.crs-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+}
+
+.crs-header-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+
+.crs-header-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted, #64748b);
+}
+
+.crs-nav-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.crs-pill-btn {
+  min-height: 34px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--card-bg, #ffffff);
+  color: var(--text, #1e293b);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crs-pill-btn.active,
+.crs-pill-btn--primary {
+  background: var(--primary, #2563eb);
+  border-color: var(--primary, #2563eb);
+  color: #ffffff;
+}
+
+.crs-pill-btn--danger {
+  border-color: #ef4444;
+  color: #dc2626;
+}
+
+.crs-pill-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crs-card {
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.crs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.crs-course-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--card-bg, #ffffff);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.crs-course-card:hover {
+  border-color: var(--primary, #2563eb);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.crs-course-card-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+
+.crs-course-card-summary {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-muted, #475569);
+}
+
+.crs-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crs-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.crs-badge--public { background: #dcfce7; color: #166534; }
+.crs-badge--login { background: #dbeafe; color: #1d4ed8; }
+.crs-badge--paid { background: #fef3c7; color: #92400e; }
+.crs-badge--enrolled { background: #ede9fe; color: #5b21b6; }
+.crs-badge--excellent { background: #fef9c3; color: #854d0e; }
+.crs-badge--pass { background: #dcfce7; color: #166534; }
+.crs-badge--revision { background: #fee2e2; color: #b91c1c; }
+.crs-badge--submitted { background: #e0f2fe; color: #0369a1; }
+.crs-badge--archived { background: #e2e8f0; color: #475569; }
+
+/* 学习页桌面双栏 */
+.crs-study-layout {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.crs-syllabus {
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 12px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+}
+
+.crs-chapter-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted, #475569);
+  margin: 12px 0 6px;
+  padding: 0 6px;
+}
+
+.crs-chapter-title:first-child {
+  margin-top: 2px;
+}
+
+.crs-lesson-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text, #0f172a);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.crs-lesson-item:hover {
+  background: #f8fafc;
+}
+
+.crs-lesson-item.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  font-weight: 600;
+}
+
+.crs-lesson-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+}
+
+/* B站 16:9 播放器容器（零内联 style） */
+.course-player-wrap {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #0f172a;
+}
+
+.course-player-aspect {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0f172a;
+}
+
+.course-player-iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.course-player-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-top: 1px solid var(--border, #e2e8f0);
+  font-size: 12px;
+  color: #475569;
+}
+
+.course-player-link {
+  color: var(--primary, #2563eb);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.course-player-link:hover {
+  text-decoration: underline;
+}
+
+/* 三页签 */
+.crs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  padding-bottom: 10px;
+  margin: 14px 0;
+}
+
+.crs-tab-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: transparent;
+  color: var(--text, #334155);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crs-tab-btn.active {
+  background: var(--primary, #2563eb);
+  border-color: var(--primary, #2563eb);
+  color: #ffffff;
+}
+
+.crs-markdown-body {
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--text, #1e293b);
+  word-break: break-word;
+}
+
+.crs-markdown-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.crs-notice-banner {
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  margin-bottom: 12px;
+}
+
+.crs-notice-banner--warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.crs-notice-banner--ok {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #166534;
+}
+
+.crs-editor-host {
+  min-height: 220px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.crs-fallback-textarea {
+  width: 100%;
+  min-height: 200px;
+  padding: 12px;
+  border: 0;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.65;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.crs-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.crs-attempt-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 12px;
+  background: #ffffff;
+}
+
+.crs-attempt-card--highlight {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.crs-review-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border-left: 3px solid #2563eb;
+}
+
+.crs-peer-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: #ffffff;
+}
+
+.crs-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.crs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crs-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.crs-input,
+.crs-select,
+.crs-textarea {
+  padding: 8px 10px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  font-size: 14px;
+  background: #ffffff;
+  color: #0f172a;
+  box-sizing: border-box;
+}
+
+.crs-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.crs-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted, #64748b);
+  font-size: 14px;
+}
+
+.crs-mobile-syllabus-toggle {
+  display: none;
+}
+
+/* 后台双栏工作台 */
+.crs-admin-split {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.crs-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(15, 23, 42, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.crs-lightbox-img {
+  max-width: 96vw;
+  max-height: 92vh;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+/* 900px 导航与双栏收起分界 */
+@media (max-width: 900px) {
+  .crs-study-layout,
+  .crs-admin-split {
+    grid-template-columns: 1fr;
+  }
+
+  .crs-mobile-syllabus-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border, #cbd5e1);
+    background: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .crs-syllabus.is-collapsed-mobile {
+    display: none;
+  }
+}
+
+/* 760px 手机正文分界：操作区 >= 44px，输入字号 >= 16px */
+@media (max-width: 760px) {
+  .crs-header-bar {
+    padding: 12px;
+  }
+
+  .crs-card {
+    padding: 12px;
+  }
+
+  .crs-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .crs-pill-btn,
+  .crs-tab-btn,
+  .crs-lesson-item {
+    min-height: 44px;
+  }
+
+  .crs-input,
+  .crs-select,
+  .crs-textarea,
+  .crs-fallback-textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+}

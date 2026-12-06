@@ -18,7 +18,8 @@ const VIEW_TITLES = {
   arbitrage: '套利审核',
   access: '用户与权限',
   membership: '社群会员',
-  'holdings-review': '持仓分析工作台'
+  'holdings-review': '持仓分析工作台',
+  courses: '在线课程与作业批改'
 };
 
 // 后台视图所需动作权限（数组内任一成立即可见；2026-11-30 二期切换为细分后台权限，合并用户与权限）
@@ -28,6 +29,7 @@ const VIEW_PERMISSION = {
   access: ['access.manage', 'users.read', 'users.status', 'users.reset_password', 'users.delete'],
   membership: ['access.manage'],
   'holdings-review': ['holdings_review.handle', 'holdings_review.assign'],
+  courses: ['course.admin_all', 'course.manage', 'course.grade'],
   users: ['users.read', 'users.status', 'users.reset_password', 'users.delete'],
   knowledge: ['articles.moderate'],
   feedback: ['feedback.read'],
@@ -153,6 +155,7 @@ function switchView(view) {
   else if (view === 'access' && typeof renderAccess === 'function') renderAccess();
   else if (view === 'membership' && typeof renderAdminMembership === 'function') renderAdminMembership();
   else if (view === 'holdings-review' && typeof renderAdminHoldingsReview === 'function') renderAdminHoldingsReview();
+  else if (view === 'courses' && typeof renderAdminCourses === 'function') renderAdminCourses();
   else if (view === 'audit') renderAudit();
   else if (view === 'ops') renderOps();
   else if (view === 'knowledge') renderKnowledge();

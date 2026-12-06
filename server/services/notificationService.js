@@ -98,6 +98,39 @@ function buildTarget(row) {
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }
+  if (row.targetKind === 'course_homework_review' && row.targetId) {
+    const courseId = row.targetCourseId || '';
+    const lessonId = row.targetLessonId || '';
+    const attemptNo = row.targetAttemptNo || '';
+    return {
+      kind: 'course_homework_review',
+      courseId: courseId,
+      lessonId: lessonId,
+      homeworkId: row.targetId,
+      attemptNo: attemptNo ? Number(attemptNo) : null,
+      notificationId: row.notificationId,
+      path: '/?main=courses&course=' + encodeURIComponent(courseId)
+        + '&lesson=' + encodeURIComponent(lessonId)
+        + '&homework=' + encodeURIComponent(row.targetId)
+        + '&tab=homework'
+        + (attemptNo ? '&attempt=' + encodeURIComponent(attemptNo) : '')
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
+  if (row.targetKind === 'course_homework_workbench' && row.targetId) {
+    const attemptNo = row.targetAttemptNo || '';
+    return {
+      kind: 'course_homework_workbench',
+      courseId: row.targetCourseId || '',
+      lessonId: row.targetLessonId || '',
+      homeworkId: row.targetId,
+      attemptNo: attemptNo ? Number(attemptNo) : null,
+      notificationId: row.notificationId,
+      path: '/admin.html?view=courses&sub=grading&homework=' + encodeURIComponent(row.targetId)
+        + (attemptNo ? '&attempt=' + encodeURIComponent(attemptNo) : '')
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
   if (row.type === 'system') {
     return {
       kind: 'notification',
@@ -114,13 +147,15 @@ function projectInboxItem(row) {
   // 只保留「内容已不可用」的结论，避免用已失效标题泄露原内容。
   const isComment = row.targetKind === 'article_comment' || row.targetKind === 'article';
   const isHoldingsReview = row.targetKind === 'holdings_review_workbench' || row.targetKind === 'holdings_review_report';
-  const hideContent = invalidated && (isComment || isHoldingsReview);
+  const isCourseHomework = row.targetKind === 'course_homework_review' || row.targetKind === 'course_homework_workbench';
+  const hideContent = invalidated && (isComment || isHoldingsReview || isCourseHomework);
+  const title = (invalidated && isCourseHomework) ? '课程作业动态已更新' : row.title;
   return {
     id: row.notificationId,
     recipientId: row.recipientId,
     type: row.type,
     category: row.type,
-    title: row.title,
+    title: title,
     body: hideContent ? '' : row.body,
     createdAt: row.createdAt,
     deliveredAt: row.deliveredAt,
@@ -441,6 +476,149 @@ async function markAllRead(username, category, subjectId) {
   return { category: scope, marked: count, unread: await store.unreadCounts(pool(), username, subjectId) };
 }
 
+// ---------- 在线课程作业双向站内通知（同事务写入，§5.3） ----------
+// 统一规则：默认开启投递，严格尊重 notification_preferences 开关（courseHomeworkSubmitted / courseHomeworkReviewed）。
+// 老师提交通知按收件人主体每人独立一条通知，保证单人撤权/移出课程时仅失效该员工收件箱记录而不影响其他老师。
+const COURSE_HOMEWORK_RECIPIENT_SLOT = 'course_homework_recipient';
+
+function courseHomeworkSubmitDedupeKey(homeworkId, attemptNo, staffSubjectId) {
+  return 'course.hw.submit:' + String(homeworkId) + ':' + String(attemptNo) + ':' + String(staffSubjectId);
+}
+
+function courseHomeworkReviewDedupeKey(homeworkId, attemptNo, reviewVersionNo) {
+  return 'course.hw.review:' + String(homeworkId) + ':' + String(attemptNo) + ':' + String(reviewVersionNo);
+}
+
+async function createCourseHomeworkSubmitNotices(client, ctx) {
+  const c = ctx || {};
+  const homeworkId = String(c.homeworkId || '');
+  const courseId = String(c.courseId || '');
+  const lessonId = String(c.lessonId || '');
+  const attemptNo = Number(c.attemptNo || 0);
+  if (!homeworkId || !courseId || !lessonId || !attemptNo) {
+    throw createError(400, '生成作业提交通知缺少必要标识');
+  }
+  const staffList = (c.recipients || []).filter(function (r) {
+    return r && r.subjectId && r.username
+      && (!c.studentSubjectId || String(r.subjectId).toLowerCase() !== String(c.studentSubjectId).toLowerCase());
+  });
+  if (!staffList.length) return { notified: 0, notificationIds: [] };
+
+  const subjectIds = Array.from(new Set(staffList.map(function (r) { return r.subjectId; }))).sort();
+  const prefs = await store.lockPreferences(client, subjectIds);
+  const prefBySub = new Map(prefs.map(function (p) { return [p.subjectId, p]; }));
+
+  const courseTitle = cleanText(c.courseTitle, 50) || '在线课程';
+  const lessonTitle = cleanText(c.lessonTitle, 50) || '课时作业';
+  const studentLabel = cleanText(c.studentLabel, 30) || '学员';
+  const title = '收到新的课程作业待批改';
+  const body = studentLabel + '提交了《' + courseTitle + '》-「' + lessonTitle + '」第 ' + attemptNo + ' 轮作业';
+
+  const notificationIds = [];
+  for (let i = 0; i < staffList.length; i++) {
+    const rec = staffList[i];
+    const pref = prefBySub.get(rec.subjectId);
+    if (pref && pref.courseHomeworkSubmitted === false) continue;
+
+    const notice = await store.insertNotification(client, {
+      type: 'system',
+      title: title,
+      body: body,
+      targetKind: 'course_homework_workbench',
+      targetId: homeworkId,
+      dedupeKey: courseHomeworkSubmitDedupeKey(homeworkId, attemptNo, rec.subjectId),
+      payload: {
+        courseId: courseId,
+        lessonId: lessonId,
+        homeworkId: homeworkId,
+        attemptNo: attemptNo,
+      },
+    });
+    if (!notice) continue;
+    await store.insertRecipient(client, {
+      notificationId: notice.id,
+      recipientSlotKey: COURSE_HOMEWORK_RECIPIENT_SLOT,
+      recipientUsername: rec.username,
+      recipientIdentity: rec.identity || '',
+      recipientSubjectId: rec.subjectId,
+      status: 'delivered',
+    });
+    notificationIds.push(notice.id);
+  }
+  return { notified: notificationIds.length, notificationIds: notificationIds };
+}
+
+const REVIEW_RESULT_LABELS = {
+  excellent: '优秀通过',
+  pass: '合格通过',
+  needs_revision: '需要订正重交',
+};
+
+async function createCourseHomeworkReviewNotice(client, ctx) {
+  const c = ctx || {};
+  const homeworkId = String(c.homeworkId || '');
+  const courseId = String(c.courseId || '');
+  const lessonId = String(c.lessonId || '');
+  const attemptNo = Number(c.attemptNo || 0);
+  const reviewVersionNo = Number(c.reviewVersionNo || 1);
+  const student = c.studentAccount;
+  const studentSubId = student && (student.subjectId || student.subject_id);
+  if (!homeworkId || !courseId || !lessonId || !attemptNo || !student || !studentSubId || !student.username) {
+    return { notified: 0, notificationId: null };
+  }
+  if (student.status && student.status !== 'active') {
+    return { notified: 0, notificationId: null };
+  }
+  const prefs = await store.lockPreferences(client, [studentSubId]);
+  const pref = prefs[0];
+  if (pref && pref.courseHomeworkReviewed === false) {
+    return { notified: 0, notificationId: null, preferenceDisabled: true };
+  }
+
+  const courseTitle = cleanText(c.courseTitle, 50) || '在线课程';
+  const lessonTitle = cleanText(c.lessonTitle, 50) || '课时作业';
+  const resultLabel = REVIEW_RESULT_LABELS[c.reviewResult] || '已批改';
+  const isErrata = c.revisionKind === 'errata';
+  const title = isErrata ? '课程作业评语有新补充' : ('你的课程作业已批改：' + resultLabel);
+  const body = '《' + courseTitle + '》-「' + lessonTitle + '」第 ' + attemptNo + ' 轮作业'
+    + (isErrata ? '评语已补充修订（第 ' + reviewVersionNo + ' 版）' : ('批改结论：' + resultLabel));
+
+  const notice = await store.insertNotification(client, {
+    type: 'system',
+    title: title,
+    body: body,
+    targetKind: 'course_homework_review',
+    targetId: homeworkId,
+    dedupeKey: courseHomeworkReviewDedupeKey(homeworkId, attemptNo, reviewVersionNo),
+    payload: {
+      courseId: courseId,
+      lessonId: lessonId,
+      homeworkId: homeworkId,
+      attemptNo: attemptNo,
+      reviewVersionNo: reviewVersionNo,
+      reviewResult: c.reviewResult || '',
+    },
+  });
+  if (!notice) return { notified: 0, notificationId: null };
+  await store.insertRecipient(client, {
+    notificationId: notice.id,
+    recipientSlotKey: COURSE_HOMEWORK_RECIPIENT_SLOT,
+    recipientUsername: student.username,
+    recipientIdentity: student.identity || '',
+    recipientSubjectId: studentSubId,
+    status: 'delivered',
+  });
+  return { notified: 1, notificationId: notice.id, reused: notice.inserted === false };
+}
+
+async function invalidateCourseWorkbenchByAttempt(client, homeworkId, attemptNo, reason) {
+  return store.invalidateCourseWorkbenchByAttempt(client, homeworkId, attemptNo, reason);
+}
+
+async function invalidateCourseWorkbenchForStaff(client, opts) {
+  return store.invalidateCourseWorkbenchForStaff(client, opts);
+}
+
 // 由 db 模块统一导出，避免服务层直接依赖连接细节
 function pool() {
   return require('../db').pool;
@@ -453,5 +631,8 @@ module.exports = {
   feedbackDedupeKey, createFeedbackImplementedNotice, invalidateFeedbackNotifications,
   commentDedupeKey, createCommentNotices,
   ARTICLE_WATCHER_SLOT, articleDedupeKey, createArticlePublishedNotices,
+  COURSE_HOMEWORK_RECIPIENT_SLOT, courseHomeworkSubmitDedupeKey, courseHomeworkReviewDedupeKey,
+  createCourseHomeworkSubmitNotices, createCourseHomeworkReviewNotice,
+  invalidateCourseWorkbenchByAttempt, invalidateCourseWorkbenchForStaff,
   listInbox, unreadCountSummary, detail, markRead, markAllRead,
 };

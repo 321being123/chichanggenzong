@@ -42,6 +42,8 @@ const classroomSseHub = require('./services/classroomSseHub');
 const stockSelectionService = require('./services/stockSelectionService');
 const membershipRouter = require('./routes/membership');
 const holdingsReviewRouter = require('./routes/holdingsReview');
+const coursesRouter = require('./routes/courses');
+const adminCoursesRouter = require('./routes/adminCourses');
 const telemetryRouter = require('./routes/telemetry');
 // 单一后台任务注册清单（Web 兼容模式与独立 Worker 共用）：见 server/scheduler.js
 const { startScheduler } = require('./scheduler');
@@ -173,6 +175,7 @@ async function start() {
   // 股票筛选（投资策略选股中心）：登录只读 + 管理员补数/计算/回测入队。
   // 管理员入口必须先于通用 /api/admin 挂载，否则会被后台路由的兜底吃掉。
   app.use('/api/admin/stock-selection', stockSelectionRouter.adminRouter);
+  app.use('/api/admin/courses', adminCoursesRouter);
   app.use('/api/stock-selection', stockSelectionRouter);
   app.use('/api/admin', adminRouter);   // 管理后台：统一 /api/admin 前缀，路由内已 requireAdmin
   app.use('/api/stock-analysis', stockAnalysisRouter); // 股票分析：持仓/自选、三表快照和单股刷新
@@ -193,6 +196,7 @@ async function start() {
   app.use('/api/classroom', classroomRouter); // 股市模拟沙盘：建场/控场/学员配置/结算/SSE
   app.use('/api/membership', membershipRouter); // 付费社群会员：专属链接摘要/手机一步注册登记/续期提交
   app.use('/api/holdings-review', holdingsReviewRouter); // 社群会员持仓分析：权益概览/持仓预览/提交/撤回/补说明/报告查阅
+  app.use('/api/courses', coursesRouter); // 在线课程与作业批改：课程大厅/学习/进度/历史作业/完结互看/受控附件
   app.use('/', shareRouter);      // 通用分享：公开证券分析页 /s/security/:kind/:code、二维码与微信签名配置
 
   // 健康检查（无需登录）：liveness 与 readiness 供反向代理/编排探测

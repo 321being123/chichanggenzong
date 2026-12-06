@@ -11,16 +11,17 @@
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const runControl = require('./lib/testRunControl');
 const { classifyTestResult } = require('./lib/testResultVerdict');
 const { TEST_DATABASE, ensureTestDatabase, cleanupTestArtifacts } = require('./lib/testDatabase');
 const { templateName, dropTemplate } = require('./helpers/migrated-database');
 const { formatDuration, summarizeTimings } = require('./lib/testTimings');
+const { isPureTestFile } = require('./lib/pureTestRegistry');
 
 const testDir = __dirname;
 const rootDir = path.join(__dirname, '..', '..');
-const PURE_FILES = new Set(['nav-math.test.js', 'stock-selection-rules.test.js']);
 
 let pass = 0, fail = 0, skip = 0;
 // 部分跳过（文件里有 [SKIP] 段，但整份文件仍跑完并正常退出）单独计数：
@@ -41,6 +42,7 @@ const isCI = process.env.CI === '1';
 const resolvedPython = findPython();
 // Python 输出与 Node 的 UTF-8 解码保持一致，避免 Windows GBK 破坏中文证据或无法输出 Unicode。
 const testEnv = { ...process.env, NODE_ENV: 'test', EXTERNAL_CALL_GUARD: '0', ALERT_EMAIL_TO: '', ALERT_EMAIL_FROM: '',
+  HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '', https_proxy: '', all_proxy: '', NO_PROXY: '*', no_proxy: '*',
   PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
 // 必需真库回归段（F12）：R3/R4/R5 的 PostgreSQL 段默认必须真的执行。
 // 本入口自己会 ensureTestDatabase() 并把子进程 PGDATABASE 指向隔离测试库，
@@ -157,8 +159,8 @@ async function runNode(file, env = testEnv, budget = childTimeoutMs(NODE_TEST_TI
 }
 
 async function runNodeGlob() {
-  const files = fs.readdirSync(testDir).filter(f => f.endsWith('.test.js') && !PURE_FILES.has(f)).sort();
-  console.log('【1/4 单元·集成测试】共 ' + files.length + ' 个文件');
+  const files = fs.readdirSync(testDir).filter(f => f.endsWith('.test.js') && !isPureTestFile(f, testDir)).sort();
+  console.log('【1/4 单元·集成测试（隔离测试库阶段）】共 ' + files.length + ' 个文件');
   for (const f of files) {
     const file = path.join(testDir, f);
     if (deadlineExceeded()) { fail++; failed.push(f); console.log('  ✗ ' + deadlineEvidence(f)); continue; }
@@ -167,20 +169,60 @@ async function runNodeGlob() {
 }
 
 async function runPurePhase() {
+  const pureTmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-all-pure-data-'));
   const env = {
+    ...process.env,
     NODE_ENV: 'test',
     TEST_RUN_ID: runId || 'pure-phase',
-    SystemRoot: process.env.SystemRoot,
-    WINDIR: process.env.WINDIR,
-    PATH: process.env.PATH,
+    EXTERNAL_CALL_GUARD: '0',
+    ALERT_EMAIL_TO: '',
+    ALERT_EMAIL_FROM: '',
+    HTTP_PROXY: '',
+    HTTPS_PROXY: '',
+    ALL_PROXY: '',
+    http_proxy: '',
+    https_proxy: '',
+    all_proxy: '',
+    NO_PROXY: '*',
+    no_proxy: '*',
+    PGHOST: '127.0.0.1',
+    PGPORT: '1',
+    PGDATABASE: 'pure_phase_no_db_test',
+    DATA_DIR: pureTmpDataDir,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
   };
-  const files = Array.from(PURE_FILES, name => path.join(testDir, name)).filter(f => fs.existsSync(f));
-  console.log('【纯单测】' + files.length + ' 个文件并行执行，不领取 PostgreSQL 资源');
-  for (let offset = 0; offset < files.length; offset += 2) {
-    const budget = Math.max(1, Math.min(NODE_TEST_TIMEOUT_MS, remainingBudgetMs()));
-    await Promise.all(files.slice(offset, offset + 2).map(file => runNode(file, env, budget)));
+  delete env.DATABASE_URL;
+  if (!env.PYTHON && resolvedPython) env.PYTHON = resolvedPython;
+  if (!env.IPO_PYTHON_PATH && resolvedPython) env.IPO_PYTHON_PATH = resolvedPython;
+
+  const files = fs.readdirSync(testDir)
+    .filter(f => f.endsWith('.test.js') && isPureTestFile(f, testDir))
+    .sort()
+    .map(name => path.join(testDir, name));
+  const concurrency = Math.max(2, Math.min(Number(process.env.TEST_PURE_CONCURRENCY || 6), (os.cpus() || []).length || 4));
+  console.log('【纯单测与跨层接缝阶段】' + files.length + ' 个零库文件并行执行（并发=' + concurrency + '），不抢占 PostgreSQL 锁');
+
+  let nextIdx = 0;
+  try {
+    async function worker() {
+      while (nextIdx < files.length) {
+        const file = files[nextIdx++];
+        if (deadlineExceeded()) {
+          fail++;
+          failed.push(path.basename(file));
+          console.log('  ✗ ' + deadlineEvidence(path.basename(file)));
+          continue;
+        }
+        const budget = Math.max(1, Math.min(NODE_TEST_TIMEOUT_MS, remainingBudgetMs()));
+        await runNode(file, env, budget);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, files.length)) }, () => worker()));
+  } finally {
+    try { fs.rmSync(pureTmpDataDir, { recursive: true, force: true }); } catch (_) {}
   }
-  return JSON.stringify({ pass, fail, skip, partialSkip, allowedSkip, failed, timings });
+  return { supervisorStartedAt: runStartedAt, pass, fail, skip, partialSkip, allowedSkip, failed: failed.slice(), timings: timings.slice() };
 }
 
 async function runExtraNode() {
@@ -293,9 +335,21 @@ async function runWorker() {
     return 2;
   }
   runId = inherited.runId;
-  if (process.env.TEST_ALL_PURE_RESULT) {
+  let totalStartedAt = runStartedAt;
+  if (process.env.TEST_ALL_PURE_RESULT_FILE && fs.existsSync(process.env.TEST_ALL_PURE_RESULT_FILE)) {
+    try {
+      const pure = JSON.parse(fs.readFileSync(process.env.TEST_ALL_PURE_RESULT_FILE, 'utf8'));
+      ({ pass, fail, skip, partialSkip, allowedSkip } = pure);
+      if (Number.isFinite(pure.supervisorStartedAt)) totalStartedAt = pure.supervisorStartedAt;
+      failed.push(...pure.failed);
+      timings.push(...pure.timings);
+    } finally {
+      try { fs.unlinkSync(process.env.TEST_ALL_PURE_RESULT_FILE); } catch (_) {}
+    }
+  } else if (process.env.TEST_ALL_PURE_RESULT) {
     const pure = JSON.parse(process.env.TEST_ALL_PURE_RESULT);
     ({ pass, fail, skip, partialSkip, allowedSkip } = pure);
+    if (Number.isFinite(pure.supervisorStartedAt)) totalStartedAt = pure.supervisorStartedAt;
     failed.push(...pure.failed);
     timings.push(...pure.timings);
   }
@@ -353,7 +407,7 @@ async function runWorker() {
         console.error('测试专属熔断记录清理失败：', error.message);
       }
     }
-    const report = summarizeTimings(timings, Date.now() - runStartedAt);
+    const report = summarizeTimings(timings, Date.now() - totalStartedAt);
     console.log('\n耗时汇总：本轮执行 ' + formatDuration(report.elapsedMs) + '（不含排队） · 文件累计 ' +
       formatDuration(report.fileMs) + ' · 迁移模板准备 ' + formatDuration(report.setupMs));
     console.log('最慢测试文件（已执行且有计时的 ' + report.measuredFiles + ' 个文件，含失败/跳过）：');
@@ -415,7 +469,10 @@ async function runSupervisor() {
     (lease.waitMs > 0 ? ' · 排队 ' + Math.round(lease.waitMs / 1000) + 's' : '') +
     ' · 硬截止 ' + Math.round(TOTAL_DEADLINE_MS / 60000) + ' 分钟 · 独立监督进程 pid=' + process.pid);
 
-  const env = { ...process.env, TEST_RUN_ID: runId, TEST_RUN_LOCK_OWNER_PID: String(process.pid), TEST_ALL_PURE_RESULT: pureResult };
+  // 通过临时文件向 --worker 传递 200+ 纯测计时汇总，避免 Windows CreateProcessW 32KB 环境变量上限溢出
+  const pureResultFile = path.join(os.tmpdir(), 'test-all-pure-' + runId + '.json');
+  fs.writeFileSync(pureResultFile, JSON.stringify(pureResult), 'utf8');
+  const env = { ...process.env, TEST_RUN_ID: runId, TEST_RUN_LOCK_OWNER_PID: String(process.pid), TEST_ALL_PURE_RESULT_FILE: pureResultFile };
   // F14：worker 自成进程组，超时终止能一并带走它启动的测试子进程（含孙进程）。
   const useGroup = process.platform !== 'win32';
   const child = spawn(process.execPath, [__filename, '--worker'], {

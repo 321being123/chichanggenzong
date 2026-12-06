@@ -328,8 +328,11 @@ async function realtimeChecks(client, fixture) {
     repo.loadPbWindow = originalLoadPbWindow;
   }
 
-  // 并发限流：不同日期在 maxConcurrent=1 时，第二个请求短等待后 503
+  // 并发限流与排队移交专项：收窄候选池至本测试已铺设的 4 只真实 DB 证券，
+  // 真实经过 SQL 执行器、信号量、503 超载与按序移交，避免在纯并发控制断言中重复 5 次 5200 股全表冷扫。
+  const originalLoadUniverse = repo.loadUniverse;
   service.resetScreenStateForTests();
+  repo.loadUniverse = (params, tx) => originalLoadUniverse.call(repo, { ...params, codes: CODES }, tx);
   repo.loadPbWindow = async (...args) => {
     await new Promise(resolve => setTimeout(resolve, 250));
     return originalLoadPbWindow.apply(repo, args);
@@ -351,10 +354,12 @@ async function realtimeChecks(client, fixture) {
     ok(overload && overload.status === 503 && /稍后重试/.test(overload.message), '超过并发信号量必须返回 503 中文提示');
   } finally {
     repo.loadPbWindow = originalLoadPbWindow;
+    repo.loadUniverse = originalLoadUniverse;
   }
 
   // 并发排队移交：maxConcurrent=1 且等待时间充足时，排队请求必须按序拿到移交槽位并成功返回（防 grant 递归栈溢出与槽位泄漏）
   service.resetScreenStateForTests();
+  repo.loadUniverse = (params, tx) => originalLoadUniverse.call(repo, { ...params, codes: CODES }, tx);
   repo.loadPbWindow = async (...args) => {
     await new Promise(resolve => setTimeout(resolve, 60));
     return originalLoadPbWindow.apply(repo, args);
@@ -375,6 +380,7 @@ async function realtimeChecks(client, fixture) {
     ok(queuedResults.every(item => item && Number.isFinite(item.total)), '移交槽位后的每次筛选都必须返回完整结果');
   } finally {
     repo.loadPbWindow = originalLoadPbWindow;
+    repo.loadUniverse = originalLoadUniverse;
   }
 
   // statement_timeout：请求级硬中止

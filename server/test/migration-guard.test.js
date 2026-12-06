@@ -43,11 +43,18 @@ test('新增迁移不得出现无条件 CREATE SCHEMA（历史文件除外）', 
     + '——请改为先查 information_schema.schemata、缺模式才建（era07Feedback.ensureSchema 样板）');
 });
 
+const { auditMigrationGuards } = require('../../scripts/check-co-build-guards');
+
 test('样板 ensureSchema 仍然存在且按需建模式', function () {
   const raw = fs.readFileSync(path.join(MIGRATIONS_DIR, 'era07Feedback.js'), 'utf8');
   const src = stripComments(raw);
   assert.ok(raw.indexOf('information_schema.schemata') > 0, 'ensureSchema 必须先查模式是否存在');
   assert.ok(!/CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS/i.test(src), 'era07 不得回退到 CREATE SCHEMA IF NOT EXISTS');
+});
+
+test('新增迁移不得包含 CREATE EXTENSION 或未授权新 Schema（187/210 事故防复发）', function () {
+  const violations = auditMigrationGuards(MIGRATIONS_DIR);
+  assert.deepStrictEqual(violations, [], '迁移权限守卫违规：\n' + violations.join('\n'));
 });
 
 console.log('\n--- 汇总 ---');

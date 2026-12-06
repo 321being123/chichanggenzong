@@ -9,11 +9,17 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const SKILLS = ['site-doc-handoff', 'site-release-closeout', 'site-monthly-review'];
-// WorkBuddy 只认工作区级目录；其他机器/CI 上没有这个目录，按「不存在则跳过」处理。
+const SKILLS = [
+  'site-doc-handoff',
+  'site-release-closeout',
+  'site-monthly-review',
+  'site-regression-test',
+  'delivery-acceptance',
+];
+// WorkBuddy 认 .codebuddy/skills，工作区根启动的 Codex/Antigravity 认外层 .agents/skills；其他机器/CI 不存在时按跳过处理。
 const HOST_ENTRY_DIRS = [
-  path.join(ROOT, '..', '.codebuddy', 'skills'),
   'D:/Users/存在小站/.codebuddy/skills',
+  'D:/Users/存在小站/.agents/skills',
 ];
 
 let pass = 0;
@@ -65,6 +71,8 @@ check('描述里既有触发场景也有「不该用」的排除语（决定负�
     'site-doc-handoff': [/文档/, /交接|收尾/],
     'site-release-closeout': [/发布|上线/, /续办|补回写/],
     'site-monthly-review': [/复盘|月度/, /健康检查|审查/],
+    'site-regression-test': [/回归测试|测试用例/, /接缝|破坏性验证/],
+    'delivery-acceptance': [/核查|验收/, /复验|反例/],
   };
   for (const [name, patterns] of Object.entries(expectations)) {
     const meta = frontmatter(readSkill(name));
@@ -116,24 +124,45 @@ check('月度 Skill 要求复查上月行动效果', function () {
   assert.ok(/有效|无效|未实施/.test(text), '缺少对上次措施是否有效的判定要求');
 });
 
-console.log('--- 用户级薄入口（WorkBuddy 只认这一层） ---');
+check('回归测试 Skill 强制绑定共享底座、质量门禁与红绿破坏性验证', function () {
+  const text = readSkill('site-regression-test');
+  assert.ok(text.includes('server/test/helpers/regression-harness.js'), '缺少共享回归测试底座路径');
+  assert.ok(text.includes('scripts/check-regression-quality.js'), '缺少回归质量自动门禁脚本路径');
+  assert.ok(/TOXIC_FIXTURES/.test(text) && /withExpressBridge/.test(text), '缺少毒性夹具与跨层契约桥调用要求');
+  assert.ok(/红绿破坏性验证/.test(text), '缺少红绿破坏性验证要求');
+});
 
-const entryDir = HOST_ENTRY_DIRS.find(function (dir) { return fs.existsSync(dir); });
-if (!entryDir) {
+check('WorkBuddy 委派与交付核查 Skill 内置前置防复发护栏与 check:guards 门禁', function () {
+  const wb = readSkill('workbuddy-executor');
+  assert.ok(wb.includes('worktree:init'), 'workbuddy-executor 缺少新工作树一键装配要求');
+  assert.ok(wb.includes('check:guards') && wb.includes('check:regression'), 'workbuddy-executor 缺少 check:guards / check:regression 强制门禁');
+  assert.ok(/siteApi/.test(wb) && /CREATE EXTENSION/.test(wb), 'workbuddy-executor 缺少编码前高频防复发护栏');
+  const da = readSkill('delivery-acceptance');
+  assert.ok(/新模块未跑通落库与挂载闭环/.test(da), 'delivery-acceptance 缺少新模块落库与挂载闭环反例');
+  assert.ok(/合法空值误判为故障阻塞整批/.test(da), 'delivery-acceptance 缺少合法空值不阻塞整批反例');
+  assert.ok(/跨市场同形码串桶与量纲二次缩放/.test(da), 'delivery-acceptance 缺少跨市场身份与量纲反例');
+});
+
+console.log('--- 工作区级薄入口（WorkBuddy 与工作区根启动 Agent 对称发现） ---');
+
+const presentEntryDirs = HOST_ENTRY_DIRS.filter(function (dir) { return fs.existsSync(dir); });
+if (presentEntryDirs.length === 0) {
   console.log('[SKIP] 未找到工作区级 Skill 目录，跳过薄入口校验（其他机器/CI 正常情况）');
 } else {
-  check('薄入口存在且只指路、不复制流程', function () {
-    for (const name of SKILLS) {
-      const file = path.join(entryDir, name, 'SKILL.md');
-      assert.ok(fs.existsSync(file), '缺少薄入口：' + name);
-      const text = fs.readFileSync(file, 'utf8');
-      assert.ok(
-        text.includes('.agents/skills/' + name + '/SKILL.md'),
-        name + ' 的薄入口没有指向仓库权威文件，可能已经变成第二份事实'
-      );
-      assert.ok(text.length < 1200, name + ' 的薄入口过长（' + text.length + ' 字符），疑似把流程复制过来了');
-      const target = path.join(ROOT, '.agents', 'skills', name, 'SKILL.md');
-      assert.ok(fs.existsSync(target), name + ' 的薄入口指向的仓库文件不存在');
+  check('所有存在的工作区级 Skill 目录薄入口齐全且只指路、不复制流程', function () {
+    for (const entryDir of presentEntryDirs) {
+      for (const name of SKILLS) {
+        const file = path.join(entryDir, name, 'SKILL.md');
+        assert.ok(fs.existsSync(file), entryDir + ' 缺少薄入口：' + name);
+        const text = fs.readFileSync(file, 'utf8');
+        assert.ok(
+          text.includes('.agents/skills/' + name + '/SKILL.md'),
+          entryDir + '/' + name + ' 的薄入口没有指向仓库权威文件，可能已经变成第二份事实'
+        );
+        assert.ok(text.length < 1200, entryDir + '/' + name + ' 的薄入口过长（' + text.length + ' 字符），疑似把流程复制过来了');
+        const target = path.join(ROOT, '.agents', 'skills', name, 'SKILL.md');
+        assert.ok(fs.existsSync(target), name + ' 的薄入口指向的仓库文件不存在');
+      }
     }
   });
 }

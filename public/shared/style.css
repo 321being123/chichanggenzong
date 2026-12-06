@@ -211,6 +211,8 @@
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
+/* 全局强约束 [hidden]：防止业务类 display:flex/grid/inline-flex 静默覆盖 HTML hidden 属性（根治 #205 同类缺陷） */
+:root [hidden], [hidden] { display: none !important; }
 /* 顶栏固定后，根画布与浅色顶栏/画布保持一致，禁止整页下拉回弹露白（反馈 #21） */
 html { background: var(--bg-canvas); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 html, body { overscroll-behavior-y: none; }
@@ -2580,3 +2582,6 @@ input[type="search"] {
 }
 
 .pc-empty-cell { text-align: center; padding: 20px; }
+
+/* 置于共享样式末尾：兼顾真实浏览器 !important 与 JSDOM cssstyle 源码顺序覆盖规则 */
+:root [hidden], [hidden] { display: none !important; }

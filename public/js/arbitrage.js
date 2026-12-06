@@ -91,7 +91,7 @@ function api(p) {
 function arbAnnouncementLink(url) {
   var safeUrl = String(url || '');
   if (!/^https:\/\/(?:www1\.hkexnews\.hk|static\.cninfo\.com\.cn|www\.cninfo\.com\.cn)\//i.test(safeUrl)) return '\u2014';
-  return '<a class="arb-announcement-link" href="' + esc(safeUrl) + '" target="_blank" rel="noopener noreferrer" data-act="event.stopPropagation">查看</a>';
+  return '<a class="arb-announcement-link" href="' + esc(safeUrl) + '" target="_blank" rel="noopener noreferrer" data-act="__stop">查看</a>';
 }
 
 function arbDetailLink(caseId, text, cellClass, summary) {

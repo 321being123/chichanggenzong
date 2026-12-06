@@ -16,8 +16,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 14px 18px;
-  background: var(--card-bg, #ffffff);
-  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 12px;
 }
 
@@ -25,7 +25,7 @@
   margin: 0;
   font-size: 20px;
   font-weight: 700;
-  color: var(--text, #0f172a);
+  color: var(--text-primary, #0f172a);
 }
 
 .crs-header-sub {
@@ -44,9 +44,9 @@
   min-height: 34px;
   padding: 6px 14px;
   border-radius: 8px;
-  border: 1px solid var(--border, #cbd5e1);
-  background: var(--card-bg, #ffffff);
-  color: var(--text, #1e293b);
+  border: 1px solid var(--border-default, #cbd5e1);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #1e293b);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -70,8 +70,8 @@
 }
 
 .crs-card {
-  background: var(--card-bg, #ffffff);
-  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 12px;
   padding: 16px 18px;
 }
@@ -88,9 +88,9 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--border, #e2e8f0);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 12px;
-  background: var(--card-bg, #ffffff);
+  background: var(--bg-surface, #ffffff);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -103,7 +103,7 @@
   margin: 0;
   font-size: 17px;
   font-weight: 700;
-  color: var(--text, #0f172a);
+  color: var(--text-primary, #0f172a);
 }
 
 .crs-course-card-summary {
@@ -149,8 +149,8 @@
 }
 
 .crs-syllabus {
-  background: var(--card-bg, #ffffff);
-  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 12px;
   padding: 12px;
   max-height: calc(100vh - 140px);
@@ -180,7 +180,7 @@
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: var(--text, #0f172a);
+  color: var(--text-primary, #0f172a);
   cursor: pointer;
   font-size: 13px;
 }
@@ -207,7 +207,7 @@
 .course-player-wrap {
   border-radius: 10px;
   overflow: hidden;
-  border: 1px solid var(--border, #e2e8f0);
+  border: 1px solid var(--border-default, #e2e8f0);
   background: #0f172a;
 }
 
@@ -234,7 +234,7 @@
   gap: 8px;
   padding: 8px 12px;
   background: #f8fafc;
-  border-top: 1px solid var(--border, #e2e8f0);
+  border-top: 1px solid var(--border-default, #e2e8f0);
   font-size: 12px;
   color: #475569;
 }
@@ -254,7 +254,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  border-bottom: 1px solid var(--border, #e2e8f0);
+  border-bottom: 1px solid var(--border-default, #e2e8f0);
   padding-bottom: 10px;
   margin: 14px 0;
 }
@@ -263,9 +263,9 @@
   min-height: 36px;
   padding: 6px 14px;
   border-radius: 8px;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default, #cbd5e1);
   background: transparent;
-  color: var(--text, #334155);
+  color: var(--text-primary, #334155);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -280,7 +280,7 @@
 .crs-markdown-body {
   font-size: 15px;
   line-height: 1.75;
-  color: var(--text, #1e293b);
+  color: var(--text-primary, #1e293b);
   word-break: break-word;
 }
 
@@ -316,7 +316,7 @@
 
 .crs-editor-host {
   min-height: 220px;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default, #cbd5e1);
   border-radius: 8px;
   background: #ffffff;
 }
@@ -343,7 +343,7 @@
 }
 
 .crs-attempt-card {
-  border: 1px solid var(--border, #e2e8f0);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 10px;
   padding: 14px;
   margin-top: 12px;
@@ -364,7 +364,7 @@
 }
 
 .crs-peer-card {
-  border: 1px solid var(--border, #e2e8f0);
+  border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 10px;
   padding: 12px 14px;
   margin-bottom: 10px;
@@ -393,7 +393,7 @@
 .crs-select,
 .crs-textarea {
   padding: 8px 10px;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--border-default, #cbd5e1);
   border-radius: 8px;
   font-size: 14px;
   background: #ffffff;
@@ -461,7 +461,7 @@
     min-height: 44px;
     padding: 8px 14px;
     border-radius: 8px;
-    border: 1px solid var(--border, #cbd5e1);
+    border: 1px solid var(--border-default, #cbd5e1);
     background: #ffffff;
     font-size: 14px;
     font-weight: 600;

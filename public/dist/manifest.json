@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.27",
+  "version": "0.9.6.28",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.9111c803.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -9,7 +9,7 @@
     "/css/bond-safety.css": "/dist/assets/css/bond-safety.9b7670aa.css",
     "/css/bond-valuation.css": "/dist/assets/css/bond-valuation.c191f3ec.css",
     "/css/classroom.css": "/dist/assets/css/classroom.0ff33e96.css",
-    "/css/courses.css": "/dist/assets/css/courses.2dd0c2ce.css",
+    "/css/courses.css": "/dist/assets/css/courses.1136c67d.css",
     "/css/feedback.css": "/dist/assets/css/feedback.db970837.css",
     "/css/holdings-review.css": "/dist/assets/css/holdings-review.f8b534d1.css",
     "/css/ipo-report.css": "/dist/assets/css/ipo-report.091a1f68.css",

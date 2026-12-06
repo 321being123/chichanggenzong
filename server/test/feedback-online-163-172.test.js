@@ -386,7 +386,7 @@ async function test(name, fn) {
     const html = read('public/index.html');
     const dom = new JSDOM(html);
     const navTabs = dom.window.document.querySelectorAll('.main-nav .main-tab');
-    assert.strictEqual(navTabs.length, 10, '顶部主导航恢复为 10 个原有入口');
+    assert.strictEqual(navTabs.length, 11, '顶部主导航为 11 个正式入口（含在线课程，不含模拟股市）');
     assert.strictEqual(dom.window.document.querySelector('.main-nav a[href="/classroom.html"]'), null, '主导航不得包含模拟股市入口');
     const sessionJs = read('public/js/session.js');
     assert.ok(sessionJs.includes("href: '/classroom.html'"), '右上角用户菜单继续保留模拟股市入口');

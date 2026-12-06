@@ -43,7 +43,7 @@ function makeClient(baseUrl) {
     const hdrs = Object.assign({}, headers);
     if (cookie) hdrs.cookie = cookie;
     let payload = body;
-    if (body !== undefined && !(body instanceof FormData) && !Buffer.isBuffer(body) && typeof body !== 'string') {
+    if (body !== undefined && !(typeof globalThis.FormData === 'function' && body instanceof globalThis.FormData) && !Buffer.isBuffer(body) && typeof body !== 'string') {
       hdrs['content-type'] = 'application/json';
       payload = JSON.stringify(body);
     }

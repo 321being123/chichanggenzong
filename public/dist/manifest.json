@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.25",
+  "version": "0.9.6.27",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.9111c803.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -91,9 +91,9 @@
     "/js/security-hub.js": "/dist/assets/js/security-hub.4638c1b7.js",
     "/js/session.js": "/dist/assets/js/session.63a0265f.js",
     "/js/site-auth.js": "/dist/assets/js/site-auth.01354e33.js",
-    "/js/stock-analysis-chart.js": "/dist/assets/js/stock-analysis-chart.1f02b95e.js",
+    "/js/stock-analysis-chart.js": "/dist/assets/js/stock-analysis-chart.e1681259.js",
     "/js/stock-analysis-statements.js": "/dist/assets/js/stock-analysis-statements.d2a3b186.js",
-    "/js/stock-analysis-valuation-chart.js": "/dist/assets/js/stock-analysis-valuation-chart.d1abc410.js",
+    "/js/stock-analysis-valuation-chart.js": "/dist/assets/js/stock-analysis-valuation-chart.2a37778a.js",
     "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.53f5dc56.js",
     "/js/stock-selection.js": "/dist/assets/js/stock-selection.f9349a6f.js",
     "/js/utils.js": "/dist/assets/js/utils.932bea96.js",

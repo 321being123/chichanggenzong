@@ -7544,6 +7544,10 @@
         {
           "file": "server/test/feedback-online-212-214.test.js",
           "pattern": "结束日期必须自动归一化为 YYYY-MM-DD 而非留空"
+        },
+        {
+          "file": "server/test/feedback-online-215-216.test.js",
+          "pattern": "末 X 轴刻度必须右对齐（end）防右裁（如 2026/12/4）"
         }
       ],
       "owner": "证券分析",

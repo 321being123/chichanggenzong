@@ -101,7 +101,7 @@ const REPORT_TABLES = Object.freeze({
 // 分红率/分红金额直接取理杏仁年报指标，不再依赖本地分红事件是否采集完整；
 // 现金、短期投资与有息负债用于净现金安全额，利润总额与利息支出用于利息保障倍数。
 const REPORT_SELECTS = Object.freeze({
-  income: 'w.ps_npatoshopc,w.ps_np,w.ps_toi,w.ps_oi,w.ps_beps,w.ps_da,w.ps_d_np_r,w.ps_tp,w.ps_ie,w.ps_fc,w.ps_fe',
+  income: 'w.ps_npatoshopc,w.ps_npatshaoehopc,w.ps_np,w.ps_toi,w.ps_oi,w.ps_beps,w.ps_da,w.ps_d_np_r,w.ps_tp,w.ps_ie,w.ps_fc,w.ps_fe',
   balance: 'w.bs_tetoshopc,w.bs_tetshaoehopc,w.bs_ta,w.bs_tl,w.bs_gw,w.bs_cabb,w.bs_sti,w.bs_cfiafvtpol,w.bs_stl,w.bs_stpl,w.bs_ltl,w.bs_ltpl,w.bs_bp,w.bs_stbp,w.bs_stlcofcb,w.bs_ltlcofcb,w.bs_stll,w.bs_ltll',
   cashflow: 'w.cfs_ncffoa,w.cfs_ncffia',
 });

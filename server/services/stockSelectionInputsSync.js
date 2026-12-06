@@ -189,12 +189,39 @@ function weekdayDates(startDate, endDate) {
 /**
  * B2-3：按本地已覆盖日期求真实缺失起止段。
  * 尾部仅缺 1–5 天时只会得到一个短段，不会重拉 11 年全历史；内部断档按连续缺失日分段。
+ * #216：单股全历史模式（fillBeforeCalendar=true）下，若本地交易日历起点晚于 startDate（如 HKEX 仅从 2016-01-01 起），
+ * 且早年区间尚未覆盖到 startDate 附近，则补出日历起点之前的早年整段，避免历史估值被日历下界静默截断。
  */
-function missingDateSegments({ expected = [], covered = new Set(), startDate, endDate } = {}) {
-  const expectedDays = Array.isArray(expected) && expected.length
+function missingDateSegments({ expected = [], covered = new Set(), startDate, endDate, fillBeforeCalendar = false } = {}) {
+  const hasCalendar = Array.isArray(expected) && expected.length > 0;
+  const expectedDays = hasCalendar
     ? expected.filter(day => day >= startDate && day <= endDate)
     : weekdayDates(startDate, endDate);
   const segments = [];
+  if (fillBeforeCalendar && hasCalendar && startDate && endDate && startDate <= endDate) {
+    const calendarStart = expectedDays.length ? expectedDays[0] : (expected[0] > startDate ? expected[0] : null);
+    if (calendarStart && startDate < calendarStart) {
+      let earliestCovered = null;
+      if (covered && typeof covered.forEach === 'function') {
+        covered.forEach(day => {
+          if (day >= startDate && day <= endDate && (!earliestCovered || day < earliestCovered)) {
+            earliestCovered = day;
+          }
+        });
+      }
+      const gapEnd = earliestCovered && earliestCovered < calendarStart
+        ? addDays(earliestCovered, -1)
+        : addDays(calendarStart, -1);
+      const startMs = Date.parse(`${startDate}T00:00:00Z`);
+      const coveredMs = earliestCovered ? Date.parse(`${earliestCovered}T00:00:00Z`) : NaN;
+      const missingLeadDays = Number.isFinite(coveredMs) && Number.isFinite(startMs)
+        ? (coveredMs - startMs) / 86400000
+        : Infinity;
+      if (gapEnd >= startDate && (!earliestCovered || earliestCovered >= calendarStart || missingLeadDays > 14)) {
+        segments.push({ startDate, endDate: gapEnd > endDate ? endDate : gapEnd });
+      }
+    }
+  }
   expectedDays.forEach((day, index) => {
     if (covered.has(day)) return;
     const previous = expectedDays[index - 1];
@@ -277,11 +304,12 @@ async function collectOne(gap, asOfDate, runContext = null, deps = {}, timing = 
       fsTableType = (profiles[0] && profiles[0].fsTableType) || null;
     } catch (_) { fsTableType = null; }
   }
+  const requestedProfile = gap && gap.profile === 'full' ? 'full' : 'selection_core';
   const financial = window.kinds.length
     ? await readFinancialReportRows({
       tsCode: meta.ts_code, kinds: window.kinds, startDate, endDate: asOfDate, fsTableType,
-      // B2-2：选股补财报只取核心科目批次，不再拉三表全量与原生比较值。
-      profile: 'selection_core',
+      // B2-2：选股补财报默认 selection_core，单股分析刷新可显式传 profile='full' 获取完整三表与分红/安全性科目（#215）。
+      profile: requestedProfile,
     })
     : null;
   if (financial) {
@@ -476,11 +504,12 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
   const calendar = typeof loadCalendar === 'function'
     ? await Promise.resolve(loadCalendar({ startDate: valuationStart, endDate: asOfDate })).catch(() => [])
     : [];
+  const fillBeforeCalendar = Boolean(requestedHistoryStart);
   const valuationSegments = missingDateSegments({
-    expected: calendar, covered: coverage.valuation, startDate: valuationStart, endDate: asOfDate,
+    expected: calendar, covered: coverage.valuation, startDate: valuationStart, endDate: asOfDate, fillBeforeCalendar,
   });
   const barSegments = missingDateSegments({
-    expected: calendar, covered: coverage.bars, startDate: priceStart, endDate: asOfDate,
+    expected: calendar, covered: coverage.bars, startDate: priceStart, endDate: asOfDate, fillBeforeCalendar,
   });
   let rawValuations = [];
   let partial = false;

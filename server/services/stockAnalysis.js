@@ -309,6 +309,7 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
   const hasIndicator = Boolean(existing.rows[0] && existing.rows[0].has_indicator);
   const hasReports = Boolean(existing.rows[0] && existing.rows[0].has_reports);
   const firstDaily = existing.rows[0] && dateText(existing.rows[0].first_daily);
+  const firstValuation = existing.rows[0] && dateText(existing.rows[0].first_valuation);
   const financialStart = hasReports ? yearsAgo(120) : (meta.list_date || '19900101');
   const [income, balance, cashflow] = await Promise.all(Object.entries(financialFields)
     .map(([api, fields]) => fetchPartitioned(api, tsCode, financialStart, today, fields)));
@@ -333,9 +334,11 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
   ]);
   const lastTenYears = yearsAgo(3653), listDate = meta.list_date || lastTenYears;
   const incrementalStart = yearsAgo(14);
-  const hasListingHistory = firstDaily && firstDaily <= tsDateStr(new Date(new Date(`${isoDate(listDate)}T00:00:00+08:00`).getTime() + 31 * DAY));
+  const listingThreshold = tsDateStr(new Date(new Date(`${isoDate(listDate)}T00:00:00+08:00`).getTime() + 31 * DAY));
+  const hasListingHistory = firstDaily && firstDaily <= listingThreshold;
+  const hasValuationListingHistory = firstValuation && firstValuation <= listingThreshold;
   const priceStart = hasDaily && hasListingHistory ? incrementalStart : listDate;
-  const basicStart = hasDaily ? incrementalStart : listDate;
+  const basicStart = hasDaily && hasValuationListingHistory ? incrementalStart : listDate;
   const basicFields='ts_code,trade_date,close,pe,pe_ttm,pb,dv_ttm,total_share,float_share,free_share,total_mv,circ_mv';
   const [daily, factors, fetchedBasics] = await Promise.all([
     fetchPartitioned('daily', tsCode, priceStart, today, 'ts_code,trade_date,close'),

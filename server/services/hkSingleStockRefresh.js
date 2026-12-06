@@ -29,12 +29,15 @@ function isAdjustmentTailStale(coverage) {
 
 function needsEarlierFullHistory(coverage, historyStartDate, fullHistoryDone) {
   if (fullHistoryDone || !historyStartDate) return false;
-  // 若本地最早财报或最早日线比上市日晚超过 1 年，说明仍处于 11/12 年选股窗口，需向下补齐至上市日（#212/#213）。
-  const threshold = shiftIsoDate(historyStartDate, 370);
-  if (!threshold) return false;
-  const reportsTooLate = !coverage.reportsMinDate || String(coverage.reportsMinDate).slice(0, 10) > threshold;
-  const barsTooLate = !coverage.barsMinDate || String(coverage.barsMinDate).slice(0, 10) > threshold;
-  return reportsTooLate || barsTooLate;
+  // 若本地最早财报、日线、估值或复权因子仍滞后于上市日，说明仍处于选股窗口或部分域未补齐，需向下补齐至上市日（#212/#213/#216）。
+  const marketThreshold = shiftIsoDate(historyStartDate, 45);
+  const reportThreshold = shiftIsoDate(historyStartDate, 370);
+  if (!marketThreshold || !reportThreshold) return false;
+  const reportsTooLate = !coverage.reportsMinDate || String(coverage.reportsMinDate).slice(0, 10) > reportThreshold;
+  const barsTooLate = !coverage.barsMinDate || String(coverage.barsMinDate).slice(0, 10) > marketThreshold;
+  const valuationTooLate = !coverage.valuationMinDate || String(coverage.valuationMinDate).slice(0, 10) > marketThreshold;
+  const adjustmentsTooLate = !coverage.adjustmentsMinDate || String(coverage.adjustmentsMinDate).slice(0, 10) > marketThreshold;
+  return reportsTooLate || barsTooLate || valuationTooLate || adjustmentsTooLate;
 }
 
 function coverageOf(domain, coverage) {
@@ -79,7 +82,7 @@ async function collectMissingDomains({ tsCode, asOfDate, missing, inputs, covera
   }
   if (needsFacts) {
     try {
-      const factGap = { code: tsCode };
+      const factGap = { code: tsCode, profile: 'full' };
       if (historyStartDate && needFullHistory) factGap.historyStartDate = historyStartDate;
       attempts.push({ domain: 'hk_facts', result: await syncInputs.collectOne(factGap, asOfDate) });
     } catch (error) { attempts.push({ domain: 'hk_facts', error: error.message }); }
@@ -196,10 +199,15 @@ async function runHkSingleStockRefresh(options = {}) {
   const attemptFailures = attemptFailuresByDomain(attempts);
   // 采集后重查本地事实：接口成功但没落库不算覆盖。
   coverage = await readCoverage(tsCode);
-  if (historyStartDate && !fullHistoryDone && !attemptFailures.has('bars') && !attemptFailures.has('reports')) {
+  if (historyStartDate && !fullHistoryDone && !attemptFailures.has('bars') && !attemptFailures.has('valuation') && !attemptFailures.has('reports')) {
     await cursorsApi.markDatasetSuccess(scope, 'full_history', {
       lastSuccessDate: targetDate,
-      cursorPayload: { historyStartDate, barsMinDate: coverage.barsMinDate || null, reportsMinDate: coverage.reportsMinDate || null },
+      cursorPayload: {
+        historyStartDate,
+        barsMinDate: coverage.barsMinDate || null,
+        valuationMinDate: coverage.valuationMinDate || null,
+        reportsMinDate: coverage.reportsMinDate || null,
+      },
     });
   }
 

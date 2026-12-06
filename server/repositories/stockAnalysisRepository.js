@@ -88,21 +88,65 @@ async function loadAnalysisInputs(params, tx) {
     runner.query(`SELECT r.raw_payload data FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments i ON i.instrument_id=ci.instrument_id WHERE i.canonical_code=$1 AND r.report_kind='indicator' AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper($1)`, [tsCode]),
     runner.query(`SELECT a.raw_payload data FROM fundamental.corporate_actions a JOIN core.instruments i ON i.instrument_id=a.instrument_id WHERE i.canonical_code=$1 AND a.action_type='dividend'`, [tsCode]),
     runner.query(`SELECT g.raw_payload data FROM fundamental.earnings_guidance g JOIN core.company_instruments ci ON ci.company_id=g.company_id JOIN core.instruments i ON i.instrument_id=ci.instrument_id WHERE i.canonical_code=$1`, [tsCode]),
-    runner.query(`SELECT DISTINCT ON (v.trade_date) to_char(v.trade_date,'YYYYMMDD') trade_date,b.close,a.adj_factor,v.pe_static pe,v.pe_ttm,v.pb,v.dividend_yield_ttm*100 dv_ttm,
-      s.total_shares/10000 total_share,v.total_market_cap/10000 total_mv,s.circulating_shares/10000 float_share,s.free_float_shares/10000 free_share,v.circulating_market_cap/10000 circ_mv
-      FROM market.daily_valuations v JOIN core.instruments i ON i.instrument_id=v.instrument_id
-      JOIN ops.data_sources ds ON ds.source_id=v.source_id
-      LEFT JOIN LATERAL (SELECT close FROM market.daily_bars x
-        WHERE x.instrument_id=v.instrument_id AND x.trade_date=v.trade_date
-        ORDER BY (x.source_id=v.source_id) DESC,x.source_id LIMIT 1) b ON true
-      LEFT JOIN LATERAL (SELECT adj_factor FROM market.adjustment_factors x
-        WHERE x.instrument_id=v.instrument_id AND x.trade_date=v.trade_date
-        ORDER BY (x.source_id=v.source_id) DESC,x.source_id LIMIT 1) a ON true
-      LEFT JOIN LATERAL (SELECT * FROM market.share_capital_history s WHERE s.instrument_id=v.instrument_id AND s.effective_date<=v.trade_date ORDER BY s.effective_date DESC LIMIT 1) s ON true
-      WHERE i.canonical_code=$1 AND ds.source_code IN ('lixinger_official','tushare')
-      -- 换成官方来源后同一交易日会有两行（官方 + 原来源），序列必须按日期只取一行，
-      -- 否则图表出现重复日期点、分位样本被重复计数。择一规则与其它读取端一致：官方优先。
-      ORDER BY v.trade_date, CASE WHEN ds.source_code='lixinger_official' THEN 0 ELSE 1 END`, [tsCode]),
+    // #216：以 daily_valuations 与（不晚于最新估值日的）daily_bars 交易日并集驱动，
+    // 既避免早年仅有日线/复权因子但缺估值的交易日被截断，又保证末尾最新估值日不被无估值尾巴覆盖。
+    runner.query(`WITH target_inst AS (
+        SELECT instrument_id FROM core.instruments WHERE canonical_code=$1 LIMIT 1
+      ), latest_val_day AS (
+        SELECT max(v.trade_date) AS max_date
+          FROM market.daily_valuations v
+          JOIN target_inst ti ON ti.instrument_id=v.instrument_id
+          JOIN ops.data_sources ds ON ds.source_id=v.source_id
+         WHERE ds.source_code IN ('lixinger_official','tushare')
+      ), all_dates AS (
+        SELECT v.instrument_id, v.trade_date
+          FROM market.daily_valuations v
+          JOIN target_inst ti ON ti.instrument_id=v.instrument_id
+          JOIN ops.data_sources ds ON ds.source_id=v.source_id
+         WHERE ds.source_code IN ('lixinger_official','tushare')
+        UNION
+        SELECT b.instrument_id, b.trade_date
+          FROM market.daily_bars b
+          JOIN target_inst ti ON ti.instrument_id=b.instrument_id
+          JOIN ops.data_sources ds ON ds.source_id=b.source_id
+          CROSS JOIN latest_val_day lv
+         WHERE ds.source_code IN ('lixinger_official','tushare')
+           AND (lv.max_date IS NULL OR b.trade_date <= lv.max_date)
+      )
+      SELECT to_char(d.trade_date,'YYYYMMDD') trade_date,b.close,a.adj_factor,v.pe_static pe,v.pe_ttm,v.pb,v.dividend_yield_ttm*100 dv_ttm,
+        s.total_shares/10000 total_share,v.total_market_cap/10000 total_mv,s.circulating_shares/10000 float_share,s.free_float_shares/10000 free_share,v.circulating_market_cap/10000 circ_mv
+      FROM all_dates d
+      LEFT JOIN LATERAL (
+        SELECT x.pe_static,x.pe_ttm,x.pb,x.dividend_yield_ttm,x.total_market_cap,x.circulating_market_cap,x.source_id
+          FROM market.daily_valuations x
+          JOIN ops.data_sources ds ON ds.source_id=x.source_id
+         WHERE x.instrument_id=d.instrument_id AND x.trade_date=d.trade_date
+           AND ds.source_code IN ('lixinger_official','tushare')
+         ORDER BY CASE WHEN ds.source_code='lixinger_official' THEN 0 ELSE 1 END, x.source_id
+         LIMIT 1
+      ) v ON true
+      LEFT JOIN LATERAL (
+        SELECT x.close FROM market.daily_bars x
+          LEFT JOIN ops.data_sources ds ON ds.source_id=x.source_id
+         WHERE x.instrument_id=d.instrument_id AND x.trade_date=d.trade_date
+         ORDER BY (v.source_id IS NOT NULL AND x.source_id=v.source_id) DESC,
+                  CASE WHEN ds.source_code='lixinger_official' THEN 0 WHEN ds.source_code='tushare' THEN 1 ELSE 2 END,
+                  x.source_id
+         LIMIT 1
+      ) b ON true
+      LEFT JOIN LATERAL (
+        SELECT x.adj_factor FROM market.adjustment_factors x
+         WHERE x.instrument_id=d.instrument_id AND x.trade_date=d.trade_date
+         ORDER BY (v.source_id IS NOT NULL AND x.source_id=v.source_id) DESC, x.source_id
+         LIMIT 1
+      ) a ON true
+      LEFT JOIN LATERAL (
+        SELECT total_shares,circulating_shares,free_float_shares
+          FROM market.share_capital_history s
+         WHERE s.instrument_id=d.instrument_id AND s.effective_date<=d.trade_date
+         ORDER BY s.effective_date DESC LIMIT 1
+      ) s ON true
+      ORDER BY d.trade_date`, [tsCode]),
     runner.query(`SELECT ds.source_code source,to_char(e.event_date,'YYYYMMDD') event_date,e.title,d.url,e.event_type category,e.is_official
       FROM event.company_events e JOIN ops.data_sources ds ON ds.source_id=e.source_id LEFT JOIN event.documents d ON d.document_id=e.document_id
       JOIN core.company_instruments ci ON ci.company_id=e.company_id JOIN core.instruments i ON i.instrument_id=ci.instrument_id
@@ -188,12 +232,13 @@ async function readInstrumentRawData(params, tx) {
   return rows[0] ? rows[0].raw_data : null;
 }
 
-// 覆盖度标记：是否已有行情/指标/三表，以及最早行情日期。
+// 覆盖度标记：是否已有行情/估值/指标/三表，以及最早行情与估值日期。
 async function readCoverageFlags(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(`SELECT
     EXISTS(SELECT 1 FROM market.daily_bars b JOIN market.adjustment_factors a ON a.instrument_id=b.instrument_id AND a.trade_date=b.trade_date JOIN core.instruments i ON i.instrument_id=b.instrument_id WHERE i.canonical_code=$1 AND b.close IS NOT NULL AND a.adj_factor IS NOT NULL) has_daily,
     (SELECT min(to_char(b.trade_date,'YYYYMMDD')) FROM market.daily_bars b JOIN market.adjustment_factors a ON a.instrument_id=b.instrument_id AND a.trade_date=b.trade_date JOIN core.instruments i ON i.instrument_id=b.instrument_id WHERE i.canonical_code=$1 AND b.close IS NOT NULL AND a.adj_factor IS NOT NULL) first_daily,
+    (SELECT min(to_char(v.trade_date,'YYYYMMDD')) FROM market.daily_valuations v JOIN core.instruments i ON i.instrument_id=v.instrument_id WHERE i.canonical_code=$1) first_valuation,
     EXISTS(SELECT 1 FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments i ON i.instrument_id=ci.instrument_id WHERE i.canonical_code=$1 AND r.report_kind='indicator' AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper($1)) has_indicator,
     EXISTS(SELECT 1 FROM fundamental.financial_reports r JOIN core.company_instruments ci ON ci.company_id=r.company_id JOIN core.instruments i ON i.instrument_id=ci.instrument_id WHERE i.canonical_code=$1 AND r.report_kind='income' AND upper(COALESCE(r.raw_payload->>'ts_code',''))=upper($1)) has_reports`, [params.tsCode]);
   return rows[0] || {};

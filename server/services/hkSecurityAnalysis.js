@@ -18,7 +18,9 @@ const { FORMULA_VERSION: STATEMENT_FORMULA_VERSION } = require('./hkStockStateme
 // 分红率/分红金额优先取官方年报指标（ps.d_np_r / ps.da），不再依赖本地分红事件是否完整。
 const HK_FACT_COLUMNS = Object.freeze({
   income: Object.freeze({
-    profit: ['ps_npatoshopc', 'ps_np'], revenue: ['ps_toi', 'ps_oi'], eps: ['ps_beps'],
+    // #215：港股选股核心批次（selection_core）与部分新股/早期年报只提供归母股东及其他权益持有者净利润（ps.npatshaoehopc），
+    // 与资产负债表 equity 同口径加入候选，避免 2013 年及之前年报利润被误读为 null（分红有了、利润没有）。
+    profit: ['ps_npatoshopc', 'ps_npatshaoehopc', 'ps_np'], revenue: ['ps_toi', 'ps_oi'], eps: ['ps_beps'],
     dividendAmount: ['ps_da'], payoutRatioSource: ['ps_d_np_r'],
     totalProfit: ['ps_tp'], interestExpense: ['ps_ie', 'ps_fc', 'ps_fe'],
   }),
@@ -325,7 +327,20 @@ function buildHkAnalysis(data, options = {}) {
   // 不同报表的 source_version 通常不同，必须按报表类型选取，不能假定同年报都在同一组。
   const ofKind = (group, kind) => (group.report_ids || []).some(item => item.kind === kind);
   const incomeFacts = consolidatedFacts.filter(group => ofKind(group, 'income'));
-  const annual = incomeFacts.filter(isAnnual);
+  // #215：同一自然年若因变更财年截止日出现两份年报（如 02314.HK 的 2012-03-31 与 2012-12-31），
+  // 按自然年去重（保留该年最新一期且优先保留有有效利润的年报），避免图表出现重复年份与累计分红重复挂接。
+  const annualByYear = new Map();
+  for (const group of incomeFacts.filter(isAnnual)) {
+    const yr = String(group.period_end || '').slice(0, 4);
+    if (!/^\d{4}$/.test(yr)) continue;
+    const prev = annualByYear.get(yr);
+    if (!prev) {
+      annualByYear.set(yr, group);
+    } else if (prev.profit === null && group.profit !== null && !group.currency_unverified) {
+      annualByYear.set(yr, group);
+    }
+  }
+  const annual = [...annualByYear.values()];
   const latestFact = consolidatedFacts[0] || null;
   const latestAnnual = annual[0] || null;
   const interimFacts = incomeFacts.filter(group => !isAnnual(group));

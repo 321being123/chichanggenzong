@@ -296,6 +296,12 @@ function loadInputsSyncWithRealQueue(store, gaps) {
     readInputGapQueue: store.readInputGapQueue,
     findInstrumentMeta: async () => null,
   });
+  stub(path.join(__dirname, '..', 'services', 'diskGuard'), {
+    checkHistoryCollectionSpace: async () => ({
+      readable: true, suspended: false,
+      freeBytes: 50 * 1024 ** 3, totalBytes: 100 * 1024 ** 3, minFreeBytes: 15 * 1024 ** 3,
+    }),
+  });
   // 行业分类取数走数据访问层替身；写库入口留空，避免测试连数据库。
   const marketDatasets = require('../dataAccess/marketDatasets');
   marketDatasets.readIndustryClassification = async ({ tsCode }) => {

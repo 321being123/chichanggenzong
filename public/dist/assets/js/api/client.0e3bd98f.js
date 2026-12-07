@@ -280,6 +280,11 @@
     patch: function (path, body, options) {
       return request(path, Object.assign({ method: 'PATCH', headers: jsonHeaders(), body: JSON.stringify(body === undefined ? {} : body) }, options || {}));
     },
-    del: function (path, options) { return request(path, Object.assign({ method: 'DELETE' }, options || {})); },
+    del: delRequest,
+    delete: delRequest,
   };
+
+  function delRequest(path, options) {
+    return request(path, Object.assign({ method: 'DELETE' }, options || {}));
+  }
 })(typeof window !== 'undefined' ? window : globalThis);

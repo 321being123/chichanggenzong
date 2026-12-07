@@ -110,6 +110,12 @@ function buildEnv(options = {}) {
   stub(DATASETS, datasetsStub);
   stub(STORE, storeStub);
   stub(SELECTION, selectionStub);
+  stub('../services/diskGuard', {
+    checkHistoryCollectionSpace: async () => ({
+      readable: true, suspended: false,
+      freeBytes: 50 * 1024 ** 3, totalBytes: 100 * 1024 ** 3, minFreeBytes: 15 * 1024 ** 3,
+    }),
+  });
   const servicePath = require.resolve(SERVICE);
   delete require.cache[servicePath];
   const service = require(SERVICE);

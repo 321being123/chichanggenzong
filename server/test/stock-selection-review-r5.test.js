@@ -164,6 +164,12 @@ function loadInputsSync(store, gaps) {
     readInputGapQueue: store.readInputGapQueue,
     findInstrumentMeta: async () => null,
   });
+  stub(path.join(__dirname, '..', 'services', 'diskGuard'), {
+    checkHistoryCollectionSpace: async () => ({
+      readable: true, suspended: false,
+      freeBytes: 50 * 1024 ** 3, totalBytes: 100 * 1024 ** 3, minFreeBytes: 15 * 1024 ** 3,
+    }),
+  });
   const marketDatasets = require('../dataAccess/marketDatasets');
   const requests = [];
   marketDatasets.readIndustryClassification = async ({ tsCode }) => {

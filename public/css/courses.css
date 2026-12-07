@@ -219,6 +219,297 @@
 .crs-badge--revision { background: #fee2e2; color: #b91c1c; }
 .crs-badge--submitted { background: #e0f2fe; color: #0369a1; }
 .crs-badge--archived { background: #e2e8f0; color: #475569; }
+.crs-badge--draft { background: #fef3c7; color: #92400e; }
+.crs-mb-0 { margin-bottom: 0; }
+
+/* ========== 课程 -> 章节 -> 课时 三级逻辑节点视觉层级体系（修复 #227） ========== */
+.crs-node-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.crs-node-tag--course {
+  background: #1e40af;
+  color: #ffffff;
+  border: 1px solid #1e3a8a;
+}
+
+.crs-node-tag--chapter {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+
+.crs-node-tag--lesson {
+  background: #f0fdfa;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
+}
+
+.crs-course-nav-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.crs-course-nav-head .crs-lesson-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crs-admin-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.crs-course-node-card {
+  border-top: 3px solid var(--primary, #2563eb);
+}
+
+.crs-node-course-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #eff6ff 0%, #f8fafc 100%);
+  border: 1px solid #bfdbfe;
+}
+
+.crs-node-course-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.crs-node-course-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+}
+
+.crs-node-course-stats {
+  font-size: 13px;
+  color: var(--text-muted, #475569);
+  white-space: nowrap;
+}
+
+.crs-actions-row--between {
+  justify-content: space-between;
+}
+
+.crs-btn-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.crs-panel-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.crs-chapter-create-bar {
+  margin-top: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle, #f8fafc);
+  border: 1px dashed var(--border-strong, #cbd5e1);
+}
+
+.crs-outline-empty {
+  margin-top: 12px;
+  border: 1px dashed var(--border-default, #e2e8f0);
+  border-radius: 10px;
+  background: var(--bg-subtle, #f8fafc);
+}
+
+.crs-chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+/* 二级节点：章节容器（浅灰蓝分组面板 + 左侧品牌蓝结构竖条 + 独立顶栏） */
+.crs-chapter-node {
+  border: 1px solid var(--border-strong, #cbd5e1);
+  border-left: 4px solid var(--primary, #2563eb);
+  border-radius: 12px;
+  background: var(--bg-subtle, #f8fafc);
+  overflow: hidden;
+}
+
+.crs-chapter-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #eef2ff;
+  border-bottom: 1px solid var(--border-default, #dbeafe);
+}
+
+.crs-chapter-node-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.crs-chapter-node-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+}
+
+.crs-chapter-node-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #64748b);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.crs-chapter-node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 三级节点：章节内缩进课时树（左侧竖向导引线 + 横向树枝 + 纯白紧凑条目） */
+.crs-lesson-tree {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 16px 14px 26px;
+  padding-left: 16px;
+  border-left: 2px solid #bfdbfe;
+}
+
+.crs-lesson-tree-empty {
+  padding: 14px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong, #cbd5e1);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-muted, #64748b);
+  font-size: 13px;
+}
+
+.crs-lesson-node {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 14px;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-left: 3px solid #14b8a6;
+  border-radius: 10px;
+  background: var(--bg-surface, #ffffff);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.crs-lesson-node::before {
+  content: '';
+  position: absolute;
+  left: -19px;
+  top: 50%;
+  width: 16px;
+  height: 2px;
+  background: #bfdbfe;
+}
+
+.crs-lesson-node:hover {
+  border-color: #94a3b8;
+  border-left-color: #0d9488;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.crs-lesson-node-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.crs-lesson-node-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.crs-lesson-node-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+}
+
+.crs-lesson-node-sub {
+  font-size: 12px;
+  color: var(--text-muted, #64748b);
+  line-height: 1.45;
+}
+
+.crs-lesson-node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 前台学习大纲章节与课时树 */
+.crs-syllabus-chapter {
+  margin-top: 12px;
+}
+
+.crs-syllabus-lessons {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-default, #e2e8f0);
+}
+
+.crs-syllabus-lesson-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 
 /* 学习页桌面双栏 */
 .crs-study-layout {
@@ -238,11 +529,16 @@
 }
 
 .crs-chapter-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   font-weight: 700;
-  color: var(--text-muted, #475569);
+  color: var(--text-primary, #334155);
   margin: 12px 0 6px;
-  padding: 0 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle, #f8fafc);
 }
 
 .crs-chapter-title:first-child {
@@ -569,8 +865,16 @@
 }
 
 .crs-editor-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-muted, #64748b);
+}
+
+.crs-breadcrumb-sep {
+  color: var(--border-strong, #94a3b8);
 }
 
 .crs-editor-topbar-actions {
@@ -835,5 +1139,24 @@
   .crs-fallback-textarea {
     font-size: 16px;
     min-height: 44px;
+  }
+
+  .crs-chapter-node-head {
+    padding: 10px 12px;
+  }
+
+  .crs-lesson-tree {
+    margin: 10px 10px 10px 14px;
+    padding-left: 12px;
+  }
+
+  .crs-lesson-node::before {
+    left: -15px;
+    width: 12px;
+  }
+
+  .crs-lesson-node-actions {
+    width: 100%;
+    justify-content: flex-start;
   }
 }

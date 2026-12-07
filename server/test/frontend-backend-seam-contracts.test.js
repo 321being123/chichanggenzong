@@ -357,6 +357,58 @@ async function test(name, fn) {
     }
   });
 
+  await test('SEAM-09 全站前端对 siteApi / apiClient() 的成员方法调用 100% 存在于真实 client.js（防 #200/#226 方法名断层复发）', () => {
+    const acorn = require('acorn');
+    const walk = require('acorn-walk');
+    const env = bootFrontendEnv({
+      rootDir: ROOT,
+      html: '<div id="seam-api-probe"></div>',
+      scripts: ['js/api/client.js'],
+      fetch: () => new Promise(() => {}),
+    });
+    try {
+      const realMethods = new Set(
+        Object.keys(env.window.siteApi || {}).filter((k) => typeof env.window.siteApi[k] === 'function')
+      );
+      assert.ok(realMethods.has('del') && realMethods.has('delete') && realMethods.has('patch'), 'siteApi 必须暴露 del/delete/patch');
+
+      const jsFiles = [
+        ...walkFrontendJs(path.join(ROOT, 'public', 'js')),
+        ...walkFrontendJs(path.join(ROOT, 'public', 'shared')),
+      ];
+      const missingCalls = [];
+      for (const file of jsFiles) {
+        const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+        const src = fs.readFileSync(file, 'utf8');
+        let ast;
+        try {
+          ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script', locations: true });
+        } catch (_) {
+          ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+        }
+        walk.simple(ast, {
+          CallExpression(node) {
+            const callee = node.callee;
+            if (!callee || callee.type !== 'MemberExpression' || callee.computed || !callee.property) return;
+            const method = callee.property.name;
+            const obj = callee.object;
+            const isSiteApiObj =
+              (obj.type === 'Identifier' && obj.name === 'siteApi') ||
+              (obj.type === 'MemberExpression' && !obj.computed && obj.property && obj.property.name === 'siteApi') ||
+              (obj.type === 'CallExpression' && obj.callee && obj.callee.type === 'Identifier' && obj.callee.name === 'apiClient');
+            if (isSiteApiObj && !realMethods.has(method)) {
+              const line = node.loc && node.loc.start ? node.loc.start.line : '?';
+              missingCalls.push(`${rel}:${line} 调用了 siteApi 上不存在的方法 .${method}()`);
+            }
+          },
+        });
+      }
+      assert.deepStrictEqual(missingCalls, [], `发现未在 client.js 实现的 siteApi 方法调用: ${missingCalls.join('; ')}`);
+    } finally {
+      env.close();
+    }
+  });
+
   console.log(`\nfrontend-backend-seam-contracts: ${passed} 通过 / ${failed} 失败`);
   if (failed > 0) {
     failures.forEach((f) => console.error(' - ' + f));

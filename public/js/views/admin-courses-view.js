@@ -293,20 +293,34 @@
     return '';
   }
 
+  function statusBadgeClass(status) {
+    if (status === 'published') return ' crs-badge--pass';
+    if (status === 'archived') return ' crs-badge--archived';
+    return ' crs-badge--draft';
+  }
+
   function lessonEditorViewHtml(state) {
     var ed = state.lessonEditor;
     var isEdit = !!ed.lessonId;
     var courseTitle = (state.courseDetail && state.courseDetail.course && state.courseDetail.course.title) || '';
     var html = '<div class="crs-card crs-lesson-editor-page">';
 
-    // 顶栏面包屑与主操作
+    // 顶栏三级节点归属面包屑与主操作（修复 #227）
     html += '<div class="crs-editor-topbar">';
     html += '<div class="crs-editor-topbar-left">';
-    html += '<button type="button" class="crs-pill-btn" data-acrs-act="close-lesson-editor">&larr; 返回课程设置</button>';
+    html += '<button type="button" class="crs-pill-btn" data-acrs-act="close-lesson-editor">&larr; 返回课程编排</button>';
     html += '<div class="crs-editor-heading-group">';
-    html += '<h3 class="crs-section-title">' + (isEdit ? '编辑课时' : '新增课时') + '</h3>';
-    html += '<div class="crs-editor-breadcrumb">' + esc(courseTitle)
-      + (ed.chapterTitle ? (' / 章节：' + esc(ed.chapterTitle)) : '') + '</div>';
+    html += '<div class="crs-editor-breadcrumb">'
+      + '<span class="crs-node-tag crs-node-tag--course">课程</span><span>' + esc(courseTitle) + '</span>';
+    if (ed.chapterTitle) {
+      html += '<span class="crs-breadcrumb-sep">/</span>'
+        + '<span class="crs-node-tag crs-node-tag--chapter">章节</span><span>' + esc(ed.chapterTitle) + '</span>';
+    }
+    html += '<span class="crs-breadcrumb-sep">/</span>'
+      + '<span class="crs-node-tag crs-node-tag--lesson">课时</span>'
+      + '<span>' + (isEdit ? ('编辑：' + esc(ed.title || '未命名课时')) : '新增课时') + '</span>'
+      + '</div>';
+    html += '<h3 class="crs-section-title">' + (isEdit ? '编辑课时内容' : '新增课时内容') + '</h3>';
     html += '</div></div>';
     html += '<div class="crs-editor-topbar-actions">';
     html += '<button type="button" class="crs-pill-btn" data-acrs-act="close-lesson-editor"' + (state.saving ? ' disabled' : '') + '>取消</button>';
@@ -405,8 +419,8 @@
       html += '<div class="crs-course-list">';
       manageCourses.forEach(function (c) {
         var active = String(state.selectedCourseId) === String(c.id);
-        html += '<button type="button" class="crs-lesson-item' + (active ? ' active' : '') + '" data-acrs-act="select-course" data-course-id="' + esc(c.id) + '">';
-        html += '<span class="crs-lesson-title">' + esc(c.title) + '</span>';
+        html += '<button type="button" class="crs-lesson-item crs-course-nav-item' + (active ? ' active' : '') + '" data-acrs-act="select-course" data-course-id="' + esc(c.id) + '">';
+        html += '<span class="crs-course-nav-head"><span class="crs-node-tag crs-node-tag--course">课程</span><span class="crs-lesson-title">' + esc(c.title) + '</span></span>';
         html += '<span class="crs-lesson-meta">' + esc(labelOf(STATUS_LABELS, c.status)) + ' · ' + esc(labelOf(ACCESS_LABELS, c.accessLevel)) + ' · ' + esc(c.lessonCount) + ' 节</span>';
         html += '</button>';
       });
@@ -414,14 +428,29 @@
     }
     html += '</div>';
 
-    // 右侧课程详情编排
-    html += '<div class="crs-card crs-admin-detail">';
+    // 右侧课程详情编排（三级逻辑节点清晰分层：课程 -> 章节 -> 课时，修复 #227）
+    html += '<div class="crs-admin-detail-stack">';
     if (!state.courseDetail) {
-      html += '<div class="crs-empty">请从左侧选择一门课程进行排课与权限管理。</div>';
+      html += '<div class="crs-card crs-admin-detail"><div class="crs-empty">请从左侧选择一门课程进行排课与权限管理。</div></div>';
     } else {
       var d = state.courseDetail;
       var c = d.course;
-      html += '<h3 class="crs-section-title">课程设置：' + esc(c.title) + '</h3>';
+      var chapters = d.chapters || [];
+      var totalLessons = 0;
+      chapters.forEach(function (ch) { totalLessons += (ch.lessons || []).length; });
+
+      // 一级节点：课程总览与基础设置卡片
+      html += '<section class="crs-card crs-admin-detail crs-course-node-card">';
+      html += '<div class="crs-node-course-banner">';
+      html += '<div class="crs-node-course-banner-main">'
+        + '<span class="crs-node-tag crs-node-tag--course">课程</span>'
+        + '<h3 class="crs-node-course-title">' + esc(c.title) + '</h3>'
+        + '<span class="crs-badge' + statusBadgeClass(c.status) + '">' + esc(labelOf(STATUS_LABELS, c.status)) + '</span>'
+        + '<span class="crs-badge crs-badge--login">' + esc(labelOf(ACCESS_LABELS, c.accessLevel)) + '</span>'
+        + '</div>';
+      html += '<div class="crs-node-course-stats">共 <strong>' + chapters.length + '</strong> 章 · <strong>' + totalLessons + '</strong> 节课时</div>';
+      html += '</div>';
+
       html += '<div class="crs-form-grid crs-form-grid--3">';
       html += '<div class="crs-field"><label for="acrs-course-title">课程标题</label><input class="crs-input" id="acrs-course-title" value="' + esc(c.title) + '"></div>';
       html += '<div class="crs-field"><label for="acrs-course-access">访问档位</label><select class="crs-select" id="acrs-course-access">'
@@ -437,61 +466,95 @@
         + '</select></div>';
       html += '</div>';
       html += '<div class="crs-field crs-mt-sm"><label for="acrs-course-summary">课程简介</label><textarea class="crs-textarea" id="acrs-course-summary" rows="2">' + esc(c.summary) + '</textarea></div>';
-      html += '<div class="crs-actions-row">'
+      html += '<div class="crs-actions-row crs-actions-row--between">'
         + '<label class="crs-checkbox-label"><input type="checkbox" id="acrs-course-bili-link"' + (c.showBilibiliLink ? ' checked' : '') + '> 展示「去 B 站打开高清原片 ↗」链接</label>'
+        + '<div class="crs-btn-cluster">'
         + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="save-course">保存课程设置</button>'
-        + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-course">删除（零作业可用）</button>'
+        + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-course">删除课程（零作业可用）</button>'
+        + '</div></div>';
+      html += '</section>';
+
+      // 二级与三级节点：章节容器 -> 缩进课时树
+      html += '<section class="crs-card crs-admin-detail crs-Outline-card">';
+      html += '<div class="crs-panel-block-head">'
+        + '<div><h4 class="crs-section-heading crs-mb-0">课程目录编排（章节与课时）</h4>'
+        + '<p class="crs-field-hint crs-mt-xs">结构层级：<span class="crs-node-tag crs-node-tag--course">课程</span> &rsaquo; <span class="crs-node-tag crs-node-tag--chapter">章节</span> &rsaquo; <span class="crs-node-tag crs-node-tag--lesson">课时</span>（含每节课后作业收件与完结互看双开关）</p></div>'
+        + '</div>';
+      html += '<div class="crs-actions-row crs-chapter-create-bar">'
+        + '<input class="crs-input crs-input--grow" id="acrs-new-chapter-title" placeholder="输入新章节名称（例如：第一章 财报阅读基础）…">'
+        + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="add-chapter">+ 添加章节</button>'
         + '</div>';
 
-      // 章节与课时
-      html += '<div class="crs-divider"></div><h4 class="crs-section-heading">章节与课时（含收件与互看独立双开关）</h4>';
-      html += '<div class="crs-actions-row">'
-        + '<input class="crs-input crs-input--grow" id="acrs-new-chapter-title" placeholder="输入新章节名称…">'
-        + '<button type="button" class="crs-pill-btn" data-acrs-act="add-chapter">+ 添加章节</button>'
-        + '</div>';
-
-      (d.chapters || []).forEach(function (ch) {
-        html += '<div class="crs-attempt-card">';
-        html += '<div class="crs-actions-row crs-actions-row--head"><strong>章节：' + esc(ch.title) + '</strong>'
-          + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="open-new-lesson" data-chapter-id="' + esc(ch.id) + '">+ 新增课时</button>'
-          + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-chapter" data-chapter-id="' + esc(ch.id) + '">删章节</button>'
-          + '</div>';
-        (ch.lessons || []).forEach(function (l) {
-          var st = l.homeworkStats || { submitted: 0, needsRevision: 0, passed: 0 };
-          html += '<div class="crs-peer-card">';
-          html += '<div class="crs-actions-row crs-actions-row--head"><strong>' + esc(l.title) + '</strong>'
-            + '<span class="crs-badge">' + esc(labelOf(STATUS_LABELS, l.status)) + '</span>'
-            + (l.isFreePreview ? '<span class="crs-badge crs-badge--public">免费试看</span>' : '')
-            + (l.videoBvid ? '<span class="crs-badge">' + esc(l.videoBvid) + ' 第' + esc(l.videoPage) + '集</span>' : '')
-            + '<span class="crs-badge">' + esc(labelOf(ASSIGNMENT_LABELS, l.assignmentMode)) + '</span>'
+      if (!chapters.length) {
+        html += '<div class="crs-empty crs-outline-empty">当前课程尚未添加任何章节，请先在上方输入章节名称并点击「+ 添加章节」。</div>';
+      } else {
+        html += '<div class="crs-chapter-list">';
+        chapters.forEach(function (ch, chIdx) {
+          var chNo = chIdx + 1;
+          var lessons = ch.lessons || [];
+          html += '<div class="crs-chapter-node" data-chapter-node="' + esc(ch.id) + '">';
+          html += '<div class="crs-chapter-node-head">';
+          html += '<div class="crs-chapter-node-title-wrap">'
+            + '<span class="crs-node-tag crs-node-tag--chapter">第 ' + chNo + ' 章</span>'
+            + '<strong class="crs-chapter-node-title">' + esc(ch.title) + '</strong>'
+            + '<span class="crs-chapter-node-count">共 ' + lessons.length + ' 节课时</span>'
             + '</div>';
-          if (l.assignmentMode !== 'none') {
-            html += '<div class="crs-lesson-meta crs-mt-xs">待批改 ' + st.submitted + ' · 待订正 ' + st.needsRevision + ' · 已通过 ' + st.passed
-              + ' | 收件：<strong>' + (l.submissionState === 'open' ? '开放中' : '已截止') + '</strong>'
-              + ' | 互看：<strong>' + (l.peerShareState === 'shared' ? '已公开互看' : '私密') + '</strong></div>';
+          html += '<div class="crs-chapter-node-actions">'
+            + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="open-new-lesson" data-chapter-id="' + esc(ch.id) + '">+ 新增课时</button>'
+            + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-chapter" data-chapter-id="' + esc(ch.id) + '">删章节</button>'
+            + '</div></div>';
+
+          html += '<div class="crs-lesson-tree">';
+          if (!lessons.length) {
+            html += '<div class="crs-lesson-tree-empty">本章下暂无课时，点击右上角「+ 新增课时」添加第一节课。</div>';
+          } else {
+            lessons.forEach(function (l, lsIdx) {
+              var lsCode = chNo + '.' + (lsIdx + 1);
+              var st = l.homeworkStats || { submitted: 0, needsRevision: 0, passed: 0 };
+              html += '<div class="crs-lesson-node" data-lesson-node="' + esc(l.id) + '">';
+              html += '<div class="crs-lesson-node-main">';
+              html += '<div class="crs-lesson-node-header">'
+                + '<span class="crs-node-tag crs-node-tag--lesson">课时 ' + lsCode + '</span>'
+                + '<strong class="crs-lesson-node-title">' + esc(l.title) + '</strong>'
+                + '<span class="crs-badge' + statusBadgeClass(l.status) + '">' + esc(labelOf(STATUS_LABELS, l.status)) + '</span>'
+                + (l.isFreePreview ? '<span class="crs-badge crs-badge--public">免费试看</span>' : '')
+                + (l.videoBvid ? '<span class="crs-badge">视频 ' + esc(l.videoBvid) + ' · 第' + esc(l.videoPage) + '集</span>' : '')
+                + '<span class="crs-badge">' + esc(labelOf(ASSIGNMENT_LABELS, l.assignmentMode)) + '</span>'
+                + '</div>';
+              if (l.assignmentMode !== 'none') {
+                html += '<div class="crs-lesson-node-sub">作业进度：待批改 ' + st.submitted + ' · 待订正 ' + st.needsRevision + ' · 已通过 ' + st.passed
+                  + ' ｜ 收件：<strong>' + (l.submissionState === 'open' ? '开放中' : '已截止') + '</strong>'
+                  + ' ｜ 互看：<strong>' + (l.peerShareState === 'shared' ? '已公开互看' : '私密') + '</strong></div>';
+              }
+              html += '</div>';
+
+              html += '<div class="crs-lesson-node-actions">';
+              html += '<button type="button" class="crs-pill-btn" data-acrs-act="edit-lesson" data-lesson-id="' + esc(l.id) + '">编辑课时</button>';
+              if (l.assignmentMode !== 'none') {
+                if (l.submissionState === 'open') {
+                  html += '<button type="button" class="crs-pill-btn" data-acrs-act="sub-state" data-lesson-id="' + esc(l.id) + '" data-next="closed">截止收件</button>';
+                } else {
+                  html += '<button type="button" class="crs-pill-btn" data-acrs-act="sub-state" data-lesson-id="' + esc(l.id) + '" data-next="open">重开收件</button>';
+                }
+                if (l.peerShareState === 'private') {
+                  html += '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="peer-state" data-lesson-id="' + esc(l.id) + '" data-next="shared">开放完结互看</button>';
+                } else {
+                  html += '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="peer-state" data-lesson-id="' + esc(l.id) + '" data-next="private">切回私密</button>';
+                }
+              }
+              html += '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-lesson" data-lesson-id="' + esc(l.id) + '">删课时</button>';
+              html += '</div></div>';
+            });
           }
-          html += '<div class="crs-actions-row">';
-          html += '<button type="button" class="crs-pill-btn" data-acrs-act="edit-lesson" data-lesson-id="' + esc(l.id) + '">编辑课时</button>';
-          if (l.assignmentMode !== 'none') {
-            if (l.submissionState === 'open') {
-              html += '<button type="button" class="crs-pill-btn" data-acrs-act="sub-state" data-lesson-id="' + esc(l.id) + '" data-next="closed">截止收件</button>';
-            } else {
-              html += '<button type="button" class="crs-pill-btn" data-acrs-act="sub-state" data-lesson-id="' + esc(l.id) + '" data-next="open">重开收件</button>';
-            }
-            if (l.peerShareState === 'private') {
-              html += '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="peer-state" data-lesson-id="' + esc(l.id) + '" data-next="shared">开放完结互看</button>';
-            } else {
-              html += '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="peer-state" data-lesson-id="' + esc(l.id) + '" data-next="private">切回私密</button>';
-            }
-          }
-          html += '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-lesson" data-lesson-id="' + esc(l.id) + '">删课时</button>';
           html += '</div></div>';
         });
         html += '</div>';
-      });
+      }
+      html += '</section>';
 
-      // 课程工作人员（下拉搜索站内人员，修复 #218 / #221）
-      html += '<div class="crs-divider"></div><h4 class="crs-section-heading">课程负责人与助教</h4>';
+      // 课程人员与白名单卡片（下拉搜索站内人员，修复 #218 / #221 / #226）
+      html += '<section class="crs-card crs-admin-detail">';
+      html += '<h4 class="crs-section-heading">课程负责人与助教</h4>';
       html += '<div class="crs-actions-row crs-picker-bar">'
         + userPickerHtml('staff', '点击下拉选择或输入昵称/用户名搜索…')
         + '<select class="crs-select" id="acrs-staff-role"><option value="grader">助教（仅批改）</option><option value="manager">课程负责人</option></select>'
@@ -505,7 +568,6 @@
         html += '</div>';
       }
 
-      // 单课白名单（下拉搜索站内人员，修复 #218 / #221）
       html += '<div class="crs-divider"></div><h4 class="crs-section-heading">单课特批 / 训练营白名单</h4>';
       html += '<div class="crs-actions-row crs-picker-bar">'
         + userPickerHtml('enroll', '点击下拉选择或输入学员昵称/用户名搜索…')
@@ -521,6 +583,7 @@
         });
         html += '</div>';
       }
+      html += '</section>';
     }
     html += '</div></div>';
     return html;

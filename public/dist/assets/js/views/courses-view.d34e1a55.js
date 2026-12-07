@@ -116,12 +116,16 @@
     if (!chapters.length) {
       html += '<div class="crs-empty">暂无已发布章节</div>';
     } else {
-      chapters.forEach(function (ch) {
-        html += '<div class="crs-chapter-title">' + esc(ch.title) + '</div>';
-        (ch.lessons || []).forEach(function (l) {
+      chapters.forEach(function (ch, chIdx) {
+        var chNo = chIdx + 1;
+        html += '<div class="crs-syllabus-chapter">';
+        html += '<div class="crs-chapter-title"><span class="crs-node-tag crs-node-tag--chapter">第 ' + chNo + ' 章</span><span>' + esc(ch.title) + '</span></div>';
+        html += '<div class="crs-syllabus-lessons">';
+        (ch.lessons || []).forEach(function (l, lsIdx) {
           var isActive = String(state.activeLessonId) === String(l.id);
+          var lsCode = chNo + '.' + (lsIdx + 1);
           html += '<button type="button" class="crs-lesson-item' + (isActive ? ' active' : '') + '" data-crs-act="open-lesson" data-lesson-id="' + esc(l.id) + '">';
-          html += '<span>' + (l.progressState === 'completed' ? '✓ ' : '') + esc(l.title) + '</span>';
+          html += '<span class="crs-syllabus-lesson-head"><span class="crs-node-tag crs-node-tag--lesson">课时 ' + lsCode + '</span><span>' + (l.progressState === 'completed' ? '✓ ' : '') + esc(l.title) + '</span></span>';
           html += '<span class="crs-lesson-meta">';
           if (l.isFreePreview) html += '<span>免费试看</span>';
           if (l.videoDurationLabel) html += '<span>' + esc(l.videoDurationLabel) + '</span>';
@@ -130,6 +134,7 @@
           if (l.myHomeworkStatus) html += hwStatusBadge(l.myHomeworkStatus, l.myHomeworkGradeLevel);
           html += '</span></button>';
         });
+        html += '</div></div>';
       });
     }
     html += '</aside>';

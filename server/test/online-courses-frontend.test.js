@@ -9,8 +9,16 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const {
+  TOXIC_FIXTURES,
+  withExpressBridge,
+  bootFrontendEnv,
+  userEvents,
+  assertSettledUI,
+} = require('./helpers/regression-harness');
 
-const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
+const ROOT_DIR = path.resolve(__dirname, '..', '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 
 function loadScript(win, relPath) {
   const code = fs.readFileSync(path.join(PUBLIC_DIR, relPath), 'utf8');
@@ -517,6 +525,241 @@ async function main() {
     await env.win.switchMain('courses', true);
     assert.strictEqual(loadCoursesCalls, 1, '开通 course.access 后进入在线课程应调用 loadCoursesPage');
     assert.strictEqual(env.errors.length, 0);
+  });
+
+  await check('线上反馈 #226 & #227 真实 Express 桥接缝回归：课程/章节/课时三级逻辑节点区分 + 全部 4 类删除动作真实 DELETE 闭环', async () => {
+    const toxicStaffId = TOXIC_FIXTURES.HEX64_ACCOUNT_ID;
+    const stateDb = {
+      courses: [
+        {
+          id: '101',
+          title: '可转债体系课',
+          summary: '系统学习可转债估值与条款博弈',
+          accessLevel: 'paid_member',
+          status: 'published',
+          showBilibiliLink: true,
+        },
+      ],
+      chapters: [
+        {
+          id: '501',
+          courseId: '101',
+          // 复刻用户线上真实数字命名毒性夹具（章节名 "111"，课时名 "1"、"2"）
+          title: '111',
+          status: 'published',
+        },
+      ],
+      lessons: [
+        {
+          id: '601',
+          courseId: '101',
+          chapterId: '501',
+          title: '1',
+          status: 'published',
+          isFreePreview: false,
+          videoBvid: 'BV15V2ZYVEHi',
+          videoPage: 1,
+          videoStartSec: 0,
+          videoDurationLabel: '12:00',
+          assignmentMode: 'none',
+          submissionState: 'open',
+          peerShareState: 'private',
+          homeworkStats: { submitted: 0, needsRevision: 0, passed: 0 },
+        },
+        {
+          id: '602',
+          courseId: '101',
+          chapterId: '501',
+          title: '2',
+          status: 'published',
+          isFreePreview: false,
+          videoBvid: '',
+          videoPage: 1,
+          videoStartSec: 0,
+          videoDurationLabel: '',
+          assignmentMode: 'none',
+          submissionState: 'open',
+          peerShareState: 'private',
+          homeworkStats: { submitted: 0, needsRevision: 0, passed: 0 },
+        },
+      ],
+      staff: [
+        { id: '701', courseId: '101', username: 'daicunzai', nickname: '存在', staff_role: 'manager' },
+        { id: toxicStaffId, courseId: '101', username: 'ta_helper', nickname: '王助教', staff_role: 'grader' },
+      ],
+    };
+
+    const deleteCalls = [];
+
+    await withExpressBridge((app) => {
+      app.get('/api/admin/courses', (_req, res) => {
+        res.json({
+          capabilities: { adminAll: true, canManageAny: true, canGradeAny: true },
+          items: stateDb.courses.map((c) => ({
+            ...c,
+            canManage: true,
+            canGrade: true,
+            lessonCount: stateDb.lessons.filter((l) => l.courseId === c.id).length,
+          })),
+        });
+      });
+
+      app.get('/api/admin/courses/:courseId', (req, res) => {
+        const course = stateDb.courses.find((c) => c.id === req.params.courseId);
+        if (!course) return res.status(404).json({ error: '课程不存在' });
+        const chapters = stateDb.chapters
+          .filter((ch) => ch.courseId === course.id)
+          .map((ch) => ({
+            ...ch,
+            lessons: stateDb.lessons.filter((l) => l.chapterId === ch.id),
+          }));
+        res.json({
+          course,
+          chapters,
+          staff: stateDb.staff.filter((s) => s.courseId === course.id),
+          enrollments: [],
+        });
+      });
+
+      app.delete('/api/admin/courses/:courseId/staff/:staffId', (req, res) => {
+        deleteCalls.push({ kind: 'staff', courseId: req.params.courseId, id: req.params.staffId });
+        stateDb.staff = stateDb.staff.filter((s) => !(s.courseId === req.params.courseId && s.id === req.params.staffId));
+        res.json({ ok: true });
+      });
+
+      app.delete('/api/admin/courses/:courseId/lessons/:lessonId', (req, res) => {
+        deleteCalls.push({ kind: 'lesson', courseId: req.params.courseId, id: req.params.lessonId });
+        stateDb.lessons = stateDb.lessons.filter((l) => !(l.courseId === req.params.courseId && l.id === req.params.lessonId));
+        res.json({ ok: true });
+      });
+
+      app.delete('/api/admin/courses/:courseId/chapters/:chapterId', (req, res) => {
+        deleteCalls.push({ kind: 'chapter', courseId: req.params.courseId, id: req.params.chapterId });
+        stateDb.chapters = stateDb.chapters.filter((ch) => !(ch.courseId === req.params.courseId && ch.id === req.params.chapterId));
+        stateDb.lessons = stateDb.lessons.filter((l) => l.chapterId !== req.params.chapterId);
+        res.json({ ok: true });
+      });
+
+      app.delete('/api/admin/courses/:courseId', (req, res) => {
+        deleteCalls.push({ kind: 'course', courseId: req.params.courseId });
+        stateDb.courses = stateDb.courses.filter((c) => c.id !== req.params.courseId);
+        res.json({ ok: true });
+      });
+    }, async (bridge) => {
+      const toasts = [];
+      const env = bootFrontendEnv({
+        rootDir: ROOT_DIR,
+        url: 'http://localhost:3000/admin.html?view=courses',
+        html: '<section id="view-courses"></section>',
+        styles: ['shared/style.css', 'css/courses.css'],
+        scripts: [
+          'js/utils.js',
+          'js/api/client.js',
+          'shared/course-editor-adapter.js',
+          'js/api/courses-api.js',
+          'js/presenters/admin-courses-presenter.js',
+          'js/views/admin-courses-view.js',
+        ],
+        fetch: bridge.fetch,
+        globals: {
+          api: (p) => p,
+          showToast: (msg) => { toasts.push(String(msg || '')); },
+        },
+      });
+
+      try {
+        env.window.renderAdminCourses();
+        await flush(80);
+
+        const root = env.document.getElementById('view-courses');
+        assertSettledUI(env, { rootSelector: '#view-courses' });
+
+        // ---------- #227 断言：课程 -> 第 N 章 -> 课时 N.K 三级逻辑节点视觉与 DOM 结构清晰区分 ----------
+        const courseBanner = root.querySelector('.crs-node-course-banner');
+        assert.ok(courseBanner, '右侧顶部必须渲染独立一级节点 .crs-node-course-banner');
+        assert.strictEqual(
+          courseBanner.querySelector('.crs-node-tag--course').textContent.trim(),
+          '课程',
+          '一级节点必须带有醒目「课程」身份标签'
+        );
+        assert.ok(courseBanner.textContent.includes('共 1 章 · 2 节课时'), '课程横幅必须汇总当前章数与课时总数');
+
+        // 严禁再将作业批改卡片类 .crs-attempt-card / .crs-peer-card 混用于章节与课时目录编排
+        assert.strictEqual(root.querySelectorAll('.crs-attempt-card').length, 0, '章节目录禁止混用作业轮次 .crs-attempt-card');
+        assert.strictEqual(root.querySelectorAll('.crs-peer-card').length, 0, '课时条目禁止混用互看卡片 .crs-peer-card');
+
+        const chapterNode = root.querySelector('.crs-chapter-node[data-chapter-node="501"]');
+        assert.ok(chapterNode, '二级章节必须使用专属分组容器 .crs-chapter-node');
+        assert.strictEqual(
+          chapterNode.querySelector('.crs-chapter-node-head .crs-node-tag--chapter').textContent.trim(),
+          '第 1 章',
+          '章节节点头部必须标明「第 1 章」层级标签，防止纯数字标题 "111" 语义不明'
+        );
+        assert.strictEqual(chapterNode.querySelector('.crs-chapter-node-title').textContent.trim(), '111');
+        assert.ok(chapterNode.querySelector('.crs-chapter-node-count').textContent.includes('共 2 节课时'));
+
+        const lessonNodes = chapterNode.querySelectorAll('.crs-lesson-tree > .crs-lesson-node');
+        assert.strictEqual(lessonNodes.length, 2, '三级课时节点必须挂载在章节内的缩进树 .crs-lesson-tree 下');
+        assert.strictEqual(
+          lessonNodes[0].querySelector('.crs-node-tag--lesson').textContent.trim(),
+          '课时 1.1',
+          '第一个课时必须标明「课时 1.1」层级序号标签，与纯数字标题 "1" 明确区分'
+        );
+        assert.strictEqual(lessonNodes[0].querySelector('.crs-lesson-node-title').textContent.trim(), '1');
+        assert.ok(lessonNodes[0].querySelector('.crs-lesson-node-main'), '课时节点须具备左侧信息区');
+        assert.ok(lessonNodes[0].querySelector('.crs-lesson-node-actions'), '课时节点须具备右侧紧凑操作区');
+        assert.strictEqual(lessonNodes[1].querySelector('.crs-node-tag--lesson').textContent.trim(), '课时 1.2');
+
+        // 进入编辑课时页，核查顶栏三级节点归属面包屑
+        userEvents.click(env.window, lessonNodes[0].querySelector('[data-acrs-act="edit-lesson"]'));
+        await flush(40);
+        const breadcrumb = root.querySelector('.crs-editor-breadcrumb');
+        assert.ok(breadcrumb, '课时编辑页须展示三级节点归属面包屑');
+        assert.ok(breadcrumb.querySelector('.crs-node-tag--course'), '面包屑须包含课程标签');
+        assert.ok(breadcrumb.querySelector('.crs-node-tag--chapter'), '面包屑须包含章节标签');
+        assert.ok(breadcrumb.querySelector('.crs-node-tag--lesson'), '面包屑须包含课时标签');
+        userEvents.click(env.window, root.querySelector('[data-acrs-act="close-lesson-editor"]'));
+        await flush(40);
+
+        // ---------- #226 断言：全部 4 类后台删除/移除动作经真实 client.js -> Express DELETE 顺畅闭环 ----------
+        // 1) 移除助教（含 64 位十六进制毒性 ID）
+        const removeStaffBtn = root.querySelector(`[data-acrs-act="remove-staff"][data-staff-id="${toxicStaffId}"]`);
+        assert.ok(removeStaffBtn, '应渲染助教移除按钮');
+        userEvents.click(env.window, removeStaffBtn);
+        await flush(60);
+        assert.ok(
+          !toasts.some((t) => t.includes('is not a function')),
+          '移除人员严禁再抛出 apiClient(...).delete is not a function: ' + toasts.join(' | ')
+        );
+        assert.ok(toasts.includes('已移除课程工作人员'), '移除人员后应弹出成功提示');
+        assert.deepStrictEqual(deleteCalls[0], { kind: 'staff', courseId: '101', id: toxicStaffId });
+        assert.strictEqual(root.querySelector(`[data-staff-id="${toxicStaffId}"]`), null, '助教行应从 DOM 移除');
+
+        // 2) 删除课时 602 + 601
+        userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-lesson"][data-lesson-id="602"]'));
+        await flush(60);
+        userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-lesson"][data-lesson-id="601"]'));
+        await flush(60);
+        assert.ok(toasts.includes('课时已删除'));
+        assert.ok(root.querySelector('.crs-lesson-tree-empty'), '删空本章课时后应展示本章暂无课时引导空态');
+
+        // 3) 删除章节 501
+        userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-chapter"][data-chapter-id="501"]'));
+        await flush(60);
+        assert.ok(toasts.includes('章节已删除'));
+        assert.ok(root.querySelector('.crs-outline-empty'), '删空章节后应展示课程暂无章节引导空态');
+
+        // 4) 删除课程 101
+        userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-course"]'));
+        await flush(60);
+        assert.ok(toasts.includes('课程已删除'));
+        assert.strictEqual(deleteCalls.map((c) => c.kind).join(','), 'staff,lesson,lesson,chapter,course');
+
+        assertSettledUI(env, { rootSelector: '#view-courses' });
+      } finally {
+        env.close();
+      }
+    });
   });
 
   const failed = results.filter((r) => !r.ok);

@@ -10,7 +10,22 @@ const AN_STATUS_LABELS = {
   completed: '已完成', cancelled: '已取消',
 };
 const AN_MODE_LABELS = { all: '全发', selected: '指定多人', filter: '条件筛选' };
-const AN_RECIPIENT_LABELS = { pending: '待处理', delivered: '已投递', skipped: '已跳过', failed: '失败' };
+const AN_RECIPIENT_LABELS = { pending: '待发送', delivered: '已送达', skipped: '已跳过', failed: '发送失败' };
+const AN_SKIP_REASON_LABELS = {
+  disabled: '账号已停用',
+  account_disabled: '账号已停用',
+  user_disabled: '账号已停用',
+  muted: '用户已关闭提醒',
+  preference_disabled: '用户已关闭提醒',
+  deleted: '账号已注销',
+  user_deleted: '账号已注销',
+  duplicate: '已送达跳过'
+};
+function anSkipOrErrorText(r) {
+  const raw = String((r && (r.skipReason || r.lastError)) || '').trim();
+  if (!raw) return '—';
+  return AN_SKIP_REASON_LABELS[raw.toLowerCase()] || raw;
+}
 
 function anHost() { return document.getElementById('view-notifications'); }
 
@@ -81,7 +96,7 @@ function anPreviewHtml() {
   const p = anState.preview;
   return '<div class="an-preview">'
     + '<div class="an-preview-line">预览结果：<strong>' + Number(p.snapshotCount || 0) + '</strong> 位收件人'
-    + '（' + AN_MODE_LABELS[p.audienceMode] + '，批次 #' + escapeHtml(p.batchId) + '，修订 ' + escapeHtml(p.revision) + '）</div>'
+    + '（' + AN_MODE_LABELS[p.audienceMode] + '，批次 #' + escapeHtml(p.batchId) + '，第 ' + escapeHtml(p.revision) + ' 版）</div>'
     + (Number(p.snapshotCount || 0) === 0
       ? '<div class="an-warn">没有符合条件的账号，不能发送。</div>'
       : '<div class="an-hint">名单已在预览时固定；确认后新注册或新符合条件的账号不会追加。</div>')
@@ -134,10 +149,10 @@ function anPagerHtml(total) {
 }
 
 function anBatchesHtml() {
-  return '<div class="an-card"><h3 class="an-card-title">发送批次</h3>'
+  return '<div class="an-card"><h3 class="an-card-title">历史发送批次</h3>'
     + '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">'
     + '<thead><tr><th>批次</th><th>标题</th><th>范围</th><th>状态</th>'
-    + '<th>快照/投递/跳过/失败/待处理</th><th>创建时间</th><th>操作</th></tr></thead>'
+    + '<th>目标人数 / 已送达 / 跳过 / 失败 / 待发</th><th>创建时间</th><th>操作</th></tr></thead>'
     + '<tbody class="an-batches-tbody">' + anBatchRowsHtml() + '</tbody></table></div>'
     + '<div class="earnings-pager" id="an-pager"></div></div>';
 }
@@ -153,7 +168,7 @@ function renderAdminNotifications(resetDraft) {
   else el.querySelectorAll('#an-title, #an-body, [id^="an-f-"]').forEach(function (input) {
     anState.draft[input.id] = input.value;
   });
-  el.innerHTML = anComposeHtml() + anBatchesHtml();
+  el.innerHTML = '<div class="an-workbench">' + anComposeHtml() + anBatchesHtml() + '</div>';
   Object.keys(anState.draft).forEach(function (id) {
     const input = document.getElementById(id);
     if (input && el.contains(input)) input.value = anState.draft[id];
@@ -263,24 +278,23 @@ function renderAnDetail() {
     return '<tr><td>' + escapeHtml(r.id) + '</td>'
       + '<td>' + escapeHtml(r.recipientUsername || '（已注销）') + '</td>'
       + '<td>' + escapeHtml(AN_RECIPIENT_LABELS[r.status] || r.status) + '</td>'
-      + '<td>' + escapeHtml(r.skipReason || r.lastError || '') + '</td>'
+      + '<td>' + escapeHtml(anSkipOrErrorText(r)) + '</td>'
       + '<td>' + escapeHtml(anTimeText(r.deliveredAt)) + '</td>'
       + '<td>' + escapeHtml(r.readAt ? anTimeText(r.readAt) : '未读') + '</td></tr>';
   }).join('') || '<tr><td colspan="6" class="biz-table-state-cell">暂无收件记录</td></tr>';
   host.innerHTML = '<div class="an-detail">'
     + '<div class="an-detail-line"><strong>' + escapeHtml(b.title) + '</strong>（'
-    + escapeHtml(AN_MODE_LABELS[b.audienceMode] || b.audienceMode) + '）</div>'
-    + '<div class="an-detail-line">状态：' + escapeHtml(AN_STATUS_LABELS[b.status] || b.status)
-    + '　修订：' + escapeHtml(b.revision)
-    + '　槽位：' + escapeHtml(b.dispatchSlotId || '未建立')
-    + '　代次：' + Number(b.dispatchGeneration || 0)
-    + '　扫描轮次：' + Number(b.scanRound || 0) + '</div>'
-    + '<div class="an-detail-line">快照 ' + Number(c.total) + ' / 投递 ' + Number(c.delivered)
-    + ' / 跳过 ' + Number(c.skipped) + ' / 失败 ' + Number(c.failed)
-    + ' / 待处理 ' + Number(c.pending) + ' / 已读 ' + Number(c.read)
-    + (d.countsMatch ? '' : '（缓存计数与实际不一致，以实际为准）') + '</div>'
+    + escapeHtml(AN_MODE_LABELS[b.audienceMode] || b.audienceMode) + ' · 状态：' + escapeHtml(AN_STATUS_LABELS[b.status] || b.status) + '）</div>'
+    + '<div class="an-detail-line">目标人数 ' + Number(c.total) + ' / 已送达 ' + Number(c.delivered)
+    + ' / 已读 ' + Number(c.read) + ' / 跳过 ' + Number(c.skipped)
+    + ' / 失败 ' + Number(c.failed) + ' / 待发 ' + Number(c.pending)
+    + (d.countsMatch ? '' : '（缓存计数与实际明细不一致，以实际为准）') + '</div>'
+    + '<details class="job-result-raw"><summary>查看投递技术参数</summary>'
+    + '<div class="an-detail-line">内容版本：第 ' + escapeHtml(b.revision) + ' 版　任务排程编号：' + escapeHtml(b.dispatchSlotId || '未建立')
+    + '　投递批次代次：' + Number(b.dispatchGeneration || 0)
+    + '　扫描轮次：' + Number(b.scanRound || 0) + '</div></details>'
     + '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">'
-    + '<thead><tr><th>编号</th><th>收件账号</th><th>状态</th><th>原因/错误</th><th>投递时间</th><th>阅读</th></tr></thead>'
+    + '<thead><tr><th>编号</th><th>收件账号</th><th>投递状态</th><th>原因说明</th><th>送达时间</th><th>阅读状态</th></tr></thead>'
     + '<tbody>' + rows + '</tbody></table></div>'
     + '<div class="an-actions">'
     + '<button type="button" class="btn btn-outline btn-sm" data-act="adminNotifDetailMore">加载更多收件人</button>'

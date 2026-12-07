@@ -20,37 +20,63 @@
 </head>
 <body>
 
-<div class="admin-shell">
-  <!-- 左侧菜单 -->
+<div class="admin-shell" id="admin-shell">
+  <!-- 左侧四组紧凑业务菜单（单屏全显，左留白避让全站悬浮反馈入口） -->
   <aside class="admin-sidebar">
-    <div class="admin-brand">📊 管理后台</div>
+    <div class="admin-brand">
+      <img src="/favicon.svg" alt="" class="admin-brand-logo" width="18" height="18">
+      <span class="admin-brand-text">存在小站 · 后台</span>
+    </div>
     <nav class="admin-menu" id="admin-menu">
-      <button class="admin-menu-item active" data-view="overview">概览仪表盘</button>
-      <button class="admin-menu-item" data-view="analytics">网站数据看板</button>
-      <button class="admin-menu-item" data-view="access">用户与权限</button>
-      <button class="admin-menu-item" data-view="membership">社群会员</button>
-      <button class="admin-menu-item" data-view="holdings-review">持仓分析</button>
-      <button class="admin-menu-item" data-view="courses">在线课程</button>
-      <button class="admin-menu-item" data-view="jobs">定时任务</button>
-      <button class="admin-menu-item" data-view="settings">全局参数</button>
-      <button class="admin-menu-item" data-view="audit">操作审计</button>
-      <button class="admin-menu-item" data-view="ops">数据运维</button>
-      <button class="admin-menu-item" data-view="knowledge">投资笔记管理</button>
-      <button class="admin-menu-item" data-view="feedback">反馈管理</button>
-      <button class="admin-menu-item" data-view="notifications" data-permission="notifications.broadcast">站内通知</button>
-      <button class="admin-menu-item" data-view="arbitrage">套利审核</button>
+      <div class="admin-menu-group" data-menu-group="overview">
+        <div class="admin-menu-group-label">总览与看板</div>
+        <button class="admin-menu-item active" data-view="overview">工作台总览</button>
+        <button class="admin-menu-item" data-view="analytics">网站数据</button>
+      </div>
+      <div class="admin-menu-group" data-menu-group="service">
+        <div class="admin-menu-group-label">会员与服务</div>
+        <button class="admin-menu-item" data-view="membership">社群会员</button>
+        <button class="admin-menu-item" data-view="holdings-review">持仓分析</button>
+        <button class="admin-menu-item" data-view="courses">在线课程</button>
+        <button class="admin-menu-item" data-view="feedback">用户反馈</button>
+      </div>
+      <div class="admin-menu-group" data-menu-group="content">
+        <div class="admin-menu-group-label">内容与投研</div>
+        <button class="admin-menu-item" data-view="knowledge">文章与评论</button>
+        <button class="admin-menu-item" data-view="arbitrage">套利审核</button>
+        <button class="admin-menu-item" data-view="notifications" data-permission="notifications.broadcast">群发通知</button>
+      </div>
+      <div class="admin-menu-group" data-menu-group="system">
+        <div class="admin-menu-group-label">数据与系统</div>
+        <button class="admin-menu-item" data-view="jobs">自动任务</button>
+        <button class="admin-menu-item" data-view="ops">数据运维</button>
+        <button class="admin-menu-item" data-view="access">账号与权限</button>
+        <button class="admin-menu-item" data-view="settings">系统设置</button>
+        <button class="admin-menu-item" data-view="audit">操作日志</button>
+      </div>
     </nav>
     <div class="admin-sidebar-foot">
-      <span id="admin-user"></span>
-      <a class="admin-link" href="/">返回前台</a>
-      <button class="admin-link" data-act="adminLogout">退出</button>
+      <span id="admin-user" class="admin-user-label"></span>
+      <div class="admin-foot-actions">
+        <a class="admin-link" href="/">前台</a>
+        <button type="button" class="admin-link" data-act="adminLogout">退出</button>
+      </div>
     </div>
   </aside>
 
-  <!-- 右侧内容 -->
+  <!-- 右侧高密度主工作区 -->
   <main class="admin-main">
     <header class="admin-topbar">
-      <h1 id="admin-title">概览仪表盘</h1>
+      <div class="admin-topbar-left">
+        <button type="button" class="btn btn-ghost btn-icon admin-collapse-btn" id="admin-sidebar-toggle" data-act="toggleAdminSidebar" aria-label="折叠或展开左侧导航" title="折叠或展开左侧导航">«</button>
+        <span class="admin-breadcrumb-group" id="admin-group-title">总览与看板</span>
+        <span class="admin-breadcrumb-sep" aria-hidden="true">/</span>
+        <h1 id="admin-title">工作台总览</h1>
+      </div>
+      <div class="admin-topbar-right">
+        <span class="admin-topbar-status" id="admin-topbar-status" hidden></span>
+        <button type="button" class="btn btn-outline btn-sm admin-refresh-btn" data-act="adminRefreshCurrentView" title="刷新当前模块数据">刷新</button>
+      </div>
     </header>
     <div class="admin-content">
       <section class="admin-view active" id="view-overview"></section>

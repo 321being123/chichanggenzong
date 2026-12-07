@@ -1,22 +1,26 @@
-/* ===== 后台站内通知群发（2026-10-25） ===== */
+/* ===== 后台站内通知群发（桌面左写右看高密度双栏 + 窄屏单列） ===== */
 /* 控件取值与全站统一规范一致；表格复用 .biz-table。 */
+.an-workbench {
+  display: grid; grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); gap: 12px; align-items: start;
+}
+.an-workbench > * { min-width: 0; }
 .an-card {
-  background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg);
-  padding: 16px 18px; margin-bottom: 18px;
+  background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-md);
+  padding: 12px 14px; margin-bottom: 12px;
   box-shadow: var(--shadow-xs);
 }
-.an-card-title { margin: 0 0 12px; font-size: 15px; color: var(--text-primary); }
-.an-field { display: block; margin-bottom: 12px; }
-.an-field > span { display: block; margin-bottom: 6px; font-size: 13px; color: var(--text-secondary); }
+.an-card-title { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.an-field { display: block; margin-bottom: 10px; }
+.an-field > span { display: block; margin-bottom: 4px; font-size: 12px; color: var(--text-secondary); }
 .an-field input[type="text"], .an-field textarea, .an-field select,
 .an-search input, .an-filter-grid input, .an-filter-grid select {
   width: 100%; box-sizing: border-box;
-  min-height: 36px; padding: 6px 10px;
-  border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  min-height: 32px; padding: 4px 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm);
   font-size: 13px; color: var(--text-primary); background: var(--bg-surface);
   outline: none;
 }
-.an-field textarea { min-height: 88px; resize: vertical; line-height: 1.6; }
+.an-field textarea { min-height: 76px; resize: vertical; line-height: 1.55; }
 .an-field input:focus, .an-field textarea:focus, .an-field select:focus,
 .an-search input:focus, .an-filter-grid input:focus, .an-filter-grid select:focus {
   border-color: var(--primary); box-shadow: var(--focus-ring);
@@ -67,6 +71,10 @@
 .an-pager-info { font-size: 12px; color: var(--text-muted); padding: 0 8px; }
 .an-detail { display: flex; flex-direction: column; gap: 10px; }
 .an-detail-line { font-size: 13px; color: var(--text-primary); }
+
+@media (max-width: 900px) {
+  .an-workbench { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 760px) {
   .an-card { padding: 14px 12px; }

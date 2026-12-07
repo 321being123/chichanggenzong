@@ -28,6 +28,7 @@ async function checkAuth() {
     adminProfile = profile;
     if (window.SiteAuth) window.SiteAuth.setProfile(profile, { reason: 'admin-checkAuth' });
     window.adminShowIdentity(profile);
+    adminLoadWorkbenchBadges();
     return true;
   } catch (error) {
     if (authEpoch === adminAuthEpoch) {
@@ -137,15 +138,134 @@ async function adminLoadJobsData(query) {
   } catch (error) { if (current()) window.adminPaintJobsError(); }
 }
 
-// 概览与模型列表只将当前身份的响应交给 View。
+// 概览、侧栏角标与模型列表只将当前身份的响应交给 View（仅请求当前账号显式获权的轻量只读接口，零越权 403）。
+function adminPresenterHasExplicitPerm(code) {
+  var perms = adminProfile && Array.isArray(adminProfile.permissions) ? adminProfile.permissions : [];
+  if (!perms.length) return false;
+  if (window.SiteAuth && typeof window.SiteAuth.hasAction === 'function') {
+    return window.SiteAuth.hasAction(code);
+  }
+  return perms.indexOf(code) >= 0;
+}
+function adminPresenterHasAnyExplicit(codes) {
+  return (codes || []).some(adminPresenterHasExplicitPerm);
+}
+function adminSafeGet(url) {
+  if (!window.siteApi || typeof window.siteApi.get !== 'function') return Promise.resolve(null);
+  return Promise.resolve().then(function () { return window.siteApi.get(url); }).catch(function () { return null; });
+}
+async function adminCollectAuthorizedSummary(includeDetails) {
+  var out = { badges: {}, todos: [], jobsOverview: null, jobSlots: null, recentAudits: null, authorized: false };
+  var perms = adminProfile && Array.isArray(adminProfile.permissions) ? adminProfile.permissions : [];
+  if (!perms.length) return out;
+  out.authorized = true;
+  var tasks = [];
+  if (adminPresenterHasExplicitPerm('access.manage')) {
+    tasks.push(adminSafeGet('/api/admin/access/membership/batches').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      var list = r.payload.list || [];
+      var pending = list.reduce(function (sum, b) { return sum + (b && b.is_active !== false ? Number(b.pending_count || 0) : 0); }, 0);
+      var approved = list.reduce(function (sum, b) { return sum + Number((b && b.approved_count) || 0); }, 0);
+      out.badges.membership = pending;
+      out.todos.push({ view: 'membership', title: '社群会员待核对', count: pending, desc: '已通过 ' + approved + ' 人 · 支持粘贴手机号核对' });
+    }));
+  }
+  if (adminPresenterHasAnyExplicit(['holdings_review.handle', 'holdings_review.assign'])) {
+    tasks.push(adminSafeGet('/api/admin/holdings-review/requests?scope=mine&status=open').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      var pc = r.payload.pendingCounts || {};
+      var mine = Number(pc.mine_pending || 0);
+      var unassigned = Number(pc.unassigned_pending || 0);
+      var total = mine + unassigned;
+      out.badges['holdings-review'] = total;
+      out.todos.push({ view: 'holdings-review', title: '持仓分析待处理', count: total, desc: '我的待办 ' + mine + ' · 待领队列 ' + unassigned });
+    }));
+  }
+  if (adminPresenterHasAnyExplicit(['course.admin_all', 'course.grade'])) {
+    tasks.push(adminSafeGet('/api/admin/courses/homeworks?status=submitted').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      var counts = r.payload.counts || {};
+      var submitted = counts.submitted != null ? Number(counts.submitted) : ((r.payload.items && r.payload.items.length) || 0);
+      var rev = Number(counts.needs_revision || 0);
+      out.badges.courses = submitted;
+      out.todos.push({ view: 'courses', title: '课程作业待批改', count: submitted, desc: '待学生订正 ' + rev + ' 份' });
+    }));
+  }
+  if (adminPresenterHasExplicitPerm('feedback.read')) {
+    tasks.push(adminSafeGet('/api/admin/feedback/todo-count').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      var mine = Number(r.payload.mine || 0);
+      var unassigned = Number(r.payload.unassigned || 0);
+      var total = mine + unassigned;
+      out.badges.feedback = total;
+      out.todos.push({ view: 'feedback', title: '用户反馈待跟进', count: total, desc: '待我处理 ' + mine + ' · 待领取 ' + unassigned });
+    }));
+  }
+  if (adminPresenterHasExplicitPerm('arbitrage.read')) {
+    tasks.push(adminSafeGet('/api/admin/arbitrage/candidates?status=pending&page_size=1').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      var pending = Number(r.payload.total || 0);
+      out.badges.arbitrage = pending;
+      out.todos.push({ view: 'arbitrage', title: '套利候选待审核', count: pending, desc: pending ? '有新抓取公告事件待审核' : '当前无待审候选' });
+    }));
+  }
+  if (adminPresenterHasExplicitPerm('jobs.read')) {
+    tasks.push(adminSafeGet('/api/admin/jobs/overview').then(function (r) {
+      if (!r || !r.ok || !r.payload) return;
+      out.jobsOverview = r.payload;
+      var counts = (r.payload.counts || []).reduce(function (m, i) { m[i.status] = Number(i.count || 0); return m; }, {});
+      var alertGroups = (r.payload.alerts || []).reduce(function (s, i) { return s + Number(i.count || 0); }, 0);
+      var badSlots = (counts.failed || 0) + (counts.blocked || 0) + (counts.degraded || 0);
+      var totalAlert = Math.max(badSlots, alertGroups);
+      out.badges.jobs = totalAlert;
+      out.todos.push({
+        view: 'jobs', title: '自动任务异常与告警', count: totalAlert, isAlert: totalAlert > 0,
+        desc: '今日成功 ' + (counts.succeeded || 0) + ' · 告警组 ' + alertGroups
+      });
+    }));
+    if (includeDetails) {
+      tasks.push(adminSafeGet('/api/admin/jobs/slots?limit=8').then(function (r) {
+        if (r && r.ok && r.payload) out.jobSlots = r.payload.list || [];
+      }));
+    }
+  }
+  if (includeDetails && adminPresenterHasExplicitPerm('audit.read')) {
+    tasks.push(adminSafeGet('/api/admin/audit?limit=8').then(function (r) {
+      if (r && r.ok && r.payload) out.recentAudits = r.payload.list || [];
+    }));
+  }
+  await Promise.all(tasks);
+  return out;
+}
+
+var adminBadgesState = { seq: 0 };
+async function adminLoadWorkbenchBadges() {
+  var current = adminBegin(adminBadgesState);
+  try {
+    var summary = await adminCollectAuthorizedSummary(false);
+    if (!current() || !summary.authorized) return;
+    if (typeof window.adminPaintSidebarBadges === 'function') {
+      window.adminPaintSidebarBadges(summary.badges, summary.jobsOverview);
+    }
+  } catch (_) {}
+}
+
 var adminOverviewState = { seq: 0 };
 async function adminLoadOverview() {
   var current = adminBegin(adminOverviewState);
   try {
-    var response = await adminFetchOverview();
+    var results = await Promise.all([
+      adminFetchOverview(),
+      adminCollectAuthorizedSummary(true),
+    ]);
+    var response = results[0];
+    var extra = results[1];
     if (!current()) return;
     if (!response.ok) { window.adminPaintOverviewError(false); return; }
-    window.adminPaintOverview(response.payload);
+    if (extra && extra.authorized && typeof window.adminPaintSidebarBadges === 'function') {
+      window.adminPaintSidebarBadges(extra.badges, extra.jobsOverview);
+    }
+    window.adminPaintOverview(response.payload, extra);
   } catch (error) { if (current()) window.adminPaintOverviewError(true); }
 }
 var adminModelsState = { seq: 0 };
@@ -223,15 +343,19 @@ async function adminToggleKsUserPermission(username, value) {
   } catch (error) { if (current()) window.showToast(error.message || '设置失败'); }
 }
 
-var adminArbCandidatesState = { seq: 0 };
-async function loadArbCandidates() {
+var adminArbCandidatesState = { seq: 0, status: 'approved', resetOnSwitch: function () { adminArbCandidatesState.status = 'approved'; } };
+async function loadArbCandidates(status) {
+  if (typeof status === 'string' && status) adminArbCandidatesState.status = status;
   var current = adminBegin(adminArbCandidatesState);
   try {
-    var response = await adminFetchArbCandidates();
+    var response = await adminFetchArbCandidates(adminArbCandidatesState.status);
     if (!current()) return;
     if (!response.ok) throw new Error('HTTP ' + response.status);
-    window.adminPaintArbCandidates(response.payload);
+    window.adminPaintArbCandidates(response.payload, adminArbCandidatesState.status);
   } catch (error) { if (current()) window.adminPaintArbCandidatesError(error); }
+}
+function adminArbStatusFilterChange(status) {
+  return loadArbCandidates(status || 'approved');
 }
 
 // 设置和休市日历状态、加载与身份守卫。
@@ -717,7 +841,10 @@ async function adminSetKsUserPerm(username, enabled) {
     method: 'POST', headers: window.siteApi.jsonHeaders(), body: JSON.stringify({ enabled: enabled })
   });
 }
-function adminFetchArbCandidates() { return window.siteApi.get('/api/admin/arbitrage/candidates?status=approved&page_size=100'); }
+function adminFetchArbCandidates(status) {
+  var st = encodeURIComponent(status || 'approved');
+  return window.siteApi.get('/api/admin/arbitrage/candidates?status=' + st + '&page_size=100');
+}
 async function adminPatchArbCase(caseId, reviewStatus) {
   return window.siteApi.request('/api/admin/arbitrage/' + caseId, {
     method: 'PATCH',

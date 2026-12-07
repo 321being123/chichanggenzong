@@ -1,25 +1,59 @@
 // ========== 管理后台前端逻辑 ==========
 let jobsPollTimer = null;
 let jobsVisibilityBound = false;
-
-// 用户管理状态
+let jobsActiveTab = 'slots';
 
 const VIEW_TITLES = {
-  overview: '概览仪表盘',
-  analytics: '网站数据看板',
-  users: '用户与权限',
-  jobs: '定时任务',
-  settings: '全局参数',
-  audit: '操作审计',
+  overview: '工作台总览',
+  analytics: '网站数据',
+  users: '账号与权限',
+  jobs: '自动任务',
+  settings: '系统设置',
+  audit: '操作日志',
   ops: '数据运维',
-  knowledge: '投资笔记管理',
+  knowledge: '文章与评论',
   feedback: '反馈管理',
-  notifications: '站内通知',
+  notifications: '群发通知',
   arbitrage: '套利审核',
-  access: '用户与权限',
+  access: '账号与权限',
   membership: '社群会员',
   'holdings-review': '持仓分析工作台',
   courses: '在线课程与作业批改'
+};
+
+const VIEW_GROUPS = {
+  overview: '总览与看板',
+  analytics: '总览与看板',
+  membership: '会员与服务',
+  'holdings-review': '会员与服务',
+  courses: '会员与服务',
+  feedback: '会员与服务',
+  knowledge: '内容与投研',
+  arbitrage: '内容与投研',
+  notifications: '内容与投研',
+  jobs: '数据与系统',
+  ops: '数据与系统',
+  access: '数据与系统',
+  users: '数据与系统',
+  settings: '数据与系统',
+  audit: '数据与系统'
+};
+
+const VIEW_ICONS = {
+  overview: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>',
+  analytics: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13.5h12"/><path d="M4.5 11V7.5"/><path d="M8 11V4"/><path d="M11.5 11V6"/></svg>',
+  membership: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.5"/><path d="M2 13c0-2.1 1.8-3.5 4-3.5s4 1.4 4 3.5"/><path d="M11 6.5l1.3 1.3 2.5-2.6"/></svg>',
+  'holdings-review': '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v5.5h5.5"/><circle cx="8" cy="8" r="5.5"/></svg>',
+  courses: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h4.5a1.5 1.5 0 0 1 1.5 1.5v8a1 1 0 0 0-1-1H2.5z"/><path d="M13.5 3.5H9A1.5 1.5 0 0 0 7.5 5v8a1 1 0 0 1 1-1h5z"/></svg>',
+  feedback: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v7.5h-6l-3.2 2.5V11H2.5z"/></svg>',
+  knowledge: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>',
+  arbitrage: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h9l-2-2"/><path d="M13 11H4l2 2"/></svg>',
+  notifications: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5a3.5 3.5 0 0 1 3.5 3.5v2.7l1.3 1.8H3.2l1.3-1.8V6A3.5 3.5 0 0 1 8 2.5z"/><path d="M6.6 12.5a1.5 1.5 0 0 0 2.8 0"/></svg>',
+  jobs: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></svg>',
+  ops: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v4c0 1.1 2.2 2 5 2s5-.9 5-2V4"/><path d="M3 8v4c0 1.1 2.2 2 5 2s5-.9 5-2V8"/></svg>',
+  access: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l5 2v3.6c0 3.1-2.1 5.4-5 6.4-2.9-1-5-3.3-5-6.4V4z"/></svg>',
+  settings: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><circle cx="5.5" cy="4.5" r="1.5"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/><circle cx="10.5" cy="11.5" r="1.5"/></svg>',
+  audit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h8M4 8h8M4 12.5h5"/><circle cx="2.3" cy="3.5" r=".6" fill="currentColor"/><circle cx="2.3" cy="8" r=".6" fill="currentColor"/><circle cx="2.3" cy="12.5" r=".6" fill="currentColor"/></svg>'
 };
 
 // 后台视图所需动作权限（数组内任一成立即可见；2026-11-30 二期切换为细分后台权限，合并用户与权限）
@@ -93,21 +127,111 @@ function adminShowIdentity(profile) {
     window.myProfile = profile;
   }
   const user = document.getElementById('admin-user');
-  if (user) user.textContent = '当前账号：' + (profile.nickname || profile.username);
+  if (user) {
+    const displayName = (profile && (profile.nickname || profile.username)) || '';
+    user.textContent = displayName;
+    user.title = displayName ? ('当前登录账号：' + displayName) : '';
+  }
 }
 function adminNavigateLogin() { window.location.href = api('/login.html?redirect=' + encodeURIComponent('/admin.html')); }
 function adminNavigateHome() { window.location.href = api('/'); }
 function adminNavigateLoggedOut() { window.location.href = api('/login.html'); }
 
-// ====== 菜单切换 ======
-function setupMenu() {
+// ====== 菜单修饰、折叠、角标与切换 ======
+function ensureMenuDecorated() {
   document.querySelectorAll('.admin-menu-item').forEach(function (item) {
+    if (item.dataset.decorated === '1') return;
+    const view = item.dataset.view || '';
+    const label = (item.textContent || '').trim();
+    item.dataset.decorated = '1';
+    item.title = label;
+    const icon = VIEW_ICONS[view] || '';
+    item.innerHTML =
+      (icon ? '<span class="admin-menu-icon" aria-hidden="true">' + icon + '</span>' : '') +
+      '<span class="admin-menu-text">' + escapeHtml(label) + '</span>' +
+      '<span class="admin-menu-badge' + (view === 'jobs' ? ' admin-menu-badge--danger' : '') + '" data-menu-badge="' + escapeHtml(view) + '" hidden></span>';
+  });
+}
+
+function applyAdminSidebarCollapsed(collapsed) {
+  const shell = document.getElementById('admin-shell');
+  const btn = document.getElementById('admin-sidebar-toggle');
+  if (shell) shell.classList.toggle('is-sidebar-collapsed', Boolean(collapsed));
+  if (btn) {
+    btn.textContent = collapsed ? '»' : '«';
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    btn.title = collapsed ? '展开左侧导航' : '折叠左侧导航';
+  }
+}
+
+function toggleAdminSidebar() {
+  const shell = document.getElementById('admin-shell');
+  if (!shell) return;
+  const next = !shell.classList.contains('is-sidebar-collapsed');
+  applyAdminSidebarCollapsed(next);
+  try { window.localStorage.setItem('admin.sidebarCollapsed', next ? '1' : '0'); } catch (_) {}
+}
+
+function formatWorkerStatusLabel(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  return {
+    online: '运行正常', active: '运行正常', ok: '运行正常', healthy: '运行正常',
+    running: '正在执行', idle: '空闲待命', offline: '未响应', stale: '响应超时',
+    down: '已停止', unknown: '状态未知'
+  }[key] || '运行中';
+}
+
+function formatWorkerHealthText(workers) {
+  const list = Array.isArray(workers) ? workers.slice() : [];
+  list.sort(function (a, b) { return (a.role === 'worker' ? 0 : 1) - (b.role === 'worker' ? 0 : 1); });
+  if (!list.length) return '未检测到后台任务进程响应';
+  const st = formatWorkerStatusLabel(list[0].status);
+  return '后台任务进程：' + st + '（最近响应 ' + fmtTime(list[0].last_seen_at) + '）';
+}
+
+function adminPaintSidebarBadges(badges, jobsOverview) {
+  window.__adminLastBadges = { badges: badges || {}, jobsOverview: jobsOverview || null };
+  ensureMenuDecorated();
+  const map = badges || {};
+  document.querySelectorAll('[data-menu-badge]').forEach(function (el) {
+    const view = el.getAttribute('data-menu-badge') || '';
+    const n = Number(map[view] || 0);
+    if (n > 0) {
+      el.textContent = n > 99 ? '99+' : String(n);
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  });
+  const statusEl = document.getElementById('admin-topbar-status');
+  if (statusEl && jobsOverview) {
+    const workers = Array.isArray(jobsOverview.workers) ? jobsOverview.workers : [];
+    const healthy = workers.length > 0 && String(workers[0].status || 'online').toLowerCase() !== 'offline';
+    statusEl.innerHTML =
+      '<span class="admin-status-dot' + (healthy ? '' : ' admin-status-dot--danger') + '"></span>' +
+      '<span>后台任务进程：' + (healthy ? '正常' : '未响应') + '</span>';
+    statusEl.hidden = false;
+  }
+}
+
+function setupMenu() {
+  ensureMenuDecorated();
+  try {
+    if (window.localStorage.getItem('admin.sidebarCollapsed') === '1') applyAdminSidebarCollapsed(true);
+  } catch (_) {}
+  if (window.__adminLastBadges) {
+    adminPaintSidebarBadges(window.__adminLastBadges.badges, window.__adminLastBadges.jobsOverview);
+  }
+  document.querySelectorAll('.admin-menu-item').forEach(function (item) {
+    if (item.dataset.menuBound === '1') return;
+    item.dataset.menuBound = '1';
     item.addEventListener('click', function () { switchView(item.dataset.view); });
   });
 }
 
 // 按动作权限隐藏无权访问的菜单（后端已独立校验，此处仅避免误点）
-// 显示态每次重算：撤权后刷新权限即可收起菜单，不需要重新登录
+// 显示态每次重算：撤权后刷新权限即可收起菜单，不需要重新登录；某分组全部无权时自动整组隐藏
 function applyMenuPermissions() {
   let firstVisible = null;
   document.querySelectorAll('.admin-menu-item').forEach(function (item) {
@@ -117,13 +241,31 @@ function applyMenuPermissions() {
     item.style.display = visible ? '' : 'none';
     if (visible && !firstVisible) firstVisible = item;
   });
+  document.querySelectorAll('.admin-menu-group').forEach(function (group) {
+    const anyVisible = Array.prototype.some.call(
+      group.querySelectorAll('.admin-menu-item'),
+      function (item) { return item.style.display !== 'none'; }
+    );
+    group.hidden = !anyVisible;
+    group.style.display = anyVisible ? '' : 'none';
+  });
   // 当前视图被撤权后落到首个仍有权限的模块，避免停在无权页面
   const active = document.querySelector('.admin-menu-item.active');
   if (active && active.style.display === 'none' && firstVisible) switchView(firstVisible.dataset.view);
 }
 
+function adminSwitchViewAct(view) {
+  if (view) switchView(String(view));
+}
+
+function adminRefreshCurrentView() {
+  const view = window.__adminCurrentView || 'overview';
+  if (typeof window.adminLoadWorkbenchBadges === 'function') window.adminLoadWorkbenchBadges();
+  switchView(view);
+}
+
 function switchView(view) {
-  // 旧链接兼容：原「用户管理」导向合并后的「用户与权限 → 用户」子页
+  // 旧链接兼容：原「用户管理」导向合并后的「账号与权限 → 用户」子页
   if (view === 'users') {
     view = 'access';
     if (typeof accessState === 'object' && accessState) accessState.tab = 'users';
@@ -139,6 +281,8 @@ function switchView(view) {
   if (sec) sec.classList.add('active');
   const title = document.getElementById('admin-title');
   if (title) title.textContent = VIEW_TITLES[view] || '管理后台';
+  const groupTitle = document.getElementById('admin-group-title');
+  if (groupTitle) groupTitle.textContent = VIEW_GROUPS[view] || '后台管理';
   window.__adminCurrentView = view;
   try {
     const url = new URL(window.location.href);
@@ -173,34 +317,108 @@ function adminBrokersSearch() { window.adminBrokersSearchApply(document.getEleme
 function adminArbReviewApproved(id) { adminArbReview(id, 'approved'); }
 function adminArbReviewRejected(id) { adminArbReview(id, 'rejected'); }
 
-// ====== 概览仪表盘 ======
+// ====== 工作台总览（三层高密度运营台：核心指标横条 + 获权待办速办卡 + 今日任务/最近操作双栏） ======
 function renderOverview() {
   const el = document.getElementById('view-overview');
   if (!el) return;
   el.innerHTML = '<div class="admin-placeholder"><div class="spinner u-mx-auto-12" ></div>加载中...</div>';
   window.adminLoadOverview();
 }
-function adminPaintOverview(d) {
+function adminPaintOverview(d, extra) {
   const el = document.getElementById('view-overview'); if (!el) return;
-    const cards = [
-      { label: '平台总用户', value: d.totalUsers, icon: '👥', bg: 'icon-bg-blue', sub: '含管理员' },
-      { label: '管理员', value: d.adminUsers, icon: '🛡️', bg: 'icon-bg-red', sub: 'role=admin' },
-      { label: '禁用账号', value: d.disabledUsers, icon: '🚫', bg: 'icon-bg-orange', sub: '已停用' },
-      { label: '券商账户', value: d.totalAccounts, icon: '🏦', bg: 'icon-bg-green', sub: '全部用户下' },
-      { label: '今日新增用户', value: d.todayNewUsers, icon: '✨', bg: 'icon-bg-blue', sub: '今日注册' },
-      { label: '全平台总资产', value: fmt(d.totalAsset || 0), icon: '💰', bg: 'icon-bg-blue', sub: '各账户最新市值合计' }
-    ];
-    el.innerHTML = '<div class="stats">' + cards.map(function (c) {
-      return '<div class="stat-card">' +
-        '<div class="stat-top"><div><div class="label">' + c.label + '</div>' +
-        '<div class="value">' + c.value + '</div></div>' +
-        '<div class="stat-icon ' + c.bg + '">' + c.icon + '</div></div>' +
-        '<div class="sub">' + c.sub + '</div></div>';
-    }).join('') + '</div>';
+  const metrics = [
+    { label: '平台总用户', value: d.totalUsers ?? 0, sub: '全部注册账号' },
+    { label: '今日新增用户', value: d.todayNewUsers ?? 0, sub: '今日新注册' },
+    { label: '后台管理人员', value: d.adminUsers ?? 0, sub: '拥有后台管理权限' },
+    { label: '已停用账号', value: d.disabledUsers ?? 0, sub: '禁止登录状态' },
+    { label: '券商账户', value: d.totalAccounts ?? 0, sub: '全站用户登记合计' },
+    { label: '全平台总资产', value: fmt(d.totalAsset || 0), sub: '各账户最新市值合计' }
+  ];
+  let html = '<div class="admin-metric-strip">' + metrics.map(function (c) {
+    return '<div class="admin-metric-cell">' +
+      '<div class="admin-metric-label">' + escapeHtml(c.label) + '</div>' +
+      '<div class="admin-metric-val">' + escapeHtml(String(c.value)) + '</div>' +
+      '<div class="admin-metric-sub">' + escapeHtml(c.sub) + '</div>' +
+    '</div>';
+  }).join('') + '</div>';
+
+  const todos = extra && Array.isArray(extra.todos) ? extra.todos : [];
+  if (todos.length) {
+    const pendingSum = todos.reduce(function (s, t) { return s + Number(t.count || 0); }, 0);
+    html += '<div class="admin-panel-card">' +
+      '<div class="admin-panel-head">' +
+        '<h3 class="admin-panel-title">待办与异常速办</h3>' +
+        '<span class="admin-panel-meta">' + (pendingSum > 0 ? ('当前共 ' + pendingSum + ' 项待处理，点击卡片直达处理页') : '当前各项业务均已处理完毕') + '</span>' +
+      '</div>' +
+      '<div class="admin-todo-grid">' + todos.map(function (t) {
+        const n = Number(t.count || 0);
+        const cls = 'admin-todo-card' + (t.isAlert && n > 0 ? ' has-alert' : (n > 0 ? ' has-pending' : ''));
+        return '<button type="button" class="' + cls + '" data-act="adminSwitchViewAct" data-arg1="' + escapeHtml(t.view) + '">' +
+          '<span class="admin-todo-top">' +
+            '<span class="admin-todo-name">' + escapeHtml(t.title) + '</span>' +
+            '<span class="admin-todo-num">' + n + '</span>' +
+          '</span>' +
+          '<span class="admin-todo-desc">' + escapeHtml(t.desc || '') + '</span>' +
+        '</button>';
+      }).join('') + '</div>' +
+    '</div>';
+  }
+
+  const hasSlots = extra && Array.isArray(extra.jobSlots);
+  const hasAudits = extra && Array.isArray(extra.recentAudits);
+  if (hasSlots || hasAudits) {
+    html += '<div class="admin-overview-split">';
+    if (hasSlots) {
+      const sortedSlots = extra.jobSlots.slice().sort(function (a, b) {
+        const rank = function (s) {
+          if (s.status === 'failed' || s.status === 'blocked' || s.status === 'degraded') return 0;
+          if (s.status === 'running') return 1;
+          return 2;
+        };
+        return rank(a) - rank(b);
+      }).slice(0, 6);
+      const slotRows = sortedSlots.length ? sortedSlots.map(function (slot) {
+        const waiting = Boolean(slot.waiting_state && slot.waiting_state.waiting);
+        return '<tr>' +
+          '<td>' + escapeHtml(formatSlotDisplayName(slot)) + '</td>' +
+          '<td>' + fmtTime(slot.scheduled_for) + '</td>' +
+          '<td>' + jobSlotStatusTag(slot.status, slot.is_late, waiting) + '</td>' +
+          '<td>' + escapeHtml(slot.data_as_of ? String(slot.data_as_of).slice(0, 10) : '—') + '</td>' +
+        '</tr>';
+      }).join('') : '<tr><td colspan="4" class="biz-table-state-cell">今日暂无任务计划</td></tr>';
+      html += '<div class="admin-panel-card">' +
+        '<div class="admin-panel-head">' +
+          '<h3 class="admin-panel-title">今日自动任务动态</h3>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="jobs">查看全部</button>' +
+        '</div>' +
+        '<div class="biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>计划时间</th><th>状态</th><th>数据日期</th></tr></thead><tbody>' + slotRows + '</tbody></table></div>' +
+      '</div>';
+    }
+    if (hasAudits) {
+      const auditRows = extra.recentAudits.slice(0, 6).map(function (x) {
+        const actText = adminAuditActionLabel(x.action);
+        return '<tr>' +
+          '<td>' + escapeHtml(String(x.created_at || '').slice(5, 19)) + '</td>' +
+          '<td>' + escapeHtml(x.actor || '—') + '</td>' +
+          '<td><span class="tag" title="' + escapeHtml(x.action || '') + '">' + escapeHtml(actText) + '</span></td>' +
+          '<td>' + escapeHtml(x.target || '—') + '</td>' +
+        '</tr>';
+      }).join('') || '<tr><td colspan="4" class="biz-table-state-cell">暂无操作记录</td></tr>';
+      html += '<div class="admin-panel-card">' +
+        '<div class="admin-panel-head">' +
+          '<h3 class="admin-panel-title">最近后台操作记录</h3>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="audit">查看全部</button>' +
+        '</div>' +
+        '<div class="biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th></tr></thead><tbody>' + auditRows + '</tbody></table></div>' +
+      '</div>';
+    }
+    html += '</div>';
+  }
+  el.innerHTML = html;
 }
 function adminPaintOverviewError(network) {
   const el = document.getElementById('view-overview'); if (!el) return;
-  el.innerHTML = '<div class="admin-placeholder"><div class="icon">⚠️</div>' + (network ? '加载失败，请刷新' : '无权限或加载失败') + '</div>';
+  el.innerHTML = '<div class="admin-placeholder">' + (network ? '加载失败，请点击右上角刷新重试' : '无权限或加载失败') + '</div>';
 }
 
 // ====== 用户管理 ======
@@ -209,9 +427,7 @@ function renderUsers() {
   if (!el) return;
   el.innerHTML =
     '<div class="filter-bar">' +
-      '<input id="users-search" placeholder="搜索账号" value="' + escapeHtml(window.adminUsersState.search) + '" ' +
-        'data-style="padding:5px 9px;border:1px solid #e0e0e0;border-radius:6px;font-size:13px;min-width:180px;" ' +
-        'onkeydown="if(event.key===\'Enter\'){adminUsersSearchApply(this.value);}">' +
+      '<input id="users-search" placeholder="搜索账号" value="' + escapeHtml(window.adminUsersState.search) + '" class="u-input-sm">' +
       '<button class="btn btn-primary btn-sm" data-act="adminUsersSearch">搜索</button>' +
       '<button class="btn btn-outline btn-sm" data-act="adminUsersReset">重置</button>' +
     '</div>' +
@@ -220,6 +436,10 @@ function renderUsers() {
       '<tbody id="users-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中...</td></tr></tbody>' +
     '</table></div>' +
     '<div class="earnings-pager" id="users-pager"></div>';
+  const searchInput = document.getElementById('users-search');
+  if (searchInput) searchInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') window.adminUsersSearchApply(searchInput.value);
+  });
 
   // 事件委托：操作按钮
   document.getElementById('users-tbody').addEventListener('click', function (e) {
@@ -307,8 +527,13 @@ function adminDeleteUser(username) {
   );
 }
 function adminPaintUserDetail(username, d) {
+    const brokerDisplay = function (b) {
+      const raw = String(b || '').trim();
+      if (!raw || raw.toLowerCase() === 'other') return '其他券商';
+      return raw;
+    };
     const accts = (d.accounts || []).map(function (a) {
-      return '<div class="profile-acct">' + escapeHtml(a.account_name) + ' <span class="tag">' + escapeHtml(a.broker || 'other') + '</span></div>';
+      return '<div class="profile-acct">' + escapeHtml(a.account_name) + ' <span class="tag">' + escapeHtml(brokerDisplay(a.broker)) + '</span></div>';
     }).join('') || '<div class="acct-empty">暂无账户</div>';
     const created = d.created_at ? String(d.created_at).replace('T', ' ').slice(0, 19) : '—';
     const last = d.last_login ? String(d.last_login).replace('T', ' ').slice(0, 19) : '—';
@@ -340,9 +565,7 @@ function renderBrokers() {
   if (!el) return;
   el.innerHTML =
     '<div class="filter-bar">' +
-      '<input id="brokers-search" placeholder="搜索券商名/代码" value="' + escapeHtml(brokersSearch) + '" ' +
-        'data-style="padding:5px 9px;border:1px solid #e0e0e0;border-radius:6px;font-size:13px;min-width:160px;" ' +
-        'onkeydown="if(event.key===\'Enter\'){adminBrokersSearch();}">' +
+      '<input id="brokers-search" placeholder="搜索券商名/代码" value="' + escapeHtml(brokersSearch) + '" class="u-input-sm">' +
       '<select id="brokers-market" data-act="adminBrokersMarketChange" data-use-value class="u-input-sm">' +
         '<option value="">全部市场</option>' + MARKET_OPTS + '</select>' +
       '<button class="btn btn-primary btn-sm" data-act="adminBrokersSearch">搜索</button>' +
@@ -353,6 +576,10 @@ function renderBrokers() {
       '<thead><tr><th>代码</th><th>名称</th><th>市场</th><th>导入单位</th><th>排序</th><th>操作</th></tr></thead>' +
       '<tbody id="brokers-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中...</td></tr></tbody>' +
     '</table></div>';
+  const brokerSearchInput = document.getElementById('brokers-search');
+  if (brokerSearchInput) brokerSearchInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') adminBrokersSearch();
+  });
   const msel = document.getElementById('brokers-market');
   if (msel) msel.value = brokersMarket;
   document.getElementById('brokers-tbody').addEventListener('click', function (e) {
@@ -618,8 +845,8 @@ const JOB_PURPOSE = {
   convertible_bond_eod_sync: ['可转债日终', '交易日次日 01:30 同步可转债主档、日线与下修持有人/质押数据'],
   exchange_announcements_sync: ['公告中心（含套利/打新）', '交易日次日 01:45 同步转债/IPO/套利公告与分红换股；周一/节后首日 01:45 补扫周末套利公告；交易日 17:30/19:30 供打新日报前置分区'],
   bond_analytics_refresh: ['可转债分析', '交易日次日 02:30 刷新可转债估值和安全评分'],
-  stock_analytics_refresh: ['个股分析与选股归档', '交易日次日 02:30 刷新 CN/HK 个股分析并生成选股轻量归档'],
-  system_retention: ['系统维护', '每日 04:00 清理过期数据并抽样核对 PB 投影'],
+  stock_analytics_refresh: ['个股分析与选股归档', '交易日次日 02:30 刷新 A股与港股个股分析并生成选股轻量归档'],
+  system_retention: ['系统维护', '每日 04:00 清理过期数据并抽样核对市净率月度汇总'],
   manual_backfill: ['手动操作', '人工触发补漏收盘数据'],
   manual_holiday_sync: ['手动操作', '人工核对并更新休市日历'],
 };
@@ -992,7 +1219,7 @@ function jobDescription(job) {
     hk_rate: '港股交易时段按 5 分钟缓存抓取实时汇率；收盘后强制抓取一次最终值并写入所有账户。',
     index_baseline: '首次启动或新增账户时，自动补齐净值起点之前的沪深300/上证/中证500/恒生等指数基准点位。',
     index_recent: '每日补齐最近交易日的指数点位，确保收益对比图数据连续。',
-    nav_snapshot: '收盘后根据当日收盘价自动计算并补齐每个账户的总资产与净值记录（nav_history）。',
+    nav_snapshot: '收盘后根据当日收盘价自动计算并补齐每个账户的总资产与历史净值记录。',
     stock_analysis_refresh: '每日 08:20 刷新 A 股关注个股深度分析；18:40 由单一选股轻量归档槽串行归档双市场×双策略（含影子），18:55 按港交所日历刷新港股个股分析。',
     ipo_calendar_refresh: '工作日 18:05 自动更新 IPO/打新日历与每日打新日报数据，19:45 再刷新一次。',
     ipo_history_sync: '每日 18:00 起增量同步新股历史、发行详情与首日表现；16:30/19:30/19:35 分别检查预测缺口与补齐资料。',
@@ -1006,13 +1233,13 @@ function jobDescription(job) {
     storage_retention: '每天凌晨分批清理超期未引用的原始报文与过期未发布的日/周选股试算记录。',
     notification_dispatch: '按后台确认的通知批次向站内收件人投递，只处理未完成项。',
     account_price_backfill: '导入账户后补齐该日缺失的持仓基准与行情；一批最多处理 80 只，剩余自动续跑到补齐为止。',
-    cn_stock_eod_sync: 'T+1 凌晨 01:00 串行执行 A 股日终行情/估值/复权/停牌、公司财务增量、指数补齐与股市波动指标，成功后同步 PB 投影；子阶段失败只记录失败数据集，不阻断其余子阶段。',
-    hk_stock_eod_sync: 'T+1 凌晨 01:15 按港交所日历串行执行港股交易日历、每手股数与港股财务/日线/估值缺口补齐，成功后同步港股 PB 投影；港股开市而 A 股休市仍需运行。',
-    convertible_bond_eod_sync: 'T+1 凌晨 01:30 检查可转债主档与日线分区，缺失时才复用共享采集，随后补下修动机持有人与质押输入，不重复联网。',
-    exchange_announcements_sync: 'T+1 凌晨 01:45 按固定顺序采集并分发可转债公告、IPO 历史与套利公告；现金分红失败不得阻断换股结算，各子阶段失败隔离。',
-    bond_analytics_refresh: 'T+1 凌晨 02:30 先刷新可转债估值快照、再计算安全评分；安全评分失败不回滚已发布的估值分区，超时窗口 360 分钟。',
-    stock_analytics_refresh: 'T+1 凌晨 02:30 刷新 A 股个股分析、按港交所日历刷新港股个股分析并串行完成选股 ≤30 席轻量归档；CN/HK 与选股互不回滚，超时窗口 60 分钟。',
-    system_retention: '每天 04:00 清理超期网站统计与存储原始报文，并执行每周 PB 投影抽样对账；不访问任何外部接口。',
+    cn_stock_eod_sync: '交易日次日凌晨 01:00 串行执行 A 股日终行情/估值/复权/停牌、公司财务增量、指数补齐与股市波动指标，成功后同步市净率月度汇总；子阶段失败只记录失败数据集，不阻断其余子阶段。',
+    hk_stock_eod_sync: '交易日次日凌晨 01:15 按港交所日历串行执行港股交易日历、每手股数与港股财务/日线/估值缺口补齐，成功后同步港股市净率月度汇总；港股开市而 A 股休市仍需运行。',
+    convertible_bond_eod_sync: '交易日次日凌晨 01:30 检查可转债主档与日线分区，缺失时才复用共享采集，随后补下修动机持有人与质押输入，不重复联网。',
+    exchange_announcements_sync: '交易日次日凌晨 01:45 按固定顺序采集并分发可转债公告、IPO 历史与套利公告；现金分红失败不得阻断换股结算，各子阶段失败隔离。',
+    bond_analytics_refresh: '交易日次日凌晨 02:30 先刷新可转债估值快照、再计算安全评分；安全评分失败不回滚已发布的估值分区，超时窗口 360 分钟。',
+    stock_analytics_refresh: '交易日次日凌晨 02:30 刷新 A 股个股分析、按港交所日历刷新港股个股分析并串行完成选股 ≤30 席轻量归档；A股/港股与选股互不回滚，超时窗口 60 分钟。',
+    system_retention: '每天 04:00 清理超期网站统计与存储原始报文，并执行每周市净率月度汇总抽样对账；不访问任何外部接口。',
     manual_backfill: '手动触发：查询每个账户已落库日期范围内缺失的交易日，再重新抓取补齐。',
     manual_holiday_sync: '手动触发：立即从交易所日历重新拉取并校正当年休市日。'
   };
@@ -1141,24 +1368,34 @@ function renderGroupedAlertSummary(alert) {
     '</div><details class="job-alert-group"><summary>归并 ' + count + ' 条告警，展开明细</summary><ul>' + detailItems + '</ul></details>';
 }
 
+function switchJobsTab(tab) {
+  jobsActiveTab = tab || 'slots';
+  document.querySelectorAll('[data-jobs-tab]').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.jobsTab === jobsActiveTab);
+  });
+  document.querySelectorAll('[data-jobs-panel]').forEach(function (panel) {
+    panel.hidden = panel.dataset.jobsPanel !== jobsActiveTab;
+  });
+}
+
 function renderJobs() {
   const el = document.getElementById('view-jobs');
   if (!el) return;
   el.innerHTML =
-    '<div class="job-help"><div class="job-help-title">后台自动任务</div>' +
-      '<div class="job-help-sub">这里同时展示计划时间、实际运行结果、超时任务和邮件告警。失败或漏跑时可直接补跑；补跑和确认操作都会留下审计记录。</div>' +
+    '<div class="job-help">' +
+      '<div class="job-help-sub">展示每日排程计划、实际执行结果与邮件告警。失败或漏跑时可直接点击补跑，所有补跑与确认操作均会记入操作日志。</div>' +
       '<details class="job-schedule-guide">' +
-        '<summary>查看完整排程与各业务数据归属（周一/凌晨无任务原因说明）</summary>' +
+        '<summary>查看完整排程时段与各业务数据归属说明（周一/凌晨无任务原因）</summary>' +
         '<div class="job-schedule-guide-body">' +
           '<p><strong>波次一（每个交易日盘后 15:30–19:45）</strong>：A股/可转债/LOF·ETF 收盘数据（15:30）、港币汇率（16:15）、港股收盘数据（16:30）、净值快照（16:20/18:30）、交易所公告（17:30 打新傍晚前置、19:30 首日资料补全）、打新日历与日报（18:05/19:45）。</p>' +
           '<p><strong>波次二（交易日次日凌晨 01:00–04:00）</strong>：周五数据在<strong>周六凌晨</strong>执行，周日休市故<strong>周一凌晨不排全量日终</strong>（周一/节后首日 01:45 仅跑周末套利公告补扫）：</p>' +
           '<ul>' +
-            '<li><strong>01:00 A股日终与财报指数波动同步</strong>：负责<strong>股票筛选 A股 PE/PB 估值</strong>、全市场日线/财报、主要指数及<strong>市场周期指标</strong>。</li>' +
-            '<li><strong>01:15 港股日终与财报同步</strong>：负责<strong>股票筛选 港股当日 K 线与 PB 估值</strong>、港股财报与日历规则。</li>' +
+            '<li><strong>01:00 A股日终与财报指数波动同步</strong>：负责<strong>股票筛选 A股 PE/PB 估值</strong>（市盈率/市净率）、全市场日线/财报、主要指数及<strong>市场周期指标</strong>。</li>' +
+            '<li><strong>01:15 港股日终与财报同步</strong>：负责<strong>股票筛选 港股当日 K 线与市净率估值</strong>、港股财报与日历规则。</li>' +
             '<li><strong>01:30 可转债主档日线与持有人同步</strong>：负责可转债主档/日线与下修持有人/质押输入。</li>' +
             '<li><strong>01:45 交易所公告统一采集与分发</strong>：负责<strong>套利公告机会识别</strong>、现金分红、换股结算、可转债公告与 IPO 历史（周一/节后首日 01:45 自动补扫周末套利公告）。</li>' +
             '<li><strong>02:30 可转债估值与安全评分刷新 / 个股分析与选股轻量归档刷新</strong>：只读库内事实刷新分析快照与选股组合。</li>' +
-            '<li><strong>04:00 系统数据保留与投影对账清理</strong>（每日）及<strong>休市日历月度同步</strong>（每月 1 日 04:30）。</li>' +
+            '<li><strong>04:00 系统数据保留与对账清理</strong>（每日）及<strong>休市日历月度同步</strong>（每月 1 日 04:30）。</li>' +
           '</ul>' +
         '</div>' +
       '</details>' +
@@ -1167,21 +1404,36 @@ function renderJobs() {
       '<button class="btn btn-primary btn-sm" id="job-btn-backfill" data-act="runJobBackfill">手动补漏收盘数据</button>' +
       '<button class="btn btn-outline btn-sm" data-act="testJobAlertEmail">测试告警邮件</button>' +
       '<button class="btn btn-outline btn-sm" data-act="loadJobsData">刷新</button>' +
-      '<span id="job-worker-status" class="job-worker-status">正在读取 Worker 状态…</span>' +
+      '<button class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="ops">前往手工数据运维 →</button>' +
+      '<span id="job-worker-status" class="job-worker-status">正在检查后台任务进程…</span>' +
     '</div>' +
-    '<div id="jobs-summary" class="u-mb-14"></div>' +
-    '<div class="acct-section-title">今日计划与运行情况</div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>计划时间</th><th>状态</th><th>尝试次数</th><th>数据日期</th><th>最近结果</th><th>操作</th></tr></thead>' +
-      '<tbody id="jobs-slots-tbody"><tr><td colspan="7" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
-    '<div class="acct-section-title">待处理告警</div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>任务</th><th>告警</th><th>状态</th><th>操作</th></tr></thead>' +
-      '<tbody id="jobs-alerts-tbody"><tr><td colspan="5" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
-    '<div class="acct-section-title">已恢复/已确认告警</div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>任务</th><th>告警</th><th>状态</th></tr></thead>' +
-      '<tbody id="jobs-alert-history-tbody"><tr><td colspan="4" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
-    '<div class="acct-section-title">最近运行记录</div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>触发方式</th><th>详情</th></tr></thead>' +
-      '<tbody id="jobs-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>';
+    '<div id="jobs-summary" class="u-mb-10"></div>' +
+    '<div class="admin-toolbar-row">' +
+      '<div class="admin-segmented" role="tablist">' +
+        '<button type="button" class="admin-seg-btn active" data-jobs-tab="slots" data-act="switchJobsTab" data-arg1="slots">今日计划与运行 <span class="admin-seg-count" id="jobs-tab-count-slots">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" data-jobs-tab="alerts" data-act="switchJobsTab" data-arg1="alerts">待处理告警 <span class="admin-seg-count" id="jobs-tab-count-alerts">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" data-jobs-tab="history" data-act="switchJobsTab" data-arg1="history">已恢复/已确认告警 <span class="admin-seg-count" id="jobs-tab-count-history">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" data-jobs-tab="runs" data-act="switchJobsTab" data-arg1="runs">最近运行记录 <span class="admin-seg-count" id="jobs-tab-count-runs">0</span></button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="admin-job-panel" data-jobs-panel="slots">' +
+      '<div id="jobs-slots-filters"></div>' +
+      '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>计划时间</th><th>状态</th><th>尝试次数</th><th>数据日期</th><th>最近结果</th><th>操作</th></tr></thead>' +
+        '<tbody id="jobs-slots-tbody"><tr><td colspan="7" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
+    '</div>' +
+    '<div class="admin-job-panel" data-jobs-panel="alerts" hidden>' +
+      '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>任务</th><th>告警</th><th>状态</th><th>操作</th></tr></thead>' +
+        '<tbody id="jobs-alerts-tbody"><tr><td colspan="5" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
+    '</div>' +
+    '<div class="admin-job-panel" data-jobs-panel="history" hidden>' +
+      '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>任务</th><th>告警</th><th>状态</th></tr></thead>' +
+        '<tbody id="jobs-alert-history-tbody"><tr><td colspan="4" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
+    '</div>' +
+    '<div class="admin-job-panel" data-jobs-panel="runs" hidden>' +
+      '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>触发方式</th><th>详情</th></tr></thead>' +
+        '<tbody id="jobs-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
+    '</div>';
+  switchJobsTab(jobsActiveTab);
   loadJobsData();
   if (jobsPollTimer) clearInterval(jobsPollTimer);
   jobsPollTimer = setInterval(function () {
@@ -1222,17 +1474,25 @@ function adminPaintJobs(data) {
       const alertGroupTotal = Object.keys(alertCounts)
         .reduce(function (sum, key) { return sum + Number(alertCounts[key] || 0); }, 0);
       summary.innerHTML = '<div class="stats">' +
-        '<div class="stat-card"><div class="label">今日计划</div><div class="value">' + slots.length + '</div><div class="sub">已生成持久化计划</div></div>' +
-        '<div class="stat-card"><div class="label">已成功</div><div class="value u-c-good" >' + (counts.succeeded || 0) + '</div><div class="sub">可继续观察数据时间</div></div>' +
+        '<div class="stat-card"><div class="label">今日计划</div><div class="value">' + slots.length + '</div><div class="sub">今日排定自动任务</div></div>' +
+        '<div class="stat-card"><div class="label">已成功</div><div class="value u-c-good" >' + (counts.succeeded || 0) + '</div><div class="sub">可继续观察数据日期</div></div>' +
         '<div class="stat-card"><div class="label">待处理异常</div><div class="value u-c-danger" >' + ((counts.failed || 0) + (counts.blocked || 0) + (counts.degraded || 0)) + '</div><div class="sub">失败、阻塞或降级</div></div>' +
-        '<div class="stat-card"><div class="label">告警组数</div><div class="value">' + alertGroupTotal + '</div><div class="sub">当前待处理告警已按根因归并</div></div>' +
-        '<div class="stat-card"><div class="label">邮件告警</div><div class="value" data-style="color:' + emailColor + '">' + emailStatus + '</div><div class="sub">可在下方查看投递失败详情</div></div>' +
+        '<div class="stat-card"><div class="label">告警组数</div><div class="value">' + alertGroupTotal + '</div><div class="sub">待处理告警按根因归并</div></div>' +
+        '<div class="stat-card"><div class="label">邮件告警</div><div class="value" data-style="color:' + emailColor + '">' + emailStatus + '</div><div class="sub">异常自动触发邮件通知</div></div>' +
       '</div>';
     }
-    const workers = overview.workers || [];
-    workers.sort(function (a, b) { return (a.role === 'worker' ? 0 : 1) - (b.role === 'worker' ? 0 : 1); });
-    const workerText = workers.length ? 'Worker 心跳：' + fmtTime(workers[0].last_seen_at) + '（' + (workers[0].status || 'unknown') + '）' : '未检测到 Worker 心跳';
+    const workerText = formatWorkerHealthText(overview.workers || []);
     const workerEl = document.getElementById('job-worker-status'); if (workerEl) workerEl.textContent = workerText;
+    const setTabCount = function (id, val, danger) {
+      const cEl = document.getElementById(id);
+      if (!cEl) return;
+      cEl.textContent = String(val);
+      cEl.classList.toggle('admin-seg-count--danger', Boolean(danger && val > 0));
+    };
+    setTabCount('jobs-tab-count-slots', slots.length, false);
+    setTabCount('jobs-tab-count-alerts', alerts.length, true);
+    setTabCount('jobs-tab-count-history', alertHistory.length, false);
+    setTabCount('jobs-tab-count-runs', (runs.recent && runs.recent.length) || 0, false);
     if (slotBody) slotBody.innerHTML = slots.length ? slots.map(renderJobSlotRow).join('') : '<tr><td colspan="7" class="biz-table-state-cell">暂无计划</td></tr>';
     const freshness = document.getElementById('jobs-freshness');
     if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return formatSlotDisplayName(slot) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
@@ -1253,22 +1513,31 @@ function adminPaintJobsError() {
   const alertHistoryBody = document.getElementById('jobs-alert-history-tbody');
   const summary = document.getElementById('jobs-summary');
 
-    if (slotBody) slotBody.innerHTML = '<tr><td colspan="6" class="biz-table-state-cell biz-table-error">加载失败，请刷新重试</td></tr>';
+    if (slotBody) slotBody.innerHTML = '<tr><td colspan="7" class="biz-table-state-cell biz-table-error">加载失败，请刷新重试</td></tr>';
     if (runBody) runBody.innerHTML = '<tr><td colspan="6" class="biz-table-state-cell biz-table-error">加载失败，请刷新重试</td></tr>';
     if (alertBody) alertBody.innerHTML = '<tr><td colspan="5" class="biz-table-state-cell biz-table-error">加载失败，请刷新重试</td></tr>';
     if (alertHistoryBody) alertHistoryBody.innerHTML = '<tr><td colspan="4" class="biz-table-state-cell biz-table-error">加载失败，请刷新重试</td></tr>';
 }
 
 function ensureJobMonitorControls() {
-  const summary = document.getElementById('jobs-summary');
-  if (!summary || document.getElementById('job-status-filter')) return;
-  summary.insertAdjacentHTML('afterend',
-    '<div class="filter-bar"><label>任务状态 <select id="job-status-filter" data-act="loadJobsData">' +
-      '<option value="">全部</option><option value="pending">待执行</option><option value="running">运行中</option>' +
-      '<option value="failed">失败</option><option value="blocked">阻塞</option><option value="degraded">降级</option>' +
-      '<option value="succeeded">成功</option></select></label></div>' +
-    '<div id="jobs-freshness" class="u-mb-14"></div>'
-  );
+  const host = document.getElementById('jobs-slots-filters') || document.getElementById('jobs-summary');
+  if (!host || document.getElementById('job-status-filter')) return;
+  const barHtml =
+    '<div class="filter-bar">' +
+      '<label>日期 <input id="job-date-filter" type="date" data-act="loadJobsData"></label>' +
+      '<label>任务状态 <select id="job-status-filter" data-act="loadJobsData">' +
+        '<option value="">全部</option><option value="pending">待执行</option><option value="running">运行中</option>' +
+        '<option value="failed">失败</option><option value="blocked">阻塞</option><option value="degraded">降级</option>' +
+        '<option value="succeeded">成功</option></select></label>' +
+      '<label>分类 <select id="job-category-filter" data-act="loadJobsData"><option value="">全部分类</option><option value="data_sync">数据同步</option><option value="system">系统任务</option></select></label>' +
+      '<label>触发方式 <select id="job-trigger-filter" data-act="loadJobsData"><option value="">全部触发</option><option value="scheduled">定时</option><option value="manual_retry">人工补跑</option><option value="auto_retry">自动重试</option></select></label>' +
+      '<label>关键词 <input id="job-keyword-filter" type="search" placeholder="任务或错误内容"></label>' +
+    '</div>' +
+    '<div id="jobs-freshness" class="u-mb-10"></div>';
+  if (host.id === 'jobs-slots-filters') host.innerHTML = barHtml;
+  else host.insertAdjacentHTML('afterend', barHtml);
+  const kw = document.getElementById('job-keyword-filter');
+  if (kw) kw.addEventListener('keydown', function (event) { if (event.key === 'Enter') loadJobsData(); });
 }
 
 function jobSlotQuery() {
@@ -1297,16 +1566,7 @@ function jobDisplayText(value, limit) {
 }
 
 function ensureJobMonitorAdvancedControls() {
-  const summary = document.getElementById('jobs-summary');
-  if (!summary || document.getElementById('job-date-filter')) return;
-  summary.insertAdjacentHTML('afterend',
-    '<div class="filter-bar" data-style="gap:8px;flex-wrap:wrap;">' +
-      '<label>日期 <input id="job-date-filter" type="date" data-act="loadJobsData"></label>' +
-      '<label>分类 <select id="job-category-filter" data-act="loadJobsData"><option value="">全部分类</option><option value="data_sync">数据同步</option><option value="system">系统任务</option></select></label>' +
-      '<label>触发方式 <select id="job-trigger-filter" data-act="loadJobsData"><option value="">全部触发</option><option value="scheduled">定时</option><option value="manual_retry">人工补跑</option><option value="auto_retry">自动重试</option></select></label>' +
-      '<label>关键词 <input id="job-keyword-filter" type="search" placeholder="任务或错误内容" onkeydown="if(event.key===\'Enter\') loadJobsData()"></label>' +
-    '</div>'
-  );
+  // 筛选栏已在 ensureJobMonitorControls 合并为单行工具条，此处仅保持表头契约
   const table = document.getElementById('jobs-slots-tbody')?.closest('table');
   if (table) {
     const headers = table.querySelectorAll('thead th');
@@ -1360,12 +1620,17 @@ function adminPaintJobSlotDetail(d) {
     const pendingStages = (summary.pendingStages || [])
       .map(function (code) { return jobValueLabel(code, 'pendingStages'); })
       .filter(Boolean);
+    const callLimit = Number(summary.slotExternalCallsLimit || 0);
+    const callTotal = Number(summary.slotExternalCallsTotal || 0);
+    const callSummaryText = callLimit > 0
+      ? ('外部接口请求 ' + callTotal + '/' + callLimit + ' 次')
+      : ('外部接口请求 ' + callTotal + ' 次（未设固定上限）');
     const continuation = '目标日期 ' + (summary.targetDate || summary.target_trade_date || d.business_date || '-') +
       '；续批 ' + (summary.continuationRequired ? '是' : '否') +
       '（第' + Number(summary.continuationCount || 0) + '批/上限' + Number(summary.continuationMaxBatches || 0) + '）' +
       '；剩余 ' + (summary.lastRemaining ?? summary.remaining ?? '-') +
       '；无进展 ' + Number(summary.noProgressCount || 0) +
-      '；槽位调用 ' + Number(summary.slotExternalCallsTotal || 0) + '/' + Number(summary.slotExternalCallsLimit || 0) +
+      '；' + callSummaryText +
       '；待完成步骤 ' + (pendingStages.join('、') || '无');
     const waitingState = d.waiting_state && d.waiting_state.waiting ? d.waiting_state : null;
     const waitingReason = waitingState && waitingState.waitReason
@@ -1377,7 +1642,7 @@ function adminPaintJobSlotDetail(d) {
     const purposeHtml = purpose
       ? '<p><b>用途：</b>服务「' + escapeHtml(purpose[0]) + '」——' + escapeHtml(purpose[1]) + '</p>'
       : '<p><b>用途：</b>该任务还没有登记用途说明，请按任务代码核对（' + escapeHtml(String(d.job_code || d.job || '未知代码')) + '）</p>';
-    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p>' + purposeHtml + '<p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '不需要水位校验' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
+    const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p>' + purposeHtml + '<p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '无需核对数据日期' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
     openAdminModal('任务详情', html, '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
 }
 
@@ -1408,44 +1673,88 @@ function renderSettingsTabs(el, s) {
   const apiTests = apiSettings.test_results || {};
   const apiMode = ['auto', 'primary', 'backup'].indexOf(apiSettings.mode) >= 0 ? apiSettings.mode : 'auto';
   const apiSwitch = apiSettings.last_switch || null;
-  const modeLabel = apiMode === 'primary' ? '主 Token' : apiMode === 'backup' ? '备用 Token' : '自动故障转移';
+  const modeLabel = apiMode === 'primary' ? '固定使用主密钥' : apiMode === 'backup' ? '固定使用备用密钥' : '主备自动切换';
   const option = function (value, label) { return '<option value="' + value + '"' + (apiMode === value ? ' selected' : '') + '>' + label + '</option>'; };
-  el.innerHTML = '<div class="filter-bar u-section-head" >' +
-    '<button class="btn btn-primary btn-sm settings-tab active" data-tab="site" data-act="switchSettingsTab" data-arg1="site">站点参数</button>' +
-    '<button class="btn btn-outline btn-sm settings-tab" data-tab="market" data-act="switchSettingsTab" data-arg1="market">市场数据</button>' +
-    '<button class="btn btn-outline btn-sm settings-tab" data-tab="models" data-act="switchSettingsTab" data-arg1="models">大模型配置</button>' +
-    '<button class="btn btn-outline btn-sm settings-tab" data-tab="external-api" data-act="switchSettingsTab" data-arg1="external-api">外部 API 主备</button>' +
-    '<button class="btn btn-outline btn-sm settings-tab" data-tab="brokers" data-act="switchSettingsTab" data-arg1="brokers">券商管理</button>' +
-    '<button class="btn btn-outline btn-sm settings-tab" data-tab="holidays" data-act="switchSettingsTab" data-arg1="holidays">休市日历</button></div>' +
-    '<div class="settings-panel" data-panel="site"><div class="u-note u-mb-12">控制用户注册与邮箱验证；保存后即时生效。</div><div data-style="background:#fff;border:1px solid #e8e8e8;border-radius:10px;padding:24px 28px;max-width:560px;">' +
-    '<div class="u-flex-center u-mb-16"><input type="checkbox" id="set-register-open" ' + o + '><label for="set-register-open">开放注册</label></div>' +
-    '<div class="u-mb-16"><div class="u-note55 u-mb-6">邀请码</div><input id="set-register-code" value="' + escapeHtml(s.register_code || '') + '" placeholder="留空则无需邀请码" class="u-input-lg"></div>' +
-    '<div class="u-flex-center u-mb-20"><input type="checkbox" id="set-require-email" ' + e + '><label for="set-require-email">注册强制邮箱验证</label></div><button class="btn btn-primary" data-act="submitSettings">保存站点参数</button></div></div>' +
-    '<div class="settings-panel" data-panel="market" hidden><div class="u-note u-mb-12">港股格雷厄姆指数使用美国十年期国债收益率作为代理，数据由 Tushare us_tycr.y10 定时自动同步。</div><div data-style="background:#fff;border:1px solid #e8e8e8;border-radius:10px;padding:20px;max-width:680px;">无需手工上传，市场波动任务每日自动更新。</div></div>' +
-    '<div class="settings-panel" data-panel="models" hidden><div class="u-note u-mb-12">配置图片和 Excel 识别使用的大模型。模型按顺序调用，排在最前的是默认模型；前一个不可用时会自动切换。</div><div id="settings-models"></div></div>' +
-    '<div class="settings-panel" data-panel="external-api" hidden><div class="u-note u-mb-12">统一管理外部数据 API 的主备凭据。凭据加密保存在服务端，页面只显示掩码；留空表示保留原值。</div><div data-style="background:#fff;border:1px solid #e8e8e8;border-radius:10px;padding:20px;max-width:700px;">' +
-    '<div data-style="font-size:17px;font-weight:600;color:#222;margin-bottom:16px;">' + escapeHtml(apiSettings.label || 'Tushare Pro') + '</div>' +
-    '<div data-style="display:grid;grid-template-columns:120px 1fr;gap:12px 14px;align-items:center;">' +
-    '<label for="set-tushare-primary">主 Token</label><div><input id="set-tushare-primary" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="' + (apiPrimary.configured ? '当前已配置：' + escapeHtml(apiPrimary.masked || '已配置') : '尚未配置') + '" class="u-input-lg ui-secret-input"></div>' +
-    '<label for="set-tushare-backup">备用 Token</label><div><input id="set-tushare-backup" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="' + (apiBackup.configured ? '当前已配置：' + escapeHtml(apiBackup.masked || '已配置') : '尚未配置') + '" class="u-input-lg ui-secret-input"></div>' +
-    '<label for="set-tushare-mode">运行模式</label><select id="set-tushare-mode" data-style="padding:9px 12px;border:1px solid #d0d0d0;border-radius:6px;box-sizing:border-box;max-width:260px;">' + option('auto', '自动故障转移') + option('primary', '固定使用主 Token') + option('backup', '固定使用备用 Token') + '</select>' +
-    '<label>切换通知</label><label class="u-flex-center u-gap-6"><input id="set-tushare-notify" type="checkbox" ' + (apiSettings.notify_on_switch !== false ? 'checked' : '') + '>主备切换时发送后台告警</label></div>' +
-    '<div class="u-fs-12 u-c-muted u-mt-16">当前模式：' + modeLabel + (apiSwitch ? '；最近切换：' + escapeHtml(apiSwitch.switched_at || '') + '（' + escapeHtml(apiSwitch.reason || '') + '）' : '') + '</div>' +
-    '<div data-style="display:flex;gap:10px;margin-top:18px;"><button class="btn btn-primary" data-act="saveExternalApiSettings">保存 API 参数</button><button class="btn btn-outline" data-act="switchExternalApiMode" data-arg1="tushare">手动应用当前模式</button></div>' +
-     '<div class="u-section-foot"><div class="u-h-sm">API 可用性测试</div><div data-style="font-size:12px;color:#6e6e6e;margin-bottom:10px;">请选择接口后测试指定 Token；不会自动切换主备。rt_min 返回空行也表示接口已被接受，不能用 trade_cal 代替权限验证。</div>' +
-     '<div data-style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><label for="set-tushare-test-api" data-style="font-size:12px;color:#555;">测试接口</label><select id="set-tushare-test-api" data-style="padding:7px 10px;border:1px solid #d0d0d0;border-radius:6px;"><option value="trade_cal">trade_cal（基础）</option><option value="rt_min">rt_min（实时分钟）</option><option value="new_share">new_share（新股）</option><option value="cb_daily">cb_daily（转债日线）</option></select></div>' +
-     '<div data-style="display:flex;gap:8px;flex-wrap:wrap;"><button id="test-tushare-primary" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="primary">测试主 API</button><button id="test-tushare-backup" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="backup">测试备用 API</button><button id="test-tushare-current" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="current">测试当前 API</button></div>' +
-      '<div data-style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">' + renderExternalApiTestResult(getLatestExternalApiTest(apiTests, 'primary'), '主 Token') + renderExternalApiTestResult(getLatestExternalApiTest(apiTests, 'backup'), '备用 Token') + '</div>' + renderExternalApiCircuits(apiSettings.circuits) + renderEndpointPolicyPanel(apiSettings.endpoint_policies) + '</div></div></div>';
+  el.innerHTML = '<div class="admin-segmented" role="tablist">' +
+    '<button type="button" class="admin-seg-btn settings-tab active" data-tab="site" data-act="switchSettingsTab" data-arg1="site">站点参数</button>' +
+    '<button type="button" class="admin-seg-btn settings-tab" data-tab="market" data-act="switchSettingsTab" data-arg1="market">市场数据</button>' +
+    '<button type="button" class="admin-seg-btn settings-tab" data-tab="models" data-act="switchSettingsTab" data-arg1="models">大模型配置</button>' +
+    '<button type="button" class="admin-seg-btn settings-tab" data-tab="external-api" data-act="switchSettingsTab" data-arg1="external-api">外部数据源凭据</button>' +
+    '<button type="button" class="admin-seg-btn settings-tab" data-tab="brokers" data-act="switchSettingsTab" data-arg1="brokers">券商管理</button>' +
+    '<button type="button" class="admin-seg-btn settings-tab" data-tab="holidays" data-act="switchSettingsTab" data-arg1="holidays">休市日历</button></div>' +
+    '<div class="settings-panel" data-panel="site"><div class="u-note u-mb-10">控制用户注册与邮箱验证；保存后即时生效。</div><div class="admin-settings-card">' +
+    '<div class="u-flex-center u-mb-12"><input type="checkbox" id="set-register-open" ' + o + '><label for="set-register-open">开放新用户注册</label></div>' +
+    '<div class="u-mb-12"><div class="u-note55 u-mb-6">注册邀请码</div><input id="set-register-code" value="' + escapeHtml(s.register_code || '') + '" placeholder="留空则无需邀请码" class="u-input-lg"></div>' +
+    '<div class="u-flex-center u-mb-16"><input type="checkbox" id="set-require-email" ' + e + '><label for="set-require-email">注册时强制邮箱验证码校验</label></div><button class="btn btn-primary btn-sm" data-act="submitSettings">保存站点参数</button></div></div>' +
+    '<div class="settings-panel" data-panel="market" hidden><div class="u-note u-mb-10">港股格雷厄姆指数采用美国十年期国债收益率作为无风险利率基准，由外部数据源每日自动同步。</div><div class="admin-settings-card">市场周期同步任务会在每个交易日自动拉取并更新该指标，无需手工导入文件。</div></div>' +
+    '<div class="settings-panel" data-panel="models" hidden><div id="settings-models"></div></div>' +
+    '<div class="settings-panel" data-panel="external-api" hidden><div class="u-note u-mb-10">统一管理外部行情与财务数据源的主备接口密钥。密钥加密保存在服务端，页面只显示掩码；留空表示保留原密钥。</div>' +
+    '<div class="admin-settings-split">' +
+      '<div class="admin-settings-card">' +
+        '<div class="admin-settings-card-title">' + escapeHtml(apiSettings.label || 'Tushare Pro 数据源') + ' · 主备密钥配置</div>' +
+        '<div class="admin-kv-grid">' +
+          '<label for="set-tushare-primary">主接口密钥</label><div><input id="set-tushare-primary" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="' + (apiPrimary.configured ? '当前已配置：' + escapeHtml(apiPrimary.masked || '已配置') : '尚未配置') + '" class="u-input ui-secret-input"></div>' +
+          '<label for="set-tushare-backup">备用接口密钥</label><div><input id="set-tushare-backup" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="' + (apiBackup.configured ? '当前已配置：' + escapeHtml(apiBackup.masked || '已配置') : '尚未配置') + '" class="u-input ui-secret-input"></div>' +
+          '<label for="set-tushare-mode">运行模式</label><select id="set-tushare-mode" class="u-input">' + option('auto', '主备自动切换') + option('primary', '固定使用主密钥') + option('backup', '固定使用备用密钥') + '</select>' +
+          '<label>切换通知</label><label class="u-flex-center u-gap-6"><input id="set-tushare-notify" type="checkbox" ' + (apiSettings.notify_on_switch !== false ? 'checked' : '') + '>主备切换时发送后台告警</label>' +
+        '</div>' +
+        '<div class="u-fs-12 u-c-muted u-mt-10">当前模式：' + modeLabel + (apiSwitch ? '；最近切换：' + escapeHtml(apiSwitch.switched_at || '') + '（' + escapeHtml(apiSwitch.reason || '') + '）' : '') + '</div>' +
+        '<div class="filter-bar u-mt-12"><button class="btn btn-primary btn-sm" data-act="saveExternalApiSettings">保存数据源参数</button><button class="btn btn-outline btn-sm" data-act="switchExternalApiMode" data-arg1="tushare">手动应用当前模式</button></div>' +
+      '</div>' +
+      '<div class="admin-settings-card">' +
+        '<div class="admin-settings-card-title">数据源连通性与权限测试</div>' +
+        '<div class="u-fs-12 u-c-muted u-mb-10">选择业务接口测试指定密钥是否可用（测试不会自动切换主备）。注意：基础交易日历可用不代表高权限行情接口已开通，请按实际业务接口验证。</div>' +
+        '<div class="filter-bar">' +
+          '<label for="set-tushare-test-api">测试接口</label>' +
+          '<select id="set-tushare-test-api" class="u-input-sm">' +
+            '<option value="trade_cal">交易日历基础接口（trade_cal）</option>' +
+            '<option value="rt_min">实时分钟行情接口（rt_min）</option>' +
+            '<option value="new_share">新股发行接口（new_share）</option>' +
+            '<option value="cb_daily">可转债日线接口（cb_daily）</option>' +
+          '</select>' +
+          '<button id="test-tushare-primary" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="primary">测试主密钥</button>' +
+          '<button id="test-tushare-backup" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="backup">测试备用密钥</button>' +
+          '<button id="test-tushare-current" class="btn btn-outline btn-sm" data-act="testExternalApiAvailability" data-arg1="tushare" data-arg2="current">测试当前生效密钥</button>' +
+        '</div>' +
+        '<div class="admin-test-grid">' + renderExternalApiTestResult(getLatestExternalApiTest(apiTests, 'primary'), '主密钥') + renderExternalApiTestResult(getLatestExternalApiTest(apiTests, 'backup'), '备用密钥') + '</div>' +
+        renderExternalApiCircuits(apiSettings.circuits) +
+      '</div>' +
+    '</div>' +
+    renderEndpointPolicyPanel(apiSettings.endpoint_policies) +
+    '</div>';
   el.insertAdjacentHTML('beforeend', '<div class="settings-panel" data-panel="brokers" id="view-brokers" hidden></div><div class="settings-panel" data-panel="holidays" id="view-holidays" hidden></div>');
   switchSettingsTab(settingsTab);
 }
+const EXTERNAL_API_NAME_LABELS = {
+  '*': '全部接口（默认）',
+  trade_cal: '交易日历（trade_cal）',
+  rt_min: '实时分钟行情（rt_min）',
+  new_share: '新股发行（new_share）',
+  cb_daily: '可转债日线（cb_daily）',
+  cb_basic: '可转债基础信息（cb_basic）',
+  daily: '股票日线（daily）',
+  daily_basic: '每日估值指标（daily_basic）',
+  us_tycr: '美债收益率（us_tycr）'
+};
+function formatExternalApiName(name) {
+  const key = String(name || '*').trim() || '*';
+  return EXTERNAL_API_NAME_LABELS[key] || key;
+}
+function formatEndpointPermissionLabel(status) {
+  const key = String(status || 'unknown').trim().toLowerCase();
+  return {
+    granted: '已开通', available: '已开通', ok: '已开通', active: '已开通',
+    denied: '无权限', forbidden: '无权限', unauthorized: '无权限',
+    blocked: '已停用', circuit_open: '临时保护中', unknown: '待验证'
+  }[key] || '待验证';
+}
 function renderExternalApiTestResult(result, label) {
-  if (!result) return '<div data-style="padding:9px 10px;background:#f7f7f7;border-radius:6px;color:#6e6e6e;font-size:12px;">' + label + '：未测试</div>';
+  if (!result) return '<div class="admin-test-box u-c-muted">' + label + '：尚未测试</div>';
   const status = result.status === 'available' ? '可用' : result.status === 'not_configured' ? '未配置' : '不可用';
-  const color = result.ok ? '#16803c' : '#c62828';
-  const latency = result.latency_ms == null ? '' : ' · ' + Number(result.latency_ms) + ' ms';
-   return '<div data-style="padding:9px 10px;background:#f7f7f7;border-radius:6px;font-size:12px;"><div data-style="color:#555;">' + label + ' · ' + escapeHtml(result.api_name || '未知接口') + '：<span data-style="font-weight:600;color:' + color + ';">' + status + '</span>' + latency + '</div><div data-style="color:#6e6e6e;margin-top:4px;word-break:break-all;">' + escapeHtml(result.message || '') + (result.checked_at ? ' · ' + escapeHtml(result.checked_at) : '') + '</div>' + renderExternalApiReturnedData(result.returned_data) + '</div>';
- }
+  const cls = result.ok ? 'u-c-good' : 'u-c-danger';
+  const latency = result.latency_ms == null ? '' : ' · 耗时 ' + Number(result.latency_ms) + ' 毫秒';
+  return '<div class="admin-test-box"><div>' + label + ' · ' + escapeHtml(formatExternalApiName(result.api_name || '未知接口')) + '：<strong class="' + cls + '">' + status + '</strong>' + latency + '</div><div class="u-c-muted u-mt-4 biz-table-break-all">' + escapeHtml(result.message || '') + (result.checked_at ? ' · ' + escapeHtml(result.checked_at) : '') + '</div>' + renderExternalApiReturnedData(result.returned_data) + '</div>';
+}
 function getLatestExternalApiTest(tests, role) {
   if (!tests) return null;
   if (tests[role] && tests[role].api_name) return tests[role];
@@ -1454,19 +1763,20 @@ function getLatestExternalApiTest(tests, role) {
   return values[0] || null;
 }
 function renderExternalApiCircuits(circuits) {
-  if (!Array.isArray(circuits) || !circuits.length) return '<div data-style="margin-top:12px;color:#6e6e6e;font-size:12px;">当前没有接口熔断。</div>';
-  let html = '<div data-style="margin-top:14px;padding-top:12px;border-top:1px solid #eee;"><div data-style="font-size:13px;font-weight:600;color:#555;margin-bottom:6px;">当前接口熔断</div>';
+  if (!Array.isArray(circuits) || !circuits.length) return '<div class="u-fs-12 u-c-muted u-mt-10">当前没有触发临时保护（熔断）的接口。</div>';
+  let html = '<div class="u-mt-12"><div class="u-fs-12 u-fw-600">当前触发保护的接口</div>';
   circuits.forEach(function (item) {
-    const role = item.source_role === 'primary' ? '主Token' : item.source_role === 'backup' ? '备用Token' : item.source_role;
-    const recovery = item.recover_at ? new Date(item.recover_at).toLocaleString('zh-CN', { hour12: false }) : 'Token 配置变化后再测';
-    html += '<div data-style="padding:8px 10px;background:#fff8e1;border-radius:6px;margin-top:6px;font-size:12px;color:#6d4c00;">' + escapeHtml(item.api_name || '*') + '：' + escapeHtml(role) + '熔断；原因：' + escapeHtml(item.detail || item.error_code || '上游错误') + '；预计恢复：' + escapeHtml(recovery) + '</div>';
+    const role = item.source_role === 'primary' ? '主密钥' : item.source_role === 'backup' ? '备用密钥' : (item.source_role || '默认凭据');
+    const recovery = item.recover_at ? new Date(item.recover_at).toLocaleString('zh-CN', { hour12: false }) : '更换密钥配置后重新测试';
+    const reason = translateJobText(item.detail || item.error_code || '上游接口返回异常');
+    html += '<div class="admin-circuit-alert">' + escapeHtml(formatExternalApiName(item.api_name || '*')) + '：' + escapeHtml(role) + '暂停请求；原因：' + escapeHtml(reason) + '；预计恢复：' + escapeHtml(recovery) + '</div>';
   });
   return html + '</div>';
 }
 function renderExternalApiReturnedData(data) {
   if (!data || !Array.isArray(data.fields)) return '';
   const fields = data.fields.slice(0, 20), rows = Array.isArray(data.items) ? data.items.slice(0, 5) : [];
-  let html = '<div data-style="margin-top:8px;color:#555;">API 返回数据：</div>';
+  let html = '<div class="u-mt-8 u-fs-12">接口返回数据预览：</div>';
   if (!fields.length) return html + '<div class="u-c-muted u-mt-4">0 个字段，0 行</div>';
   html += '<div class="biz-table-scroll u-mt-4" ><table class="biz-table biz-table--preview"><thead><tr>';
   fields.forEach(function (field) { html += '<th>' + escapeHtml(field) + '</th>'; });
@@ -1484,13 +1794,14 @@ function renderExternalApiReturnedData(data) {
 function renderEndpointPolicyPanel(policies) {
   const values = Array.isArray(policies) ? policies.filter(function (p) { return p.source_code === 'tushare'; }) : [];
   window.__externalEndpointPolicies = values;
-  if (!values.length) return '<div data-style="margin-top:16px;padding-top:12px;border-top:1px solid #eee;color:#6e6e6e;font-size:12px;">接口策略尚未初始化，请先完成数据库迁移。</div>';
-  let html = '<div data-style="margin-top:16px;padding-top:12px;border-top:1px solid #eee;"><div class="u-h-sm">接口限流策略</div><div data-style="font-size:12px;color:#6e6e6e;margin-bottom:8px;">限额按“来源＋接口＋凭据”执行；修改后即时生效，Token 只显示角色，不显示密钥。</div><div class="biz-table-scroll"><table class="biz-table biz-table--preview u-fs-12" ><thead><tr><th>接口</th><th>凭据</th><th>权限</th><th>分钟</th><th>日</th><th>并发</th><th>间隔(ms)</th><th>启用</th></tr></thead><tbody>';
+  if (!values.length) return '<div class="admin-settings-card u-fs-12 u-c-muted">接口限流策略尚未初始化。</div>';
+  let html = '<div class="admin-settings-card"><div class="admin-settings-card-title">接口限流与并发策略</div><div class="u-fs-12 u-c-muted u-mb-8">限额按“数据源 + 接口 + 主备密钥”独立计数；修改保存后即时生效。</div><div class="biz-table-scroll"><table class="biz-table biz-table--preview u-fs-12"><thead><tr><th>接口</th><th>凭据角色</th><th>开通状态</th><th>每分钟上限</th><th>每日上限</th><th>最大并发</th><th>最小间隔（毫秒）</th><th>启用</th></tr></thead><tbody>';
   values.forEach(function (p, index) {
-    html += '<tr data-policy-index="' + index + '"><td>' + escapeHtml(p.api_name || '*') + '</td><td>' + (p.credential_profile === 'primary' ? '主' : p.credential_profile === 'backup' ? '备' : '匿名') + '</td><td>' + escapeHtml(p.permission_status || 'unknown') + '</td>';
-    html += '<td><input data-policy-field="internal_per_minute_limit" value="' + (p.internal_per_minute_limit == null ? '' : p.internal_per_minute_limit) + '" class="u-w-62"></td><td><input data-policy-field="internal_daily_limit" value="' + (p.internal_daily_limit == null ? '' : p.internal_daily_limit) + '" class="u-w-62"></td><td><input data-policy-field="max_concurrency" value="' + (p.max_concurrency == null ? 1 : p.max_concurrency) + '" data-style="width:45px;"></td><td><input data-policy-field="min_interval_ms" value="' + (p.min_interval_ms == null ? 0 : p.min_interval_ms) + '" class="u-w-62"></td><td><input type="checkbox" data-policy-field="enabled" ' + (p.enabled !== false ? 'checked' : '') + '></td></tr>';
+    const roleLabel = p.credential_profile === 'primary' ? '主密钥' : p.credential_profile === 'backup' ? '备用密钥' : '公共通道';
+    html += '<tr data-policy-index="' + index + '"><td title="' + escapeHtml(p.api_name || '*') + '">' + escapeHtml(formatExternalApiName(p.api_name || '*')) + '</td><td>' + roleLabel + '</td><td>' + escapeHtml(formatEndpointPermissionLabel(p.permission_status)) + '</td>';
+    html += '<td><input data-policy-field="internal_per_minute_limit" value="' + (p.internal_per_minute_limit == null ? '' : p.internal_per_minute_limit) + '" class="u-w-62"></td><td><input data-policy-field="internal_daily_limit" value="' + (p.internal_daily_limit == null ? '' : p.internal_daily_limit) + '" class="u-w-62"></td><td><input data-policy-field="max_concurrency" value="' + (p.max_concurrency == null ? 1 : p.max_concurrency) + '" class="u-w-62"></td><td><input data-policy-field="min_interval_ms" value="' + (p.min_interval_ms == null ? 0 : p.min_interval_ms) + '" class="u-w-62"></td><td><input type="checkbox" data-policy-field="enabled" ' + (p.enabled !== false ? 'checked' : '') + '></td></tr>';
   });
-  return html + '</tbody></table></div><button class="btn btn-primary btn-sm u-mt-10"  data-act="saveEndpointPolicies">保存接口策略</button></div>';
+  return html + '</tbody></table></div><button class="btn btn-primary btn-sm u-mt-10" data-act="saveEndpointPolicies">保存接口策略</button></div>';
 }
 async function saveEndpointPolicies() {
   const values = Array.isArray(window.__externalEndpointPolicies) ? window.__externalEndpointPolicies : [];
@@ -1509,7 +1820,10 @@ async function saveEndpointPolicies() {
 
 function switchSettingsTab(tab) {
   settingsTab = tab;
-  document.querySelectorAll('.settings-tab').forEach(function (button) { const active = button.dataset.tab === tab; button.classList.toggle('btn-primary', active); button.classList.toggle('btn-outline', !active); });
+  document.querySelectorAll('.settings-tab').forEach(function (button) {
+    const active = button.dataset.tab === tab;
+    button.classList.toggle('active', active);
+  });
   document.querySelectorAll('.settings-panel').forEach(function (panel) { panel.hidden = panel.dataset.panel !== tab; });
   if (tab === 'models') { const target = document.getElementById('settings-models'); if (target && !target.dataset.loaded) { target.dataset.loaded = '1'; renderAimodels(target); } }
   if (tab === 'brokers' || tab === 'holidays') {
@@ -1615,24 +1929,222 @@ function addHolidayByInput() {
   if (inp) inp.value = '';
 }
 
-// ====== 操作审计 ======
+// ====== 操作日志（审计） ======
 const AUDIT_MODULE_LABELS = {
-  user: '用户权限', broker: '券商', job: '人工任务', holiday: '休市日历',
-  model: '大模型', settings: '全局参数', knowledge: '知识分享', bond: '可转债',
-  market: '行情指标', benchmark: '标杆发布'
+  user: '账号管理',
+  access: '角色与权限',
+  membership: '社群会员',
+  holdings_review: '持仓分析',
+  course: '在线课程',
+  classroom: '模拟沙盘',
+  broker: '券商管理',
+  job: '任务调度',
+  holiday: '休市日历',
+  model: '大模型配置',
+  settings: '系统设置',
+  circuit: '接口保护',
+  knowledge: '文章与评论',
+  feedback: '用户反馈',
+  notification: '群发通知',
+  arbitrage: '套利审核',
+  bond: '可转债数据',
+  stock_selection: '股票筛选',
+  market: '市场指标',
+  benchmark: '标杆组合'
 };
+
+const ADMIN_AUDIT_ACTION_LABELS = {
+  user_status: '启用/停用账号',
+  user_role: '调整管理员身份',
+  user_password: '重置用户密码',
+  user_password_reset: '重置用户密码',
+  user_delete: '删除用户账号',
+  access_member_roles: '调整成员角色',
+  access_member_overrides: '调整个人权限微调',
+  access_role_create: '新建角色',
+  access_role_update: '修改角色配置',
+  access_role_clone: '复制创建自定义角色',
+  access_role_toggle: '启用/停用自定义角色',
+  access_role_delete: '删除角色',
+  access_role_permissions: '调整角色权限',
+  access_routing_update: '修改反馈通知收件人',
+  access_backfill: '初始化历史角色权限',
+  access_classroom_close: '强制关闭沙盘课堂',
+  membership_batch_create: '创建会员登记批次',
+  membership_batch_update: '更新会员登记批次',
+  membership_claim_approve: '通过会员加入申请',
+  membership_claim_reject: '驳回会员加入申请',
+  membership_claim_revoke: '撤回已开通会员资格',
+  membership_verify_phones: '批量核对会员手机号',
+  membership_member_grant: '手动开通社群会员',
+  membership_member_revoke: '取消社群会员资格',
+  holdings_review_claim: '领取持仓分析单据',
+  holdings_review_assign: '指派持仓分析处理人',
+  holdings_review_reassign: '改派持仓分析处理人',
+  holdings_review_reply: '发布持仓分析报告',
+  holdings_review_status: '更新持仓分析状态',
+  holdings_review_default_handler: '修改默认接单处理人',
+  holdings_review_default_handler_update: '修改默认接单处理人',
+  holdings_review_period_grant: '发放持仓分析年度额度',
+  course_create: '新建在线课程',
+  course_update: '编辑在线课程',
+  course_publish: '发布/下架课程',
+  course_delete: '删除在线课程',
+  course_staff_upsert: '添加课程负责人或助教',
+  course_staff_remove: '移除课程负责人或助教',
+  course_chapter_create: '新增课程章节',
+  course_chapter_delete: '删除课程章节',
+  course_lesson_create: '新建课程课时',
+  course_lesson_update: '编辑课程课时',
+  course_lesson_delete: '删除课程课时',
+  course_lesson_submission_state: '开关课后作业收件',
+  course_lesson_peer_share: '切换作业公开互看',
+  course_enrollment_add: '加入课程白名单',
+  course_enrollment_upsert: '更新课程白名单',
+  course_enrollment_remove: '移除课程白名单',
+  course_homework_grade: '批改课程作业',
+  course_homework_moderation: '调整作业互看管控',
+  classroom_create: '创建模拟沙盘课堂',
+  classroom_handover: '移交沙盘课堂负责教师',
+  classroom_close: '结束模拟沙盘课堂',
+  broker_create: '新增券商',
+  broker_update: '编辑券商',
+  broker_delete: '删除券商',
+  job_backfill: '手动补漏收盘数据',
+  job_holiday_sync: '同步交易所休市日',
+  job_retry: '人工补跑自动任务',
+  job_validate: '重新校验任务数据',
+  job_acknowledge: '确认任务异常',
+  job_alert_resend: '重发任务告警邮件',
+  job_alert_acknowledge: '确认任务告警',
+  job_alert_test: '发送测试告警邮件',
+  job_alert_resolution_failed: '任务告警恢复邮件异常',
+  job_alert_legacy_alias_resolved: '旧任务别名告警归并恢复',
+  job_alert_history_reconciled: '历史任务告警状态对账',
+  alert_disposition_correct: '修正告警归并状态',
+  job_classroom_window_backfill: '排队补齐沙盘历史行情',
+  holiday_update: '保存休市日历',
+  model_create: '新增识别模型',
+  model_update: '编辑识别模型',
+  model_delete: '删除识别模型',
+  model_test: '测试识别模型',
+  model_default: '设为默认识别模型',
+  model_move: '调整识别模型顺序',
+  settings_update: '修改站点全局参数',
+  settings_external_api: '保存外部数据源密钥',
+  settings_external_api_switch: '切换数据源主备模式',
+  settings_external_api_test: '测试外部数据源连通性',
+  settings_external_api_policies: '保存接口限流策略',
+  external_circuit_open: '触发外部接口保护',
+  external_circuit_reset: '解除外部接口保护',
+  ks_category_create: '新建文章分类',
+  ks_category_update: '编辑文章分类',
+  ks_category_move: '调整文章分类顺序',
+  ks_category_delete: '删除文章分类',
+  ks_article_create: '新建投资笔记',
+  ks_article_reorder: '调整分类内文章顺序',
+  ks_article_update: '编辑投资笔记',
+  ks_article_delete: '删除投资笔记',
+  ks_article_publish: '发布投资笔记',
+  ks_article_unpublish: '撤回投资笔记',
+  ks_comment_delete: '删除文章评论',
+  ks_import_url: '通过链接导入文章',
+  ks_import_file: '通过文件导入文章',
+  knowledge_article_status: '发布/撤回投资笔记',
+  knowledge_article_delete: '删除投资笔记',
+  knowledge_comment_delete: '删除文章评论',
+  knowledge_user_permission: '调整笔记写作权限',
+  feedback_update: '处理用户反馈',
+  feedback_assign: '指派反馈负责人',
+  feedback_comment: '回复用户反馈',
+  feedback_delete: '删除用户反馈',
+  notification_batch_create: '创建群发通知草稿',
+  notification_batch_update: '编辑群发通知内容',
+  notification_batch_confirm: '确认并投递群发通知',
+  notification_batch_cancel: '取消群发通知批次',
+  notification_batch_retry: '重发失败通知',
+  arbitrage_sync: '手动同步套利公告',
+  arbitrage_reparse: '重新解析套利公告',
+  arbitrage_review: '审核套利机会',
+  arbitrage_update: '编辑套利事件条款',
+  arbitrage_edit: '编辑套利事件条款',
+  bond_safety_refresh: '手动刷新可转债安全评分',
+  bond_valuation_refresh: '手动刷新可转债估值',
+  stock_selection_settings: '修改选股策略参数',
+  stock_selection_simulation: '执行选股模拟试算',
+  stock_selection_queue: '排队执行选股归档任务',
+  stock_selection_backfill_queue: '排队补跑历史选股归档',
+  stock_selection_backtest: '运行选股历史回测',
+  market_cycle_horizon: '调整市场周期展示区间',
+  market_rate_import: '导入市场利率数据',
+  market_fed_import: '导入美联储利率数据',
+  benchmark_publish: '发布标杆持仓组合',
+  benchmark_privatize: '撤回公开标杆持仓',
+  benchmark_update: '更新标杆持仓组合'
+};
+
+function adminAuditActionLabel(action) {
+  const raw = String(action || '').trim();
+  if (!raw) return '—';
+  if (ADMIN_AUDIT_ACTION_LABELS[raw]) return ADMIN_AUDIT_ACTION_LABELS[raw];
+  // 若含中文则已是白话标签
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  const prefixMap = [
+    ['holdings_review_', '持仓分析'],
+    ['external_circuit_', '接口保护'],
+    ['stock_selection_', '股票筛选'],
+    ['notification_', '群发通知'],
+    ['membership_', '社群会员'],
+    ['arbitrage_', '套利审核'],
+    ['knowledge_', '文章与评论'],
+    ['ks_', '文章与评论'],
+    ['classroom_', '模拟沙盘'],
+    ['benchmark_', '标杆组合'],
+    ['feedback_', '用户反馈'],
+    ['settings_', '系统设置'],
+    ['access_', '角色与权限'],
+    ['course_', '在线课程'],
+    ['broker_', '券商管理'],
+    ['holiday_', '休市日历'],
+    ['market_', '市场指标'],
+    ['model_', '大模型配置'],
+    ['user_', '账号管理'],
+    ['bond_', '可转债数据'],
+    ['job_', '任务调度']
+  ];
+  const verbMap = {
+    create: '新建', add: '添加', update: '修改', edit: '编辑', delete: '删除', remove: '移除',
+    approve: '审核通过', reject: '审核驳回', review: '审核', sync: '同步', refresh: '刷新',
+    reset: '重置', retry: '重试', confirm: '确认', cancel: '取消', close: '关闭',
+    publish: '发布', assign: '指派', claim: '认领', grade: '批改', test: '测试',
+    status: '状态变更', grant: '授权', revoke: '撤权', reparse: '重新解析'
+  };
+  for (let i = 0; i < prefixMap.length; i++) {
+    if (raw.indexOf(prefixMap[i][0]) === 0) {
+      const rest = raw.slice(prefixMap[i][0].length);
+      const parts = rest.split('_');
+      const lastVerb = verbMap[parts[parts.length - 1]] || verbMap[parts[0]] || '操作';
+      return prefixMap[i][1] + ' · ' + lastVerb;
+    }
+  }
+  return '后台管理操作';
+}
+window.adminAuditActionLabel = adminAuditActionLabel;
+
 function renderAudit() {
   const el = document.getElementById('view-audit'); if (!el) return;
   el.innerHTML =
     '<div class="filter-bar">' +
-      '<select id="audit-filter-module" class="u-input-plainbox"><option value="">全部模块</option></select>' +
-      '<input id="audit-filter-actor" placeholder="操作人" data-style="width:140px;padding:8px 10px;border:1px solid #e0e0e0;border-radius:6px;font-size:13px;" />' +
-      '<select id="audit-filter-result" class="u-input-plainbox"><option value="">全部结果</option><option value="success">成功</option><option value="failure">失败</option></select>' +
-      '<button class="btn btn-outline btn-sm" data-act="loadAuditData">查询</button>' +
-      '<button class="btn btn-ghost btn-sm u-ml-auto"  data-act="loadAuditData">刷新</button>' +
+      '<select id="audit-filter-module" class="u-input-sm"><option value="">全部模块</option></select>' +
+      '<input id="audit-filter-actor" placeholder="操作人账号" class="u-input-sm" />' +
+      '<select id="audit-filter-result" class="u-input-sm"><option value="">全部结果</option><option value="success">成功</option><option value="failure">失败</option></select>' +
+      '<button class="btn btn-primary btn-sm" data-act="loadAuditData">筛选</button>' +
+      '<button class="btn btn-outline btn-sm u-ml-auto" data-act="loadAuditData">刷新</button>' +
     '</div>' +
     '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th></tr></thead>' +
     '<tbody id="audit-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中...</td></tr></tbody></table></div>';
+  const actorInput = document.getElementById('audit-filter-actor');
+  if (actorInput) actorInput.addEventListener('keydown', function (event) { if (event.key === 'Enter') loadAuditData(); });
   loadAuditData();
 }
 function loadAuditData() {
@@ -1648,7 +2160,7 @@ function adminPaintAudit(d) {
     if (moduleSel && d.modules) {
       d.modules.forEach(function (k) {
         if (!moduleSel.querySelector('option[value="' + k + '"]')) {
-          const o = document.createElement('option'); o.value = k; o.textContent = AUDIT_MODULE_LABELS[k] || k; moduleSel.appendChild(o);
+          const o = document.createElement('option'); o.value = k; o.textContent = AUDIT_MODULE_LABELS[k] || '其他模块'; moduleSel.appendChild(o);
         }
       });
     }
@@ -1657,7 +2169,8 @@ function adminPaintAudit(d) {
       const isFail = x.result === 'failure';
       const rc = isFail ? 'tag-over' : 'tag-ok';
       const rt = isFail ? '失败' : '成功';
-      return '<tr><td>' + escapeHtml(x.created_at || '') + '</td><td>' + escapeHtml(x.actor || '') + '</td><td><span class="tag">' + escapeHtml(x.action || '') + '</span></td><td>' + escapeHtml(x.target || '') + '</td><td><span class="tag ' + rc + '">' + rt + '</span></td><td class="biz-table-note-cell biz-table-note-cell--360 biz-table-break-all">' + escapeHtml(x.detail || '') + '</td></tr>';
+      const actionLabel = adminAuditActionLabel(x.action);
+      return '<tr><td>' + escapeHtml(x.created_at || '') + '</td><td>' + escapeHtml(x.actor || '') + '</td><td><span class="tag" title="' + escapeHtml(x.action || '') + '">' + escapeHtml(actionLabel) + '</span></td><td>' + escapeHtml(x.target || '') + '</td><td><span class="tag ' + rc + '">' + rt + '</span></td><td class="biz-table-note-cell biz-table-note-cell--360 biz-table-break-all">' + escapeHtml(translateJobText(x.detail || '')) + '</td></tr>';
     }).join('');
 }
 function adminPaintAuditError(network) {
@@ -1665,31 +2178,31 @@ function adminPaintAuditError(network) {
   tb.innerHTML = '<tr><td colspan="6" class="biz-table-state-cell biz-table-error">' + (network ? '网络错误' : '加载失败') + '</td></tr>';
 }
 
-// ====== 数据运维（OPS-01：共享数据刷新/导入统一迁入后台，前台按钮已移除）======
+// ====== 数据运维（OPS-01：共享数据刷新/导入统一迁入后台，紧凑双列横排操作条）======
 function renderOps() {
   const el = document.getElementById('view-ops'); if (!el) return;
   el.innerHTML =
     '<div class="ops-grid">' +
-      opsCard('可转债安全性刷新', '手动触发全部可转债安全评分快照刷新（每日 08:30 自动跑，此处用于立即生效或补救）。',
-        '<button class="btn btn-primary" id="ops-bond-safety-refresh" data-act="opsRefreshBondSafety">立即刷新</button>') +
-      opsCard('可转债估值刷新', '手动触发估值与预警模型重算（每日行情同步完成后自动跑）。',
-        '<button class="btn btn-primary" id="ops-bond-valuation-refresh" data-act="opsRefreshBondValuation">立即刷新</button>') +
-      opsCard('美国十年期国债收益率', '由 Tushare us_tycr.y10 自动同步，并用于港股格雷厄姆指数计算。',
-        '<span data-style="color:#55705d;">定时任务自动更新，无需手工导入</span>') +
+      opsCard('可转债安全性刷新', '手动触发全部可转债安全评分快照刷新（每日自动执行，此处用于立即生效或异常补救）。',
+        '<button class="btn btn-primary btn-sm" id="ops-bond-safety-refresh" data-act="opsRefreshBondSafety">立即刷新</button>') +
+      opsCard('可转债估值刷新', '手动触发估值与预警模型重算（每日行情同步完成后自动执行）。',
+        '<button class="btn btn-primary btn-sm" id="ops-bond-valuation-refresh" data-act="opsRefreshBondValuation">立即刷新</button>') +
+      opsCard('美国十年期国债收益率', '由外部数据源每日自动同步，用于港股格雷厄姆指数无风险利率测算。',
+        '<span class="tag tag-ok">自动同步中</span>') +
       (adminCanPermission('jobs.backfill')
-        ? opsCard('沙盘历史窗口补齐', '可仅用已入库数据生成候选池，也可先补齐历史行情与停牌日历。',
-            '<div class="filter-bar"><input id="ops-classroom-start-year" type="number" min="1995" max="2020" value="2011" data-style="width:92px;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px;font-size:16px;">' +
-            '<button class="btn btn-primary" id="ops-classroom-backfill" data-act="opsQueueClassroomBackfill">排队补齐</button>' +
-            '<button class="btn btn-outline" id="ops-classroom-candidate-pool" data-act="opsQueueClassroomBackfill" data-args="[true]">仅生成候选池</button></div>')
+        ? opsCard('沙盘历史窗口补齐', '可仅用已入库数据生成候选池，也可排队补齐指定起始年份的历史行情与停牌日历。',
+            '<input id="ops-classroom-start-year" type="number" min="1995" max="2020" value="2011" class="u-input-sm u-w-62" aria-label="起始年份">' +
+            '<button class="btn btn-primary btn-sm" id="ops-classroom-backfill" data-act="opsQueueClassroomBackfill">排队补齐</button>' +
+            '<button class="btn btn-outline btn-sm" id="ops-classroom-candidate-pool" data-act="opsQueueClassroomBackfill" data-args="[true]">仅生成候选池</button>')
         : '') +
     '</div>' +
-    '<div class="ops-jobs"><div class="ops-jobs-head"><span>最近任务状态</span><button class="btn btn-outline btn-sm" data-act="opsLoadJobs">刷新</button></div>' +
+    '<div class="ops-jobs"><div class="ops-jobs-head"><span>最近任务执行记录</span><div class="u-flex-center u-gap-6"><button class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="jobs">查看自动任务排程 →</button><button class="btn btn-outline btn-sm" data-act="opsLoadJobs">刷新</button></div></div>' +
     '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>状态</th><th>开始</th><th>结束</th><th>结果</th></tr></thead>' +
     '<tbody id="ops-jobs-tbody"><tr><td colspan="5" class="biz-table-state-cell">加载中...</td></tr></tbody></table></div></div>';
   opsLoadJobs();
 }
 function opsCard(title, desc, actionHtml) {
-  return '<div class="ops-card"><div class="ops-card-title">' + title + '</div><div class="ops-card-desc">' + desc + '</div><div class="ops-card-action">' + actionHtml + '</div></div>';
+  return '<div class="ops-card"><div class="ops-card-info"><div class="ops-card-title">' + title + '</div><div class="ops-card-desc">' + desc + '</div></div><div class="ops-card-action">' + actionHtml + '</div></div>';
 }
 function adminSetOpsBusy(id, busy) {
   const btn = document.getElementById(id); if (!btn) return;
@@ -1713,8 +2226,7 @@ function adminPaintOpsJobs(payload) {
   const list = payload.list || [];
     if (!list.length) { tb.innerHTML = '<tr><td colspan="5" class="biz-table-state-cell">暂无任务记录</td></tr>'; return; }
     tb.innerHTML = list.map(function (j) {
-      const st = j.status === 'done' ? '<span class="tag tag-ok">成功</span>' : (j.status === 'failed' ? '<span class="tag tag-over">失败</span>' : (j.status === 'running' ? '<span class="tag tag-a">运行中</span>' : '<span class="tag">' + escapeHtml(j.status || '—') + '</span>'));
-      return '<tr><td>' + escapeHtml(jobLabel(j.job)) + '</td><td>' + st + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td class="biz-table-note-cell biz-table-note-cell--320 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
+      return '<tr><td>' + escapeHtml(jobLabel(j.job)) + '</td><td>' + jobStatusTag(j.status) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td class="biz-table-note-cell biz-table-note-cell--320 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
     }).join('');
 }
 function adminPaintOpsJobsError(network) {
@@ -1726,13 +2238,13 @@ function adminPaintOpsJobsError(network) {
 function renderAimodels(target) {
   const el = target || document.getElementById('settings-models'); if (!el) return;
   el.innerHTML =
-    '<div class="u-tip-box">图片/Excel 识别会按顺序依次调用已启用的模型：排在最前的是<b>默认模型</b>，上一个失效自动切换到下一个（用户无感知）。状态灯反映后台最近一次真实调用的结果。</div>' +
+    '<div class="u-tip-box">图片与表格识别会按顺序依次调用已启用的模型：排在最前的是<b>默认模型</b>，前一个不可用时自动切换到下一个。状态灯反映最近一次真实调用结果。</div>' +
     '<div class="filter-bar">' +
       '<button class="btn btn-outline btn-sm" data-act="loadAimodelsData">刷新</button>' +
-      '<button class="btn btn-success btn-sm u-ml-auto"  data-act="openModelForm">+ 新增模型</button>' +
+      '<button class="btn btn-success btn-sm u-ml-auto" data-act="openModelForm">+ 新增模型</button>' +
     '</div>' +
     '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">' +
-      '<thead><tr><th>名称</th><th>模型名</th><th>API 地址</th><th>API Key</th><th>状态</th><th>操作</th></tr></thead>' +
+      '<thead><tr><th>名称</th><th>模型标识</th><th>接口地址</th><th>接口密钥</th><th>状态</th><th>操作</th></tr></thead>' +
       '<tbody id="aimodels-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中...</td></tr></tbody>' +
     '</table></div>';
   const tb = document.getElementById('aimodels-tbody');
@@ -1752,10 +2264,10 @@ function renderAimodels(target) {
 
 function aimodelStatusHtml(st) {
   if (!st) return '<span class="tag">未调用</span>';
-  const dot = st.ok ? '<span data-style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#2e7d32;margin-right:6px;"></span>' : '<span data-style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#d93025;margin-right:6px;"></span>';
+  const dot = st.ok ? '<span class="admin-status-dot"></span> ' : '<span class="admin-status-dot admin-status-dot--danger"></span> ';
   const time = st.at ? new Date(st.at).toLocaleString('zh-CN', { hour12: false }) : '';
-  const detail = st.ok ? ('耗时 ' + (st.ms || 0) + 'ms') : ('失败：' + escapeHtml((st.error || '').slice(0, 40)));
-  return '<div data-style="font-size:12px;line-height:1.5;">' + dot + (st.ok ? '正常' : '异常') + '<div class="u-c-muted">' + time + ' · ' + detail + '</div></div>';
+  const detail = st.ok ? ('耗时 ' + (st.ms || 0) + ' 毫秒') : ('失败：' + escapeHtml((st.error || '').slice(0, 40)));
+  return '<div class="u-fs-12">' + dot + (st.ok ? '正常' : '异常') + '<div class="u-c-muted">' + time + ' · ' + detail + '</div></div>';
 }
 
 function adminPaintAimodels(d) {
@@ -1794,9 +2306,9 @@ function openModelForm(id) {
   const isEdit = !!id;
   let body = '<input type="hidden" id="model-id" value="' + (isEdit ? escapeHtml(id) : '') + '">' +
     '<div class="form-group"><label>名称（便于区分，如「默认模型」）</label><input id="model-name" placeholder="如 默认模型" class="u-input"></div>' +
-    '<div class="form-group"><label>模型名（如 agnes-2.5-flash）</label><input id="model-model" placeholder="如 agnes-2.5-flash" class="u-input"></div>' +
-    '<div class="form-group"><label>API 地址（必须是 HTTPS，如 https://apihub.agnes-ai.com/v1/chat/completions）</label><input id="model-url" placeholder="https://..." class="u-input"></div>' +
-    '<div class="form-group"><label>API Key' + (isEdit ? '（留空或显示打码串表示不修改）' : '') + '</label><input id="model-key" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴 API Key" class="u-input ui-secret-input"></div>' +
+    '<div class="form-group"><label>模型标识（如 agnes-2.5-flash）</label><input id="model-model" placeholder="如 agnes-2.5-flash" class="u-input"></div>' +
+    '<div class="form-group"><label>接口地址（需以 https:// 开头，如 https://apihub.agnes-ai.com/v1/chat/completions）</label><input id="model-url" placeholder="https://..." class="u-input"></div>' +
+    '<div class="form-group"><label>接口密钥' + (isEdit ? '（留空或保留掩码表示不修改）' : '') + '</label><input id="model-key" type="text" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴接口密钥" class="u-input ui-secret-input"></div>' +
     '<label data-style="display:flex;align-items:center;gap:8px;font-size:13px;color:#555;"><input type="checkbox" id="model-enabled" checked> 启用（参与识别兜底）</label>';
   openAdminModal(isEdit ? '编辑模型' : '新增模型', body,
     '<button class="btn btn-outline" data-act="closeAdminModal">取消</button>' +
@@ -1865,7 +2377,7 @@ async function ksRenderKsArticles() {
       '<option value="">全部状态</option><option value="published">已发布</option><option value="draft">草稿</option></select>' +
     '<button class="btn btn-primary btn-sm" id="ks-ad-search">筛选</button>' +
     '<span class="ks-ad-count" id="ks-ad-count"></span></div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>ID</th><th>标题</th><th>分类</th><th>状态</th><th>作者</th><th>阅读</th><th>发布时间</th><th>操作</th></tr></thead>' +
+    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>编号</th><th>标题</th><th>分类</th><th>状态</th><th>作者</th><th>阅读</th><th>发布时间</th><th>操作</th></tr></thead>' +
     '<tbody id="ks-ad-tbody"><tr><td colspan="8" class="biz-table-state-cell">加载中...</td></tr></tbody></table></div>';
   body.innerHTML = html;
   document.getElementById('ks-ad-search').addEventListener('click', function () {
@@ -1916,10 +2428,10 @@ async function ksRenderKsComments() {
   const body = document.getElementById('ks-admin-body');
   if (!body) return;
   body.innerHTML = '<div class="filter-bar">' +
-    '<input id="ks-cm-article" placeholder="按文章ID筛选（可选）" data-style="padding:5px 9px;border:1px solid #e0e0e0;border-radius:6px;font-size:13px;width:160px;">' +
+    '<input id="ks-cm-article" placeholder="按文章编号筛选（可选）" class="u-input-sm">' +
     '<button class="btn btn-primary btn-sm" id="ks-cm-search">筛选</button>' +
     '<span class="ks-ad-count" id="ks-cm-count"></span></div>' +
-    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>ID</th><th>文章</th><th>评论人</th><th>内容</th><th>回复对象</th><th>时间</th><th>操作</th></tr></thead>' +
+    '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>编号</th><th>文章</th><th>评论人</th><th>内容</th><th>回复对象</th><th>时间</th><th>操作</th></tr></thead>' +
     '<tbody id="ks-cm-tbody"><tr><td colspan="7" class="biz-table-state-cell">加载中...</td></tr></tbody></table></div>';
   document.getElementById('ks-cm-search').addEventListener('click', function () {
     ksLoadKsComments(document.getElementById('ks-cm-article').value.trim());
@@ -2002,48 +2514,88 @@ function adminPaintKsPermissionsError() {
 }
 
 // ====== 套利审核 ======
+const ARB_MARKET_LABELS = { CN: 'A股', HK: '港股', A: 'A股', H: '港股', US: '美股' };
+const ARB_STRATEGY_LABELS = {
+  a_cash_offer: 'A股现金要约',
+  a_share_swap: 'A股换股合并',
+  hk_privatisation: '港股私有化',
+  hk_rights: '港股供股权'
+};
+const ARB_EVENT_STATUS_LABELS = {
+  proposed: '方案提议',
+  in_progress: '进行中',
+  completed: '已完成',
+  terminated: '已终止',
+  expired: '已过期'
+};
+const ARB_REVIEW_STATUS_LABELS = {
+  pending: '待审核',
+  approved: '已通过',
+  rejected: '已驳回'
+};
+function arbMarketLabel(v) { return ARB_MARKET_LABELS[String(v || '').toUpperCase()] || (v || '—'); }
+function arbStrategyLabel(v) { return ARB_STRATEGY_LABELS[v] || (v ? '其他套利事件' : '—'); }
+function arbEventStatusLabel(v) { return ARB_EVENT_STATUS_LABELS[v] || (v ? '处理中' : '—'); }
+function arbReviewStatusTag(v) {
+  const label = ARB_REVIEW_STATUS_LABELS[v] || '待审核';
+  const cls = v === 'approved' ? 'tag-ok' : (v === 'rejected' ? 'tag-over' : 'tag-a');
+  return '<span class="tag ' + cls + '">' + escapeHtml(label) + '</span>';
+}
+
 async function renderArbitrage() {
   const el = document.getElementById('view-arbitrage');
   if (!el) return;
+  const curSt = (window.adminArbCandidatesState && window.adminArbCandidatesState.status) || 'approved';
   el.innerHTML =
-    '<div data-style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
-      '<div><button class="btn btn-sm btn-primary" data-act="adminArbSync">手动同步</button></div>' +
-      '<div id="arb-admin-meta" class="u-fs-12 u-c-muted"></div>' +
+    '<div class="admin-toolbar-row">' +
+      '<div class="admin-segmented" role="tablist">' +
+        '<button type="button" class="admin-seg-btn' + (curSt === 'approved' ? ' active' : '') + '" data-arb-tab="approved" data-act="adminArbStatusFilterChange" data-arg1="approved">已通过</button>' +
+        '<button type="button" class="admin-seg-btn' + (curSt === 'pending' ? ' active' : '') + '" data-arb-tab="pending" data-act="adminArbStatusFilterChange" data-arg1="pending">待审核</button>' +
+        '<button type="button" class="admin-seg-btn' + (curSt === 'rejected' ? ' active' : '') + '" data-arb-tab="rejected" data-act="adminArbStatusFilterChange" data-arg1="rejected">已驳回</button>' +
+      '</div>' +
+      '<div class="u-flex-center u-gap-8">' +
+        '<span id="arb-admin-meta" class="u-fs-12 u-c-muted"></span>' +
+        '<button class="btn btn-sm btn-primary" data-act="adminArbSync">手动同步公告</button>' +
+      '</div>' +
     '</div>' +
     '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr>' +
-      '<th>ID</th><th>市场</th><th>类型</th><th>证券</th><th>状态</th><th>审核</th><th>公告日</th><th>操作</th>' +
+      '<th>编号</th><th>市场</th><th>类型</th><th>证券</th><th>事件进展</th><th>审核状态</th><th>公告日</th><th>操作</th>' +
     '</tr></thead><tbody id="arb-admin-tbody"><tr><td colspan="8" class="biz-table-state-cell">加载中...</td></tr></tbody></table></div>';
   loadArbCandidates();
 }
 
-function adminPaintArbCandidates(d) {
+function adminPaintArbCandidates(d, curStatus) {
   const tb = document.getElementById('arb-admin-tbody'); if (!tb) return;
-    const meta = document.getElementById('arb-admin-meta');
-    if (meta) meta.textContent = '共 ' + (d.total || 0) + ' 条事件';
-    if (!d.rows || !d.rows.length) {
-      tb.innerHTML = '<tr><td colspan="8" class="biz-table-state-cell">暂无待审核事件</td></tr>';
-      return;
-    }
-    tb.innerHTML = d.rows.map(function (c) {
-      return '<tr>' +
-        '<td>' + c.case_id + '</td>' +
-        '<td>' + (c.market || '') + '</td>' +
-        '<td>' + escapeHtml(c.strategy_type || '') + '</td>' +
-        '<td>' + escapeHtml(c.canonical_code || '') + ' ' + escapeHtml(c.name || '') + '</td>' +
-        '<td>' + escapeHtml(c.event_status || '') + '</td>' +
-        '<td>' + escapeHtml(c.review_status || '') + '</td>' +
-        '<td>' + (c.announced_at ? String(c.announced_at).slice(0, 10) : '') + '</td>' +
-        '<td>' +
-          '<button class="btn btn-sm btn-success" data-act="adminArbReview" data-arg1="' + c.case_id + '" data-arg2="approved">通过</button> ' +
-          '<button class="btn btn-sm btn-danger" data-act="adminArbReview" data-arg1="' + c.case_id + '" data-arg2="rejected">驳回</button> ' +
-          '<button class="btn btn-sm btn-ghost" data-act="adminArbDetail" data-arg1="' + c.case_id + '">详情</button>' +
-        '</td>' +
-      '</tr>';
-    }).join('');
+  const activeSt = curStatus || (window.adminArbCandidatesState && window.adminArbCandidatesState.status) || 'approved';
+  document.querySelectorAll('[data-arb-tab]').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.arbTab === activeSt);
+  });
+  const meta = document.getElementById('arb-admin-meta');
+  if (meta) meta.textContent = '共 ' + (d.total || 0) + ' 条事件';
+  if (!d.rows || !d.rows.length) {
+    tb.innerHTML = '<tr><td colspan="8" class="biz-table-state-cell">当前筛选下暂无套利事件</td></tr>';
+    return;
+  }
+  tb.innerHTML = d.rows.map(function (c) {
+    return '<tr>' +
+      '<td>' + c.case_id + '</td>' +
+      '<td>' + escapeHtml(arbMarketLabel(c.market)) + '</td>' +
+      '<td title="' + escapeHtml(c.strategy_type || '') + '">' + escapeHtml(arbStrategyLabel(c.strategy_type)) + '</td>' +
+      '<td>' + escapeHtml(c.canonical_code || '') + ' ' + escapeHtml(c.name || '') + '</td>' +
+      '<td><span class="tag">' + escapeHtml(arbEventStatusLabel(c.event_status)) + '</span></td>' +
+      '<td>' + arbReviewStatusTag(c.review_status) + '</td>' +
+      '<td>' + (c.announced_at ? String(c.announced_at).slice(0, 10) : '') + '</td>' +
+      '<td class="biz-table-nowrap">' +
+        '<button class="btn btn-sm btn-success" data-act="adminArbReview" data-arg1="' + c.case_id + '" data-arg2="approved">通过</button> ' +
+        '<button class="btn btn-sm btn-danger" data-act="adminArbReview" data-arg1="' + c.case_id + '" data-arg2="rejected">驳回</button> ' +
+        '<button class="btn btn-sm btn-ghost" data-act="adminArbDetail" data-arg1="' + c.case_id + '">详情</button>' +
+      '</td>' +
+    '</tr>';
+  }).join('');
 }
 function adminPaintArbCandidatesError(error) {
   const tb = document.getElementById('arb-admin-tbody'); if (!tb) return;
-  tb.innerHTML = '<tr><td colspan="8" class="biz-table-state-cell biz-table-error">加载失败: ' + escapeHtml(error.message) + '</td></tr>';
+  tb.innerHTML = '<tr><td colspan="8" class="biz-table-state-cell biz-table-error">加载失败：' + escapeHtml(error.message) + '</td></tr>';
 }
 
 function adminPaintArbDetail(caseId, d) {
@@ -2054,11 +2606,11 @@ function adminPaintArbDetail(caseId, d) {
     }).join('');
     openAdminModal('套利事件 #' + caseId,
       '<div data-style="max-height:400px;overflow-y:auto;">' +
-      '<p><b>证券:</b> ' + escapeHtml(d.canonical_code || '') + ' ' + escapeHtml(d.name || '') + '</p>' +
-      '<p><b>类型:</b> ' + escapeHtml(d.strategy_type || '') + '</p>' +
-      '<p><b>状态:</b> ' + escapeHtml(d.event_status || '') + ' / ' + escapeHtml(d.review_status || '') + '</p>' +
-      '<p><b>描述:</b> ' + escapeHtml(d.description || '') + '</p>' +
-      '<h4 data-style="margin:12px 0 4px;">公告链</h4>' + (docs || '<p class="u-c-muted">无</p>') +
+      '<p><b>证券：</b>' + escapeHtml(d.canonical_code || '') + ' ' + escapeHtml(d.name || '') + '（' + escapeHtml(arbMarketLabel(d.market)) + '）</p>' +
+      '<p><b>类型：</b>' + escapeHtml(arbStrategyLabel(d.strategy_type)) + '</p>' +
+      '<p><b>状态：</b>' + escapeHtml(arbEventStatusLabel(d.event_status)) + ' / ' + escapeHtml(ARB_REVIEW_STATUS_LABELS[d.review_status] || '待审核') + '</p>' +
+      '<p><b>说明：</b>' + escapeHtml(d.description || '—') + '</p>' +
+      '<h4 data-style="margin:12px 0 4px;">关联公告记录</h4>' + (docs || '<p class="u-c-muted">暂无关联公告</p>') +
       '</div>',
       '<button class="btn btn-sm btn-primary" data-act="openArbEditForm" data-arg1="' + caseId + '">编辑条款</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="closeAdminModal">关闭</button>'
@@ -2074,15 +2626,19 @@ function adminPaintArbEditForm(caseId, d) {
     const s = step ? (' step="' + step + '"') : '';
     return '<div class="form-group"><label>' + label + '</label><input id="' + id + '" type="' + t + '"' + s + ' class="u-input"></div>';
   };
-  const sel = function (label, id, opts, cur) {
-    let o = ''; opts.forEach(function (x) { o += '<option value="' + x + '"' + (x === cur ? ' selected' : '') + '>' + x + '</option>'; });
+  const sel = function (label, id, opts, cur, labelMap) {
+    let o = '';
+    opts.forEach(function (x) {
+      const text = (labelMap && labelMap[x]) ? labelMap[x] : x;
+      o += '<option value="' + escapeHtml(x) + '"' + (x === cur ? ' selected' : '') + '>' + escapeHtml(text) + '</option>';
+    });
     return '<div class="form-group"><label>' + label + '</label><select id="' + id + '" class="u-input">' + o + '</select></div>';
   };
   const body =
     '<div data-style="max-height:62vh;overflow:auto;padding-right:4px;">' +
-      sel('类型', 'arb-edit-strategy_type', ['a_cash_offer', 'a_share_swap', 'hk_privatisation', 'hk_rights'], d.strategy_type) +
-      sel('状态', 'arb-edit-event_status', ['proposed', 'in_progress', 'completed', 'terminated', 'expired'], d.event_status) +
-      sel('审核', 'arb-edit-review_status', ['pending', 'approved', 'rejected'], d.review_status) +
+      sel('套利类型', 'arb-edit-strategy_type', ['a_cash_offer', 'a_share_swap', 'hk_privatisation', 'hk_rights'], d.strategy_type, ARB_STRATEGY_LABELS) +
+      sel('事件进展', 'arb-edit-event_status', ['proposed', 'in_progress', 'completed', 'terminated', 'expired'], d.event_status, ARB_EVENT_STATUS_LABELS) +
+      sel('审核状态', 'arb-edit-review_status', ['pending', 'approved', 'rejected'], d.review_status, ARB_REVIEW_STATUS_LABELS) +
       g('现金对价', 'arb-edit-offer_price', 'number', '0.0001') +
       g('现金选择权价', 'arb-edit-cash_choice_price', 'number', '0.0001') +
       g('供股价', 'arb-edit-subscription_price', 'number', '0.0001') +

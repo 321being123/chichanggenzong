@@ -14,6 +14,33 @@
   max-width: none;
   width: 100%;
   margin: 0;
+  gap: 10px;
+}
+
+.crs-shell--admin .crs-header-bar {
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+@media (min-width: 901px) {
+  .crs-shell--admin .crs-admin-split {
+    grid-template-columns: 256px minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
+@media (min-width: 761px) {
+  .crs-shell--admin .crs-pill-btn {
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .crs-shell--admin .crs-card {
+    padding: 12px 14px;
+  }
+  .crs-shell--admin .crs-lesson-item {
+    padding: 7px 10px;
+  }
 }
 
 .crs-header-bar {

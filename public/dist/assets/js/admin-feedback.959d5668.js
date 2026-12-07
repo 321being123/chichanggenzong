@@ -12,6 +12,37 @@
     implemented: '已实施', duplicate: '重复', declined: '不采纳'
   };
   var STATUS_ORDER = ['new', 'needs_info', 'accepted', 'in_progress', 'implemented', 'duplicate', 'declined'];
+  var EVENT_TYPE_LABELS = {
+    create: '提交反馈',
+    edit: '修改反馈内容',
+    withdraw: '撤回反馈',
+    visibility: '调整可见范围',
+    moderation: '内容显隐处理',
+    complete_info: '补充反馈信息',
+    verify: '线上核验通过',
+    reopen: '重新打开反馈',
+    comment: '新增留言回复',
+    comment_delete: '删除留言回复',
+    comment_hide: '隐藏留言回复',
+    comment_restore: '恢复留言回复',
+    attachment_add: '上传截图附件',
+    attachment_remove: '移除截图附件',
+    admin_update: '后台更新状态',
+    todo_claim: '认领待办反馈',
+    todo_release: '退回待领队列',
+    todo_assign: '改派处理负责人',
+    todo_done: '标记待办已处理',
+    release_close: '随版本发布关闭',
+    release_rollback: '发布批次撤回重开'
+  };
+
+  function eventTypeLabel(code) {
+    var raw = String(code || '').trim();
+    if (!raw) return '状态变更';
+    if (EVENT_TYPE_LABELS[raw]) return EVENT_TYPE_LABELS[raw];
+    if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+    return '反馈处理记录';
+  }
 
   function esc(v) { return escapeHtml(String(v == null ? '' : v)); }
   function byId(id) { return document.getElementById(id); }
@@ -50,20 +81,20 @@
       + (todoCount ? '（' + Number(todoCount.unassigned || 0) + '）' : '') + '</option>'
       + '<option value="pending"' + (state.todo === 'pending' ? ' selected' : '') + '>有未处理待办</option>'
       + '</select>'
-      + '<button type="button" class="btn btn-outline" data-fbadmin-act="backlog">积压</button>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-fbadmin-act="backlog">积压统计</button>'
       + (todoTip ? '<span class="sub">' + esc(todoTip) + '</span>' : '')
-      + '<input id="fba-q" placeholder="搜索标题或内容" value="' + esc(state.q) + '" data-style="min-width:180px">'
+      + '<input id="fba-q" placeholder="搜索标题或内容" value="' + esc(state.q) + '" class="u-input-sm">'
       + '<select id="fba-status"><option value="">全部状态</option>' + STATUS_ORDER.map(function (s) {
         return '<option value="' + esc(s) + '"' + (state.status === s ? ' selected' : '') + '>' + esc(STATUS_LABELS[s]) + '</option>';
       }).join('') + '</select>'
       + '<select id="fba-type"><option value="">全部类型</option>' + Object.keys(TYPE_LABELS).map(function (t) {
         return '<option value="' + esc(t) + '"' + (state.type === t ? ' selected' : '') + '>' + esc(TYPE_LABELS[t]) + '</option>';
       }).join('') + '</select>'
-      + '<input id="fba-author" placeholder="提交人账号" value="' + esc(state.author) + '">'
+      + '<input id="fba-author" placeholder="提交人账号" value="' + esc(state.author) + '" class="u-input-sm">'
       + '<input type="date" id="fba-from" value="' + esc(state.from) + '">'
       + '<input type="date" id="fba-to" value="' + esc(state.to) + '">'
-      + '<button type="button" class="btn btn-primary" data-fbadmin-act="search">查询</button>'
-      + '<button type="button" class="btn btn-outline" data-fbadmin-act="reset">重置</button>'
+      + '<button type="button" class="btn btn-primary btn-sm" data-fbadmin-act="search">查询</button>'
+      + '<button type="button" class="btn btn-outline btn-sm" data-fbadmin-act="reset">重置</button>'
       + '</div>';
 
     if (!data.items || !data.items.length) {
@@ -119,7 +150,7 @@
     var fb = data.feedback;
     var html = '<div class="fb-detail-body" data-style="max-height:200px;overflow:auto">' + esc(fb.description) + '</div>'
       + '<div class="fb-card-meta"><span>' + esc(fb.nickname) + '</span><span>' + esc(fmtTime(fb.createdAt)) + '</span>'
-      + '<span>编号 #' + esc(fb.id) + '</span><span>revision ' + esc(fb.revision) + '</span>'
+      + '<span>编号 #' + esc(fb.id) + '</span><span>第 ' + esc(fb.revision) + ' 次修订</span>'
       + (fb.internalAccountId ? '<span class="fb-internal-account">内部账户 #' + esc(fb.internalAccountId) + '</span>' : '')
       + (fb.pagePath ? '<span>' + esc(fb.pagePath) + '</span>' : '') + '</div>';
 
@@ -156,8 +187,8 @@
     html += '<div class="fb-section-title">待办</div><div class="fb-form">'
       + '<div class="sub">负责人：' + (fb.assigneeUsername ? esc(fb.assigneeUsername) : '待领取')
       + '　待办状态：' + esc(todoState === 'pending' ? '待处理' : (todoState === 'done' ? '已处理' : '未进入待办'))
-      + '　待处理水位：' + esc(fb.todoWatermark || '0')
-      + (fb.todoRound ? '　轮次：' + esc(fb.todoRound) : '') + '</div>'
+      + (Number(fb.todoWatermark || 0) > 0 ? ('　最新留言序号：#' + esc(fb.todoWatermark)) : '')
+      + (fb.todoRound ? '　第 ' + esc(fb.todoRound) + ' 轮跟进' : '') + '</div>'
       + '<div class="filter-bar">'
       + (perm.handle && !fb.assigneeUsername
         ? '<button type="button" class="btn btn-primary btn-sm" data-fbadmin-act="todo-claim" data-id="' + esc(fb.id) + '">领取</button>'
@@ -202,8 +233,10 @@
     if (data.events && data.events.length) {
       html += '<div class="fb-section-title">处理历史</div><ul class="fb-timeline">'
         + data.events.map(function (e) {
-          return '<li><time>' + esc(fmtTime(e.createdAt)) + '</time>' + esc(e.eventType)
-            + (e.summary ? ' · ' + esc(e.summary) : '') + (e.note ? '：' + esc(e.note) : '') + '</li>';
+          var evLabel = eventTypeLabel(e.eventType);
+          var summaryPart = (e.summary && e.summary !== evLabel) ? (' · ' + esc(e.summary)) : '';
+          return '<li title="' + esc(e.eventType || '') + '"><time>' + esc(fmtTime(e.createdAt)) + '</time>' + esc(evLabel)
+            + summaryPart + (e.note ? '：' + esc(e.note) : '') + '</li>';
         }).join('') + '</ul>';
     }
 

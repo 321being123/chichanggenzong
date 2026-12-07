@@ -10,6 +10,7 @@ var membershipAdminState = {
   filterStatus: 'pending',
   filterSearch: '',
   selectedIds: {},
+  showInactiveBatches: false,
 };
 
 function membershipEsc(v) {
@@ -85,14 +86,18 @@ async function loadMembershipAdminData() {
 
 function membershipAdminTabHtml() {
   var batches = membershipAdminState.batches || [];
+  var activeBatches = batches.filter(function (b) { return b && b.is_active !== false; });
+  var inactiveCount = batches.length - activeBatches.length;
+  var visibleBatches = (membershipAdminState.showInactiveBatches || !activeBatches.length) ? batches : activeBatches;
   var claims = (membershipAdminState.claims && membershipAdminState.claims.list) || [];
 
-  var batchRows = batches.length ? batches.map(function (b) {
+  var batchRows = visibleBatches.length ? visibleBatches.map(function (b) {
     var modeTag = b.require_approval ? '<span class="tag tag-a">需核对</span>' : '<span class="tag tag-ok">免审即通</span>';
     var activeTag = b.is_active ? '<span class="tag tag-ok">启用中</span>' : '<span class="tag">已停用</span>';
     var joinUrl = window.location.origin + '/join.html?code=' + encodeURIComponent(b.batch_code);
+    var roleDisplay = b.role_name || (b.role_code === 'custom.paid_member' ? '付费社群会员' : '社群会员角色');
     return '<tr>' +
-      '<td><strong>' + membershipEsc(b.title) + '</strong><div class="sub">' + membershipEsc(b.role_name || b.role_code) + '</div></td>' +
+      '<td><strong>' + membershipEsc(b.title) + '</strong><div class="sub">' + membershipEsc(roleDisplay) + '</div></td>' +
       '<td>' + modeTag + ' ' + activeTag + '</td>' +
       '<td>' + membershipEsc(membershipDateStr(b.membership_expires_at)) + '</td>' +
       '<td>' + Number(b.claimed_count || 0) + ' / ' + Number(b.max_uses || 0) +
@@ -138,10 +143,17 @@ function membershipAdminTabHtml() {
     '</tr>';
   }).join('') : '<tr><td colspan="7" class="biz-table-state-cell">当前筛选条件下暂无登记记录</td></tr>';
 
+  var inactiveToggleBtn = (inactiveCount > 0 && activeBatches.length > 0)
+    ? ('<button type="button" class="btn btn-ghost btn-sm u-ml-auto" data-ms-act="toggle-show-inactive">' +
+        (membershipAdminState.showInactiveBatches ? ('收起已停用批次（' + inactiveCount + '）') : ('显示已停用批次（' + inactiveCount + '）')) +
+      '</button>')
+    : '';
+
   return '<div class="filter-bar">' +
     '<button type="button" class="btn btn-primary btn-sm" data-ms-act="new-group-batch">+ 新建年度群登记链接</button>' +
     '<button type="button" class="btn btn-outline btn-sm" data-ms-act="new-single-batch">+ 生成单人免审激活链接</button>' +
-    '<button type="button" class="btn btn-outline btn-sm" data-ms-act="export-csv">导出已通过名单 CSV</button>' +
+    '<button type="button" class="btn btn-outline btn-sm" data-ms-act="export-csv">导出已通过名单（表格）</button>' +
+    inactiveToggleBtn +
   '</div>' +
   '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">' +
     '<thead><tr><th>登记批次</th><th>模式与状态</th><th>会员到期日</th><th>已登记 / 上限</th><th>链接截止</th><th>操作</th></tr></thead>' +
@@ -202,9 +214,25 @@ function bindMembershipAdminEvents(el) {
     });
   }
 
+  var searchInp = document.getElementById('ms-filter-search');
+  if (searchInp) {
+    searchInp.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        membershipAdminState.filterSearch = searchInp.value.trim();
+        membershipRefreshView();
+      }
+    });
+  }
+
   el.querySelectorAll('[data-ms-act]').forEach(function (btn) {
     btn.addEventListener('click', async function () {
       var act = btn.getAttribute('data-ms-act');
+      if (act === 'toggle-show-inactive') {
+        membershipAdminState.showInactiveBatches = !membershipAdminState.showInactiveBatches;
+        el.innerHTML = membershipAdminTabHtml();
+        bindMembershipAdminEvents(el);
+        return;
+      }
       if (act === 'new-group-batch') {
         openCreateMembershipBatchModal(true);
       } else if (act === 'new-single-batch') {

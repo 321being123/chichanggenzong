@@ -117,8 +117,11 @@
   }
 
   function topTabsHtml(state) {
+    var inAdminShell = typeof document !== 'undefined' && !!document.getElementById('admin-shell');
     var html = '<div class="crs-header-bar">';
-    html += '<div><h2 class="crs-header-title">在线课程管理与作业批改</h2></div>';
+    if (!inAdminShell) {
+      html += '<div><h2 class="crs-header-title">在线课程管理与作业批改</h2></div>';
+    }
     html += '<div class="crs-nav-pills">';
     if (state.capabilities.canManageAny) {
       html += '<button type="button" class="crs-pill-btn' + (state.sub === 'manage' ? ' active' : '') + '" data-acrs-act="sub-manage">课程与名单管理</button>';
@@ -651,7 +654,7 @@
           + '</div>';
         html += '<div class="crs-markdown-body" data-acrs-md="att-' + esc(att.attemptNo) + '"></div>';
         (att.reviews || []).forEach(function (rev) {
-          html += '<div class="crs-review-box"><div class="crs-actions-row crs-actions-row--head"><strong>评语 v' + esc(rev.versionNo) + '（' + esc(labelOf(REVISION_KIND_LABELS, rev.revisionKind)) + '）</strong>'
+          html += '<div class="crs-review-box"><div class="crs-actions-row crs-actions-row--head"><strong>第 ' + esc(rev.versionNo) + ' 版评语（' + esc(labelOf(REVISION_KIND_LABELS, rev.revisionKind)) + '）</strong>'
             + '<span class="crs-badge">' + esc(labelOf(REVIEW_RESULT_LABELS, rev.reviewResult)) + '</span><span>' + esc(rev.reviewerName) + '</span></div>'
             + '<div class="crs-markdown-body" data-acrs-md="rev-' + esc(att.attemptNo) + '-' + esc(rev.versionNo) + '"></div></div>';
         });
@@ -667,7 +670,7 @@
         html += '<div class="crs-attempt-card">';
         html += '<h4 class="crs-section-heading">批改第 ' + esc(hw.activeAttemptNo) + ' 轮作业</h4>';
         html += '<div class="crs-field"><label for="acrs-review-result">三档结论</label><select class="crs-select" id="acrs-review-result">'
-          + '<option value="excellent"' + (state.teacherDraftResult === 'excellent' ? ' selected' : '') + '>🌟 优秀通过</option>'
+          + '<option value="excellent"' + (state.teacherDraftResult === 'excellent' ? ' selected' : '') + '>优秀通过</option>'
           + '<option value="pass"' + (state.teacherDraftResult === 'pass' ? ' selected' : '') + '>✓ 合格通过</option>'
           + '<option value="needs_revision"' + (state.teacherDraftResult === 'needs_revision' ? ' selected' : '') + '>↩ 打回订正重交</option>'
           + '</select></div>';

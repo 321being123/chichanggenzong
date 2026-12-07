@@ -54,11 +54,25 @@
     return '—';
   }
 
+  var CURRENCY_LABELS = {
+    CNY: '人民币', HKD: '港元', USD: '美元', EUR: '欧元', JPY: '日元', GBP: '英镑'
+  };
+
+  var ASSET_TYPE_LABELS = {
+    stock: '股票', bond: '可转债', fund: '基金', etf: '场内基金', lof: '场内基金', cash: '现金'
+  };
+
+  function assetTypeLabel(raw) {
+    var key = String(raw || '').trim();
+    return ASSET_TYPE_LABELS[key.toLowerCase()] || key || '—';
+  }
+
   function pricingTip(h) {
     if (!h || h.valuationStatus !== 'ok') return '';
     var tip = '已按' + (h.quoteTime ? (' ' + h.quoteTime + ' ') : '最新') + '落库价格折算人民币市值';
     if (h.currency && h.currency !== 'CNY' && h.fxRate) {
-      tip += '（' + h.currency + '/CNY 汇率 ' + h.fxRate + (h.fxDate ? (' · ' + h.fxDate) : '') + '）';
+      var curName = CURRENCY_LABELS[h.currency] || h.currency;
+      tip += '（' + curName + '兑人民币汇率 ' + h.fxRate + (h.fxDate ? (' · ' + h.fxDate) : '') + '）';
     }
     return tip;
   }
@@ -333,7 +347,7 @@
       + '状态：<strong>' + esc(STATUS_LABELS[req.status] || req.status) + '</strong> · '
       + '纳入账户：' + esc(acctListText) + (snap.excludedAccountsCount > 0 ? ('（排除 ' + esc(snap.excludedAccountsCount) + ' 个）') : '')
       + assetSummary + ' · '
-      + 'Top1/Top3/Top5 集中度：' + esc(fmtPct(snap.concentration && snap.concentration.top1)) + ' / '
+      + '前1 / 前3 / 前5 大重仓占比：' + esc(fmtPct(snap.concentration && snap.concentration.top1)) + ' / '
       + esc(fmtPct(snap.concentration && snap.concentration.top3)) + ' / ' + esc(fmtPct(snap.concentration && snap.concentration.top5)) + ' · '
       + '现金占比：' + esc(fmtPct(snap.cashRatio)) + ' · 草稿修订号：#' + esc(req.draft_revision)
       + '</div>';
@@ -364,7 +378,7 @@
       var priceState = h.valuationStatus === 'ok'
         ? '<span title="' + esc(pricingTip(h)) + '">计价正常</span>'
         : '<span class="hr-badge hr-badge-warn">' + esc(h.missingReason || '缺价或缺汇率') + '</span>';
-      html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(h.assetType) + '</td>'
+      html += '<tr><td>' + esc(h.code) + '</td><td>' + esc(h.name) + '</td><td>' + esc(assetTypeLabel(h.assetType)) + '</td>'
         + '<td>' + esc(accountsLabel(h)) + '</td>'
         + '<td>' + esc(fmtPrice(h.price, h.currency)) + '</td>'
         + '<td>' + esc(fmtQty(h.quantity)) + '</td>'
@@ -418,17 +432,18 @@
       html += '<div class="hr-banner hr-banner-warn">' + esc(data.defaultHandlerWarning) + '</div>';
     }
 
+    var defaultHandlerInline = '';
     if (data.canAssign && cfg) {
-      var opts = '<option value="">按默认策略（优先 daicunzai）</option>' + (cfg.eligibleHandlers || []).map(function (h) {
+      var opts = '<option value="">按系统默认接单人</option>' + (cfg.eligibleHandlers || []).map(function (h) {
         var sel = cfg.handler && cfg.handler.username === h.username && cfg.mode === 'configured' ? ' selected' : '';
         return '<option value="' + esc(h.username) + '"' + sel + '>' + esc(h.username) + (h.nickname ? (' (' + esc(h.nickname) + ')') : '') + '</option>';
       }).join('');
-      html += '<div class="hr-card"><div class="hr-toolbar">'
-        + '<strong>默认接单处理人：</strong>'
+      defaultHandlerInline = '<span class="hr-default-handler-inline">'
+        + '<span class="hr-muted">默认接单：</span>'
         + '<select id="hr-default-handler-select" class="hr-select-inline">' + opts + '</select>'
-        + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="save-default">保存默认处理人</button>'
-        + '<span class="hr-muted">当前生效：' + esc(cfg.handler ? cfg.handler.username : '未就绪（进入待分派队列）') + '</span>'
-        + '</div></div>';
+        + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="save-default">保存</button>'
+        + '<span class="hr-muted">（当前：' + esc(cfg.handler ? cfg.handler.username : '待分派队列') + '）</span>'
+        + '</span>';
     }
 
     var pc = data.pendingCounts || {};
@@ -442,6 +457,7 @@
       + '<option value="all"' + (wb.status === 'all' ? ' selected' : '') + '>全部状态</option>'
       + '</select>'
       + '<button type="button" class="btn btn-outline btn-sm" data-hr-wb="refresh">刷新</button>'
+      + defaultHandlerInline
       + '</div>';
 
     var items = data.items || [];

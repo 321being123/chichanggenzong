@@ -30,11 +30,41 @@ function accessHas(perm) {
 }
 
 function accessPermissionMeta(code) {
-  return (accessState.permissions && accessState.permissions[code]) || { feature: '其他', scope: 'admin', label: code };
+  return (accessState.permissions && accessState.permissions[code]) || { feature: '其他', scope: 'admin', label: '后台操作权限' };
 }
 
 function accessPermissionLabel(code) {
-  return accessPermissionMeta(code).label || code;
+  var meta = accessPermissionMeta(code);
+  if (meta && meta.label && /[\u4e00-\u9fa5]/.test(meta.label)) return meta.label;
+  return (meta && meta.feature ? (meta.feature + '权限') : '功能操作权限');
+}
+
+var ACCESS_VISIBILITY_LABELS = {
+  public: '完全公开',
+  semi_public: '半公开',
+  private: '不公开'
+};
+
+var ACCESS_CLASSROOM_STATUS_LABELS = {
+  lobby: '准备大厅',
+  configuring: '配置中',
+  open: '交易进行中',
+  running: '进行中',
+  active: '进行中',
+  paused: '已暂停',
+  locked: '已封盘',
+  revealed: '已揭晓',
+  settled: '已结算',
+  ended: '已结束',
+  closed: '已关闭',
+  archived: '已归档'
+};
+
+function accessAuditActionText(action) {
+  if (typeof window.adminAuditActionLabel === 'function') return window.adminAuditActionLabel(action);
+  var raw = String(action || '');
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  return '授权变更操作';
 }
 
 function accessFormatTime(ts) {
@@ -121,11 +151,11 @@ async function renderAccess() {
 function paintAccessView(tabs) {
   var el = document.getElementById('view-access');
   if (!el) return;
-  var tabBar = '<div class="filter-bar" role="tablist" aria-label="用户与权限子页">' +
+  var tabBar = '<div class="admin-segmented" role="tablist" aria-label="账号与权限子页">' +
     tabs.map(function (t) {
       var active = t.id === accessState.tab;
       return '<button type="button" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" ' +
-        'class="btn btn-sm ' + (active ? 'btn-primary' : 'btn-outline') + '" data-access-tab="' + t.id + '">' +
+        'class="admin-seg-btn' + (active ? ' active' : '') + '" data-access-tab="' + t.id + '">' +
         accessEscape(t.label) + '</button>';
     }).join('') +
   '</div>';
@@ -296,8 +326,7 @@ function accessUsersTabHtml() {
   }).join('') : '<tr><td colspan="4" class="biz-table-state-cell">没有匹配的账号</td></tr>';
 
   return '<div class="filter-bar">' +
-    '<input id="access-members-search" placeholder="搜索登录账号" value="' + accessEscape(accessState.members.search) + '" ' +
-      'data-style="padding:8px 10px;border:1px solid #d0d7de;border-radius:6px;font-size:16px;min-width:200px;">' +
+    '<input id="access-members-search" placeholder="搜索登录账号 / 昵称 / 手机号" value="' + accessEscape(accessState.members.search) + '" class="u-input-sm">' +
     '<button type="button" class="btn btn-primary btn-sm" data-access-action="search">搜索</button>' +
     '<button type="button" class="btn btn-outline btn-sm" data-access-action="reset">重置</button>' +
   '</div>' +
@@ -345,7 +374,7 @@ async function openAccessMemberDetail(username) {
     }).join('、');
     return '<tr>' +
       '<td><span class="tag ' + (meta.scope === 'frontend' ? 'tag-ok' : 'tag-a') + '">' + (meta.scope === 'frontend' ? '前台' : '后台') + '</span> ' + accessEscape(meta.feature) + '</td>' +
-      '<td><strong>' + accessEscape(code) + '</strong><div class="sub">' + accessEscape(meta.label) + '</div></td>' +
+      '<td title="' + accessEscape(code) + '"><strong>' + accessEscape(accessPermissionLabel(code)) + '</strong></td>' +
       '<td>' + (from || '—') + '</td>' +
     '</tr>';
   }).join('') || '<tr><td colspan="3" class="biz-table-state-cell">当前账号仅拥有普通用户基础范围，无附加角色权限</td></tr>';
@@ -439,8 +468,8 @@ async function handleAccessUserStatus(username, nextStatus) {
 
 function openAccessResetPassword(username) {
   openAdminModal('重置密码：' + username,
-    '<div class="form-row"><label>新密码（至少 6 位）</label>' +
-    '<input type="password" id="access-reset-pwd-input" autocomplete="new-password" data-style="width:100%;padding:8px;font-size:16px;"></div>',
+    '<div class="form-group"><label for="access-reset-pwd-input">新密码（至少 6 位）</label>' +
+    '<input type="text" id="access-reset-pwd-input" autocomplete="off" data-autofill-secret="true" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="输入新密码" class="u-input ui-secret-input"></div>',
     '<button type="button" class="btn btn-outline" data-act="closeAdminModal">取消</button>' +
     '<button type="button" class="btn btn-primary" id="access-reset-pwd-save">确认重置</button>'
   );
@@ -478,8 +507,8 @@ function accessRolesTabHtml() {
     var active = r.is_active !== false;
     var permBadges = (r.permissions || []).map(function (code) {
       var meta = accessPermissionMeta(code);
-      return '<span class="tag ' + (meta.scope === 'frontend' ? 'tag-ok' : '') + '" title="' + accessEscape(meta.label) + '">' +
-        accessEscape(code) + '</span>';
+      return '<span class="tag ' + (meta.scope === 'frontend' ? 'tag-ok' : '') + '" title="' + accessEscape(code) + '">' +
+        accessEscape(accessPermissionLabel(code)) + '</span>';
     }).join(' ') || '<span class="sub">无附加权限</span>';
 
     var actions = [
@@ -490,10 +519,10 @@ function accessRolesTabHtml() {
       actions.push('<button type="button" class="btn btn-sm ' + (active ? 'btn-danger' : 'btn-outline') + '" data-role-action="toggle" data-role-code="' + accessEscape(r.code) + '" data-next-active="' + (active ? '0' : '1') + '">' + (active ? '停用' : '重新启用') + '</button>');
     }
     return '<tr>' +
-      '<td><strong>' + accessEscape(r.name) + '</strong> ' +
+      '<td title="' + accessEscape(r.code) + '"><strong>' + accessEscape(r.name) + '</strong> ' +
         '<span class="tag ' + (isCustom ? 'tag-a' : '') + '">' + (isCustom ? '自定义' : '内置') + '</span> ' +
         (!active ? '<span class="tag tag-over">已停用</span>' : '') +
-        '<div class="sub">' + accessEscape(r.code) + ' · 绑定 ' + Number(r.member_count || 0) + ' 人 · v' + accessEscape(r.config_version || '1') + '</div>' +
+        '<div class="sub">绑定 ' + Number(r.member_count || 0) + ' 人 · 第 ' + accessEscape(r.config_version || '1') + ' 版</div>' +
       '</td>' +
       '<td>' + accessEscape(r.description || '') + '</td>' +
       '<td>' + permBadges + '</td>' +
@@ -523,9 +552,9 @@ function buildAssignablePermissionGroupsHtml(selectedPerms) {
   });
   return '<div class="role-editor-perm-grid">' + Object.keys(groups).map(function (groupKey) {
     var items = groups[groupKey].map(function (item) {
-      return '<label class="role-editor-perm-item">' +
+      return '<label class="role-editor-perm-item" title="' + accessEscape(item.code) + '">' +
         '<input type="checkbox" value="' + accessEscape(item.code) + '"' + (selected[item.code] ? ' checked' : '') + '>' +
-        '<span><strong>' + accessEscape(item.code) + '</strong><div class="sub">' + accessEscape(item.meta.label) + '</div></span>' +
+        '<span><strong>' + accessEscape(accessPermissionLabel(item.code)) + '</strong></span>' +
       '</label>';
     }).join('');
     return '<div class="role-editor-perm-group">' +
@@ -677,14 +706,17 @@ function openRoleImpactConfirmModal(ctx) {
   var memberRows = members.length ? members.map(function (m) {
     return '<tr>' +
       '<td><strong>' + accessEscape(m.username) + '</strong></td>' +
-      '<td>' + (m.gained.length ? m.gained.map(function (c) { return '<span class="tag tag-ok">+' + accessEscape(c) + '</span>'; }).join(' ') : '—') + '</td>' +
-      '<td>' + (m.lost.length ? m.lost.map(function (c) { return '<span class="tag tag-over">-' + accessEscape(c) + '</span>'; }).join(' ') : '—') + '</td>' +
+      '<td>' + (m.gained.length ? m.gained.map(function (c) { return '<span class="tag tag-ok" title="' + accessEscape(c) + '">新增：' + accessEscape(accessPermissionLabel(c)) + '</span>'; }).join(' ') : '—') + '</td>' +
+      '<td>' + (m.lost.length ? m.lost.map(function (c) { return '<span class="tag tag-over" title="' + accessEscape(c) + '">移除：' + accessEscape(accessPermissionLabel(c)) + '</span>'; }).join(' ') : '—') + '</td>' +
     '</tr>';
   }).join('') : '<tr><td colspan="3" class="biz-table-state-cell">本次变更不会改变任何成员的最终有效权限并集（其他角色已覆盖或暂无绑定成员）</td></tr>';
 
   var benchNotice = benchmarks.length
     ? '<div class="u-tip-box"><strong>受影响的已发布持仓标杆（将同步撤回为不公开）：</strong>' +
-        benchmarks.map(function (b) { return accessEscape(b.username + ' · ' + b.account_name + '（' + b.position_visibility + '）'); }).join('、') +
+        benchmarks.map(function (b) {
+          var visLabel = ACCESS_VISIBILITY_LABELS[b.position_visibility] || '已公开';
+          return accessEscape(b.username + ' · ' + b.account_name + '（' + visLabel + '）');
+        }).join('、') +
       '</div>'
     : '';
   var classNotice = classrooms.length
@@ -749,11 +781,11 @@ function accessPermissionsTabHtml() {
   var options = Object.keys(accessState.permissions).map(function (code) {
     var meta = accessPermissionMeta(code);
     return '<option value="' + accessEscape(code) + '">' +
-      accessEscape((meta.scope === 'frontend' ? '[前台] ' : '[后台] ') + meta.feature + ' · ' + code + ' · ' + meta.label) +
+      accessEscape((meta.scope === 'frontend' ? '【前台】' : '【后台】') + meta.feature + ' · ' + accessPermissionLabel(code)) +
     '</option>';
   }).join('');
   return '<div class="filter-bar">' +
-    '<select id="access-reverse-select" data-style="padding:8px 10px;border:1px solid #d0d7de;border-radius:6px;font-size:16px;max-width:580px;">' +
+    '<select id="access-reverse-select" class="u-input-sm">' +
       options + '</select>' +
     '<button type="button" class="btn btn-primary btn-sm" data-access="reverse">反查</button>' +
   '</div>' +
@@ -774,15 +806,15 @@ function renderReverseResult() {
     var memberRows = (res.payload.members || []).map(function (m) {
       return '<tr>' +
         '<td>' + accessEscape(m.username) + (m.status !== 'active' ? ' <span class="tag tag-over">已禁用</span>' : '') + '</td>' +
-        '<td>' + accessEscape(m.role_name || m.role_code) + ' <span class="sub">(' + accessEscape(m.role_code) + ')</span></td>' +
-        '<td>' + (m.source === 'bootstrap' ? '环境变量引导' : '手动分配') + '</td>' +
+        '<td title="' + accessEscape(m.role_code || '') + '">' + accessEscape(m.role_name || '已分配角色') + '</td>' +
+        '<td>' + (m.source === 'bootstrap' ? '系统初始授权' : '后台手动分配') + '</td>' +
       '</tr>';
     }).join('') || '<tr><td colspan="3" class="biz-table-state-cell">当前没有任何账号拥有该权限</td></tr>';
 
     el.innerHTML =
-      '<div class="u-tip-box"><strong>' + accessEscape(code) + '</strong>（' +
-        (meta.scope === 'frontend' ? '前台能力' : '后台能力') + ' · ' + accessEscape(meta.feature) + '）— ' +
-        accessEscape(meta.label) + '<div class="sub">关联角色：' + roles + '</div></div>' +
+      '<div class="u-tip-box" title="' + accessEscape(code) + '"><strong>' + accessEscape(accessPermissionLabel(code)) + '</strong>（' +
+        (meta.scope === 'frontend' ? '前台能力' : '后台能力') + ' · ' + accessEscape(meta.feature) + '）' +
+        '<div class="sub">关联角色：' + roles + '</div></div>' +
       '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">' +
         '<thead><tr><th>获权账号</th><th>来源角色</th><th>授权方式</th></tr></thead>' +
         '<tbody>' + memberRows + '</tbody>' +
@@ -796,19 +828,21 @@ function accessAuditTabHtml() {
     return '<tr>' +
       '<td class="biz-table-nowrap">' + accessEscape(accessFormatTime(a.created_at)) + '</td>' +
       '<td>' + accessEscape(a.actor) + '</td>' +
-      '<td><span class="tag">' + accessEscape(a.action) + '</span></td>' +
+      '<td><span class="tag" title="' + accessEscape(a.action || '') + '">' + accessEscape(accessAuditActionText(a.action)) + '</span></td>' +
       '<td>' + accessEscape(a.target) + '</td>' +
       '<td class="biz-table-note-cell biz-table-note-cell--320">' + accessEscape(a.detail) + '</td>' +
     '</tr>';
   }).join('') || '<tr><td colspan="5" class="biz-table-state-cell">暂无授权记录</td></tr>';
 
   var classroomRows = ((accessState.classrooms && accessState.classrooms.items) || []).map(function (c) {
+    var stKey = String(c.status || '').toLowerCase();
+    var stLabel = ACCESS_CLASSROOM_STATUS_LABELS[stKey] || (c.status || '—');
     return '<tr>' +
       '<td><strong>' + accessEscape(c.classroom_code) + '</strong></td>' +
       '<td>' + accessEscape(c.title) + '</td>' +
       '<td>' + accessEscape(c.created_by_username || '—') + '</td>' +
       '<td><strong>' + accessEscape(c.owner_username || c.created_by_username || '—') + '</strong></td>' +
-      '<td>' + accessEscape(c.status) + '</td>' +
+      '<td><span class="tag">' + accessEscape(stLabel) + '</span></td>' +
       '<td class="biz-table-nowrap">' +
         '<button type="button" class="btn btn-sm btn-outline" data-handover-id="' + accessEscape(c.classroom_id) + '" ' +
           'data-handover-title="' + accessEscape(c.title) + '" ' +
@@ -833,10 +867,10 @@ function accessAuditTabHtml() {
 function openClassroomHandoverModal(classroomId, title, currentOwner) {
   openAdminModal('移交课堂负责教师：' + title,
     '<div class="sub">当前负责教师：<strong>' + accessEscape(currentOwner) + '</strong></div>' +
-    '<div class="form-row"><label>接管教师登录账号（须为有效账号且拥有 classroom.teach 权限）</label>' +
-      '<input id="handover-target-user" type="text" placeholder="输入目标教师用户名" data-style="width:100%;padding:8px;font-size:16px;"></div>' +
-    '<div class="form-row"><label>接管原因（写入不可篡改授权审计）</label>' +
-      '<input id="handover-reason" type="text" placeholder="如：原讲师离任，移交助教接管" data-style="width:100%;padding:8px;font-size:16px;"></div>',
+    '<div class="form-group u-mt-10"><label for="handover-target-user">接管教师登录账号（须为有效账号且拥有「模拟沙盘教师」权限）</label>' +
+      '<input id="handover-target-user" type="text" placeholder="输入目标教师用户名" class="u-input"></div>' +
+    '<div class="form-group"><label for="handover-reason">接管原因（写入不可篡改授权审计）</label>' +
+      '<input id="handover-reason" type="text" placeholder="如：原讲师离任，移交助教接管" class="u-input"></div>',
     '<button type="button" class="btn btn-outline" data-act="closeAdminModal">取消</button>' +
     '<button type="button" class="btn btn-primary" id="handover-confirm-btn">确认移交</button>'
   );

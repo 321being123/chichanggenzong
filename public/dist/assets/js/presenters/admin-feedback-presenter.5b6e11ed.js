@@ -69,7 +69,7 @@
 
   async function saveDetail(id) {
     var payload = window.adminFeedbackReadDetailForm(state);
-    if (!payload.expectedRevision) { window.adminFeedbackToast('缺少并发版本，请重新打开该反馈'); return; }
+    if (!payload.expectedRevision) { window.adminFeedbackToast('页面数据未同步，请重新打开该反馈后再保存'); return; }
     try {
       await apiJson('/api/admin/feedback/' + encodeURIComponent(id), {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },

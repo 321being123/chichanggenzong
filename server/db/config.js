@@ -21,17 +21,25 @@ async function setConfig(key, value) {
 // 审计模块 → action 前缀（后台筛选用）
 const AUDIT_MODULES = {
   user: 'user_',
+  access: 'access_',
+  membership: 'membership_',
+  holdings_review: 'holdings_review_',
+  course: 'course_',
+  classroom: 'classroom_',
   broker: 'broker_',
   job: 'job_',
   holiday: 'holiday_',
   model: 'model_',
   settings: 'settings_',
+  circuit: 'external_circuit_',
   knowledge: 'ks_',
   feedback: 'feedback_',
+  notification: 'notification_',
+  arbitrage: 'arbitrage_',
   bond: 'bond_',
+  stock_selection: 'stock_selection_',
   market: 'market_',
   benchmark: 'benchmark_',
-  holdings_review: 'holdings_review_',
 };
 // 参数摘要键名黑名单：任何疑似凭据的字段一律不落库（AUDIT-01 硬性要求）
 // 结构化摘要只放开受限白名单：值可以是标量、只含标量的平表对象，或由二者组成的数组；

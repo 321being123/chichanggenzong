@@ -7808,6 +7808,50 @@
       ],
       "owner": "意见反馈",
       "status": "local_verified"
+    },
+    {
+      "id": "ALERT-CROSS-DAY-ROLLING-TARGET-001",
+      "title": "跨业务日历史告警归档仅对显式声明 previous_trading_day 的常规滚动槽放宽 targetTradeDate，人工补旧日、同日接管与非滚动模式严格锁定",
+      "implementation": {
+        "file": "server/services/jobRecoveryEvidence.js",
+        "symbol": "isRollingDailyTargetTradeDate"
+      },
+      "tests": [
+        {
+          "file": "server/test/prod-alerts-20261207-regression.test.js",
+          "pattern": "跨业务日连续 3 次常规滚动槽成功应通过历史归档核验"
+        },
+        {
+          "file": "server/test/prod-alerts-20261207-regression.test.js",
+          "pattern": "人工历史补数告警绝不能被后续常规日槽成功关闭"
+        }
+      ],
+      "owner": "任务与告警治理",
+      "status": "local_verified"
+    },
+    {
+      "id": "PB-PROJECTION-LIST-DATE-AND-ALERT-001",
+      "title": "新股 list_date 从 NULL 补齐必须清零上市日前脏月并精确重算上市当月，对账未收口告警绑定 pb_projection 市场数据集分区并凭 published/passed 证据自动关闭",
+      "implementation": {
+        "file": "server/services/pbProjectionSync.js",
+        "symbol": "syncStaleListDateSummaries"
+      },
+      "tests": [
+        {
+          "file": "server/test/prod-alerts-20261207-regression.test.js",
+          "pattern": "无估值行新股调用 syncInstrumentChange 必须清零 6 个上市日前脏月"
+        },
+        {
+          "file": "server/test/prod-alerts-20261207-regression.test.js",
+          "pattern": "未收口差异必须产出绑定 scope_type=dataset 的告警"
+        },
+        {
+          "file": "server/test/prod-alerts-20261207-regression.test.js",
+          "pattern": "发布 passed 分区后告警必须被钩子自动关闭"
+        }
+      ],
+      "owner": "任务与告警治理",
+      "status": "local_verified"
     }
   ]
 }

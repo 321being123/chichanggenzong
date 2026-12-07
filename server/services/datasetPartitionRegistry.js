@@ -159,6 +159,13 @@ const DATASET_PARTITION_REGISTRY = Object.freeze({
   stock_selection_weekly_hk: selectionPeriodDataset('HK', 'weekly', false),
   stock_selection_shadow_cn: selectionPeriodDataset('CN', null, true),
   stock_selection_shadow_hk: selectionPeriodDataset('HK', null, true),
+  // PB 投影月汇总（按市场隔离）：用于周度抽样对账与异常修复后的数据质量分区证据闭环。
+  pb_projection: {
+    scopeKey: 'CN',
+    table: 'analytics.instrument_pb_monthly_summary',
+    countSql: 'SELECT COUNT(*)::int AS row_count',
+    dataAsOfSql: 'SELECT MAX(updated_at)::date::text AS data_as_of',
+  },
 });
 
 function dateValue(value) {
@@ -174,7 +181,7 @@ function dateValue(value) {
 }
 // 这四个数据集按市场隔离：旧调用默认 CN，HK 必须显式传 market='HK' 且不得退回 CN。
 // 只在显式 HK 时追加市场过滤，历史 CN 调用的统计与新鲜度口径保持不变。
-const MARKET_SCOPED_DATASETS = new Set(['stock_daily','stock_valuation','stock_financial_reports','stock_analysis_snapshot']);
+const MARKET_SCOPED_DATASETS = new Set(['stock_daily','stock_valuation','stock_financial_reports','stock_analysis_snapshot','pb_projection']);
 function marketPredicateFor(datasetCode, market) {
   if (!MARKET_SCOPED_DATASETS.has(datasetCode) || !['CN', 'HK'].includes(market)) return '';
   if (datasetCode !== 'stock_financial_reports' && market !== 'HK') return '';

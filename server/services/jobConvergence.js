@@ -210,9 +210,18 @@ async function runCnStockEodSync(reason, businessDate, context, runChild) {
       datasets: [],
       publish: false,
       run: async () => {
-        // 写入口已由各业务同步触发；这里做一次幂等兜底，保证估值入库后投影一定跟上。
-        const result = await require('./pbProjectionSync').safeSyncValuations({ market: 'CN', dates: [targetDate] });
-        return { ok: result && result.ok !== false, mode: 'core', ...result };
+        // 写入口已由各业务同步触发；这里做一次幂等兜底，保证估值入库与新股 list_date 变更后投影一定跟上。
+        const projectionSync = require('./pbProjectionSync');
+        const result = await projectionSync.safeSyncValuations({ market: 'CN', dates: [targetDate] });
+        const listDateRepair = typeof projectionSync.safeSyncStaleListDateSummaries === 'function'
+          ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'CN' })
+          : null;
+        return {
+          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false),
+          mode: 'core',
+          ...result,
+          ...(listDateRepair ? { listDateRepair } : {}),
+        };
       },
     },
   ];
@@ -251,7 +260,15 @@ async function runHkStockEodSync(reason, businessDate, context, runChild) {
         // context.pbProjectionSync 只供回归测试注入替身：生产不传，永远走同一服务入口。
         const projectionSync = (context && context.pbProjectionSync) || require('./pbProjectionSync');
         const result = await projectionSync.safeSyncValuations({ market: 'HK', dates: [targetDate] });
-        return { ok: result && result.ok !== false, mode: 'core', ...result };
+        const listDateRepair = typeof projectionSync.safeSyncStaleListDateSummaries === 'function'
+          ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'HK' })
+          : null;
+        return {
+          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false),
+          mode: 'core',
+          ...result,
+          ...(listDateRepair ? { listDateRepair } : {}),
+        };
       },
     },
   ];

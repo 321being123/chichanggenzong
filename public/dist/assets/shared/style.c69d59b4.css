@@ -2513,7 +2513,8 @@ input[type="search"] {
   .sub-nav-tabs, .bond-sub-nav { min-width: 0; overflow-x: auto; }
   .sub-nav-tabs > button, .bond-sub-tab { flex-shrink: 0; }
   .admin-main { margin-left: 0; min-width: 0; }
-  .admin-topbar { position: sticky; top: 0; z-index: 100; height: auto; min-height: 56px; padding: calc(6px + env(safe-area-inset-top,0px)) 12px 6px; gap: 12px; }
+  .admin-topbar { position: sticky; top: 0; z-index: 100; height: auto; min-height: 56px; padding: calc(6px + env(safe-area-inset-top,0px)) 12px 6px; gap: 8px; }
+  .admin-collapse-btn { display: none; }
   .admin-topbar h1 { flex: 1; min-width: 0; font-size: 16px; }
   .admin-content { padding: 14px 12px; }
   .mobile-nav-panel .admin-sidebar { display: flex; position: static; width: 100%; box-shadow: none; border-right: none; background: var(--bg-surface); color: var(--text-primary); }
@@ -2528,6 +2529,8 @@ input[type="search"] {
 }
 @media (max-width: 760px) {
   :root { --section-gap: var(--section-gap-sm); }
+  .admin-breadcrumb-group, .admin-breadcrumb-sep, .admin-topbar-status { display: none !important; }
+  .admin-refresh-btn { min-height: 44px; padding: 0 12px; }
   .filter-bar .btn, .filter-bar .filter-bar-btn { min-height: 44px; }
   /* 手机端筛选栏控件：触控区 ≥44px、字号 16px 防 iOS 缩放 */
   .filter-bar input:not([type=checkbox]):not([type=radio]),

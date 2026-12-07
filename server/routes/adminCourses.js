@@ -98,6 +98,14 @@ router.patch('/homeworks/:id/moderation', requireCourseStaff, asyncHandler(async
 
 // ---------- 2. 课程与章节课时排课 ----------
 
+router.get('/users', requireAnyPermission(['course.admin_all', 'course.manage']), asyncHandler(async (req, res) => {
+  try {
+    res.json(await adminCourseService.searchSelectableUsers(req.authUser, req.query || {}));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
 router.get('/', requireCourseStaff, asyncHandler(async (req, res) => {
   try {
     res.json(await adminCourseService.listAdminCourses(req.authUser));

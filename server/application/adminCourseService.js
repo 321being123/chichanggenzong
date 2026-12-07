@@ -335,6 +335,20 @@ async function deleteCourse(actor, rawCourseId, reqMeta = {}) {
 
 // ---------- 2. 课程人员与白名单 ----------
 
+async function searchSelectableUsers(actor, query) {
+  const canSearch = rules.actorHasPerm(actor, 'course.admin_all') || rules.actorHasPerm(actor, 'course.manage');
+  if (!canSearch) {
+    throw createError(403, '无权搜索站内人员（需要 course.manage 或 course.admin_all 权限）', 'permission_denied', {
+      denied: 'permission',
+      permission: 'course.manage',
+    });
+  }
+  const q = String((query && query.q) || '').trim().slice(0, 60);
+  const limit = Math.min(Math.max(parseInt((query && query.limit) || 20, 10) || 20, 1), 30);
+  const items = await courseRepo.searchActiveUsers(q, limit);
+  return { items };
+}
+
 async function listStaff(actor, rawCourseId) {
   const courseId = parsePositiveId(rawCourseId, '课程');
   await requireCourseManager(actor, courseId);
@@ -1483,6 +1497,7 @@ module.exports = {
   createCourse,
   updateCourse,
   deleteCourse,
+  searchSelectableUsers,
   listStaff,
   addStaff,
   updateStaff,

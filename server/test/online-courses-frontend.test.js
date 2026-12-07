@@ -232,32 +232,81 @@ async function main() {
     assert.strictEqual(mgrEnv.errors.length, 0);
   });
 
-  await check('后台弹窗真实接缝（反馈 #217）：openAdminModal HTML 合同下新建课程与新增课时零 [object HTMLDivElement]', async () => {
+  await check('后台管理全链路接缝（反馈 #217–#223）：新建课程弹窗、页内全宽课时编辑、站内人员下拉搜索、空值提示与中文文案', async () => {
     const postCalls = [];
+    const patchCalls = [];
+    const searchQueries = [];
+    let currentLessons = [];
     const adminFetch = async (url, opts = {}) => {
       const method = (opts.method || 'GET').toUpperCase();
       const body = opts.body ? JSON.parse(opts.body) : null;
       if (url === '/api/admin/courses' && method === 'GET') {
         return jsonResponse({
           capabilities: { adminAll: true, canManageAny: true, canGradeAny: true },
-          items: [{ id: '1', title: '既有课程', canManage: true, canGrade: true, status: 'draft', accessLevel: 'paid_member', lessonCount: 0 }],
+          items: [
+            { id: '1', title: '既有课程', canManage: true, canGrade: true, status: 'draft', accessLevel: 'login', lessonCount: currentLessons.length },
+          ],
         });
       }
       if (url === '/api/admin/courses' && method === 'POST') {
         postCalls.push({ url, body });
         return jsonResponse({ course: { id: '2', title: body.title, accessLevel: body.accessLevel, status: 'draft' } }, 201);
       }
+      if (url.startsWith('/api/admin/courses/users') && method === 'GET') {
+        const u = new URL('http://localhost' + url);
+        const q = (u.searchParams.get('q') || '').trim();
+        searchQueries.push(q);
+        const pool = [
+          { username: 'alice_ta', nickname: '林助教' },
+          { username: 'bob_stu', nickname: '张学员' },
+        ];
+        const items = q
+          ? pool.filter((x) => x.username.includes(q) || x.nickname.includes(q))
+          : pool;
+        return jsonResponse({ items });
+      }
       if ((url === '/api/admin/courses/1' || url === '/api/admin/courses/2') && method === 'GET') {
         const cid = url.endsWith('/2') ? '2' : '1';
         return jsonResponse({
-          course: { id: cid, title: cid === '2' ? '浏览器回归新建课' : '既有课程', summary: '', accessLevel: 'paid_member', status: 'draft', showBilibiliLink: true },
-          chapters: [{ id: '10', title: '第一章', status: 'published', lessons: [] }],
-          staff: [], enrollments: [],
+          course: { id: cid, title: cid === '2' ? '浏览器回归新建课' : '既有课程', summary: '', accessLevel: 'login', status: 'draft', showBilibiliLink: true },
+          chapters: [{ id: '10', title: '第一章', status: 'published', lessons: currentLessons }],
+          staff: [{ id: '81', username: 'daicunzai', nickname: '存在', staff_role: 'manager' }],
+          enrollments: [],
         });
       }
       if ((url === '/api/admin/courses/1/lessons' || url === '/api/admin/courses/2/lessons') && method === 'POST') {
         postCalls.push({ url, body });
-        return jsonResponse({ lesson: { id: '20', title: body.title } }, 201);
+        currentLessons = [{
+          id: '20',
+          chapterId: body.chapterId,
+          title: body.title,
+          status: body.status,
+          isFreePreview: body.isFreePreview,
+          videoBvid: 'BV1GJ411x7h7',
+          videoPage: body.videoPage,
+          videoStartSec: body.videoStartSec,
+          videoDurationLabel: body.videoDurationLabel,
+          assignmentMode: body.assignmentMode,
+          lectureMarkdown: body.lectureMarkdown,
+          assignmentPromptMd: body.assignmentPromptMd,
+          submissionState: 'open',
+          peerShareState: 'private',
+          homeworkStats: { submitted: 0, needsRevision: 0, passed: 0, draft: 0 },
+        }];
+        return jsonResponse({ lesson: currentLessons[0] }, 201);
+      }
+      if (/^\/api\/admin\/courses\/(1|2)\/lessons\/20$/.test(url) && method === 'PATCH') {
+        patchCalls.push({ url, body });
+        currentLessons[0] = Object.assign({}, currentLessons[0], body);
+        return jsonResponse({ lesson: currentLessons[0] }, 200);
+      }
+      if (/^\/api\/admin\/courses\/(1|2)\/staff$/.test(url) && method === 'POST') {
+        postCalls.push({ url, body });
+        return jsonResponse({ staff: { id: '82', username: body.username, staff_role: body.staffRole } }, 201);
+      }
+      if (/^\/api\/admin\/courses\/(1|2)\/enrollments$/.test(url) && method === 'POST') {
+        postCalls.push({ url, body });
+        return jsonResponse({ enrollment: { id: '91', username: body.username, status: 'active' } }, 201);
       }
       return jsonResponse({}, 200);
     };
@@ -292,7 +341,73 @@ async function main() {
     await flush(60);
 
     const root = env.win.document.getElementById('view-courses');
-    // 1) 点击「+ 新建课程」
+    // #220 & #222 & #223：全宽容器、卡片独立头与大白话中文文案
+    assert.ok(root.querySelector('.crs-shell.crs-shell--admin'), '后台视图必须使用全宽 .crs-shell--admin 容器消除左右留空');
+    assert.ok(root.querySelector('.crs-card-head'), '左侧课程栏必须使用独立 .crs-card-head 防止按钮紧压下方卡片');
+    assert.ok(root.textContent.includes('草稿 · 登录免费 · 0 节'), '课程列表必须以中文展示状态与访问档位');
+    assert.ok(!root.textContent.includes('draft · login'), '不得向管理员裸露 draft · login 英文枚举');
+    assert.ok(root.textContent.includes('课程负责人'), '工作人员角色应展示中文「课程负责人」');
+
+    // #221：未选择站内人员直接点击「+ 添加人员」「+ 加入白名单」或空章节名点击「+ 添加章节」必须给出清晰中文提示且不发 POST
+    env.win.__lastToast = '';
+    root.querySelector('[data-acrs-act="add-staff"]').click();
+    await flush(30);
+    assert.ok(env.win.__lastToast.includes('下拉列表'), '未选人点添加人员必须给出明确中文提示');
+    assert.strictEqual(postCalls.filter((c) => c.url.endsWith('/staff')).length, 0, '未选人时不得误发添加人员 POST');
+
+    env.win.__lastToast = '';
+    root.querySelector('[data-acrs-act="add-enroll"]').click();
+    await flush(30);
+    assert.ok(env.win.__lastToast.includes('下拉列表'), '未选人点加入白名单必须给出明确中文提示');
+    assert.strictEqual(postCalls.filter((c) => c.url.endsWith('/enrollments')).length, 0, '未选人时不得误发白名单 POST');
+
+    env.win.__lastToast = '';
+    root.querySelector('[data-acrs-act="add-chapter"]').click();
+    assert.ok(env.win.__lastToast.includes('章节名称'), '空章节名点添加章节必须提示输入名称');
+
+    // #218：站内人员搜索下拉选择（聚焦/输入搜昵称 -> 点击选项 -> 添加人员 & 加入白名单）
+    const staffSearchInput = root.querySelector('#acrs-staff-search');
+    assert.ok(staffSearchInput, '工作人员选择区必须渲染搜索下拉输入框');
+    staffSearchInput.value = '林助教';
+    staffSearchInput.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+    await flush(200);
+    const staffDropdown = root.querySelector('#acrs-staff-dropdown');
+    assert.strictEqual(staffDropdown.hidden, false, '输入搜索后站内人员下拉列表必须展开');
+    assert.ok(searchQueries.includes('林助教'), '应按输入关键词请求 /api/admin/courses/users');
+    // 未点选下拉项时手输乱码点击添加仍被阻断
+    staffSearchInput.value = '不存在的乱码人名';
+    staffSearchInput.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+    await flush(200);
+    env.win.__lastToast = '';
+    root.querySelector('[data-acrs-act="add-staff"]').click();
+    assert.ok(env.win.__lastToast.includes('下拉列表'), '手输非站内人员乱码不得直接提交');
+    assert.strictEqual(postCalls.filter((c) => c.url.endsWith('/staff')).length, 0);
+
+    // 重新搜索并点选下拉选项
+    staffSearchInput.value = '林助教';
+    staffSearchInput.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+    await flush(200);
+    const staffOption = root.querySelector('#acrs-staff-dropdown [data-acrs-act="pick-user"][data-username="alice_ta"]');
+    assert.ok(staffOption, '下拉列表应展示匹配到的「林助教 (@alice_ta)」');
+    staffOption.click();
+    assert.strictEqual(staffDropdown.hidden, true, '点选人员后下拉应自动收起');
+    root.querySelector('[data-acrs-act="add-staff"]').click();
+    await flush(60);
+    assert.ok(postCalls.some((c) => c.url.endsWith('/staff') && c.body && c.body.username === 'alice_ta'), '点选下拉人员后点击添加应真实提交选中的 username');
+
+    // 白名单同样走下拉搜索选择
+    const enrollInput = root.querySelector('#acrs-enroll-search');
+    enrollInput.value = '张学员';
+    enrollInput.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+    await flush(200);
+    const enrollOption = root.querySelector('#acrs-enroll-dropdown [data-acrs-act="pick-user"][data-username="bob_stu"]');
+    assert.ok(enrollOption, '白名单下拉应展示匹配到的「张学员 (@bob_stu)」');
+    enrollOption.click();
+    root.querySelector('[data-acrs-act="add-enroll"]').click();
+    await flush(60);
+    assert.ok(postCalls.some((c) => c.url.endsWith('/enrollments') && c.body && c.body.username === 'bob_stu'), '白名单点选后应提交对应 username');
+
+    // #217 不回退：点击「+ 新建课程」弹窗正常且零 [object HTMLDivElement]
     root.querySelector('[data-acrs-act="open-new-course"]').click();
     const modalBody = env.win.document.getElementById('admin-modal-body');
     const modalActions = env.win.document.getElementById('admin-modal-actions');
@@ -307,18 +422,57 @@ async function main() {
     await flush(60);
     assert.ok(postCalls.some((c) => c.url === '/api/admin/courses' && c.body && c.body.title === '浏览器回归新建课'), '点击创建必须真实提交 POST /api/admin/courses');
 
-    // 2) 点击「+ 新增课时」
+    // #219 & #223：点击「+ 新增课时」在页面内全宽打开编辑器（严禁弹窗！），拆分清晰中文字段标签与提示说明
+    const adminModalEl = env.win.document.getElementById('admin-modal');
+    assert.strictEqual(adminModalEl.classList.contains('show'), false);
     root.querySelector('[data-acrs-act="open-new-lesson"]').click();
-    assert.ok(!modalBody.textContent.includes('[object HTMLDivElement]'), '新增课时弹窗正文不得出现 [object HTMLDivElement]');
-    assert.ok(!modalActions.textContent.includes('[object Object]'), '新增课时弹窗按钮不得出现 [object Object]');
-    const lsTitle = env.win.document.getElementById('m-ls-title');
-    assert.ok(lsTitle, '新增课时弹窗必须渲染课时标题输入框 #m-ls-title');
-    lsTitle.value = '第1节 测试课时';
-    env.win.document.getElementById('acrs-modal-confirm').click();
-    await flush(60);
-    assert.ok(postCalls.some((c) => /\/api\/admin\/courses\/(1|2)\/lessons$/.test(c.url) && c.body && c.body.title === '第1节 测试课时'), '点击保存课时必须真实提交 POST /api/admin/courses/:id/lessons');
-    assert.strictEqual(env.win.document.getElementById('admin-modal').querySelectorAll('[onclick]').length, 0, '后台弹窗严禁内联 onclick');
-    assert.strictEqual(env.errors.length, 0);
+    await flush(50);
+    assert.strictEqual(adminModalEl.classList.contains('show'), false, '新增课时必须在页面内展开，不得再弹出模态框');
+    const editorPage = root.querySelector('.crs-lesson-editor-page');
+    assert.ok(editorPage, '应渲染全宽页内课时编辑器 .crs-lesson-editor-page');
+    assert.ok(!editorPage.textContent.includes('分 P / 起播秒 / 时长标签'), '不得再合并展示晦涩的「分 P / 起播秒 / 时长标签」');
+    assert.ok(editorPage.textContent.includes('视频分集序号'), '应清晰展示独立的视频分集序号标签');
+    assert.ok(editorPage.textContent.includes('开始播放位置（秒，选填）'), '应清晰展示独立的开始播放位置标签');
+    assert.ok(editorPage.textContent.includes('目录显示时长（选填）'), '应清晰展示独立的目录显示时长标签');
+    assert.ok(editorPage.querySelectorAll('.crs-field-hint').length >= 4, '视频与编辑器字段应配备通俗中文填写说明');
+    const lectureTa = root.querySelector('#acrs-ls-lecture-host textarea');
+    const promptTa = root.querySelector('#acrs-ls-prompt-host textarea');
+    assert.ok(lectureTa && promptTa, '页内课时编辑器必须挂载讲义与作业题目两个独立编辑区');
+
+    root.querySelector('#acrs-ls-title').value = '第1节 测试课时';
+    root.querySelector('#acrs-ls-video').value = 'BV1GJ411x7h7';
+    root.querySelector('#acrs-ls-page').value = '2';
+    root.querySelector('#acrs-ls-start').value = '90';
+    root.querySelector('#acrs-ls-dur').value = '18:30';
+    lectureTa.value = '## 讲义正文\n宽敞的页内编辑体验';
+    lectureTa.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+    promptTa.value = '请提交分析笔记';
+    promptTa.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+
+    root.querySelector('[data-acrs-act="save-lesson-page"]').click();
+    await flush(80);
+    const createdLessonCall = postCalls.find((c) => /\/api\/admin\/courses\/(1|2)\/lessons$/.test(c.url));
+    assert.ok(createdLessonCall && createdLessonCall.body.title === '第1节 测试课时', '页内保存课时必须真实提交 POST');
+    assert.strictEqual(createdLessonCall.body.videoPage, 2);
+    assert.strictEqual(createdLessonCall.body.videoStartSec, 90);
+    assert.strictEqual(createdLessonCall.body.lectureMarkdown, '## 讲义正文\n宽敞的页内编辑体验');
+    assert.strictEqual(root.querySelector('.crs-lesson-editor-page'), null, '保存成功后应自动返回课程详情视图');
+    assert.ok(root.textContent.includes('1 节'), '新增课时后左侧课程卡片课时数应同步刷新为 1 节');
+
+    // 点击「编辑课时」同样页内打开并回填已存数据，点击保存提交 PATCH
+    root.querySelector('[data-acrs-act="edit-lesson"][data-lesson-id="20"]').click();
+    await flush(50);
+    assert.strictEqual(adminModalEl.classList.contains('show'), false, '编辑课时同样必须在页面内打开，不得弹窗');
+    assert.strictEqual(root.querySelector('#acrs-ls-title').value, '第1节 测试课时');
+    root.querySelector('#acrs-ls-title').value = '第1节 修订标题';
+    root.querySelector('[data-acrs-act="save-lesson-page"]').click();
+    await flush(80);
+    assert.ok(patchCalls.some((c) => c.body && c.body.title === '第1节 修订标题'), '页内编辑保存必须提交 PATCH');
+
+    assert.strictEqual(root.querySelectorAll('[style]').length, 0, '严禁生成内联 style');
+    assert.strictEqual(root.querySelectorAll('[onclick]').length, 0, '严禁生成内联 onclick');
+    assert.strictEqual(adminModalEl.querySelectorAll('[onclick]').length, 0, '后台弹窗严禁内联 onclick');
+    assert.strictEqual(env.errors.length, 0, '不得产生运行期未捕获错误: ' + env.errors.join('; '));
   });
 
   await check('在线课程灰度功能权限（course.access）：默认隐藏顶栏，授权后立即可见并可进页', async () => {

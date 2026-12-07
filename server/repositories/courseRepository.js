@@ -539,6 +539,36 @@ async function findActiveUserByUsername(username, client) {
   return rows[0] || null;
 }
 
+// 供课程管理后台站内人员下拉选择器按用户名/昵称模糊搜索活跃用户（仅返回最小公开展示字段）
+async function searchActiveUsers(keyword, limit, client) {
+  const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 30);
+  const raw = String(keyword || '').trim().slice(0, 60);
+  const escaped = raw.replace(/[\\%_]/g, (ch) => '\\' + ch);
+  const containsPattern = escaped ? '%' + escaped + '%' : '';
+  const prefixPattern = escaped ? escaped + '%' : '';
+  const { rows } = await dbOf(client).query(
+    `SELECT username,
+            COALESCE(NULLIF(btrim(nickname), ''), username) AS nickname
+       FROM public.users
+      WHERE status = 'active'
+        AND subject_id IS NOT NULL
+        AND ($1::text = ''
+             OR username ILIKE $2::text ESCAPE '\\'
+             OR COALESCE(nickname, '') ILIKE $2::text ESCAPE '\\')
+      ORDER BY
+        CASE
+          WHEN $1::text = '' THEN 0
+          WHEN lower(username) = lower($1::text) THEN 0
+          WHEN username ILIKE $3::text ESCAPE '\\' OR COALESCE(nickname, '') ILIKE $3::text ESCAPE '\\' THEN 1
+          ELSE 2
+        END,
+        username ASC
+      LIMIT $4::int`,
+    [raw, containsPattern, prefixPattern, safeLimit]
+  );
+  return rows;
+}
+
 async function findUserBySubjectId(subjectId, client) {
   const { rows } = await dbOf(client).query(
     `SELECT username, COALESCE(NULLIF(btrim(nickname), ''), username) AS nickname,
@@ -1458,6 +1488,7 @@ module.exports = {
   deleteChapterHard,
   deleteCourseHard,
   findActiveUserByUsername,
+  searchActiveUsers,
   findUserBySubjectId,
   listCourseStaff,
   upsertCourseStaff,

@@ -1067,6 +1067,55 @@ async function main() {
       });
     });
 
+    // =========================================================================
+    // AC-11: 反馈 #218 站内人员下拉搜索接口权限边界、昵称/用户名匹配与脱敏过滤
+    // =========================================================================
+    await check('AC-11 站内人员下拉搜索：仅 course.admin_all/course.manage 可调、脱敏字段、禁用过滤与通配符转义', async () => {
+      // 为 studentA 设置中文昵称，并注册一名禁用用户验证过滤
+      await pool.query(`UPDATE public.users SET nickname = '学员小张' WHERE username = $1`, [studentA.username]);
+      await registerUser('disabled_crs_u', hashPwd('TestPass123!'), []);
+      await pool.query(`UPDATE public.users SET nickname = '禁用测试账号', status = 'disabled' WHERE username = 'disabled_crs_u'`);
+
+      // 1) 未登录游客 -> 401
+      const anonSearch = await guestCli.get('/api/admin/courses/users?q=stu');
+      assert.strictEqual(anonSearch.status, 401, '未登录访问人员搜索必须返回 401');
+
+      // 2) 普通学员 -> 403
+      const stuSearch = await studentA.cli.get('/api/admin/courses/users?q=stu');
+      assert.strictEqual(stuSearch.status, 403, '普通学员访问人员搜索必须返回 403');
+
+      // 3) 纯助教（仅 course.grade，无 course.manage）-> 403
+      const taSearch = await ta1.cli.get('/api/admin/courses/users?q=stu');
+      assert.strictEqual(taSearch.status, 403, '仅批改助教不得枚举站内用户');
+
+      // 4) 课程管理员（course.manage）按昵称与用户名模糊搜索 -> 200 且仅返回最小字段
+      const byNick = await teacher1.cli.get('/api/admin/courses/users?q=' + encodeURIComponent('小张'));
+      assert.strictEqual(byNick.status, 200);
+      assert.ok(Array.isArray(byNick.data.items) && byNick.data.items.length >= 1, '按昵称应命中对应站内活跃账号');
+      const hitA = byNick.data.items.find((x) => x.username === studentA.username);
+      assert.ok(hitA && hitA.nickname === '学员小张', '应命中 studentA 并返回中文昵称');
+      assert.deepStrictEqual(Object.keys(hitA).sort(), ['nickname', 'username'], '仅允许返回最小脱敏字段 username/nickname');
+
+      const byUname = await teacher1.cli.get('/api/admin/courses/users?q=stu_a');
+      assert.strictEqual(byUname.status, 200);
+      assert.ok(byUname.data.items.some((x) => x.username === studentA.username), '按用户名应命中 studentA');
+
+      // 5) 全局管理员空关键词拉取下拉首屏 -> 不含禁用账号，上限 <= 30
+      const listAll = await owner.cli.get('/api/admin/courses/users?limit=99');
+      assert.strictEqual(listAll.status, 200);
+      assert.ok(listAll.data.items.length >= 1 && listAll.data.items.length <= 30, '返回数量应受上限 30 约束');
+      assert.strictEqual(
+        listAll.data.items.some((x) => x.username === 'disabled_crs_u'),
+        false,
+        '禁用状态账号不得出现在站内人员下拉列表中'
+      );
+
+      // 6) LIKE 通配符转义：% 不应匹配全表
+      const wildcard = await teacher1.cli.get('/api/admin/courses/users?q=%25%25%25');
+      assert.strictEqual(wildcard.status, 200);
+      assert.strictEqual(wildcard.data.items.length, 0, 'LIKE 通配符 % 必须转义，不得当作通配符扫全表');
+    });
+
     const failed = results.filter((r) => !r.ok);
     console.log(`\n在线课程跨层回归完成：${results.length - failed.length} 通过 / ${failed.length} 失败`);
     if (failed.length) process.exitCode = 1;

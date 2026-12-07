@@ -57,14 +57,60 @@
     container.textContent = md;
   }
 
+  var editorLoadPromise = null;
+
+  function resolveSameOriginEditorScriptSrc() {
+    if (typeof document === 'undefined' || !document.querySelector) return '';
+    var readerScript = document.querySelector('script[src*="vendor/cunzaimarkdown/reader.iife.min.js"]');
+    if (!readerScript) return '';
+    var src = readerScript.getAttribute('src') || '';
+    if (!src) return '';
+    return src.replace('reader.iife.min.js', 'editor.iife.min.js');
+  }
+
   async function ensureEditorBundle() {
     if (global.SiteMarkdownEditor && global.SiteEditorVendor) return true;
     if (global.LazySections && typeof global.LazySections.ensureSection === 'function') {
       try {
         await global.LazySections.ensureSection('knowledge-editor');
       } catch (_) {}
+      return !!(global.SiteMarkdownEditor && global.SiteEditorVendor);
     }
-    return !!(global.SiteMarkdownEditor && global.SiteEditorVendor);
+    var scriptSrc = resolveSameOriginEditorScriptSrc();
+    if (!scriptSrc || typeof document === 'undefined' || !document.head) return false;
+    if (!editorLoadPromise) {
+      editorLoadPromise = new Promise(function (resolve) {
+        var settled = false;
+        function finish() {
+          if (settled) return;
+          settled = true;
+          resolve(!!(global.SiteMarkdownEditor && global.SiteEditorVendor));
+        }
+        var timer = setTimeout(finish, 10000);
+        var existing = document.querySelector('script[src*="vendor/cunzaimarkdown/editor.iife.min.js"]');
+        if (existing) {
+          if (global.SiteMarkdownEditor && global.SiteEditorVendor) {
+            clearTimeout(timer);
+            finish();
+            return;
+          }
+          existing.addEventListener('load', function () { clearTimeout(timer); finish(); }, { once: true });
+          existing.addEventListener('error', function () { clearTimeout(timer); finish(); }, { once: true });
+          return;
+        }
+        var el = document.createElement('script');
+        el.src = scriptSrc;
+        el.async = true;
+        el.addEventListener('load', function () { clearTimeout(timer); finish(); }, { once: true });
+        el.addEventListener('error', function () { clearTimeout(timer); finish(); }, { once: true });
+        document.head.appendChild(el);
+      });
+    }
+    try {
+      return await editorLoadPromise;
+    } catch (_) {
+      return false;
+    }
   }
 
   function mountFallbackTextarea(hostEl, opts) {

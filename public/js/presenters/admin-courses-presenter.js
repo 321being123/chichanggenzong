@@ -10,6 +10,7 @@
     selectedCourseId: null,
     courseDetail: null,
     editingLessonId: null,
+    lessonEditor: null,         // 页内课时编辑器状态：{ courseId, chapterId, chapterTitle, lessonId, lesson, lectureMarkdown, assignmentPromptMd }
     // 批改工作台
     gradingCourseFilter: '',
     gradingStatusFilter: 'submitted',
@@ -88,6 +89,8 @@
     if (sub === 'manage' && !state.capabilities.canManageAny) return;
     if (sub === 'grading' && !state.capabilities.canGradeAny) return;
     state.sub = sub;
+    state.lessonEditor = null;
+    state.editingLessonId = null;
     render();
     if (sub === 'grading') {
       await loadWorkbench(state.selectedHomeworkId);
@@ -108,6 +111,7 @@
   async function selectCourse(courseId) {
     state.selectedCourseId = String(courseId);
     state.editingLessonId = null;
+    state.lessonEditor = null;
     state.loading = true;
     state.error = '';
     render();
@@ -187,6 +191,45 @@
     }
   }
 
+  function openLessonEditor(courseId, chapterId, lesson) {
+    var detail = state.courseDetail;
+    var chapterTitle = '';
+    if (detail && Array.isArray(detail.chapters)) {
+      var ch = detail.chapters.find(function (item) { return String(item.id) === String(chapterId); });
+      if (ch) chapterTitle = ch.title || '';
+    }
+    var isEdit = !!lesson;
+    state.editingLessonId = isEdit ? String(lesson.id) : 'new';
+    state.lessonEditor = {
+      courseId: String(courseId),
+      chapterId: String(isEdit ? lesson.chapterId : chapterId),
+      chapterTitle: chapterTitle,
+      lessonId: isEdit ? String(lesson.id) : null,
+      title: isEdit ? (lesson.title || '') : '',
+      status: isEdit ? (lesson.status || 'draft') : 'draft',
+      isFreePreview: !!(isEdit && lesson.isFreePreview),
+      videoInput: isEdit && lesson.videoBvid ? lesson.videoBvid : '',
+      videoPage: isEdit ? (lesson.videoPage || 1) : 1,
+      videoStartSec: isEdit ? (lesson.videoStartSec || 0) : 0,
+      videoDurationLabel: isEdit ? (lesson.videoDurationLabel || '') : '',
+      assignmentMode: isEdit ? (lesson.assignmentMode || 'none') : 'none',
+      lectureMarkdown: isEdit ? (lesson.lectureMarkdown || '') : '',
+      assignmentPromptMd: isEdit ? (lesson.assignmentPromptMd || '') : '',
+    };
+    render();
+  }
+
+  function closeLessonEditor() {
+    state.lessonEditor = null;
+    state.editingLessonId = null;
+    render();
+  }
+
+  async function searchUsers(keyword) {
+    var res = await global.CoursesApi.adminSearchUsers({ q: String(keyword || '').trim(), limit: 20 });
+    return (res && Array.isArray(res.items)) ? res.items : [];
+  }
+
   async function saveLesson(courseId, lessonId, payload) {
     state.saving = true;
     render();
@@ -199,6 +242,8 @@
         toast('课时已创建');
       }
       state.editingLessonId = null;
+      state.lessonEditor = null;
+      await refreshCourses();
       await selectCourse(courseId);
     } catch (err) {
       toast(err.message || '保存课时失败');
@@ -211,6 +256,7 @@
   async function deleteLesson(courseId, lessonId) {
     try {
       await global.CoursesApi.adminDeleteLesson(courseId, lessonId);
+      await refreshCourses();
       await selectCourse(courseId);
       toast('课时已删除');
     } catch (err) {
@@ -451,6 +497,9 @@
     deleteCourse: deleteCourse,
     createChapter: createChapter,
     deleteChapter: deleteChapter,
+    openLessonEditor: openLessonEditor,
+    closeLessonEditor: closeLessonEditor,
+    searchUsers: searchUsers,
     saveLesson: saveLesson,
     deleteLesson: deleteLesson,
     setSubmissionState: setSubmissionState,

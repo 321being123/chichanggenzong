@@ -241,11 +241,16 @@ async function main() {
     process.on('exit', cleanupReadyFile);
     try {
       await release.acquireReleaseLock(client);
+      let pgPid = null;
+      try {
+        const pidRes = await client.query('SELECT pg_backend_pid() AS pid');
+        pgPid = pidRes.rows[0] ? Number(pidRes.rows[0].pid) : null;
+      } catch (e) { /* 忽略 */ }
       const acquiredAt = Date.now();
       const expiresAt = acquiredAt + holdSeconds * 1000;
       if (readyFile) {
         fs.writeFileSync(readyFile, JSON.stringify({
-          token: token, pid: process.pid, acquiredAt: acquiredAt, expiresAt: expiresAt, holdSeconds: holdSeconds,
+          token: token, pid: process.pid, pgPid: pgPid, acquiredAt: acquiredAt, expiresAt: expiresAt, holdSeconds: holdSeconds,
         }));
       }
       output({ mode: 'hold-lock', held: true, holdSeconds: holdSeconds, pid: process.pid });
@@ -284,9 +289,24 @@ async function main() {
       while (Date.now() < deadline && fs.existsSync(readyFile)) {
         let stillAlive = true;
         try { process.kill(info.pid, 0); } catch (e) { stillAlive = Boolean(e && e.code === 'EPERM'); }
-        // Windows 下 SIGTERM 等同 TerminateProcess，子进程退出钩子不会执行，确认进程已退出即可立即接手清理凭证
+        // Windows 下 SIGTERM 等同 TerminateProcess，子进程退出钩子不会执行，确认进程已退出即可进入收尾
         if (!stillAlive) break;
         await new Promise(function (r) { setTimeout(r, 50); });
+      }
+      // 进程被强杀后 PostgreSQL 感知 TCP 断连并释放会话级 advisory lock 存在数十毫秒异步窗口；
+      // 仅按持锁者的 pgPid 确认其 advisory lock 已消失，既不干扰后续等待者抢锁，也消除释放后瞬时假占锁竞态。
+      if (info.pgPid) {
+        const lockDeadline = Date.now() + 3000;
+        while (Date.now() < lockDeadline) {
+          try {
+            const lk = await pool.query(
+              "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = $1 LIMIT 1",
+              [Number(info.pgPid)]
+            );
+            if (lk.rowCount === 0) break;
+          } catch (e) { break; }
+          await new Promise(function (r) { setTimeout(r, 25); });
+        }
       }
     }
     // D-01：只删自己批次的凭证；若文件已被换给别的批次则不碰

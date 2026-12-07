@@ -29,10 +29,52 @@ function sameTargetScope(left, right) {
   return ![left, right].some(row => String(payload(row).mode || '').includes('targeted') && !list(row, 'targetCodes')?.length);
 }
 
+function hasRollingTargetTradeDateSchedule(jobCode, payload = {}) {
+  const definition = getRegisteredJobDefinition(jobCode);
+  if (!definition) return false;
+  const mode = String((payload && payload.mode) || 'core');
+  const market = String((payload && payload.market) || '').toUpperCase();
+  const candidates = [
+    {
+      mode: definition.mode || 'core',
+      market: String(definition.market || '').toUpperCase(),
+      targetTradeDate: definition.targetTradeDate,
+    },
+    ...(Array.isArray(definition.additionalSchedules)
+      ? definition.additionalSchedules.map(item => ({
+        mode: item.mode || 'core',
+        market: String(item.market || definition.market || '').toUpperCase(),
+        targetTradeDate: item.targetTradeDate,
+      }))
+      : []),
+  ];
+  return candidates.some(item => item.targetTradeDate === 'previous_trading_day'
+    && String(item.mode || 'core') === mode
+    && (!item.market || !market || item.market === market));
+}
+
+// 判定槽位是否属于「按排程每日滚动生成的 previous_trading_day 常规槽」：
+// 只有任务排程显式声明 targetTradeDate='previous_trading_day'、无额外人工区间/定向参数、
+// 且 targetTradeDate 严格早于业务日并在 1~20 个自然日内（与 previousTradingDateOf 20 天上限同源）才返回 true。
+// 人工指定历史日期的定点补数槽一律返回 false，绝不在跨业务日回退时放宽。
+function isRollingDailyTargetTradeDate(slot) {
+  if (!slot || !slot.job_code) return false;
+  const payload = slot.request_payload || {};
+  const target = String(payload.targetTradeDate || '').trim();
+  const biz = businessDateText(slot.business_date);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(target) || !/^\d{4}-\d{2}-\d{2}$/.test(biz)) return false;
+  if (!hasRollingTargetTradeDateSchedule(slot.job_code, payload)) return false;
+  if (payload.fromDate || payload.throughDate || payload.targetDate || payload.batchId || payload.quarter) return false;
+  if (Array.isArray(payload.targetCodes) && payload.targetCodes.length) return false;
+  if (Array.isArray(payload.targetFields) && payload.targetFields.length) return false;
+  const diffDays = Math.round((Date.parse(`${biz}T00:00:00Z`) - Date.parse(`${target}T00:00:00Z`)) / 86400000);
+  return diffDays >= 1 && diffDays <= 20;
+}
+
 // 接管旧槽必须比目标范围更严格：同一任务、同一业务日、同一阶段，且账户/市场、
 // 日期区间、证券和字段范围全部一致，才算同一件事的后续执行。
-// 跨业务日回退口径（ignoreBusinessDate）只放宽业务日，其余条件一项不减：
-// 每天只跑一次的任务在同一业务日凑不出多次后续运行，业务日不同不代表目标范围不同。
+// 跨业务日回退口径（ignoreBusinessDate）只放宽业务日（及常规滚动排程的 previous_trading_day targetTradeDate），
+// 其余条件一项不减：每天只跑一次的任务在同一业务日凑不出多次后续运行，业务日不同不代表目标范围不同。
 function sameSlotRecoveryScope(left, right, options = {}) {
   if (!left || !right) return false;
   if (String(left.job_code || '') !== String(right.job_code || '')) return false;
@@ -42,9 +84,13 @@ function sameSlotRecoveryScope(left, right, options = {}) {
   for (const key of ['username', 'accountName', 'market', 'scopeKey']) {
     if (String(payload(left)[key] ?? '') !== String(payload(right)[key] ?? '')) return false;
   }
+  const allowRollingTargetTradeDate = Boolean(options.ignoreBusinessDate)
+    && isRollingDailyTargetTradeDate(left)
+    && isRollingDailyTargetTradeDate(right);
   // 业务身份字段必须逐一相等（F08）：SQL 侧 recoveryScopeFilter 用同一份清单，
   // 两侧任一遗漏都会得出"双重检查仍然错"的结论。
   for (const key of ['fromDate', 'throughDate', 'batchId', 'targetDate', 'targetTradeDate', 'quarter']) {
+    if (key === 'targetTradeDate' && allowRollingTargetTradeDate) continue;
     if (String(payload(left)[key] ?? '') !== String(payload(right)[key] ?? '')) return false;
   }
   return sameTargetScope(left, right);
@@ -481,5 +527,6 @@ async function verifySlotRecoveryEvidence(slot, query = (sql, params) => reposit
 module.exports = {
   businessDateText, sameTargetScope, sameSlotRecoveryScope, recoveryScopeFilter, slotWaitingState,
   waitReasonPolicy, WAIT_REASON_POLICIES, verifySlotRecoveryEvidence, slotVersionText,
+  hasRollingTargetTradeDateSchedule, isRollingDailyTargetTradeDate,
   LEGACY_JOB_ALIAS_MAP, LEGACY_JOB_ALIAS_GROUPS, legacyJobAlias, legacyJobModeOf, verifyLegacyAliasEvidence,
 };

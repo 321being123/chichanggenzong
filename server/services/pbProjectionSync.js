@@ -17,6 +17,7 @@
 const { withTransaction } = require('../db/transaction');
 const repository = require('../repositories/pbProjectionRepository');
 const jobAlertMailer = require('./jobAlertMailer');
+const { publishDatasetPartition } = require('./datasetPartitions');
 const { projectionReadEnabled } = require('../domain/pbProjectionConfig');
 
 // 来源指纹按市场隔离：CN 的全量重建只更新 CN 水位，不能用 CN 指纹掩盖 HK 的来源变更。
@@ -269,17 +270,76 @@ async function safeSyncInstrumentChange(options = {}) {
   }
 }
 
+async function applyStaleListDateRepair({ market, instrumentIds = null }, client) {
+  const repaired = await repository.repairStalePreListingMonthlySummary({ market, instrumentIds }, client);
+  let listingMonthRows = 0;
+  if (repaired.listingMonthTargets.length) {
+    const byMonth = new Map();
+    for (const item of repaired.listingMonthTargets) {
+      const key = `${item.year}-${String(item.month).padStart(2, '0')}`;
+      if (!byMonth.has(key)) byMonth.set(key, { year: item.year, month: item.month, ids: new Set() });
+      byMonth.get(key).ids.add(item.instrumentId);
+    }
+    for (const group of byMonth.values()) {
+      listingMonthRows += await repository.rebuildMonthlySummaryMonth({
+        market, year: group.year, month: group.month, instrumentIds: Array.from(group.ids),
+      }, client);
+    }
+  }
+  return {
+    preListingUpdated: repaired.preListingUpdated,
+    preListingInstruments: repaired.preListingInstrumentIds.length,
+    listingMonthUpdated: listingMonthRows,
+    listingMonthTargets: repaired.listingMonthTargets.length,
+  };
+}
+
+/**
+ * 清理因新股 list_date 从 NULL 补齐或后移导致的上市前脏月汇总与上市当月漂移。
+ * 覆盖 Node 与 Python 所有写入 core.instruments.list_date 的路径；无漂移时零写入。
+ */
+async function syncStaleListDateSummaries({ market, instrumentIds = null, tx = null } = {}) {
+  const normalizedMarket = String(market || '').toUpperCase();
+  if (!['CN', 'HK'].includes(normalizedMarket)) return { ok: true, skipped: 'invalid_market', market };
+  return withTransaction(async client => {
+    const stats = await applyStaleListDateRepair({ market: normalizedMarket, instrumentIds }, client);
+    return { ok: true, market: normalizedMarket, ...stats };
+  }, { tx });
+}
+
+async function safeSyncStaleListDateSummaries(options = {}) {
+  const skip = testSkipSafeSync('list_date', options);
+  if (skip) return skip;
+  try {
+    return await syncStaleListDateSummaries(options);
+  } catch (error) {
+    console.warn('[pbProjection] 上市日漂移月汇总同步失败，保留待对账重算：', error.message);
+    return { ok: false, error: error.message, market: options.market };
+  }
+}
+
 /**
  * 证券主档变更（list_date 纠错、市场/资产类别修正、证券合并）。
- * picked 与 market_pb_trade_dates 不受 list_date 影响，只重算受影响证券的月汇总。
+ * 即使新股尚未有 daily_valuations，也必须先清零上市日前已写脏的 listed_days 并校正上市当月。
  */
 async function syncInstrumentChange({ market, instrumentIds, tx = null } = {}) {
   const ids = Array.isArray(instrumentIds) ? instrumentIds : [];
   if (!ids.length) return { ok: true, skipped: 'no_instruments', market };
   return withTransaction(async client => {
+    const staleRepair = await applyStaleListDateRepair({ market, instrumentIds: ids }, client);
     const bounds = await repository.getInstrumentValuationBounds({ market, instrumentIds: ids }, client);
     const start = bounds.min_list_date && bounds.min_list_date < bounds.min_date ? bounds.min_list_date : bounds.min_date;
-    if (!start || !bounds.max_date) return { ok: true, skipped: 'no_data', market };
+    if (!start || !bounds.max_date) {
+      return {
+        ok: true,
+        market,
+        instruments: ids.length,
+        months: 0,
+        rows: staleRepair.preListingUpdated + staleRepair.listingMonthUpdated,
+        ...staleRepair,
+        ...(staleRepair.preListingUpdated || staleRepair.listingMonthUpdated ? {} : { skipped: 'no_data' }),
+      };
+    }
     // 合并会把估值行搬到存续证券名下，必须重算 picked 与市场估值日；
     // 只改 list_date 时重算 picked 结果不变，代价可控。
     await repository.rebuildPickedRange({
@@ -300,7 +360,14 @@ async function syncInstrumentChange({ market, instrumentIds, tx = null } = {}) {
       scopeKey: marketScope(market), datasetCode: 'pb_projection',
       lastSuccessDate: monthRange(last.year, last.month).end,
     }, client);
-    return { ok: true, market, instruments: ids.length, months: months.length, rows };
+    return {
+      ok: true,
+      market,
+      instruments: ids.length,
+      months: months.length,
+      rows: rows + staleRepair.preListingUpdated,
+      ...staleRepair,
+    };
   }, { tx });
 }
 
@@ -545,47 +612,162 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       const dirtyMonths = Array.from(dirty).sort();
       const pendingFullRebuild = dirtyMonths.length > MAX_RECONCILE_REPAIR_MONTHS;
       let repaired = 0;
+      let staleListDateRepair = null;
+      let postRepairDiffs = diffs;
       if (pendingFullRebuild) {
         // 超过安全上限时不在凌晨清理任务里连续修几十个月，只标记待全量重建并告警。
         await markPendingFullRebuild(market, 'reconcile_dirty_months_exceeded');
       } else {
         repaired = await repairDirtyMonths({ market, monthKeys: dirtyMonths });
         report.repairedMonths += repaired;
-      }
-      try {
-        await jobAlertMailer.sendAlert({
-          alertKey: `pb_projection_reconcile:${market}`,
-          alertType: 'data_quality',
-          severity: 'warning',
-          jobCode: 'storage_retention',
-          subject: `PB 投影抽样对账发现 ${diffs.length} 项差异（${market}）`,
-          summary: `市场 ${market} 抽样 ${sampleIds.length} 只、${months.length} 个月；差异 ${diffs.length} 项，`
-            + (pendingFullRebuild
-              ? `脏月 ${dirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
-              : `已逐月标脏重算 ${repaired} 个月。`)
-            + `前 10 项：${JSON.stringify(diffs.slice(0, 10))}`,
+        staleListDateRepair = await syncStaleListDateSummaries({ market, instrumentIds: scopedIds });
+        // 逐月修复后立即对脏月做一次只读复验：若差异已彻底归零，发布 passed 分区而不再制造无法关闭的残余告警。
+        const verifyMonthObjs = dirtyMonths.map(ym => {
+          const [year, month] = ym.split('-').map(Number);
+          return { year, month };
         });
-      } catch (error) {
-        console.warn('[pbProjection] 对账告警记录失败：', error.message);
+        const [postRaw, postProjected] = await Promise.all([
+          repository.loadRawMonthlyAggregates({ market, months: verifyMonthObjs, instrumentIds: scopedIds ? sampleIds : null }),
+          repository.loadProjectedMonthlyRows({ market, months: verifyMonthObjs, instrumentIds: scopedIds ? sampleIds : null }),
+        ]);
+        const postRawMap = new Map(postRaw.map(row => [recordKey(row), row]));
+        const postProjectedMap = new Map(postProjected.map(row => [recordKey(row), row]));
+        postRepairDiffs = [];
+        for (const key of new Set([...postRawMap.keys(), ...postProjectedMap.keys()])) {
+          const item = compareRecords(postRawMap.get(key), postProjectedMap.get(key));
+          if (item.length) postRepairDiffs.push({ key: `post_repair:${key}`, diffs: item });
+        }
+      }
+      const unresolved = pendingFullRebuild || postRepairDiffs.length > 0;
+      const partitionKey = report.at;
+      const datasetScopeKey = `pb_projection:${market}:${partitionKey}`;
+      if (unresolved) {
+        try {
+          await publishDatasetPartition('pb_projection', market, {
+            partitionKey,
+            dataAsOf: partitionKey,
+            status: 'rejected',
+            isStale: false,
+            rowCount: keys.size,
+            diagnostics: {
+              table: 'analytics.instrument_pb_monthly_summary',
+              reason: 'pb_projection_reconcile',
+              query_status: 'success',
+              quality_status: 'failed',
+              diff_count: postRepairDiffs.length || diffs.length,
+              initial_diff_count: diffs.length,
+              repaired_months: repaired,
+              dirty_months: dirtyMonths.length,
+              pending_full_rebuild: pendingFullRebuild,
+            },
+          });
+        } catch (error) {
+          console.warn('[pbProjection] 对账失败分区记录失败：', error.message);
+        }
+        try {
+          const remainingCount = pendingFullRebuild ? diffs.length : postRepairDiffs.length;
+          await jobAlertMailer.sendAlert({
+            alertKey: `dataset:${datasetScopeKey}`,
+            alertType: 'data_quality',
+            severity: 'warning',
+            jobCode: 'system_retention',
+            scopeType: 'dataset',
+            scopeKey: datasetScopeKey,
+            subject: `PB 投影抽样对账发现 ${remainingCount} 项未收口差异（${market}）`,
+            summary: `市场 ${market} 抽样 ${sampleIds.length} 只、${months.length} 个月；初检差异 ${diffs.length} 项，`
+              + (pendingFullRebuild
+                ? `脏月 ${dirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
+                : `已逐月标脏重算 ${repaired} 个月，复验仍余 ${postRepairDiffs.length} 项差异。`)
+              + `前 10 项：${JSON.stringify((pendingFullRebuild ? diffs : postRepairDiffs).slice(0, 10))}`,
+          });
+        } catch (error) {
+          console.warn('[pbProjection] 对账告警记录失败：', error.message);
+        }
+      } else {
+        try {
+          await publishDatasetPartition('pb_projection', market, {
+            partitionKey,
+            dataAsOf: partitionKey,
+            status: 'published',
+            isStale: false,
+            rowCount: keys.size,
+            diagnostics: {
+              table: 'analytics.instrument_pb_monthly_summary',
+              reason: 'pb_projection_reconcile_repaired',
+              query_status: 'success',
+              quality_status: 'passed',
+              diff_count: 0,
+              initial_diff_count: diffs.length,
+              repaired_months: repaired,
+              post_repair_diff_count: 0,
+              pre_listing_repaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
+            },
+          });
+        } catch (error) {
+          console.warn('[pbProjection] 对账自愈分区发布失败：', error.message);
+        }
       }
       report.markets[market] = {
         checked: keys.size,
         latestChecked: rawLatestMap.size,
         pickedChecked: rawPicked.length,
         diffCount: diffs.length,
+        postRepairDiffCount: pendingFullRebuild ? diffs.length : postRepairDiffs.length,
         repairedMonths: repaired,
+        preListingRepaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
         dirtyMonths: dirtyMonths.length,
         pendingFullRebuild,
+        unresolved,
         samples: diffs.slice(0, 20),
       };
       continue;
+    }
+    try {
+      await publishDatasetPartition('pb_projection', market, {
+        partitionKey: report.at,
+        dataAsOf: report.at,
+        status: 'published',
+        isStale: false,
+        rowCount: keys.size,
+        diagnostics: {
+          table: 'analytics.instrument_pb_monthly_summary',
+          reason: 'pb_projection_reconcile',
+          query_status: 'success',
+          quality_status: 'passed',
+          diff_count: 0,
+          checked: keys.size,
+          latest_checked: rawLatestMap.size,
+        },
+      });
+      const rejectedPartitions = await repository.listRejectedPbProjectionPartitions({ market });
+      for (const oldKey of rejectedPartitions) {
+        await publishDatasetPartition('pb_projection', market, {
+          partitionKey: oldKey,
+          dataAsOf: report.at,
+          status: 'published',
+          isStale: false,
+          rowCount: keys.size,
+          diagnostics: {
+            table: 'analytics.instrument_pb_monthly_summary',
+            reason: 'pb_projection_reconcile_recovered',
+            query_status: 'success',
+            quality_status: 'passed',
+            diff_count: 0,
+            reconciled_at: report.at,
+          },
+        });
+      }
+    } catch (error) {
+      console.warn('[pbProjection] 对账通过分区发布失败：', error.message);
     }
     report.markets[market] = {
       checked: keys.size,
       latestChecked: rawLatestMap.size,
       pickedChecked: rawPicked.length,
       diffCount: diffs.length,
+      postRepairDiffCount: 0,
       repairedMonths: 0,
+      unresolved: false,
       samples: diffs.slice(0, 20),
     };
   }
@@ -621,6 +803,8 @@ module.exports = {
   safeSyncSuspendChange,
   syncInstrumentChange,
   safeSyncInstrumentChange,
+  syncStaleListDateSummaries,
+  safeSyncStaleListDateSummaries,
   fullRebuild,
   runPendingFullRebuilds,
   reconcilePbProjectionSample,

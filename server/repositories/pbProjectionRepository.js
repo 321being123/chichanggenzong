@@ -1206,6 +1206,94 @@ async function deleteProjectedMonth({ market, year, month }, tx) {
   [market, year, month]);
 }
 
+/**
+ * 修正新股/主档 list_date 从 NULL 补齐或延后后，遗留在月汇总中的上市前脏 listed_days：
+ * 1) 整月严格早于 list_date 的月份：cal.trade_date > list_date 数学恒为 0，直接原位归零并递增 picked_version；
+ * 2) list_date 所在自然月：返回 listed_days 与交易日历不一致的 (instrument_id, cal_year, cal_month)，
+ *    由服务层调用 rebuildMonthlySummaryMonth 精确重算，确保与原始口径 100% 一致。
+ */
+async function repairStalePreListingMonthlySummary({ market, instrumentIds = null }, tx) {
+  const config = marketConfig(market);
+  const exec = executorOf(tx);
+  const scoped = Array.isArray(instrumentIds) && instrumentIds.length
+    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
+    : null;
+  const preListing = await exec(`
+    UPDATE analytics.instrument_pb_monthly_summary s
+       SET listed_days = 0,
+           picked_version = s.picked_version + 1,
+           updated_at = now()
+      FROM core.instruments i
+     WHERE s.instrument_id = i.instrument_id
+       AND s.market = $1
+       AND i.market = $1
+       AND i.asset_class = 'stock'
+       AND i.list_date IS NOT NULL
+       AND ($2::bigint[] IS NULL OR s.instrument_id = ANY($2::bigint[]))
+       AND (make_date(s.cal_year, s.cal_month, 1) + INTERVAL '1 month' - INTERVAL '1 day')::date < i.list_date
+       AND s.listed_days > 0
+     RETURNING s.instrument_id, s.cal_year::int AS cal_year, s.cal_month::int AS cal_month`,
+  [market, scoped]);
+
+  const listingMonth = await exec(`
+    WITH target_inst AS (
+      SELECT i.instrument_id, i.list_date,
+             EXTRACT(YEAR FROM i.list_date)::smallint AS list_year,
+             EXTRACT(MONTH FROM i.list_date)::smallint AS list_month
+        FROM core.instruments i
+       WHERE i.market = $1
+         AND i.asset_class = 'stock'
+         AND i.list_date IS NOT NULL
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND ($2::bigint[] IS NULL OR i.instrument_id = ANY($2::bigint[]))
+    ),
+    expected AS (
+      SELECT t.instrument_id, t.list_year, t.list_month,
+             COUNT(c.trade_date)::int AS expected_listed_days
+        FROM target_inst t
+        LEFT JOIN market.trade_calendar c
+          ON c.exchange = ANY($3::text[])
+         AND COALESCE(c.is_open, true) = true
+         AND c.trade_date >= make_date(t.list_year, t.list_month, 1)
+         AND c.trade_date < (make_date(t.list_year, t.list_month, 1) + INTERVAL '1 month')
+         AND c.trade_date > t.list_date
+       GROUP BY t.instrument_id, t.list_year, t.list_month
+    )
+    SELECT s.instrument_id, s.cal_year::int AS cal_year, s.cal_month::int AS cal_month
+      FROM analytics.instrument_pb_monthly_summary s
+      JOIN expected e
+        ON e.instrument_id = s.instrument_id
+       AND e.list_year = s.cal_year
+       AND e.list_month = s.cal_month
+     WHERE s.market = $1
+       AND s.listed_days <> e.expected_listed_days`,
+  [market, scoped, config.calendarExchanges]);
+
+  return {
+    preListingUpdated: Number(preListing.rowCount || 0),
+    preListingInstrumentIds: Array.from(new Set(preListing.rows.map(row => Number(row.instrument_id)))),
+    listingMonthTargets: listingMonth.rows.map(row => ({
+      instrumentId: Number(row.instrument_id),
+      year: Number(row.cal_year),
+      month: Number(row.cal_month),
+    })),
+  };
+}
+
+async function listRejectedPbProjectionPartitions({ market }, tx) {
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT partition_key::text AS partition_key
+      FROM ops.dataset_partitions
+     WHERE dataset_code = 'pb_projection'
+       AND scope_key = $1
+       AND (status <> 'published' OR is_stale = true OR COALESCE(diagnostics->>'quality_status', '') <> 'passed')
+     ORDER BY partition_key DESC
+     LIMIT 30`,
+  [String(market || '').toUpperCase()]);
+  return rows.map(row => String(row.partition_key).slice(0, 10)).filter(Boolean);
+}
+
 module.exports = {
   MARKET_CONFIG,
   monthsBetween,
@@ -1240,4 +1328,6 @@ module.exports = {
   loadRawMarketDates,
   loadProjectedMarketDates,
   deleteProjectedMonth,
+  repairStalePreListingMonthlySummary,
+  listRejectedPbProjectionPartitions,
 };

@@ -4,7 +4,10 @@ const { auditEvent } = require('../db');
 const { mailer } = require('../config');
 const { sanitizeJobError } = require('./jobErrorSanitizer');
 const { getRegisteredJobDefinition } = require('./jobDefinitions');
-const { verifySlotRecoveryEvidence, sameSlotRecoveryScope, slotWaitingState, recoveryScopeFilter, verifyLegacyAliasEvidence } = require('./jobRecoveryEvidence');
+const {
+  verifySlotRecoveryEvidence, sameSlotRecoveryScope, slotWaitingState, recoveryScopeFilter,
+  verifyLegacyAliasEvidence, isRollingDailyTargetTradeDate,
+} = require('./jobRecoveryEvidence');
 const txControl = require('../repositories/transactionControl');
 const { claimAlertDelivery, claimRecoverySummaryAlerts, loadResolutionCandidates } = require('../repositories/jobAlertMailerRepository.js');
 const repository = require('../repositories/jobAlertMailerRepository.js');
@@ -101,9 +104,11 @@ async function loadRecentRecoverySequence(row, limit, query) {
   return rows;
 }
 
-// 同业务日回退序列：只放宽业务日，任务/阶段/账户/区间/证券/字段范围仍由同一个范围过滤器限定。
+// 同业务日回退序列：只放宽业务日（及常规滚动排程的 previous_trading_day targetTradeDate），
+// 任务/阶段/账户/区间/证券/字段范围仍由同一个范围过滤器限定。
 async function loadCrossDayRecoverySequence(row, limit, query) {
-  const recoveryScope = recoveryScopeFilter(row, 4);
+  const ignoreRollingTargetTradeDate = isRollingDailyTargetTradeDate(row);
+  const recoveryScope = recoveryScopeFilter(row, 4, { ignoreRollingTargetTradeDate });
   const statusIndex = recoveryScope.nextIndex;
   const limitIndex = statusIndex + 1;
   const { rows } = await layerSql.loadRecentRecoverySequenceLayerQuery2(query, [statusIndex, recoveryScope.sql, limitIndex], [row.job_code, row.business_date, row.scheduled_for, ...recoveryScope.params,

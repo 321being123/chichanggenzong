@@ -55,6 +55,7 @@ async function cleanup() {
   await pool.query("DELETE FROM analytics.market_pb_trade_dates WHERE market = 'CN' AND trade_date BETWEEN $1::date AND $2::date", [CAL_FROM, CAL_TO]);
   await pool.query("DELETE FROM market.trade_calendar WHERE source_code = 'pb_eq_test'");
   await pool.query("DELETE FROM ops.sync_cursors WHERE scope_key LIKE 'pb_projection:%'");
+  await pool.query("DELETE FROM ops.dataset_partitions WHERE dataset_code = 'pb_projection' AND partition_key = $1::date", [sync.todayShanghai()]);
 }
 
 async function insertInstrument(code, listDate) {

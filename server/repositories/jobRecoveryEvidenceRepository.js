@@ -13,17 +13,29 @@ const SCOPE_PAYLOAD_KEYS = [
   'batchId', 'targetDate', 'targetTradeDate', 'quarter',
 ];
 
-// 恢复范围条件：任务/业务日/阶段/账户区间与目标证券字段全部进 WHERE，由仓储构造
-function recoveryScopeFilter(slot, startIndex) {
+// 恢复范围条件：任务/业务日/阶段/账户区间与目标证券字段全部进 WHERE，由仓储构造。
+// 跨业务日回退时，仅对调用方已核验为「常规滚动 previous_trading_day 排程」的槽位
+// 放宽 targetTradeDate 字符串相等，同时在 SQL 层用 CASE 锁死候选槽也必须是各自业务日前 1~20 天内的常规日槽。
+function recoveryScopeFilter(slot, startIndex, options = {}) {
   const payload = (slot && slot.request_payload) || {};
   const first = Number(startIndex) || 5;
+  const ignoreRollingTargetTradeDate = options && options.ignoreRollingTargetTradeDate === true;
   const clauses = [`COALESCE(request_payload->>'mode','core')=$${first}`];
   const params = [String(payload.mode || 'core')];
-  SCOPE_PAYLOAD_KEYS.forEach((key, index) => {
-    clauses.push(`COALESCE(request_payload->>'${key}','')=$${first + index + 1}`);
+  let nextParam = first + 1;
+  SCOPE_PAYLOAD_KEYS.forEach(key => {
+    if (key === 'targetTradeDate' && ignoreRollingTargetTradeDate) {
+      clauses.push(
+        `CASE WHEN COALESCE(request_payload->>'targetTradeDate','') ~ '^\\d{4}-\\d{2}-\\d{2}$' `
+        + `THEN (business_date - (request_payload->>'targetTradeDate')::date) BETWEEN 1 AND 20 ELSE false END`,
+      );
+      return;
+    }
+    clauses.push(`COALESCE(request_payload->>'${key}','')=$${nextParam}`);
     params.push(String(payload[key] ?? ''));
+    nextParam += 1;
   });
-  const codesIndex = first + SCOPE_PAYLOAD_KEYS.length + 1;
+  const codesIndex = nextParam;
   const fieldsIndex = codesIndex + 1;
   clauses.push(`COALESCE(request_payload->'targetCodes','[]'::jsonb) @> $${codesIndex}::jsonb`);
   clauses.push(`$${codesIndex}::jsonb @> COALESCE(request_payload->'targetCodes','[]'::jsonb)`);

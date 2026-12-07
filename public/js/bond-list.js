@@ -58,6 +58,44 @@ function bondListReadNumInput(id) {
   var n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
+var BOND_LIST_SAFETY_ORDER = ['安全', '低风险', '中风险', '高风险', '未评级'];
+var BOND_LIST_NUM_FIELDS = [
+  ['priceMin', 'bond-filter-price-min'],
+  ['priceMax', 'bond-filter-price-max'],
+  ['remainMax', 'bond-filter-remain-max'],
+  ['capRatioMax', 'bond-filter-cap-ratio-max'],
+  ['debtRatioMax', 'bond-filter-debt-ratio-max'],
+  ['premiumMax', 'bond-filter-premium-max'],
+  ['ytmMin', 'bond-filter-ytm-min'],
+  ['yearsMin', 'bond-filter-years-min'],
+  ['yearsMax', 'bond-filter-years-max'],
+];
+var bondListMenuEventsBound = false;
+
+function bondListCloseFilterMenus() {
+  var ratingMenu = document.getElementById('bond-filter-rating-menu');
+  var ratingBtn = document.getElementById('bond-filter-rating-btn');
+  if (ratingMenu) ratingMenu.classList.add('js-hidden');
+  if (ratingBtn) ratingBtn.setAttribute('aria-expanded', 'false');
+  var safetyMenu = document.getElementById('bond-filter-safety-menu');
+  var safetyBtn = document.getElementById('bond-filter-safety-btn');
+  if (safetyMenu) safetyMenu.classList.add('js-hidden');
+  if (safetyBtn) safetyBtn.setAttribute('aria-expanded', 'false');
+}
+
+function bondListBindMenuDismiss() {
+  if (bondListMenuEventsBound || typeof document === 'undefined' || !document.addEventListener) return;
+  bondListMenuEventsBound = true;
+  document.addEventListener('click', function(event) {
+    var target = event && event.target;
+    if (target && target.closest && target.closest('.bond-filter-rating-wrap, .bond-filter-safety-wrap')) return;
+    bondListCloseFilterMenus();
+  });
+  document.addEventListener('keydown', function(event) {
+    if (event && event.key === 'Escape') bondListCloseFilterMenus();
+  });
+}
+
 function bondListAllRatings() {
   var set = {};
   (bondListState.rows || []).forEach(function(r) {
@@ -66,7 +104,16 @@ function bondListAllRatings() {
   var list = Object.keys(set);
   return list.length ? list : ['AAA', 'AA+', 'AA', 'AA-', 'A+', 'A'];
 }
+function bondListAllSafeties() {
+  var list = BOND_LIST_SAFETY_ORDER.slice();
+  (bondListState.rows || []).forEach(function(r) {
+    var s = r && r.safety ? String(r.safety) : '未评级';
+    if (list.indexOf(s) < 0) list.push(s);
+  });
+  return list;
+}
 function bondListSyncRatingMenu() {
+  bondListBindMenuDismiss();
   var menu = document.getElementById('bond-filter-rating-menu');
   var btn = document.getElementById('bond-filter-rating-btn');
   if (!menu) return;
@@ -98,14 +145,64 @@ function bondListSyncRatingMenu() {
     btn.textContent = cnt === ratings.length ? '全部评级' : ('已选 ' + cnt + '/' + ratings.length);
   }
 }
+function bondListSyncSafetyMenu() {
+  bondListBindMenuDismiss();
+  var menu = document.getElementById('bond-filter-safety-menu');
+  var btn = document.getElementById('bond-filter-safety-btn');
+  if (!menu) return;
+  var safeties = bondListAllSafeties();
+  var selected = bondListState.draftSafeties;
+  if (!selected) {
+    selected = {};
+    safeties.forEach(function(s) { selected[s] = true; });
+    bondListState.draftSafeties = selected;
+  }
+  menu.innerHTML = '<label class="bond-filter-safety-item"><input type="checkbox" data-safety-all="1"' +
+    (safeties.every(function(s) { return selected[s]; }) ? ' checked' : '') + '><span>全选 / 全不选</span></label>' +
+    safeties.map(function(s) {
+      return '<label class="bond-filter-safety-item"><input type="checkbox" data-safety-val="' + escapeHtml(s) + '"' +
+        (selected[s] ? ' checked' : '') + '><span>' + escapeHtml(s) + '</span></label>';
+    }).join('');
+  menu.querySelectorAll('input[type="checkbox"]').forEach(function(cb) {
+    cb.onchange = function() {
+      if (cb.dataset.safetyAll) {
+        safeties.forEach(function(s) { bondListState.draftSafeties[s] = cb.checked; });
+      } else if (cb.dataset.safetyVal) {
+        bondListState.draftSafeties[cb.dataset.safetyVal] = cb.checked;
+      }
+      bondListSyncSafetyMenu();
+    };
+  });
+  if (btn) {
+    var picked = safeties.filter(function(s) { return selected[s]; });
+    if (picked.length === safeties.length) btn.textContent = '全部安全性';
+    else if (picked.length > 0 && picked.length <= 2) btn.textContent = picked.join('、');
+    else btn.textContent = '已选 ' + picked.length + '/' + safeties.length;
+  }
+}
 function bondListToggleRatingMenu() {
   var menu = document.getElementById('bond-filter-rating-menu');
   var btn = document.getElementById('bond-filter-rating-btn');
   if (!menu) return;
-  bondListSyncRatingMenu();
   var open = menu.classList.contains('js-hidden');
-  menu.classList.toggle('js-hidden', !open);
-  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  bondListCloseFilterMenus();
+  if (open) {
+    bondListSyncRatingMenu();
+    menu.classList.remove('js-hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+}
+function bondListToggleSafetyMenu() {
+  var menu = document.getElementById('bond-filter-safety-menu');
+  var btn = document.getElementById('bond-filter-safety-btn');
+  if (!menu) return;
+  var open = menu.classList.contains('js-hidden');
+  bondListCloseFilterMenus();
+  if (open) {
+    bondListSyncSafetyMenu();
+    menu.classList.remove('js-hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
 }
 function bondListToggleFilterPanel() {
   var panel = document.getElementById('bond-list-filters-panel');
@@ -118,8 +215,12 @@ function bondListToggleFilterPanel() {
 function bondListReadDraftFilters() {
   var ratings = bondListAllRatings();
   var draftRatings = bondListState.draftRatings || {};
-  var allSelected = !bondListState.draftRatings || ratings.every(function(r) { return draftRatings[r]; });
-  var selectedRatings = allSelected ? null : ratings.filter(function(r) { return draftRatings[r]; });
+  var allRatingsSelected = !bondListState.draftRatings || ratings.every(function(r) { return draftRatings[r]; });
+  var selectedRatings = allRatingsSelected ? null : ratings.filter(function(r) { return draftRatings[r]; });
+  var safeties = bondListAllSafeties();
+  var draftSafeties = bondListState.draftSafeties || {};
+  var allSafetiesSelected = !bondListState.draftSafeties || safeties.every(function(s) { return draftSafeties[s]; });
+  var selectedSafeties = allSafetiesSelected ? null : safeties.filter(function(s) { return draftSafeties[s]; });
   return {
     priceMin: bondListReadNumInput('bond-filter-price-min'),
     priceMax: bondListReadNumInput('bond-filter-price-max'),
@@ -131,6 +232,7 @@ function bondListReadDraftFilters() {
     yearsMin: bondListReadNumInput('bond-filter-years-min'),
     yearsMax: bondListReadNumInput('bond-filter-years-max'),
     selectedRatings: selectedRatings,
+    selectedSafeties: selectedSafeties,
     histLow: Boolean((document.getElementById('bond-filter-hist-low') || {}).checked),
   };
 }
@@ -145,6 +247,7 @@ function bondListCountActiveFilters(f) {
   if (f.ytmMin != null) c++;
   if (f.yearsMin != null || f.yearsMax != null) c++;
   if (f.selectedRatings != null) c++;
+  if (f.selectedSafeties != null) c++;
   if (f.histLow) c++;
   return c;
 }
@@ -164,24 +267,87 @@ function bondListMatchesCommittedFilters(row, f) {
     var r = row.rating ? String(row.rating) : '未评级';
     if (f.selectedRatings.indexOf(r) < 0) return false;
   }
+  if (Array.isArray(f.selectedSafeties)) {
+    var sf = row.safety ? String(row.safety) : '未评级';
+    if (f.selectedSafeties.indexOf(sf) < 0) return false;
+  }
   if (f.histLow && !row.is_historical_low) return false;
   return true;
 }
-function bondListApplyCommittedFilters() {
-  bondListState.committedFilters = bondListReadDraftFilters();
-  var menu = document.getElementById('bond-filter-rating-menu');
-  if (menu) menu.classList.add('js-hidden');
-  bondListApplyFilters();
+function bondListHydrateSavedFilters(saved) {
+  var src = saved && typeof saved === 'object' ? saved : null;
+  BOND_LIST_NUM_FIELDS.forEach(function(pair) {
+    var el = document.getElementById(pair[1]);
+    if (!el) return;
+    var v = src && src[pair[0]] != null && Number.isFinite(Number(src[pair[0]])) ? String(src[pair[0]]) : '';
+    el.value = v;
+  });
+  var hl = document.getElementById('bond-filter-hist-low');
+  if (hl) hl.checked = Boolean(src && src.histLow);
+  if (src && Array.isArray(src.selectedRatings)) {
+    var ratings = bondListAllRatings();
+    var ratingMap = {};
+    ratings.forEach(function(r) { ratingMap[r] = src.selectedRatings.indexOf(r) >= 0; });
+    src.selectedRatings.forEach(function(r) { ratingMap[r] = true; });
+    bondListState.draftRatings = ratingMap;
+  } else {
+    bondListState.draftRatings = null;
+  }
+  if (src && Array.isArray(src.selectedSafeties)) {
+    var safeties = bondListAllSafeties();
+    var safetyMap = {};
+    safeties.forEach(function(s) { safetyMap[s] = src.selectedSafeties.indexOf(s) >= 0; });
+    bondListState.draftSafeties = safetyMap;
+  } else {
+    bondListState.draftSafeties = null;
+  }
+  bondListSyncRatingMenu();
+  bondListSyncSafetyMenu();
+  if (!src) {
+    bondListState.committedFilters = null;
+  } else {
+    var hydrated = {
+      priceMin: src.priceMin != null && Number.isFinite(Number(src.priceMin)) ? Number(src.priceMin) : null,
+      priceMax: src.priceMax != null && Number.isFinite(Number(src.priceMax)) ? Number(src.priceMax) : null,
+      remainMax: src.remainMax != null && Number.isFinite(Number(src.remainMax)) ? Number(src.remainMax) : null,
+      capRatioMax: src.capRatioMax != null && Number.isFinite(Number(src.capRatioMax)) ? Number(src.capRatioMax) : null,
+      debtRatioMax: src.debtRatioMax != null && Number.isFinite(Number(src.debtRatioMax)) ? Number(src.debtRatioMax) : null,
+      premiumMax: src.premiumMax != null && Number.isFinite(Number(src.premiumMax)) ? Number(src.premiumMax) : null,
+      ytmMin: src.ytmMin != null && Number.isFinite(Number(src.ytmMin)) ? Number(src.ytmMin) : null,
+      yearsMin: src.yearsMin != null && Number.isFinite(Number(src.yearsMin)) ? Number(src.yearsMin) : null,
+      yearsMax: src.yearsMax != null && Number.isFinite(Number(src.yearsMax)) ? Number(src.yearsMax) : null,
+      selectedRatings: Array.isArray(src.selectedRatings) ? src.selectedRatings.slice() : null,
+      selectedSafeties: Array.isArray(src.selectedSafeties) ? src.selectedSafeties.slice() : null,
+      histLow: Boolean(src.histLow),
+    };
+    bondListState.committedFilters = bondListCountActiveFilters(hydrated) > 0 ? hydrated : null;
+  }
 }
-function bondListResetFilters() {
-  ['bond-filter-price-min', 'bond-filter-price-max', 'bond-filter-remain-max', 'bond-filter-cap-ratio-max',
-    'bond-filter-debt-ratio-max', 'bond-filter-premium-max', 'bond-filter-ytm-min', 'bond-filter-years-min', 'bond-filter-years-max']
-    .forEach(function(id) { var el = document.getElementById(id); if (el) el.value = ''; });
+function bondListApplyCommittedFilters() {
+  var next = bondListReadDraftFilters();
+  bondListState.committedFilters = bondListCountActiveFilters(next) > 0 ? next : null;
+  bondListCloseFilterMenus();
+  bondListApplyFilters();
+  if (typeof saveBondListFiltersPreference === 'function') {
+    saveBondListFiltersPreference(bondListState.committedFilters);
+  }
+}
+function bondListResetFilters(options) {
+  BOND_LIST_NUM_FIELDS.forEach(function(pair) {
+    var el = document.getElementById(pair[1]);
+    if (el) el.value = '';
+  });
   var hl = document.getElementById('bond-filter-hist-low'); if (hl) hl.checked = false;
   bondListState.draftRatings = null;
+  bondListState.draftSafeties = null;
   bondListState.committedFilters = null;
+  bondListCloseFilterMenus();
   bondListSyncRatingMenu();
+  bondListSyncSafetyMenu();
   bondListApplyFilters();
+  if (!(options && options.skipPersist) && typeof saveBondListFiltersPreference === 'function') {
+    saveBondListFiltersPreference(null);
+  }
 }
 function bondListApplyFilters() {
   var search = String((document.getElementById('bond-list-search') || {}).value || '').trim().toLowerCase();
@@ -272,6 +438,7 @@ function bondListRefresh() { loadBondList(true); }
 // View 对外入口（批次4）：Presenter 只调这些函数改界面，自己不碰 DOM。
 function bondListShowUpdated(data, forceRefresh) {
   bondListSyncRatingMenu();
+  bondListSyncSafetyMenu();
   var status = document.getElementById('bond-list-updated');
   var stale = document.getElementById('bond-list-stale');
   if (stale) { stale.classList.remove('js-hidden'); stale.style.display = data.stale ? '' : 'none'; }

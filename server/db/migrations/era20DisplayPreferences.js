@@ -13,4 +13,27 @@ async function migration221UserDisplayPreferences(pool) {
   `);
 }
 
-module.exports = { migration221UserDisplayPreferences };
+// 249：扩展用户显示偏好表，按账号主体（users.subject_id）以 JSONB 按作用域保存列表筛选偏好（线上反馈 #224）。
+// 仅新增带默认值的列与类型约束，不改写任何存量数据，与 amount_group_size 互不干扰。
+async function migration249UserFilterPreferences(pool) {
+  await pool.query(`
+    ALTER TABLE public.user_display_preferences
+      ADD COLUMN IF NOT EXISTS filter_preferences JSONB NOT NULL DEFAULT '{}'::jsonb;
+  `);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'chk_user_display_preferences_filter_object'
+           AND conrelid = 'public.user_display_preferences'::regclass
+      ) THEN
+        ALTER TABLE public.user_display_preferences
+          ADD CONSTRAINT chk_user_display_preferences_filter_object
+          CHECK (jsonb_typeof(filter_preferences) = 'object');
+      END IF;
+    END $$;
+  `);
+}
+
+module.exports = { migration221UserDisplayPreferences, migration249UserFilterPreferences };

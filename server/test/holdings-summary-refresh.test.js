@@ -113,6 +113,22 @@ const marketFailure = context.valuationIncompleteText(pendingValuation);
 assert.ok(marketFailure.includes('更新失败，今日收盘价未确认 1 只：00700'));
 assert.ok(marketFailure.includes('今日收盘价更新中 1 只：600519'));
 
+// #225：即便旧快照或混装退市固定价携带 price_manual_delisted，也不得被误判为估值不完整；
+// 且纯收盘更新中时不在总资产卡片正文铺写长提示，改为头部备注图标浮框展示。
+const delistedMixedCloseValuation = {
+  complete: false, missingCount: 0, untrustedCodes: ['CN|127089'],
+  reasonCodes: ['price_date_before_expected_close', 'price_manual_delisted', 'price_not_confirmed'],
+  prices: {
+    'CN|404002': { quality: 'manual_delisted', priceKind: 'manual_delisted' },
+    'CN|127089': { closeConfirmationStatus: 'close_updating', tradeDate: '2026-12-04', expectedCloseDate: '2026-12-07' },
+  },
+};
+assert.strictEqual(context.valuationOnlyCloseUpdates(delistedMixedCloseValuation), true,
+  '含可信退市固定价的正常收盘更新中必须识别为仅收盘更新');
+assert.strictEqual(context.valuationCloseNoteText(delistedMixedCloseValuation),
+  '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算');
+assert.ok(context.valuationCloseNoteIconHtml(delistedMixedCloseValuation).includes('stat-note-tip app-help'));
+
 // 2026-11-22（#42）：有价格但资格不可信时按类别和证券代码说明，逐只使用自己的价格日与预期收盘日。
 const mixedValuation = {
   complete: false, missingCount: 3, untrustedCount: 2,

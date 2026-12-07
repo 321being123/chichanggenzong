@@ -473,6 +473,10 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 .stat-privacy-toggle { width: 28px; height: 24px; margin-left: 4px; padding: 0; border: 1px solid var(--border-default); border-radius: var(--r-sm); background: var(--bg-surface); color: var(--text-muted); cursor: pointer; font-size: 12px; line-height: 1; vertical-align: middle; }
 .stat-privacy-toggle:hover { border-color: var(--border-strong); color: var(--text-primary); }
 .stat-privacy-toggle:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.stat-total-note { display: inline-flex; align-items: center; vertical-align: middle; }
+.stat-note-tip.app-help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 5px; padding: 0; border: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-subtle); color: var(--text-muted); font-size: 11px; font-weight: 600; font-style: normal; line-height: 1; cursor: help; vertical-align: middle; transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease); }
+.stat-note-tip.app-help:hover,
+.stat-note-tip.app-help:focus-visible { border-color: var(--primary); color: var(--primary); background: var(--bg-surface); }
 
 /* 智能导入数量步进（#121）：不依赖原生微调箭头，点击 +/- 才变化 */
 .qty-stepper { display: inline-flex; align-items: stretch; vertical-align: middle; }
@@ -2374,6 +2378,7 @@ input[type="search"] {
   .stat-card .value { font-size: 20px; overflow-wrap: anywhere; }
   .stat-card .stat-top { flex-wrap: wrap; gap: 4px; }
   .stat-privacy-toggle { min-width: 44px; min-height: 44px; font-size: 14px; }
+  .stat-note-tip.app-help { min-width: 44px; min-height: 44px; font-size: 14px; }
   .pnl-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .pnl-card { padding: 12px; }
   .pnl-range input[type="date"] { min-height: 44px; font-size: 16px; }

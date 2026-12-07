@@ -1066,7 +1066,7 @@ async function queryDataAsOf(jobCode, businessDate) {
     )::text AS data_as_of`,
   };
   const marketClosePredicates = {
-    'market_close:A股': `p.code ~ '^(00|30|60|68|4|8)' AND char_length(p.code)>=6 AND COALESCE(p.market,'') <> '港股' AND COALESCE(p.subtype,'') <> '港股' AND COALESCE(p.name,'') !~ '(债|转债)'`,
+    'market_close:A股': `p.code ~ '^(00|30|60|68|92|4|8)' AND char_length(p.code)>=6 AND COALESCE(p.market,'') <> '港股' AND COALESCE(p.subtype,'') <> '港股' AND COALESCE(p.name,'') !~ '(债|转债)'`,
     'market_close:港股': `(COALESCE(p.market,'')='港股' OR COALESCE(p.subtype,'')='港股' OR char_length(p.code)=5)`,
     'market_close:可转债': `p.code ~ '^(11|12)' AND COALESCE(p.market,'') <> '港股' AND COALESCE(p.subtype,'') <> '港股'`,
     'market_close:LOF/ETF': `p.code ~ '${classifyCode.FUND_ETF_SQL_PREFIX}' AND char_length(p.code)=6 AND COALESCE(p.market,'') <> '港股' AND COALESCE(p.subtype,'') <> '港股'`,

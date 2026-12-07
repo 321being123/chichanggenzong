@@ -7,6 +7,7 @@ const rateLimit = require('../middleware/rateLimit');
 const {
   getUserProfile, getUserAuth, updateUserProfile, changePassword, hashPwd, verifyPwd,
   readDisplayPreferences, saveDisplayPreferences,
+  readFilterPreference, saveFilterPreference, ALLOWED_FILTER_SCOPES, normalizeFilterPreference,
 } = require('../db');
 const AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 const passwordChangeLimit = rateLimit({
@@ -83,6 +84,48 @@ router.put('/profile/display', requireLogin, asyncHandler(async (req, res) => {
   if (size !== 3 && size !== 4) return res.status(400).json({ error: '请选择千分位或万分位' });
   const pref = await saveDisplayPreferences(req.session.user, size);
   res.json({ ok: true, amountGroupSize: pref.amountGroupSize, version: pref.version });
+}));
+
+const filterPreferenceLimit = rateLimit({
+  prefix: 'profile-filter-pref', windowMs: 60 * 1000, max: 60,
+  getKey: req => (req.session && req.session.user) || req.ip || '0.0.0.0',
+  message: '筛选条件保存过于频繁，请稍后再试'
+});
+
+// 列表筛选偏好（线上反馈 #224）：按账号主体（users.subject_id）分作用域保存，换设备可自动恢复。
+router.get('/profile/filter-preferences/:scope', requireLogin, asyncHandler(async (req, res) => {
+  const scope = String(req.params.scope || '').trim();
+  if (!ALLOWED_FILTER_SCOPES.includes(scope)) {
+    return res.status(400).json({ error: '不支持的筛选偏好作用域' });
+  }
+  const pref = await readFilterPreference(req.session.user, scope);
+  res.json({
+    scope,
+    filters: pref ? pref.filters : null,
+    version: pref ? pref.version : 0,
+    updatedAt: pref ? pref.updatedAt : null,
+  });
+}));
+
+router.put('/profile/filter-preferences/:scope', requireLogin, filterPreferenceLimit, asyncHandler(async (req, res) => {
+  const scope = String(req.params.scope || '').trim();
+  if (!ALLOWED_FILTER_SCOPES.includes(scope)) {
+    return res.status(400).json({ error: '不支持的筛选偏好作用域' });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawFilters = Object.prototype.hasOwnProperty.call(body, 'filters') ? body.filters : null;
+  const check = normalizeFilterPreference(scope, rawFilters);
+  if (!check.ok) {
+    return res.status(400).json({ error: check.error || '筛选参数格式错误' });
+  }
+  const pref = await saveFilterPreference(req.session.user, scope, check.value);
+  res.json({
+    ok: true,
+    scope,
+    filters: pref.filters,
+    version: pref.version,
+    updatedAt: pref.updatedAt,
+  });
 }));
 
 module.exports = router;

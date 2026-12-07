@@ -34,6 +34,7 @@ async function checkAuth() {
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
+    if ((previousUser !== username || previousIdentity !== accountIdentity) && typeof window.bondListResetAccount === 'function') window.bondListResetAccount();
     if ((previousUser !== username || previousIdentity !== accountIdentity) && window.PositionComparison && typeof window.PositionComparison.onAccessRevoked === 'function') {
       window.PositionComparison.onAccessRevoked('account_switched');
     }
@@ -69,6 +70,7 @@ async function logout() {
   if (typeof window.invalidateSmartImportScope === 'function') window.invalidateSmartImportScope();
   if (typeof window.securityAnalysisResetAccount === 'function') window.securityAnalysisResetAccount();
   if (typeof window.resetArbUnreadAccount === 'function') window.resetArbUnreadAccount();
+  if (typeof window.bondListResetAccount === 'function') window.bondListResetAccount();
   accountIdentity = '';
   username = null;
   myProfile = null;

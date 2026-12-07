@@ -290,6 +290,7 @@ const MIGRATIONS = [
   { version: '246_holdings_review', up: () => require('./migrations/era23HoldingsReview').migration246HoldingsReview(pool) },
   { version: '247_markdown_editor_attachments_and_idempotency', up: () => require('./migrations/era24MarkdownEditor').migration247MarkdownEditorAttachmentsAndIdempotency(pool) },
   { version: '248_online_courses', up: () => require('./migrations/era25OnlineCourses').migration248OnlineCourses(pool) },
+  { version: '249_user_filter_preferences', up: () => require('./migrations/era20DisplayPreferences').migration249UserFilterPreferences(pool) },
 ];
 
 async function ensureMigrationsTable() {

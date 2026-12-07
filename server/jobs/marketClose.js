@@ -18,7 +18,7 @@ const legacyFinalTasks = new Map();
 
 // 各市场收盘时间：{ hour, minute, 适用的代码前缀匹配规则 }
 const MARKET_CLOSE_TIMES = [
-  { h: 15, m: 30, label: 'A股', market: 'CN', match: (code, position) => position && !classifyCode.isHkMarketOrSubtype(position) && String(code).length >= 6 && /^(00|30|60|68|[48])/.test(code) && !/(债|转债)/.test(String(position.name || '')) },
+  { h: 15, m: 30, label: 'A股', market: 'CN', match: (code, position) => position && !classifyCode.isHkMarketOrSubtype(position) && String(code).length >= 6 && /^(00|30|60|68|92|[48])/.test(code) && !/(债|转债)/.test(String(position.name || '')) },
   { h: 16, m: 30, label: '港股', market: 'HK', match: (code, position) => (position && (classifyCode.isHkMarketOrSubtype(position) || String(position.quoteCurrency || '').toUpperCase() === 'HKD')) || code.length === 5 },
   { h: 15, m: 30, label: '可转债', market: 'CN', match: code => /^(11|12)/.test(code) },
   { h: 15, m: 30, label: 'LOF/ETF', market: 'CN', match: code => classifyCode.isFundEtfCode(code) },

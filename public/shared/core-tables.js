@@ -46,12 +46,40 @@ function valuationOnlyCloseUpdates(valuation) {
   var prices = v.prices || {};
   if (!codes.length || Number(v.missingCount) > 0 || (v.missing || []).length || (v.conflicts || []).length) return false;
   if ((v.reasonCodes || []).some(function (reason) {
-    return reason !== 'price_date_before_expected_close' && reason !== 'price_not_confirmed';
+    return reason !== 'price_date_before_expected_close' &&
+      reason !== 'price_not_confirmed' &&
+      reason !== 'price_manual_delisted';
   })) return false;
   return codes.every(function (code) {
     var status = prices[code] && prices[code].closeConfirmationStatus;
     return status === 'intraday_quote_pending' || status === 'close_updating' || status === 'close_price_missing';
   });
+}
+
+// #225：仅处于正常收盘价/实时行情更新期时，生成备注图标浮框说明（不直接平铺写入卡片正文中）。
+function valuationCloseNoteText(valuation) {
+  if (!valuationOnlyCloseUpdates(valuation)) return '';
+  var v = valuation || {};
+  var codes = Array.isArray(v.untrustedCodes) ? v.untrustedCodes : [];
+  var prices = v.prices || {};
+  var hasMissingClose = false;
+  var hasIntradayPending = false;
+  codes.forEach(function (code) {
+    var status = prices[code] && prices[code].closeConfirmationStatus;
+    if (status === 'close_price_missing') hasMissingClose = true;
+    else if (status === 'intraday_quote_pending') hasIntradayPending = true;
+  });
+  if (hasMissingClose) return '今日收盘价暂缺，暂按最近收盘价展示，合计与比例未计算';
+  if (hasIntradayPending) return '行情更新中，暂按最近收盘价展示，合计与比例未计算';
+  return '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算';
+}
+
+function valuationCloseNoteIconHtml(valuation) {
+  var text = valuationCloseNoteText(valuation);
+  if (!text) return '';
+  var esc = valuationEsc(text);
+  return '<button type="button" class="stat-note-tip app-help" data-help-title="估值说明" data-help="' + esc +
+    '" aria-label="' + esc + '">i</button>';
 }
 
 function valuationIncompleteText(valuation) {
@@ -380,7 +408,7 @@ function renderStats() {
     container.innerHTML = 
       '<div class="stat-card">' +
         '<div class="stat-top">' +
-          '<div><div class="label">总资产 <button type="button" id="stats-privacy-toggle" class="stat-privacy-toggle" data-act="toggleStatsPrivacy" aria-pressed="false" aria-label="隐藏金额" title="隐藏金额">👁</button></div><div class="value" id="stat-total"></div><div class="sub" id="stat-total-sub"></div><div class="sub u-fs-13" id="stat-change" ></div></div>' +
+          '<div><div class="label">总资产 <button type="button" id="stats-privacy-toggle" class="stat-privacy-toggle" data-act="toggleStatsPrivacy" aria-pressed="false" aria-label="隐藏金额" title="隐藏金额">👁</button><span id="stat-total-note" class="stat-total-note"></span></div><div class="value" id="stat-total"></div><div class="sub" id="stat-total-sub"></div><div class="sub u-fs-13" id="stat-change" ></div></div>' +
           '<div class="stat-icon icon-bg-blue">💰</div>' +
         '</div>' +
         '<div class="bar-wrap"><div class="bar-fill" id="bar-total" data-style="width:100%;background:#1a73e8;"></div></div>' +
@@ -426,9 +454,13 @@ function renderStats() {
       el('stat-total').style.color = isUp ? '#d93025' : '#137333';
     }
   }
+  var closeUpdateOnly = valuationIncomplete && valuationOnlyCloseUpdates(data.valuation);
+  if (el('stat-total-note')) {
+    el('stat-total-note').innerHTML = closeUpdateOnly ? valuationCloseNoteIconHtml(data.valuation) : '';
+  }
   if (el('stat-total-sub')) {
     el('stat-total-sub').textContent = '持仓市值 ' + fmt(displayTotal - s.cash) + ' + 现金 ' + fmt(s.cash) +
-      (valuationIncomplete ? (valuationOnlyCloseUpdates(data.valuation) ? ' · ' : ' · ⚠ ') + valuationIncompleteText(data.valuation) : '');
+      (valuationIncomplete && !closeUpdateOnly ? ' · ⚠ ' + valuationIncompleteText(data.valuation) : '');
   }
   if (el('stat-change')) {
     var scEl = el('stat-change');

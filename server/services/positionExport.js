@@ -6,6 +6,23 @@ const { toTsCode } = require('./market');
 
 const HEADER = ['代码', '代码', '正股/转债名称', '现价', '持有数量', '人民币市值', '持仓比例', '类型', '细类'];
 
+function closeUpdateExportNotice(valuation) {
+  const v = valuation || {};
+  const codes = Array.isArray(v.untrustedCodes) ? v.untrustedCodes : [];
+  const prices = v.prices || {};
+  if (!codes.length || Number(v.missingCount) > 0 || (v.missing || []).length || (v.conflicts || []).length) return '';
+  if ((v.reasonCodes || []).some(reason =>
+    reason !== 'price_date_before_expected_close' &&
+    reason !== 'price_not_confirmed' &&
+    reason !== 'price_manual_delisted'
+  )) return '';
+  const statuses = codes.map(code => prices[code] && prices[code].closeConfirmationStatus);
+  if (!statuses.every(s => s === 'intraday_quote_pending' || s === 'close_updating' || s === 'close_price_missing')) return '';
+  if (statuses.includes('close_price_missing')) return '今日收盘价暂缺，暂按最近收盘价展示，合计与比例未计算';
+  if (statuses.includes('intraday_quote_pending')) return '行情更新中，暂按最近收盘价展示，合计与比例未计算';
+  return '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算';
+}
+
 function buildPositionExport(result) {
   const data = result || {};
   // 汇率必须是服务端可核实的同批汇率：账户默认值（0.868 之类）不能拿来算人民币市值。
@@ -73,11 +90,16 @@ function buildPositionExport(result) {
   rows.push([null, null, null, null, null, Math.round(cash * 100) / 100,
     totalAsset > 0 ? Math.round(cash / totalAsset * 10000) / 10000 : null, '债权', '现金']);
   if (!complete) {
-    const parts = [];
-    if (missingCodes.length > 0) parts.push(missingCodes.length + ' 只证券缺价或价格未确认');
-    if (fxMissingCodes.length > 0) parts.push(fxMissingCodes.length + ' 只港股缺可核实的港币汇率');
-    const gap = parts.length > 0 ? parts.join('，') : '估值数据不完整';
-    rows.push([null, null, '⚠ 估值不完整：' + gap + '，合计与比例未计算', null, null, null, null, '提示', '']);
+    const neutralNotice = fxMissingCodes.length === 0 ? closeUpdateExportNotice(data.valuation) : '';
+    if (neutralNotice) {
+      rows.push([null, null, neutralNotice, null, null, null, null, '提示', '']);
+    } else {
+      const parts = [];
+      if (missingCodes.length > 0) parts.push(missingCodes.length + ' 只证券缺价或价格未确认');
+      if (fxMissingCodes.length > 0) parts.push(fxMissingCodes.length + ' 只港股缺可核实的港币汇率');
+      const gap = parts.length > 0 ? parts.join('，') : '估值数据不完整';
+      rows.push([null, null, '⚠ 估值不完整：' + gap + '，合计与比例未计算', null, null, null, null, '提示', '']);
+    }
   }
 
   return { rows, complete, missingCodes, fxMissingCodes, positionValue, totalAsset };

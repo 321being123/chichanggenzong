@@ -142,7 +142,7 @@ function closeJobCodeFor(subject) {
   const code = String(subject.code).split('.')[0];
   if (/^(11|12)/.test(code)) return 'market_close:可转债';
   if (classifyCode.isFundEtfCode(code)) return 'market_close:LOF/ETF';
-  if (code.length >= 6 && /^(00|30|60|68|[48])/.test(code) && !/债/.test(subject.name || '')) return 'market_close:A股';
+  if (code.length >= 6 && /^(00|30|60|68|92|[48])/.test(code) && !/债/.test(subject.name || '')) return 'market_close:A股';
   return null;
 }
 
@@ -319,7 +319,6 @@ async function resolveEffectivePrices(options = {}) {
     if (resolved.conflict) conflicts.push(resolved.conflict);
     if (resolved.price) {
       prices.set(priceKey(market, code), resolved.price);
-      (resolved.price.reasonCodes || []).forEach(reason => reasonCodes.add(reason));
     } else {
       missing.push(resolved.missing);
       reasonCodes.add(resolved.missing.reason);
@@ -329,10 +328,18 @@ async function resolveEffectivePrices(options = {}) {
   // 完整性按“价格资格”判定，而不是按“有没有拿到一个数字”判定：
   // 只有已确认收盘价，或当日正在交易时段的实时候选，才算可信；
   // 遗留未核验价、收盘后仍未确认终盘的候选、过期价、兼容持仓价都不构成完整估值。
+  // 账户级 reasonCodes 只汇总导致不完整或存在冲突的原因；已通过可信校验的退市固定价
+  // （price_manual_delisted）保留在单只价格行与 manualDelisted 计数中，不再污染账户级不完整原因（#225）。
   const counts = countQuality(prices);
   const untrusted = [];
   for (const [key, row] of prices.entries()) {
-    if (!isTrustworthyPrice(row, stateCache, mode, isToday, asOf)) untrusted.push(key);
+    const trusted = isTrustworthyPrice(row, stateCache, mode, isToday, asOf);
+    if (!trusted) {
+      untrusted.push(key);
+      (row.reasonCodes || []).forEach(reason => reasonCodes.add(reason));
+    } else if ((row.reasonCodes || []).includes('cross_account_price_conflict')) {
+      reasonCodes.add('cross_account_price_conflict');
+    }
   }
   const missingCount = missing.length;
   const conflictCount = conflicts.length;

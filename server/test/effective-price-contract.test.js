@@ -648,6 +648,55 @@ async function run() {
     assert.strictEqual(crossMarket.status.complete, false);
   }
 
+  // 23. #225 回归：账户同时持有可信退市债（404002）与收市后待收盘确认证券（含北交所 920xxx）时，
+  // 退市固定价信息码 price_manual_delisted 留在单只行与 manualDelisted 计数，不得污染账户级 reasonCodes；
+  // 北交所 920xxx 必须归属 market_close:A股 并在未跑收盘任务时标 close_updating。
+  {
+    const RealDate = global.Date;
+    const afterCloseTs = CLOSE_DATE + 'T07:10:00Z'; // 上海 15:10
+    global.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [afterCloseTs])); }
+    };
+    try {
+      const resolved = await resolveEffectivePrices({
+        username: 'fixture-user', accountName: '账户甲', asOf: CLOSE_DATE, at: afterCloseTs,
+        mode: 'current',
+        subjects: [
+          { code: '404002', name: '搜特退债', market: 'CN', subtype: '京市' },
+          { code: '127089', name: '晶澳转债', market: 'CN', subtype: '深市' },
+          { code: '920001', name: '北交测试', market: 'CN', subtype: '京市' },
+        ],
+        query: fakeQuery({
+          daily: [
+            { code: '127089', date: EARLIER_DATE, price: 112.5, quality: 'confirmed', isFinal: true, market: 'CN' },
+            { code: '920001', date: EARLIER_DATE, price: 18.4, quality: 'confirmed', isFinal: true, market: 'CN' },
+          ],
+          positions: [
+            { code: '404002', name: '搜特退债', price: 2.362, quantity: 1000, subtype: '京市' },
+          ],
+          closeJobs: {},
+        }),
+      });
+      const delisted = resolved.prices.get(priceKey('CN', '404002'));
+      const bond = resolved.prices.get(priceKey('CN', '127089'));
+      const bj = resolved.prices.get(priceKey('CN', '920001'));
+      assert.strictEqual(delisted.quality, 'manual_delisted');
+      assert.ok(delisted.reasonCodes.includes('price_manual_delisted'), '单只退市债行仍须保留 price_manual_delisted');
+      assert.strictEqual(resolved.status.manualDelisted, 1);
+      assert.strictEqual(bond.closeConfirmationStatus, 'close_updating');
+      assert.strictEqual(bj.closeConfirmationStatus, 'close_updating', '北交所 920xxx 必须归属 A 股收盘任务并标为 close_updating');
+      assert.ok(!resolved.status.reasonCodes.includes('price_manual_delisted'),
+        '可信退市债的信息码不得混入账户级不完整 reasonCodes，避免击穿前端收盘更新判定');
+      assert.deepStrictEqual(
+        resolved.status.reasonCodes.slice().sort(),
+        ['price_date_before_expected_close', 'price_not_confirmed']
+      );
+    } finally {
+      global.Date = RealDate;
+      invalidateMarketStateCache();
+    }
+  }
+
   // 10. 旧机制收口：浏览器不再写收盘价、页面不再有休市校准、归因不再产出校准项。
   {
     const quote = read('public/shared/core-quote.js');

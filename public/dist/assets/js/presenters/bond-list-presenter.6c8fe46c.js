@@ -1,0 +1,181 @@
+// 上市可转债列表 Presenter（批次4：View／Presenter 分离）。
+// 职责：持有列表与加载状态、决定何时取数、何时把结果交给 View。
+// 边界：本文件不直接操作 DOM（静态门禁按 role=presenter、allowDom=false 校验），
+//       需要改界面时只调用 View 暴露的入口；View 不取数，只渲染并上报用户操作。
+var bondListState = {
+  rows: [], filtered: [], sortKey: 'double_low', sortDir: 1,
+  loaded: false, loading: false, lastRefreshAt: 0, refreshTimer: null,
+  seq: 0, exportSeq: 0, prefSeq: 0, prefSaveSeq: 0,
+  prefLoadedFor: null, tradeDate: null,
+  draftRatings: null, draftSafeties: null, committedFilters: null,
+};
+
+function bondListCurrentAuthIdentity() {
+  var user = typeof username === 'string' && username ? username : '';
+  if (!user && window.SiteAuth && typeof window.SiteAuth.getProfile === 'function') {
+    var profile = window.SiteAuth.getProfile();
+    if (profile && profile.username) user = String(profile.username);
+  }
+  if (!user) return '';
+  var id = (window.SiteAuth && typeof window.SiteAuth.getAccountIdentity === 'function')
+    ? String(window.SiteAuth.getAccountIdentity() || '')
+    : (typeof accountIdentity === 'string' ? accountIdentity : '');
+  return id ? (user + '|' + id) : user;
+}
+
+async function fetchBondListFilterPreference(identity) {
+  if (!identity || bondListState.prefLoadedFor === identity) return { applied: false };
+  var seq = (bondListState.prefSeq = (bondListState.prefSeq || 0) + 1);
+  try {
+    var res = await window.siteApi.get('/api/profile/filter-preferences/bond_list', { cache: 'no-store' });
+    if (bondListState.prefSeq !== seq || bondListCurrentAuthIdentity() !== identity) {
+      return { applied: false, stale: true };
+    }
+    if (res && res.ok) {
+      bondListState.prefLoadedFor = identity;
+      return { applied: true, filters: (res.payload && res.payload.filters) || null };
+    }
+    return { applied: false };
+  } catch (_) {
+    return { applied: false };
+  }
+}
+
+async function saveBondListFiltersPreference(filters) {
+  var identity = bondListCurrentAuthIdentity();
+  if (!identity) return false;
+  var seq = (bondListState.prefSaveSeq = (bondListState.prefSaveSeq || 0) + 1);
+  try {
+    var res = await window.siteApi.put('/api/profile/filter-preferences/bond_list', { filters: filters || null });
+    if (bondListState.prefSaveSeq !== seq || bondListCurrentAuthIdentity() !== identity) return false;
+    if (!res || !res.ok) {
+      if (typeof showToast === 'function') {
+        showToast((res && res.payload && res.payload.error) || '筛选条件保存失败，仅本次生效');
+      }
+      return false;
+    }
+    bondListState.prefLoadedFor = identity;
+    return true;
+  } catch (_) {
+    if (bondListState.prefSaveSeq === seq && typeof showToast === 'function') {
+      showToast('筛选条件保存失败，仅本次生效');
+    }
+    return false;
+  }
+}
+
+async function syncBondListFilterPreferenceAndApply() {
+  var identity = bondListCurrentAuthIdentity();
+  if (!identity || bondListState.prefLoadedFor === identity) return;
+  var prefOutcome = await fetchBondListFilterPreference(identity);
+  if (prefOutcome && prefOutcome.applied && typeof bondListHydrateSavedFilters === 'function') {
+    bondListHydrateSavedFilters(prefOutcome.filters);
+    if (bondListState.loaded && typeof bondListApplyFilters === 'function') {
+      bondListApplyFilters();
+    }
+  }
+}
+
+function bondListResetAccount() {
+  bondListState.prefSeq = (bondListState.prefSeq || 0) + 1;
+  bondListState.prefSaveSeq = (bondListState.prefSaveSeq || 0) + 1;
+  bondListState.prefLoadedFor = null;
+  if (typeof bondListResetFilters === 'function') {
+    bondListResetFilters({ skipPersist: true });
+  } else {
+    bondListState.draftRatings = null;
+    bondListState.draftSafeties = null;
+    bondListState.committedFilters = null;
+  }
+  if (bondListState.loaded && bondListCurrentAuthIdentity()) {
+    syncBondListFilterPreferenceAndApply();
+  }
+}
+window.bondListResetAccount = bondListResetAccount;
+
+async function loadBondList(forceRefresh, scheduledRead = false) {
+  forceRefresh = Boolean(forceRefresh);
+  var identity = bondListCurrentAuthIdentity();
+  if (!forceRefresh && !scheduledRead && bondListState.loaded && Date.now() - bondListState.lastRefreshAt < BOND_LIST_REFRESH_MS) {
+    if (identity && bondListState.prefLoadedFor !== identity) {
+      var cachedPref = await fetchBondListFilterPreference(identity);
+      if (cachedPref && cachedPref.applied && typeof bondListHydrateSavedFilters === 'function') {
+        bondListHydrateSavedFilters(cachedPref.filters);
+      }
+    }
+    bondListApplyFilters();
+    return;
+  }
+  // 请求序号守卫（防旧响应覆盖新状态）：真正发请求才领序号，旧响应直接丢弃（不渲染、不写状态、不提示）。
+  // loading 仅作 UI 提示，不再拦截新调用，每次取数都领新序号作废旧请求。
+  var seq = (bondListState.seq = (bondListState.seq || 0) + 1);
+  bondListState.loading = true;
+  bondListSetRefreshButton(true);
+  try {
+    var url = '/api/bond-analysis/bonds?limit=1000' + (forceRefresh ? '&refresh=1' : '');
+    // 批次4：取数统一走 siteApi（View 不直接 fetch），错误与 JSON 解析由客户端归一。
+    var needPref = Boolean(identity && bondListState.prefLoadedFor !== identity);
+    var fetched = await Promise.all([
+      window.siteApi.get(url, { cache: 'no-store' }),
+      needPref ? fetchBondListFilterPreference(identity) : Promise.resolve({ applied: false }),
+    ]);
+    var result = fetched[0];
+    var prefOutcome = fetched[1];
+    if (bondListState.seq !== seq) return;
+    if (!result.ok) throw new Error('接口返回 ' + result.status);
+    var data = result.payload;
+    bondListState.rows = Array.isArray(data.data) ? data.data : [];
+    bondListState.tradeDate = data.trade_date || null;
+    bondListState.loaded = true;
+    bondListState.lastRefreshAt = Date.now();
+    if (prefOutcome && prefOutcome.applied && typeof bondListHydrateSavedFilters === 'function') {
+      bondListHydrateSavedFilters(prefOutcome.filters);
+    }
+    bondListShowUpdated(data, forceRefresh);
+    bondListApplyFilters();
+  } catch (error) {
+    if (bondListState.seq !== seq) return;
+    bondListShowError(error);
+  } finally {
+    if (bondListState.seq === seq) {
+      bondListState.loading = false;
+      bondListSetRefreshButton(false);
+      bondListStartAutoRefresh();
+    }
+  }
+}
+
+async function exportBondList() {
+  // 点击瞬间冻结当前展示顺序与日期；异步完成后不得再读状态决定文件名或内容。
+  var tradeDate = bondListState.tradeDate ? String(bondListState.tradeDate).slice(0, 10) : null;
+  var fallbackDate = window.CoreDate && window.CoreDate.todayInZone
+    ? window.CoreDate.todayInZone('Asia/Shanghai')
+    : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  var filenameDate = tradeDate || fallbackDate;
+  var rows = bondListState.filtered.map(bondListExportRow);
+  var payload = { tradeDate: tradeDate, rows: rows };
+  bondListSetExportButton(true, '导出中...');
+  // 与列表取数分离的请求序号：旧导出响应直接丢弃，按钮复位由最后一次导出负责。
+  var seq = (bondListState.exportSeq = (bondListState.exportSeq || 0) + 1);
+  try {
+    var exported = await window.siteApi.requestRaw('/api/bond-analysis/bonds/export', {
+      method: 'POST',
+      headers: window.siteApi.jsonHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (bondListState.exportSeq !== seq) return;
+    if (!exported.ok) {
+      var error = exported.response ? await exported.response.json().catch(function () { return {}; }) : {};
+      if (bondListState.exportSeq !== seq) return;
+      throw new Error(error.error || exported.error || '导出失败');
+    }
+    var blob = await exported.response.blob();
+    if (bondListState.exportSeq !== seq) return;
+    bondListDownload(blob, filenameDate);
+  } catch (error) {
+    if (bondListState.exportSeq !== seq) return;
+    if (typeof showToast === 'function') showToast(error.message || String(error));
+  } finally {
+    if (bondListState.exportSeq === seq) bondListSetExportButton(false, '导出 Excel');
+  }
+}

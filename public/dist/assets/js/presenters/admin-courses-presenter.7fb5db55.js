@@ -209,6 +209,21 @@
     }
   }
 
+  async function updateChapter(courseId, chapterId, payload) {
+    state.saving = true;
+    render();
+    try {
+      await global.CoursesApi.adminUpdateChapter(courseId, chapterId, payload);
+      await selectCourse(courseId);
+      toast('章节已更新');
+    } catch (err) {
+      toast(err.message || '更新章节失败');
+    } finally {
+      state.saving = false;
+      render();
+    }
+  }
+
   async function deleteChapter(courseId, chapterId) {
     try {
       await global.CoursesApi.adminDeleteChapter(courseId, chapterId);
@@ -240,6 +255,9 @@
       videoPage: isEdit ? (lesson.videoPage || 1) : 1,
       videoStartSec: isEdit ? (lesson.videoStartSec || 0) : 0,
       videoDurationLabel: isEdit ? (lesson.videoDurationLabel || '') : '',
+      durationAutoFilled: !isEdit || !(lesson && lesson.videoDurationLabel),
+      videoMetaStatus: '',
+      videoMetaMessage: '',
       assignmentMode: isEdit ? (lesson.assignmentMode || 'none') : 'none',
       lectureMarkdown: isEdit ? (lesson.lectureMarkdown || '') : '',
       assignmentPromptMd: isEdit ? (lesson.assignmentPromptMd || '') : '',
@@ -256,6 +274,10 @@
   async function searchUsers(keyword) {
     var res = await global.CoursesApi.adminSearchUsers({ q: String(keyword || '').trim(), limit: 20 });
     return (res && Array.isArray(res.items)) ? res.items : [];
+  }
+
+  async function resolveVideoMeta(payload) {
+    return global.CoursesApi.adminResolveVideoMeta(payload);
   }
 
   async function saveLesson(courseId, lessonId, payload) {
@@ -527,10 +549,12 @@
     updateCourse: updateCourse,
     deleteCourse: deleteCourse,
     createChapter: createChapter,
+    updateChapter: updateChapter,
     deleteChapter: deleteChapter,
     openLessonEditor: openLessonEditor,
     closeLessonEditor: closeLessonEditor,
     searchUsers: searchUsers,
+    resolveVideoMeta: resolveVideoMeta,
     saveLesson: saveLesson,
     deleteLesson: deleteLesson,
     setSubmissionState: setSubmissionState,

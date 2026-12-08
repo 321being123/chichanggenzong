@@ -13,7 +13,95 @@ const courseRepo = require('../repositories/courseRepository');
 const attachmentService = require('./courseAttachmentService');
 const notificationService = require('../services/notificationService');
 const accessControl = require('../services/accessControl');
+const knowledgeSource = require('../services/knowledgeSource');
 const rules = require('../domain/courseRules');
+
+let videoMetaFetcherOverride = null;
+
+function setVideoMetaFetcher(fn) {
+  videoMetaFetcherOverride = typeof fn === 'function' ? fn : null;
+}
+
+async function fetchBilibiliDurationSafe(bvid, page) {
+  if (!bvid || !rules.BVID_RE.test(bvid)) {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+  }
+  if (typeof videoMetaFetcherOverride === 'function') {
+    try {
+      const injected = await videoMetaFetcherOverride(bvid, page);
+      if (injected && typeof injected === 'object') {
+        if (injected.payload) {
+          return rules.extractBilibiliPagelistDuration(injected.payload, page);
+        }
+        const label = injected.durationLabel
+          ? String(injected.durationLabel).trim().slice(0, 30)
+          : rules.formatVideoDuration(injected.durationSec);
+        return {
+          ok: Boolean(label),
+          durationSec: Number.isFinite(Number(injected.durationSec)) ? Math.round(Number(injected.durationSec)) : null,
+          durationLabel: label,
+          partTitle: String(injected.partTitle || '').trim(),
+          pageCount: Number(injected.pageCount) || 0,
+        };
+      }
+      return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+    } catch (_) {
+      return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+    }
+  }
+  if (process.env.NODE_ENV === 'test') {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  try {
+    const res = await knowledgeSource.fetchBilibiliPagelist(bvid, { signal: ctrl.signal });
+    if (!res || !res.ok || !res.payload) {
+      return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+    }
+    return rules.extractBilibiliPagelistDuration(res.payload, page);
+  } catch (_) {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveBilibiliVideoMeta(actor, body) {
+  const canManage = rules.actorHasPerm(actor, 'course.admin_all') || rules.actorHasPerm(actor, 'course.manage');
+  if (!canManage) {
+    throw createError(403, '无权解析课程视频元数据', 'permission_denied', { denied: 'permission', permission: 'course.manage' });
+  }
+  const rawVideo = body && (body.videoInput !== undefined ? body.videoInput : body.videoBvid);
+  const parsed = rules.parseBilibiliVideoInput(rawVideo, {
+    videoPage: body && body.videoPage,
+    videoStartSec: body && body.videoStartSec,
+  });
+  if (!parsed.bvid) {
+    return {
+      bvid: null,
+      page: parsed.page,
+      startSec: parsed.startSec,
+      durationSec: null,
+      durationLabel: '',
+      partTitle: '',
+      pageCount: 0,
+      autoDetected: false,
+    };
+  }
+  const meta = await fetchBilibiliDurationSafe(parsed.bvid, parsed.page);
+  return {
+    bvid: parsed.bvid,
+    page: parsed.page,
+    startSec: parsed.startSec,
+    durationSec: meta.durationSec,
+    durationLabel: meta.durationLabel || '',
+    partTitle: meta.partTitle || '',
+    pageCount: meta.pageCount || 0,
+    autoDetected: Boolean(meta.ok && meta.durationLabel),
+  };
+}
 
 function createError(status, message, code, extra) {
   const err = new Error(message);
@@ -608,6 +696,14 @@ async function createLesson(actor, rawCourseId, body) {
     videoStartSec: body && body.videoStartSec,
   });
 
+  let videoDurationLabel = String((body && body.videoDurationLabel) || '').trim().slice(0, 30);
+  if (parsedVideo.bvid && !videoDurationLabel) {
+    const meta = await fetchBilibiliDurationSafe(parsedVideo.bvid, parsedVideo.page);
+    if (meta && meta.durationLabel) {
+      videoDurationLabel = String(meta.durationLabel).trim().slice(0, 30);
+    }
+  }
+
   const lectureMarkdown = String((body && body.lectureMarkdown) || '');
   const assignmentPromptMd = String((body && body.assignmentPromptMd) || '');
 
@@ -626,7 +722,7 @@ async function createLesson(actor, rawCourseId, body) {
       videoBvid: parsedVideo.bvid,
       videoPage: parsedVideo.page,
       videoStartSec: parsedVideo.startSec,
-      videoDurationLabel: String((body && body.videoDurationLabel) || '').trim().slice(0, 30),
+      videoDurationLabel,
       lectureMarkdown,
       assignmentMode,
       assignmentPromptMd,
@@ -693,6 +789,21 @@ async function updateLesson(actor, rawCourseId, rawLessonId, body) {
     || body.videoPage !== undefined
     || body.videoStartSec !== undefined
   );
+
+  // 事务外预先按需补全 B 站视频时长，避免在数据库事务中持锁发起外部请求
+  const explicitRawVideo = body && (body.videoInput !== undefined ? body.videoInput : body.videoBvid);
+  if (explicitRawVideo !== undefined && (!patch.videoDurationLabel || patch.videoDurationLabel === '')) {
+    const previewParsed = rules.parseBilibiliVideoInput(explicitRawVideo, {
+      videoPage: body.videoPage,
+      videoStartSec: body.videoStartSec,
+    });
+    if (previewParsed.bvid && (body.videoDurationLabel === undefined || String(body.videoDurationLabel).trim() === '')) {
+      const meta = await fetchBilibiliDurationSafe(previewParsed.bvid, previewParsed.page);
+      if (meta && meta.durationLabel) {
+        patch.videoDurationLabel = String(meta.durationLabel).trim().slice(0, 30);
+      }
+    }
+  }
 
   const client = await pool.connect();
   try {
@@ -1498,6 +1609,8 @@ module.exports = {
   updateCourse,
   deleteCourse,
   searchSelectableUsers,
+  resolveBilibiliVideoMeta,
+  setVideoMetaFetcher,
   listStaff,
   addStaff,
   updateStaff,

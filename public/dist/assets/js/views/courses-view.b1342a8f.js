@@ -85,7 +85,7 @@
     var html = '<div class="crs-grid">';
     state.courses.forEach(function (c) {
       html += '<article class="crs-course-card">';
-      html += '<div>';
+      html += '<div class="crs-course-card-body">';
       html += '<div class="crs-badges">' + accessBadge(c.accessLevel);
       if (c.previewCount > 0 && !c.hasAccess) html += '<span class="crs-badge">含 ' + c.previewCount + ' 节免费试看</span>';
       if (c.hasAccess) html += '<span class="crs-badge crs-badge--pass">已开通学习</span>';
@@ -93,7 +93,7 @@
       html += '<h3 class="crs-course-card-title">' + esc(c.title) + '</h3>';
       if (c.summary) html += '<p class="crs-course-card-summary">' + esc(c.summary) + '</p>';
       html += '</div>';
-      html += '<div class="crs-actions-row">';
+      html += '<div class="crs-course-card-footer">';
       html += '<span class="crs-lesson-meta">共 ' + (c.lessonCount || 0) + ' 节课时';
       if (c.myProgress) html += ' · 已学完 ' + c.myProgress.completedLessons + ' 节';
       html += '</span>';
@@ -111,7 +111,7 @@
     if (!detail) return '';
     var chapters = detail.chapters || [];
     var html = '<aside class="crs-syllabus' + (state.syllabusMobileOpen ? '' : ' is-collapsed-mobile') + '" id="crs-syllabus">';
-    html += '<div class="crs-actions-row"><button type="button" class="crs-pill-btn" data-crs-act="catalog">← 返回课程大厅</button></div>';
+    html += '<div class="crs-syllabus-back"><button type="button" class="crs-pill-btn" data-crs-act="catalog">← 返回课程大厅</button></div>';
     html += '<h3 class="crs-course-card-title">' + esc(detail.course.title) + '</h3>';
     if (!chapters.length) {
       html += '<div class="crs-empty">暂无已发布章节</div>';
@@ -314,7 +314,7 @@
     } else {
       var data = state.lessonDetail;
       var lesson = data.lesson;
-      html += '<div class="crs-actions-row">';
+      html += '<div class="crs-study-lesson-head">';
       html += '<h3 class="crs-course-card-title">' + esc(lesson.title) + '</h3>';
       if (isLoggedIn()) {
         if (data.progress.state === 'completed') {

@@ -81,6 +81,7 @@
 
     // 后台
     adminSearchUsers: function (query) { return unwrap(apiClient().get('/api/admin/courses/users' + qs(query))); },
+    adminResolveVideoMeta: function (body) { return unwrap(apiClient().post('/api/admin/courses/video-meta', body)); },
     adminListCourses: function () { return unwrap(apiClient().get('/api/admin/courses')); },
     adminGetCourse: function (courseId) { return unwrap(apiClient().get('/api/admin/courses/' + encodeURIComponent(courseId))); },
     adminCreateCourse: function (body) { return unwrap(apiClient().post('/api/admin/courses', body)); },

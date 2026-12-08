@@ -188,6 +188,45 @@ function buildBilibiliEmbedUrl(video) {
     + (startSec > 0 ? '&t=' + startSec : '');
 }
 
+function formatVideoDuration(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n <= 0 || n > 86400 * 7) return '';
+  const total = Math.round(n);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function extractBilibiliPagelistDuration(payload, targetPage = 1) {
+  if (!payload || Number(payload.code) !== 0 || !Array.isArray(payload.data) || !payload.data.length) {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: 0 };
+  }
+  const wantPage = Number.isInteger(Number(targetPage)) && Number(targetPage) >= 1 ? Number(targetPage) : 1;
+  const pages = payload.data;
+  let matched = pages.find((item) => item && Number(item.page) === wantPage);
+  if (!matched && pages.length === 1 && wantPage === 1) {
+    matched = pages[0];
+  }
+  if (!matched) {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: '', pageCount: pages.length };
+  }
+  const sec = Number(matched.duration);
+  const label = formatVideoDuration(sec);
+  if (!label) {
+    return { ok: false, durationSec: null, durationLabel: '', partTitle: String(matched.part || '').trim(), pageCount: pages.length };
+  }
+  return {
+    ok: true,
+    durationSec: Math.round(sec),
+    durationLabel: label,
+    partTitle: String(matched.part || '').trim(),
+    pageCount: pages.length,
+  };
+}
+
 function buildBilibiliWatchUrl(video) {
   if (!video || !video.bvid || !BVID_RE.test(video.bvid)) return null;
   const page = Number.isInteger(Number(video.page)) && Number(video.page) >= 1 ? Number(video.page) : 1;
@@ -383,6 +422,8 @@ module.exports = {
   parseBilibiliVideoInput,
   buildBilibiliEmbedUrl,
   buildBilibiliWatchUrl,
+  formatVideoDuration,
+  extractBilibiliPagelistDuration,
   hasFormalCourseAccess,
   canManageCourse,
   canGradeCourse,

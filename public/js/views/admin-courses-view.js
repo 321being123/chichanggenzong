@@ -66,6 +66,8 @@
     staff: { selected: null, items: [], open: false, activeIdx: -1, loading: false, seq: 0, timer: null, query: '' },
     enroll: { selected: null, items: [], open: false, activeIdx: -1, loading: false, seq: 0, timer: null, query: '' },
   };
+  var videoMetaTimer = null;
+  var videoMetaSeq = 0;
   var docOutsideBound = false;
 
   function esc(v) {
@@ -368,8 +370,13 @@
       + '<input class="crs-input" id="acrs-ls-start" type="number" min="0" value="' + esc(ed.videoStartSec) + '">'
       + '<span class="crs-field-hint">从视频第几秒开始播，默认 0 表示从头播放（例如填 90 表示从 1 分 30 秒开始）。</span></div>';
     html += '<div class="crs-field"><label for="acrs-ls-dur">目录显示时长（选填）</label>'
-      + '<input class="crs-input" id="acrs-ls-dur" value="' + esc(ed.videoDurationLabel) + '" placeholder="例如 18:30">'
-      + '<span class="crs-field-hint">仅用于课程目录展示给学员参考，不填则不显示。</span></div>';
+      + '<div class="crs-inline-input-action">'
+      + '<input class="crs-input crs-input--grow" id="acrs-ls-dur" value="' + esc(ed.videoDurationLabel) + '" placeholder="粘贴 B 站链接后自动获取，留空保存也会自动读取">'
+      + '<button type="button" class="crs-pill-btn" data-acrs-act="resolve-video-meta"' + (state.saving ? ' disabled' : '') + '>自动获取</button>'
+      + '</div>'
+      + '<span class="crs-field-hint' + (ed.videoMetaStatus === 'ok' ? ' crs-field-hint--ok' : (ed.videoMetaStatus === 'warn' ? ' crs-field-hint--warn' : '')) + '" id="acrs-ls-dur-hint">'
+      + esc(ed.videoMetaMessage || '粘贴 B 站视频链接后自动读取时长；留空保存也会自动读取，失败时可手动填写（如 18:30）。')
+      + '</span></div>';
     html += '</div>';
     html += '</div>';
 
@@ -508,10 +515,12 @@
           html += '<div class="crs-chapter-node-title-wrap">'
             + '<span class="crs-node-tag crs-node-tag--chapter">第 ' + chNo + ' 章</span>'
             + '<strong class="crs-chapter-node-title">' + esc(ch.title) + '</strong>'
+            + (ch.status && ch.status !== 'published' ? '<span class="crs-badge' + statusBadgeClass(ch.status) + '">' + esc(labelOf(STATUS_LABELS, ch.status)) + '</span>' : '')
             + '<span class="crs-chapter-node-count">共 ' + lessons.length + ' 节课时</span>'
             + '</div>';
           html += '<div class="crs-chapter-node-actions">'
             + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="open-new-lesson" data-chapter-id="' + esc(ch.id) + '">+ 新增课时</button>'
+            + '<button type="button" class="crs-pill-btn" data-acrs-act="edit-chapter" data-chapter-id="' + esc(ch.id) + '">编辑章节</button>'
             + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-chapter" data-chapter-id="' + esc(ch.id) + '">删章节</button>'
             + '</div></div>';
 
@@ -732,6 +741,42 @@
     });
   }
 
+  function openChapterEditModal(courseId, chapter) {
+    if (!chapter) return;
+    var status = chapter.status || 'published';
+    var sortOrder = Number.isFinite(Number(chapter.sortOrder)) ? Number(chapter.sortOrder) : 0;
+    var bodyHtml = '<div class="crs-form-grid">'
+      + '<div class="crs-field"><label for="m-ch-title">章节名称</label>'
+      + '<input class="crs-input" id="m-ch-title" value="' + esc(chapter.title || '') + '" placeholder="例如：第一章 财报阅读基础"></div>'
+      + '<div class="crs-field"><label for="m-ch-status">发布状态</label><select class="crs-select" id="m-ch-status">'
+      + '<option value="published"' + (status === 'published' ? ' selected' : '') + '>已发布（学员可见）</option>'
+      + '<option value="draft"' + (status === 'draft' ? ' selected' : '') + '>草稿（仅后台可见）</option>'
+      + '<option value="archived"' + (status === 'archived' ? ' selected' : '') + '>已归档</option>'
+      + '</select></div>'
+      + '<div class="crs-field"><label for="m-ch-sort">排序序号（越小越靠前）</label>'
+      + '<input class="crs-input" id="m-ch-sort" type="number" value="' + esc(sortOrder) + '"></div>'
+      + '</div>';
+    openCourseAdminModal('编辑章节', bodyHtml, '保存章节', function () {
+      var titleEl = document.getElementById('m-ch-title');
+      var title = titleEl ? String(titleEl.value || '').trim() : '';
+      if (!title || title.length > 120) {
+        toast('章节名称长度需为 1–120 字');
+        if (titleEl) titleEl.focus();
+        return;
+      }
+      var nextStatus = (document.getElementById('m-ch-status') || {}).value || 'published';
+      var sortRaw = (document.getElementById('m-ch-sort') || {}).value;
+      var nextSort = parseInt(sortRaw, 10);
+      if (Number.isNaN(nextSort)) nextSort = 0;
+      if (typeof global.closeAdminModal === 'function') global.closeAdminModal();
+      global.AdminCoursesPresenter.updateChapter(courseId, chapter.id, {
+        title: title,
+        status: nextStatus,
+        sortOrder: nextSort,
+      });
+    });
+  }
+
   function openErrataModal(attemptNo, latestVer, latestRes) {
     var bodyHtml = '<div class="crs-form-grid">'
       + '<div class="crs-field"><label for="m-errata-md">补充/勘误评语（将追加为第 ' + (Number(latestVer) + 1) + ' 版，保留原版历史）</label>'
@@ -837,6 +882,108 @@
     hydrateGrading(root, state);
   }
 
+  function findChapterInDetail(detail, chapterId) {
+    if (!detail || !Array.isArray(detail.chapters)) return null;
+    for (var i = 0; i < detail.chapters.length; i++) {
+      if (String(detail.chapters[i].id) === String(chapterId)) return detail.chapters[i];
+    }
+    return null;
+  }
+
+  function setVideoMetaHint(root, ed, status, message) {
+    if (ed) {
+      ed.videoMetaStatus = status || '';
+      ed.videoMetaMessage = message || '';
+    }
+    var hintEl = root && root.querySelector('#acrs-ls-dur-hint');
+    if (hintEl) {
+      hintEl.className = 'crs-field-hint' + (status === 'ok' ? ' crs-field-hint--ok' : (status === 'warn' ? ' crs-field-hint--warn' : ''));
+      hintEl.textContent = message || '粘贴 B 站视频链接后自动读取时长；若自动读取失败也可留空或手动填写（如 18:30）。';
+    }
+  }
+
+  async function resolveLessonVideoMeta(root, opts) {
+    var options = opts || {};
+    var P = global.AdminCoursesPresenter;
+    var ed = P && P.state && P.state.lessonEditor;
+    if (!ed || !P || typeof P.resolveVideoMeta !== 'function') return;
+    var videoEl = root.querySelector('#acrs-ls-video');
+    var pageEl = root.querySelector('#acrs-ls-page');
+    var startEl = root.querySelector('#acrs-ls-start');
+    var durEl = root.querySelector('#acrs-ls-dur');
+    var rawVideo = videoEl ? String(videoEl.value || '').trim() : String(ed.videoInput || '').trim();
+    ed.videoInput = rawVideo;
+
+    if (!rawVideo) {
+      if (ed.durationAutoFilled && durEl) {
+        durEl.value = '';
+        ed.videoDurationLabel = '';
+      }
+      setVideoMetaHint(root, ed, '', '');
+      if (options.manualTrigger) toast('请先输入 B 站视频链接或 BV 号');
+      return;
+    }
+
+    if (!options.manualTrigger && !/BV[0-9A-Za-z]{10}/.test(rawVideo)) {
+      return;
+    }
+
+    var seq = ++videoMetaSeq;
+    var payload = { videoInput: rawVideo };
+    if (options.usePageOverride && pageEl && String(pageEl.value || '').trim() !== '') {
+      payload.videoPage = Number(pageEl.value) || 1;
+    }
+    setVideoMetaHint(root, ed, '', '正在从 B 站读取视频时长…');
+    try {
+      var res = await P.resolveVideoMeta(payload);
+      if (seq !== videoMetaSeq || !P.state.lessonEditor) return;
+      if (res && res.page && pageEl && !options.usePageOverride) {
+        pageEl.value = String(res.page);
+        ed.videoPage = res.page;
+      }
+      if (res && Number.isInteger(res.startSec) && res.startSec > 0 && startEl && (!Number(startEl.value) || options.manualTrigger)) {
+        startEl.value = String(res.startSec);
+        ed.videoStartSec = res.startSec;
+      }
+      if (res && res.autoDetected && res.durationLabel) {
+        var curDur = durEl ? String(durEl.value || '').trim() : '';
+        if (options.forceOverwrite || !curDur || ed.durationAutoFilled) {
+          if (durEl) durEl.value = res.durationLabel;
+          ed.videoDurationLabel = res.durationLabel;
+          ed.durationAutoFilled = true;
+          var extra = res.pageCount > 1 ? ('（共 ' + res.pageCount + ' 集，当前第 ' + res.page + ' 集）') : '';
+          setVideoMetaHint(root, ed, 'ok', '已从 B 站自动读取时长：' + res.durationLabel + extra);
+        } else {
+          setVideoMetaHint(root, ed, 'ok', '已识别 B 站时长 ' + res.durationLabel + '（保留当前手填值，点「自动获取」可覆盖）');
+        }
+      } else {
+        setVideoMetaHint(root, ed, 'warn', '未能自动读取该视频时长，可留空或手动填写（如 18:30）。');
+        if (options.manualTrigger) toast('未能自动读取该视频时长，可手动填写');
+      }
+    } catch (err) {
+      if (seq !== videoMetaSeq || !P.state.lessonEditor) return;
+      var msg = (err && err.message) || '读取 B 站视频时长失败';
+      setVideoMetaHint(root, ed, 'warn', msg);
+      if (options.manualTrigger) toast(msg);
+    }
+  }
+
+  function scheduleVideoMetaResolve(root, opts) {
+    if (videoMetaTimer) {
+      clearTimeout(videoMetaTimer);
+      videoMetaTimer = null;
+    }
+    var options = opts || {};
+    if (options.immediate) {
+      resolveLessonVideoMeta(root, options);
+      return;
+    }
+    videoMetaTimer = setTimeout(function () {
+      videoMetaTimer = null;
+      resolveLessonVideoMeta(root, options);
+    }, 320);
+  }
+
   function findLessonInDetail(detail, lessonId) {
     if (!detail || !detail.chapters) return null;
     for (var i = 0; i < detail.chapters.length; i++) {
@@ -905,7 +1052,21 @@
     });
 
     root.addEventListener('input', function (e) {
-      var input = e.target && e.target.closest && e.target.closest('[data-picker-input]');
+      var target = e.target;
+      if (target && target.id === 'acrs-ls-dur') {
+        var Pdur = global.AdminCoursesPresenter;
+        if (Pdur && Pdur.state && Pdur.state.lessonEditor) {
+          var v = String(target.value || '').trim();
+          Pdur.state.lessonEditor.videoDurationLabel = v;
+          Pdur.state.lessonEditor.durationAutoFilled = !v;
+        }
+        return;
+      }
+      if (target && target.id === 'acrs-ls-video') {
+        scheduleVideoMetaResolve(root, { immediate: false, usePageOverride: false });
+        return;
+      }
+      var input = target && target.closest && target.closest('[data-picker-input]');
       if (!input || !root.contains(input)) return;
       var kind = input.getAttribute('data-picker-input');
       var st = pickerStates[kind];
@@ -1031,8 +1192,17 @@
         P.createChapter(state.selectedCourseId, chTitle);
         return;
       }
+      if (act === 'edit-chapter' && state.selectedCourseId) {
+        var chObj = findChapterInDetail(state.courseDetail, btn.getAttribute('data-chapter-id'));
+        if (chObj) openChapterEditModal(state.selectedCourseId, chObj);
+        return;
+      }
       if (act === 'delete-chapter' && state.selectedCourseId) {
         P.deleteChapter(state.selectedCourseId, btn.getAttribute('data-chapter-id'));
+        return;
+      }
+      if (act === 'resolve-video-meta' && state.lessonEditor) {
+        scheduleVideoMetaResolve(root, { immediate: true, manualTrigger: true, forceOverwrite: true, usePageOverride: true });
         return;
       }
       if (act === 'open-new-lesson' && state.selectedCourseId) {
@@ -1171,6 +1341,14 @@
     root.addEventListener('change', function (e) {
       var P = global.AdminCoursesPresenter;
       var target = e.target;
+      if (target && target.id === 'acrs-ls-video' && P.state.lessonEditor) {
+        scheduleVideoMetaResolve(root, { immediate: true, usePageOverride: false });
+        return;
+      }
+      if (target && target.id === 'acrs-ls-page' && P.state.lessonEditor) {
+        scheduleVideoMetaResolve(root, { immediate: true, usePageOverride: true });
+        return;
+      }
       if (target && target.id === 'acrs-ls-amode' && P.state.lessonEditor) {
         P.state.lessonEditor.assignmentMode = target.value;
         var hintEl = root.querySelector('#acrs-ls-prompt-hint');

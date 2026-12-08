@@ -7,12 +7,20 @@
 const express = require('express');
 const asyncHandler = require('../middleware/async');
 const { requireLogin, requireAnyPermission, requirePermission, setPrivateNoStore } = require('../middleware/auth');
+const rateLimit = require('../middleware/rateLimit');
 const adminCourseService = require('../application/adminCourseService');
 
 const router = express.Router();
 
 const requireCourseStaff = requireAnyPermission(['course.admin_all', 'course.manage', 'course.grade']);
 const requireCourseGrader = requirePermission('course.grade');
+const videoMetaLimiter = rateLimit({
+  prefix: 'admin-course-video-meta',
+  windowMs: 60 * 1000,
+  max: 30,
+  getKey: (req) => (req.authUser && (req.authUser.subject_identity || req.authUser.username)) || req.ip || 'anon',
+  message: '视频时长读取过于频繁，请稍后再试',
+});
 
 function sendError(res, err) {
   const status = err && err.status ? err.status : 500;
@@ -101,6 +109,14 @@ router.patch('/homeworks/:id/moderation', requireCourseStaff, asyncHandler(async
 router.get('/users', requireAnyPermission(['course.admin_all', 'course.manage']), asyncHandler(async (req, res) => {
   try {
     res.json(await adminCourseService.searchSelectableUsers(req.authUser, req.query || {}));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.post('/video-meta', requireAnyPermission(['course.admin_all', 'course.manage']), videoMetaLimiter, asyncHandler(async (req, res) => {
+  try {
+    res.json(await adminCourseService.resolveBilibiliVideoMeta(req.authUser, req.body || {}));
   } catch (err) {
     sendError(res, err);
   }

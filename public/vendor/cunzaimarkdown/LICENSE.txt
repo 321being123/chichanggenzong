@@ -1,4 +1,4 @@
-cunzaimarkdown v1.0.10 第三方开源许可声明（由 scripts/build.mjs 生成）
+cunzaimarkdown v1.0.13 第三方开源许可声明（由 scripts/build.mjs 生成）
 
 1. Tiptap (@tiptap/core, @tiptap/pm, @tiptap/starter-kit, @tiptap/extension-table,
    @tiptap/extension-image, @tiptap/extension-highlight, @tiptap/extension-list)

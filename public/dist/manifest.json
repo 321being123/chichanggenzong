@@ -1,9 +1,9 @@
 {
-  "version": "0.9.6.34",
+  "version": "0.9.6.35",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
-    "/css/bond-redemption.css": "/dist/assets/css/bond-redemption.a7e65578.css",
+    "/css/bond-redemption.css": "/dist/assets/css/bond-redemption.0d4914bd.css",
     "/css/bond-revision-motive.css": "/dist/assets/css/bond-revision-motive.274c8d6a.css",
     "/css/bond-revision.css": "/dist/assets/css/bond-revision.1f55f254.css",
     "/css/bond-safety.css": "/dist/assets/css/bond-safety.63323f8e.css",

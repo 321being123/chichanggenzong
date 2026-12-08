@@ -7,6 +7,7 @@ const fs = require('fs');
 const { pool } = require('../db');
 const store = require('../db/feedback');
 const feedbackService = require('./feedbackService');
+const feedbackTodo = require('./feedbackTodo');
 const notificationService = require('./notificationService');
 const accessControl = require('./accessControl');
 const txControl = require('../repositories/transactionControl');
@@ -434,6 +435,7 @@ async function applyOne(runId, run, item, opts) {
     // 这里只能用本项业务 client；禁止 pool / 外层 lockClient / 另开连接（否则会出现
     // 「反馈已实施但通知丢失」或「通知已写但反馈回滚」）。写失败由下方 catch 整体回滚并按 failed 留因。
     if (item.conclusion === 'solved') {
+      await feedbackTodo.closeTodo(client, item.feedbackId, '随版本 ' + run.appVersion + ' 发布已实施');
       await notificationService.createFeedbackImplementedNotice(client, {
         feedbackId: item.feedbackId,
         releaseRunId: runId,

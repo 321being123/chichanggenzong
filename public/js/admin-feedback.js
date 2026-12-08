@@ -68,9 +68,11 @@
     var el = byId('view-feedback');
     if (!el) return;
     var todoCount = state.todoCount || null;
+    var hasUnhandled = todoCount && todoCount.unhandled !== undefined && todoCount.unhandled !== null;
     var todoTip = todoCount
-      ? '待我处理 ' + Number(todoCount.mine || 0) + ' · 待领取 ' + Number(todoCount.unassigned || 0)
-        + (todoCount.total && state.todo ? ' · 当前范围 ' + Number(todoCount.total) : '')
+      ? ((hasUnhandled ? ('未处理 ' + Number(todoCount.unhandled || 0) + ' · ') : '')
+        + '待我处理 ' + Number(todoCount.mine || 0) + ' · 待领取 ' + Number(todoCount.unassigned || 0)
+        + (todoCount.total && state.todo ? ' · 当前范围 ' + Number(todoCount.total) : ''))
       : '';
     var html = '<div class="filter-bar">'
       + '<select id="fba-todo">'

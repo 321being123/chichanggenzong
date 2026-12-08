@@ -442,18 +442,25 @@
       var totalLessons = 0;
       chapters.forEach(function (ch) { totalLessons += (ch.lessons || []).length; });
 
-      // 一级节点：课程总览与基础设置卡片
-      html += '<section class="crs-card crs-admin-detail crs-course-node-card">';
-      html += '<div class="crs-node-course-banner">';
+      // 一级节点：课程总览与基础设置卡片（填好后默认收起，聚焦下方章节与课时编排，修复 #228）
+      var settingsExpanded = !!state.courseSettingsExpanded;
+      html += '<section class="crs-card crs-admin-detail crs-course-node-card' + (settingsExpanded ? '' : ' crs-course-node-card--collapsed') + '">';
+      html += '<div class="crs-node-course-banner' + (settingsExpanded ? '' : ' crs-node-course-banner--collapsed') + '">';
       html += '<div class="crs-node-course-banner-main">'
         + '<span class="crs-node-tag crs-node-tag--course">课程</span>'
         + '<h3 class="crs-node-course-title">' + esc(c.title) + '</h3>'
         + '<span class="crs-badge' + statusBadgeClass(c.status) + '">' + esc(labelOf(STATUS_LABELS, c.status)) + '</span>'
         + '<span class="crs-badge crs-badge--login">' + esc(labelOf(ACCESS_LABELS, c.accessLevel)) + '</span>'
         + '</div>';
-      html += '<div class="crs-node-course-stats">共 <strong>' + chapters.length + '</strong> 章 · <strong>' + totalLessons + '</strong> 节课时</div>';
+      html += '<div class="crs-node-course-banner-right">'
+        + '<div class="crs-node-course-stats">共 <strong>' + chapters.length + '</strong> 章 · <strong>' + totalLessons + '</strong> 节课时</div>'
+        + '<button type="button" class="crs-pill-btn crs-course-settings-toggle" data-acrs-act="toggle-course-settings"'
+        + ' aria-expanded="' + (settingsExpanded ? 'true' : 'false') + '" aria-controls="acrs-course-settings-body">'
+        + (settingsExpanded ? '收起课程设置 ▴' : '展开课程设置 ▾') + '</button>'
+        + '</div>';
       html += '</div>';
 
+      html += '<div class="crs-course-settings-body" id="acrs-course-settings-body"' + (settingsExpanded ? '' : ' hidden') + '>';
       html += '<div class="crs-form-grid crs-form-grid--3">';
       html += '<div class="crs-field"><label for="acrs-course-title">课程标题</label><input class="crs-input" id="acrs-course-title" value="' + esc(c.title) + '"></div>';
       html += '<div class="crs-field"><label for="acrs-course-access">访问档位</label><select class="crs-select" id="acrs-course-access">'
@@ -475,6 +482,7 @@
         + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="save-course">保存课程设置</button>'
         + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="delete-course">删除课程（零作业可用）</button>'
         + '</div></div>';
+      html += '</div>';
       html += '</section>';
 
       // 二级与三级节点：章节容器 -> 缩进课时树
@@ -988,6 +996,10 @@
         resetPicker('staff');
         resetPicker('enroll');
         P.selectCourse(btn.getAttribute('data-course-id'));
+        return;
+      }
+      if (act === 'toggle-course-settings') {
+        P.toggleCourseSettings();
         return;
       }
       if (act === 'save-course' && state.selectedCourseId) {

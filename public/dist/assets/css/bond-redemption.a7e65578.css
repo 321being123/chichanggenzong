@@ -7,7 +7,8 @@
 .bond-redemption-stat span { display:block; color:var(--text-muted); font-size:12px; }
 .bond-redemption-stat strong { display:block; margin-top:4px; font-size:22px; color:var(--text-primary); font-variant-numeric:tabular-nums; }
 .bond-redemption-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:14px 16px; border-bottom:1px solid var(--border-default); }
-.bond-redemption-toolbar input,.bond-redemption-toolbar select { height:36px; border:1px solid var(--border-strong); border-radius:var(--r-md); background:var(--bg-surface); padding:0 10px; color:var(--text-primary); font:inherit; font-size:13px; line-height:1.4; outline:none; }
+.bond-redemption-toolbar input { height:36px; border:1px solid var(--border-strong); border-radius:var(--r-md); background:var(--bg-surface); padding:0 10px; color:var(--text-primary); font:inherit; font-size:13px; line-height:1.4; outline:none; }
+.bond-redemption-toolbar select { height:36px; border:1px solid var(--border-strong); border-radius:var(--r-md); background-color:var(--bg-surface); padding:0 30px 0 10px; color:var(--text-primary); font:inherit; font-size:13px; line-height:1.4; outline:none; }
 .bond-redemption-toolbar input { min-width:220px; }
 .bond-redemption-toolbar input:focus,.bond-redemption-toolbar select:focus { border-color:var(--primary); box-shadow:var(--focus-ring); }
 .bond-redemption-toolbar input::placeholder { color:var(--text-muted); }

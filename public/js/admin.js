@@ -110,7 +110,8 @@ function adminCanTodoCard(view) {
   if (view === 'holdings-review') return adminCanAny(['holdings_review.handle', 'holdings_review.assign']);
   if (view === 'courses') return adminCanPermission('course.grade');
   if (view === 'feedback') return adminCanPermission('feedback.read');
-  if (view === 'arbitrage') return adminCanPermission('arbitrage.read');
+  // 线上反馈 #229：套利已全自动审核，不展示人工待审角标与速办卡
+  if (view === 'arbitrage') return false;
   if (view === 'jobs') return adminCanPermission('jobs.read');
   return adminCanView(view);
 }
@@ -1572,7 +1573,9 @@ function renderGroupedAlertSummary(alert) {
 function switchJobsTab(tab) {
   jobsActiveTab = tab || 'slots';
   document.querySelectorAll('[data-jobs-tab]').forEach(function (btn) {
-    btn.classList.toggle('active', btn.dataset.jobsTab === jobsActiveTab);
+    const active = btn.dataset.jobsTab === jobsActiveTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   document.querySelectorAll('[data-jobs-panel]').forEach(function (panel) {
     panel.hidden = panel.dataset.jobsPanel !== jobsActiveTab;
@@ -1603,18 +1606,17 @@ function renderJobs() {
     '</div>' +
     '<div class="filter-bar">' +
       '<button class="btn btn-primary btn-sm" id="job-btn-backfill" data-act="runJobBackfill">手动补漏收盘数据</button>' +
-      '<button class="btn btn-outline btn-sm" data-act="testJobAlertEmail">测试告警邮件</button>' +
       '<button class="btn btn-outline btn-sm" data-act="loadJobsData">刷新</button>' +
       '<button class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="ops">前往手工数据运维 →</button>' +
       '<span id="job-worker-status" class="job-worker-status">正在检查后台任务进程…</span>' +
     '</div>' +
     '<div id="jobs-summary" class="u-mb-10"></div>' +
-    '<div class="admin-toolbar-row">' +
-      '<div class="admin-segmented" role="tablist">' +
-        '<button type="button" class="admin-seg-btn active" data-jobs-tab="slots" data-act="switchJobsTab" data-arg1="slots">今日计划与运行 <span class="admin-seg-count" id="jobs-tab-count-slots">0</span></button>' +
-        '<button type="button" class="admin-seg-btn" data-jobs-tab="alerts" data-act="switchJobsTab" data-arg1="alerts">待处理告警 <span class="admin-seg-count" id="jobs-tab-count-alerts">0</span></button>' +
-        '<button type="button" class="admin-seg-btn" data-jobs-tab="history" data-act="switchJobsTab" data-arg1="history">已恢复/已确认告警 <span class="admin-seg-count" id="jobs-tab-count-history">0</span></button>' +
-        '<button type="button" class="admin-seg-btn" data-jobs-tab="runs" data-act="switchJobsTab" data-arg1="runs">最近运行记录 <span class="admin-seg-count" id="jobs-tab-count-runs">0</span></button>' +
+    '<div class="admin-toolbar-row admin-jobs-tabbar">' +
+      '<div class="admin-segmented admin-segmented--prominent" role="tablist" aria-label="自动任务分类视图">' +
+        '<button type="button" class="admin-seg-btn active" role="tab" aria-selected="true" data-jobs-tab="slots" data-act="switchJobsTab" data-arg1="slots">今日计划与运行 <span class="admin-seg-count" id="jobs-tab-count-slots">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" role="tab" aria-selected="false" data-jobs-tab="alerts" data-act="switchJobsTab" data-arg1="alerts">待处理告警 <span class="admin-seg-count" id="jobs-tab-count-alerts">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" role="tab" aria-selected="false" data-jobs-tab="history" data-act="switchJobsTab" data-arg1="history">已恢复/已确认告警 <span class="admin-seg-count" id="jobs-tab-count-history">0</span></button>' +
+        '<button type="button" class="admin-seg-btn" role="tab" aria-selected="false" data-jobs-tab="runs" data-act="switchJobsTab" data-arg1="runs">最近运行记录 <span class="admin-seg-count" id="jobs-tab-count-runs">0</span></button>' +
       '</div>' +
     '</div>' +
     '<div class="admin-job-panel" data-jobs-panel="slots">' +
@@ -1633,7 +1635,14 @@ function renderJobs() {
     '<div class="admin-job-panel" data-jobs-panel="runs" hidden>' +
       '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>触发方式</th><th>详情</th></tr></thead>' +
         '<tbody id="jobs-tbody"><tr><td colspan="6" class="biz-table-state-cell">加载中…</td></tr></tbody></table></div>' +
-    '</div>';
+    '</div>' +
+    '<details class="job-lowfreq-tools" id="job-lowfreq-tools">' +
+      '<summary>更多运维工具（低频操作）</summary>' +
+      '<div class="job-lowfreq-tools-body">' +
+        '<span class="sub">仅在核验管理员邮件通道连通性时使用，点击后需二次确认，避免日常巡检误触。</span>' +
+        '<button type="button" class="btn btn-outline btn-sm" id="job-btn-test-alert-email" data-act="testJobAlertEmail">测试告警邮件</button>' +
+      '</div>' +
+    '</details>';
   switchJobsTab(jobsActiveTab);
   loadJobsData();
   if (jobsPollTimer) clearInterval(jobsPollTimer);
@@ -1650,6 +1659,10 @@ function renderJobs() {
 
 function adminConfirmJobRetry(label, targetDate, source, cost) {
   return projectConfirm('确认补跑“' + label + '”？\n目标业务日期：' + targetDate + '\n访问数据源：' + source + '\n成本提示：' + cost + '。', { danger: true, title: '确认补跑' });
+}
+
+function adminConfirmTestAlertEmail() {
+  return projectConfirm('确认立即向管理员告警邮箱发送一封测试告警邮件？', { title: '发送测试告警邮件', confirmText: '确认发送' });
 }
 
 function loadJobsData() {

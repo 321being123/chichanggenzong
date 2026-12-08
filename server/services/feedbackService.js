@@ -1215,6 +1215,10 @@ async function adminUpdate(id, actor, patch) {
         reason: '处理状态已更新为「' + (STATUS_LABELS[fields.status] || fields.status) + '」',
       });
     }
+    // 进入终态（已实施/重复/不采纳）同步关闭工作台待办，防止残留 todo_state='pending'（#232）
+    if (fields.status && CLOSED_STATUSES.indexOf(fields.status) >= 0) {
+      await feedbackTodo.closeTodo(client, id, '反馈状态已更新为「' + (STATUS_LABELS[fields.status] || fields.status) + '」');
+    }
     await txControl.commit(client);
     return { id: id, revision: revision };
   } catch (e) {

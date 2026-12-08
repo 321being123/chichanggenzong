@@ -307,6 +307,11 @@
   border-top: 3px solid var(--primary, #2563eb);
 }
 
+.crs-course-node-card--collapsed {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
 .crs-node-course-banner {
   display: flex;
   flex-wrap: wrap;
@@ -318,6 +323,25 @@
   border-radius: 10px;
   background: linear-gradient(90deg, #eff6ff 0%, #f8fafc 100%);
   border: 1px solid #bfdbfe;
+}
+
+.crs-node-course-banner--collapsed {
+  margin-bottom: 0;
+}
+
+.crs-node-course-banner-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.crs-course-settings-body[hidden] {
+  display: none !important;
+}
+
+.crs-course-settings-toggle {
+  white-space: nowrap;
 }
 
 .crs-node-course-banner-main {

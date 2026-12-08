@@ -214,7 +214,10 @@ async function adminCollectAuthorizedSummary(includeDetails) {
     tasks.push(adminSafeGet('/api/admin/access/membership/batches').then(function (r) {
       if (!r || !r.ok || !r.payload) return;
       var list = r.payload.list || [];
-      var pending = list.reduce(function (sum, b) { return sum + (b && b.is_active !== false ? Number(b.pending_count || 0) : 0); }, 0);
+      // 线上反馈 #231：只提醒需要后台审批的待核对会员人数，没有待审记录则不显示角标
+      var pending = list.reduce(function (sum, b) {
+        return sum + (b && b.require_approval !== false ? Number(b.pending_count || 0) : 0);
+      }, 0);
       var approved = list.reduce(function (sum, b) { return sum + Number((b && b.approved_count) || 0); }, 0);
       out.badges.membership = pending;
       out.todos.push({ order: 1, view: 'membership', filter: 'pending', title: '社群会员待核对', count: pending, desc: '已通过 ' + approved + ' 人 · 支持粘贴手机号核对' });
@@ -247,22 +250,19 @@ async function adminCollectAuthorizedSummary(includeDetails) {
   if (adminPresenterHasExplicitPerm('feedback.read')) {
     tasks.push(adminSafeGet('/api/admin/feedback/todo-count').then(function (r) {
       if (!r || !r.ok || !r.payload) return;
-      var mine = Number(r.payload.mine || 0);
-      var unassigned = Number(r.payload.unassigned || 0);
-      var total = mine + unassigned;
-      var fbFilter = (mine > 0 && unassigned === 0) ? 'mine' : ((mine === 0 && unassigned > 0) ? 'unassigned' : 'pending');
-      out.badges.feedback = total;
-      out.todos.push({ order: 4, view: 'feedback', filter: fbFilter, title: '用户反馈待跟进', count: total, desc: '待我处理 ' + mine + ' · 待领取 ' + unassigned });
+      // 线上反馈 #232：用户反馈角标与总览提醒只计未处理反馈（status='new' 且未撤回），不把已实施/进行中残留待办算入提醒
+      var hasUnhandledField = r.payload.unhandled !== undefined && r.payload.unhandled !== null;
+      var unhandled = hasUnhandledField
+        ? Number(r.payload.unhandled || 0)
+        : (Number(r.payload.mine || 0) + Number(r.payload.unassigned || 0));
+      out.badges.feedback = unhandled;
+      out.todos.push({
+        order: 4, view: 'feedback', filter: 'new', title: '用户反馈待处理', count: unhandled,
+        desc: unhandled > 0 ? ('未处理反馈 ' + unhandled + ' 条 · 点击直达未处理列表') : '当前无未处理反馈'
+      });
     }));
   }
-  if (adminPresenterHasExplicitPerm('arbitrage.read')) {
-    tasks.push(adminSafeGet('/api/admin/arbitrage/candidates?status=pending&page_size=1').then(function (r) {
-      if (!r || !r.ok || !r.payload) return;
-      var pending = Number(r.payload.total || 0);
-      out.badges.arbitrage = pending;
-      out.todos.push({ order: 5, view: 'arbitrage', filter: 'pending', title: '套利候选待审核', count: pending, desc: pending ? '有新抓取公告事件待审核' : '当前无待审候选' });
-    }));
-  }
+  // 线上反馈 #229：套利审核现已全部自动审核，不再在侧栏或工作台总览显示人工待审核角标与待办卡片
   if (adminPresenterHasExplicitPerm('jobs.read')) {
     tasks.push(adminSafeGet('/api/admin/jobs/overview').then(function (r) {
       if (!r || !r.ok || !r.payload) return;
@@ -564,24 +564,37 @@ async function retryJobSlotFromUi(slotId) {
     var data = response.payload || {};
     window.showToast(response.ok ? (data.queued ? '已加入补跑队列' : '补跑完成') : (data.error || '补跑失败'));
   } catch (error) { if (current()) window.showToast('网络错误'); }
-  if (current()) window.loadJobsData();
+  if (current()) {
+    window.loadJobsData();
+    adminLoadWorkbenchBadges();
+  }
 }
 async function validateJobSlotFromUi(slotId) {
   var current = adminIdentityCurrent();
   try { var r = await adminValidateJobSlot(slotId); if (!current()) return; var d = r.payload || {};
     window.showToast(d.message || (r.ok ? '重新校验通过' : '重新校验未通过'));
   } catch (error) { if (current()) window.showToast('网络错误'); }
-  if (current()) window.loadJobsData();
+  if (current()) {
+    window.loadJobsData();
+    adminLoadWorkbenchBadges();
+  }
 }
 async function acknowledgeJobSlot(slotId) {
   var current = adminIdentityCurrent();
   try { var r = await adminAckJobSlot(slotId); if (!current()) return;
     window.showToast(r.ok ? '已确认并接管' : ((r.payload || {}).error || '操作失败'));
   } catch (error) { if (current()) window.showToast('网络错误'); }
-  if (current()) window.loadJobsData();
+  if (current()) {
+    window.loadJobsData();
+    adminLoadWorkbenchBadges();
+  }
 }
 async function testJobAlertEmail() {
   var current = adminIdentityCurrent();
+  if (typeof window.adminConfirmTestAlertEmail === 'function') {
+    var confirmed = await window.adminConfirmTestAlertEmail();
+    if (!confirmed || !current()) return;
+  }
   try { var r = await adminTestAlertEmail(); if (!current()) return;
     window.showToast(r.ok ? '测试邮件已发送' : ((r.payload || {}).error || '邮件测试失败'));
   } catch (error) { if (current()) window.showToast('网络错误'); }
@@ -598,7 +611,10 @@ async function acknowledgeJobAlert(alertId) {
   try { var r = await adminAckJobAlert(alertId); if (!current()) return;
     window.showToast(r.ok ? '告警已确认' : ((r.payload || {}).error || '确认失败'));
   } catch (error) { if (current()) window.showToast('网络错误'); }
-  if (current()) window.loadJobsData();
+  if (current()) {
+    window.loadJobsData();
+    adminLoadWorkbenchBadges();
+  }
 }
 
 var adminJobDetailState = { seq: 0 };

@@ -368,6 +368,48 @@ function baseConfig() {
       assert.strictEqual(live.rows[0].c, 0, '撤回后不应留有有效提醒');
     });
 
+    await test('#232 unhandled 只统计未处理(new)反馈，终态与残留待办不污染计数与积压', async function () {
+      const beforeCount = await todoSvc.todoCount(supervisor);
+      const idNew = await newFeedback('仅未处理计入提醒');
+      const idInProg = await newFeedback('进行中不计入未处理');
+      const idDeclined = await newFeedback('终态同步关待办');
+      const idLegacyImpl = await newFeedback('历史已实施但todo_state残留pending');
+
+      const contentMgr = service.actorFromGrants('sup1', ['feedback.read', 'feedback.handle', 'feedback.assign', 'feedback.update_status', 'feedback.moderate', 'feedback.release']);
+      const fbInProg = await store.getFeedback(pool, idInProg);
+      await service.adminUpdate(idInProg, contentMgr, { expectedRevision: fbInProg.revision, status: 'in_progress' });
+
+      const fbDeclined = await store.getFeedback(pool, idDeclined);
+      await service.adminUpdate(idDeclined, contentMgr, { expectedRevision: fbDeclined.revision, status: 'declined', reason: '测试不采纳关闭待办' });
+      const afterDeclined = await store.getFeedback(pool, idDeclined);
+      assert.strictEqual(afterDeclined.todoState, 'done', '后台更新为终态 declined 时必须同步关闭 todo_state');
+
+      // 模拟生产历史遗留数据：status='implemented' 但 todo_state 仍是 'pending'
+      await pool.query(
+        `UPDATE public.feedbacks
+            SET status='implemented', implemented_version='0.9.6.32',
+                implemented_release_sha='63ebd8c52bb32cdd5619cb1e7162922ab588d973',
+                todo_state='pending'
+          WHERE id=$1`,
+        [idLegacyImpl]
+      );
+
+      const afterCount = await todoSvc.todoCount(supervisor);
+      assert.strictEqual(
+        afterCount.unhandled - beforeCount.unhandled, 1,
+        'unhandled 增量必须严格等于 1（仅 idNew；in_progress/declined/implemented 均不计入）'
+      );
+      assert.strictEqual(
+        afterCount.total - beforeCount.total, 2,
+        'todo total 增量必须排除已终态与历史残留 implemented（仅 idNew + idInProg）'
+      );
+
+      const backlog = await todoSvc.backlog(supervisor);
+      const backlogTotal = backlog.reduce(function (sum, row) { return sum + Number(row.total || 0); }, 0);
+      assert.strictEqual(backlogTotal, afterCount.total, '积压统计总数必须同样排除终态与撤回记录');
+      assert.ok(idNew, '校验用未处理反馈已创建');
+    });
+
     if (prevTodoNotify === undefined) delete process.env.FEEDBACK_TODO_NOTIFY_ENABLED;
     else process.env.FEEDBACK_TODO_NOTIFY_ENABLED = prevTodoNotify;
 

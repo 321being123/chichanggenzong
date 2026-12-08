@@ -41,9 +41,17 @@
     try {
       var data = await apiJson('/api/admin/feedback' + query());
       state.data = data;
-      // 工作台待办数与铃铛未读数分开：待办数只看 todo_state='pending'
-      try { state.todoCount = await apiJson('/api/admin/feedback/todo-count'); }
-      catch (e) { state.todoCount = null; }
+      // 工作台待办数与铃铛未读数分开：同时带回 unhandled（status='new' 未处理反馈数，#232）
+      try {
+        state.todoCount = await apiJson('/api/admin/feedback/todo-count');
+        if (state.todoCount && typeof window.adminPaintSidebarBadges === 'function') {
+          var unhandled = state.todoCount.unhandled !== undefined && state.todoCount.unhandled !== null
+            ? Number(state.todoCount.unhandled || 0)
+            : (Number(state.todoCount.mine || 0) + Number(state.todoCount.unassigned || 0));
+          var last = window.__adminLastBadges || { badges: {}, jobsOverview: null };
+          window.adminPaintSidebarBadges(Object.assign({}, last.badges || {}, { feedback: unhandled }), last.jobsOverview || null);
+        }
+      } catch (e) { state.todoCount = null; }
       window.adminFeedbackPaintList(state, data);
     } catch (err) {
       window.adminFeedbackPaintError(err);
@@ -160,6 +168,11 @@
     state.q = '';
     state.from = '';
     state.to = '';
+    if (todoMode === 'new') {
+      state.status = 'new';
+      state.todo = '';
+      return;
+    }
     state.todo = (todoMode === 'mine' || todoMode === 'unassigned' || todoMode === 'pending') ? todoMode : 'pending';
   }
 

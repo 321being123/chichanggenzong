@@ -234,10 +234,16 @@ async function completeTodo(client, feedbackId, actor, expectedWatermark) {
   return { done: true };
 }
 
-// 工作台待办数（与铃铛未读数分开计算）：处理员只算自己的与未分派的，主管算全部积压
+// 工作台待办数（与铃铛未读数分开计算）：处理员只算自己的与未分派的，主管算全部积压；
+// 线上反馈 #232：额外返回 unhandled（status='new' 且未撤回的未处理反馈数），供后台导航角标与总览提醒专用。
 async function todoCount(actor) {
   const row = await repo.countTodo(actor.username, !!actor.canAssign);
-  return { total: row.total, mine: row.mine, unassigned: row.unassigned };
+  return {
+    total: Number(row && row.total) || 0,
+    mine: Number(row && row.mine) || 0,
+    unassigned: Number(row && row.unassigned) || 0,
+    unhandled: Number(row && row.unhandled) || 0,
+  };
 }
 
 // 主管看积压：按负责人分组，便于排班与催办

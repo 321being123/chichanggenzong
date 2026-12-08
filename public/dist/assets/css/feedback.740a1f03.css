@@ -11,10 +11,14 @@
 .fb-panel { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg); padding: 16px 18px; box-shadow: var(--shadow-xs); }
 
 .fb-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
-/* 控件外观与站内统一规范一致（同 .filter-bar / .bond-list-toolbar） */
-.fb-toolbar input[type="text"], .fb-toolbar input[type="date"], .fb-toolbar select {
+/* 控件外观与站内统一规范一致（同 .filter-bar / .bond-list-toolbar；#230 select 保留 30px 右侧箭头安全留白） */
+.fb-toolbar input[type="text"], .fb-toolbar input[type="date"] {
   height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--r-md);
   font-size: var(--fs-sm); color: var(--text-primary); background: var(--bg-surface); font-family: inherit; outline: none;
+}
+.fb-toolbar select {
+  height: 36px; padding: 0 30px 0 10px; border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  font-size: var(--fs-sm); color: var(--text-primary); background-color: var(--bg-surface); font-family: inherit; outline: none;
 }
 .fb-toolbar input[type="date"] { width: 150px; }
 .fb-toolbar input[type="text"]:focus, .fb-toolbar input[type="date"]:focus, .fb-toolbar select:focus {

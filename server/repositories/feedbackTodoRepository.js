@@ -130,12 +130,20 @@ async function invalidateFeedbackNotifications(client, feedbackId, reason) {
 
 async function countTodo(actorUsername, includeAll, executor) {
   const { rows } = await runner(executor).query(
-    `SELECT count(*)::int AS total,
-            count(*) FILTER (WHERE assignee_username = $1)::int AS mine,
-            count(*) FILTER (WHERE assignee_username IS NULL)::int AS unassigned
-       FROM public.feedbacks
-      WHERE todo_state = 'pending'
-        AND ($2::boolean OR assignee_username IS NULL OR assignee_username = $1)`,
+    `SELECT count(*) FILTER (WHERE todo_state = 'pending'
+                               AND status NOT IN ('implemented', 'duplicate', 'declined')
+                               AND withdrawn_at IS NULL
+                               AND ($2::boolean OR assignee_username IS NULL OR assignee_username = $1))::int AS total,
+            count(*) FILTER (WHERE todo_state = 'pending'
+                               AND status NOT IN ('implemented', 'duplicate', 'declined')
+                               AND withdrawn_at IS NULL
+                               AND assignee_username = $1)::int AS mine,
+            count(*) FILTER (WHERE todo_state = 'pending'
+                               AND status NOT IN ('implemented', 'duplicate', 'declined')
+                               AND withdrawn_at IS NULL
+                               AND assignee_username IS NULL)::int AS unassigned,
+            count(*) FILTER (WHERE status = 'new' AND withdrawn_at IS NULL)::int AS unhandled
+       FROM public.feedbacks`,
     [actorUsername, !!includeAll]);
   return rows[0];
 }
@@ -146,6 +154,8 @@ async function selectBacklog(executor) {
             min(updated_at) AS oldest
        FROM public.feedbacks
       WHERE todo_state = 'pending'
+        AND status NOT IN ('implemented', 'duplicate', 'declined')
+        AND withdrawn_at IS NULL
       GROUP BY COALESCE(assignee_username, '')
       ORDER BY total DESC, assignee`, []);
   return rows;

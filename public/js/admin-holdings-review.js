@@ -111,6 +111,12 @@
       ]);
       wb.listData = listRes;
       wb.defaultConfig = cfgRes;
+      if (listRes && listRes.pendingCounts && typeof window.adminPaintSidebarBadges === 'function') {
+        var pc = listRes.pendingCounts;
+        var totalPending = Number(pc.mine_pending || 0) + Number(pc.unassigned_pending || 0);
+        var last = window.__adminLastBadges || { badges: {}, jobsOverview: null };
+        window.adminPaintSidebarBadges(Object.assign({}, last.badges || {}, { 'holdings-review': totalPending }), last.jobsOverview || null);
+      }
       renderWorkbench();
     } catch (e) {
       showToast(e.message || '加载持仓分析工作台失败');

@@ -315,7 +315,7 @@ function buildAdminExpressFixtures() {
     });
 
     app.get('/api/admin/feedback/todo-count', (_req, res) => {
-      res.json({ mine: 2, unassigned: 3, total: 5 });
+      res.json({ mine: 2, unassigned: 3, total: 5, unhandled: 5 });
     });
 
     app.get('/api/admin/feedback', (_req, res) => {
@@ -698,12 +698,12 @@ async function runCase(name, fn) {
         assert.strictEqual(items.length, 14, '14 个一级菜单视图契约必须完整保留');
         assert.ok(items.every((i) => i.querySelector('.admin-menu-icon svg') && i.querySelector('.admin-menu-text')), '每项菜单均须挂载线性 SVG 图标与文本容器');
 
-        // 获权待办角标与顶栏后台任务进程健康状态（白话中文，无 Worker/online 裸英文）
+        // 获权待办角标与顶栏后台任务进程健康状态（白话中文，无 Worker/online 裸英文；#229 套利已自动审核不显示角标）
         assert.strictEqual(doc.querySelector('[data-menu-badge="membership"]').textContent, '4');
         assert.strictEqual(doc.querySelector('[data-menu-badge="holdings-review"]').textContent, '3');
         assert.strictEqual(doc.querySelector('[data-menu-badge="courses"]').textContent, '3');
         assert.strictEqual(doc.querySelector('[data-menu-badge="feedback"]').textContent, '5');
-        assert.strictEqual(doc.querySelector('[data-menu-badge="arbitrage"]').textContent, '1');
+        assert.strictEqual(doc.querySelector('[data-menu-badge="arbitrage"]').hidden, true, '#229 套利已自动审核，侧栏不得展示待审角标');
         const jobsBadge = doc.querySelector('[data-menu-badge="jobs"]');
         assert.strictEqual(jobsBadge.textContent, '3', '任务异常角标须为异常计划数(1) + 活动告警组数(2) = 3');
         assert.ok(jobsBadge.classList.contains('admin-menu-badge--danger'), '任务异常角标须使用红色警示态');
@@ -730,16 +730,16 @@ async function runCase(name, fn) {
         assert.ok(overviewText.includes('重新解析套利公告') && overviewText.includes('发布投资笔记') && overviewText.includes('修改选股策略参数'), '总览最近后台操作必须翻译为直白中文');
         assert.ok(!overviewText.includes('arbitrage_reparse') && !overviewText.includes('ks_article_publish'), '总览不得裸露审计 snake_case 代码');
 
-        // 点击待办速办卡直达对应视图并自动带入待审核筛选，同时联动更新融合顶栏分组面包屑
-        const arbTodoCard = doc.querySelector('.admin-todo-card[data-arg1="arbitrage"]');
-        assert.ok(arbTodoCard, '应渲染套利待审核速办卡片');
-        userEvents.click(win, arbTodoCard);
+        // #229：套利已自动审核，总览不渲染「套利候选待审核」速办卡；点击「用户反馈待处理」速办卡直达未处理列表并联动顶栏分组面包屑
+        assert.strictEqual(doc.querySelector('.admin-todo-card[data-arg1="arbitrage"]'), null, '#229 套利不再出现在人工待办速办卡');
+        const fbTodoCard = doc.querySelector('.admin-todo-card[data-arg1="feedback"]');
+        assert.ok(fbTodoCard, '应渲染用户反馈待处理速办卡片');
+        userEvents.click(win, fbTodoCard);
         await settle(3);
-        assert.ok(doc.getElementById('view-arbitrage').classList.contains('active'), '点击速办卡须切换到套利审核视图');
-        assert.ok(doc.querySelector('[data-arb-tab="pending"]').classList.contains('active'), '套利速办卡必须直接激活「待审核」分段而非已通过');
-        assert.ok(doc.getElementById('view-arbitrage').textContent.includes('A股现金要约'), '套利待审核列表应直接展示待审案件');
-        assert.strictEqual(doc.getElementById('admin-group-title').textContent, '内容与投研');
-        assert.strictEqual(doc.getElementById('admin-title').textContent, '套利审核');
+        assert.ok(doc.getElementById('view-feedback').classList.contains('active'), '点击速办卡须切换到反馈管理视图');
+        assert.strictEqual(doc.getElementById('fba-status').value, 'new', '#232 反馈速办卡必须直达「未处理」筛选');
+        assert.strictEqual(doc.getElementById('admin-group-title').textContent.trim(), '会员与服务');
+        assert.strictEqual(doc.getElementById('admin-title').textContent, '反馈管理');
       } finally {
         env.close();
       }
@@ -1159,7 +1159,8 @@ async function runCase(name, fn) {
         assert.strictEqual(doc.getElementById('admin-topbar-status').hidden, false, '获权时顶栏任务状态可见');
         assert.ok(doc.getElementById('view-overview').textContent.includes('自动任务异常与告警'));
         assert.ok(doc.getElementById('view-overview').textContent.includes('今日自动任务动态'));
-        assert.ok(doc.getElementById('view-overview').textContent.includes('套利候选待审核'));
+        assert.strictEqual(doc.querySelector('.admin-menu-group[data-menu-group="content"]').hidden, false, '有套利权限时「内容与投研」分组可见');
+        assert.ok(!doc.getElementById('view-overview').textContent.includes('套利候选待审核'), '#229 自动审核后总览不再渲染套利待审卡');
 
         // 发起一次慢速总览加载，随后撤掉 jobs.read 与 arbitrage.read（整组「内容与投研」变空）
         holdSlowJobsOverview = true;
@@ -1439,30 +1440,26 @@ async function runCase(name, fn) {
         assert.strictEqual(win.AdminCoursesPresenter.state.gradingStatusFilter, 'submitted');
         assert.ok(doc.getElementById('view-courses').textContent.includes('学员小王'), '批改队列须展示待批改学生作业');
 
-        // 4) 用户反馈：先污染为全部反馈 + 已实施，回总览点击反馈速办卡必须重置并落入待办筛选
+        // 4) 用户反馈：先污染为待领取 + 已实施，回总览点击反馈速办卡必须重置并直达「未处理(status=new)」（#232）
         userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="feedback"]'));
         await settle(3);
-        win.adminFeedbackPresenter.state.todo = '';
+        win.adminFeedbackPresenter.state.todo = 'unassigned';
         win.adminFeedbackPresenter.state.status = 'implemented';
         userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="overview"]'));
         await settle(4);
         userEvents.click(win, doc.querySelector('#view-overview .admin-todo-card[data-arg1="feedback"]'));
         await settle(4);
-        assert.strictEqual(doc.getElementById('fba-todo').value, 'pending');
-        assert.strictEqual(doc.getElementById('fba-status').value, '');
-        assert.strictEqual(lastFeedbackQueries[lastFeedbackQueries.length - 1].todo, 'pending');
+        assert.strictEqual(doc.getElementById('fba-todo').value, '');
+        assert.strictEqual(doc.getElementById('fba-status').value, 'new');
+        assert.strictEqual(lastFeedbackQueries[lastFeedbackQueries.length - 1].status, 'new');
 
-        // 5) 套利审核：先切到「已驳回」，回总览点击套利速办卡必须回到「待审核」
+        // 5) 套利审核（#229）：套利已全部自动审核，总览不渲染套利速办卡，但左侧导航仍可正常切入与切换分段
+        assert.strictEqual(doc.querySelector('#view-overview .admin-todo-card[data-arg1="arbitrage"]'), null);
         userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="arbitrage"]'));
         await settle(3);
         userEvents.click(win, doc.querySelector('[data-arb-tab="rejected"]'));
         await settle(3);
         assert.ok(doc.querySelector('[data-arb-tab="rejected"]').classList.contains('active'));
-        userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="overview"]'));
-        await settle(4);
-        userEvents.click(win, doc.querySelector('#view-overview .admin-todo-card[data-arg1="arbitrage"]'));
-        await settle(4);
-        assert.ok(doc.querySelector('[data-arb-tab="pending"]').classList.contains('active'), '从已驳回返回总览再点套利速办卡，必须回到待审核');
 
         // 6) 自动任务：先切到「最近运行记录」，回总览点击任务速办卡——有告警组时激活「待处理告警」，仅有异常槽位时激活「今日计划与运行 + 待处理异常」
         userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="jobs"]'));

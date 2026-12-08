@@ -84,11 +84,25 @@ async function loadMembershipAdminData() {
     membershipAdminState.batches = results[0].payload.list || [];
     membershipAdminState.defaultRoleCode = results[0].payload.defaultRoleCode || 'custom.paid_member';
     membershipAdminState.defaultExpiresDate = results[0].payload.defaultExpiresDate || '';
+    syncMembershipSidebarBadge(membershipAdminState.batches);
   }
   if (results[1] && results[1].ok) {
     membershipAdminState.claims = results[1].payload || { total: 0, list: [] };
   }
   membershipAdminState.selectedIds = {};
+}
+
+// 线上反馈 #231：每次加载或审批/驳回/撤回后立即同步左侧「社群会员」角标（仅统计需审批批次的待核对人数，0 则隐藏）
+function syncMembershipSidebarBadge(batches) {
+  var list = Array.isArray(batches) ? batches : [];
+  var pending = list.reduce(function (sum, b) {
+    return sum + (b && b.require_approval !== false ? Number(b.pending_count || 0) : 0);
+  }, 0);
+  if (typeof window.adminPaintSidebarBadges === 'function') {
+    var last = window.__adminLastBadges || { badges: {}, jobsOverview: null };
+    var nextBadges = Object.assign({}, last.badges || {}, { membership: pending });
+    window.adminPaintSidebarBadges(nextBadges, last.jobsOverview || null);
+  }
 }
 
 function membershipAdminTabHtml() {

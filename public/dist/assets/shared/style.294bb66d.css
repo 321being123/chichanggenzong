@@ -1494,8 +1494,9 @@ input[type="search"] {
 
 /* ===== 筛选栏 ===== */
 .filter-bar { display: flex; gap: 8px; padding: 10px 18px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-subtle); font-size: var(--fs-xs); align-items: center; flex-wrap: wrap; }
-.filter-bar input:not([type=checkbox]):not([type=radio]),
-.filter-bar select { height: var(--btn-h-sm); padding: 0 8px; font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
+.filter-bar input:not([type=checkbox]):not([type=radio]) { height: var(--btn-h-sm); padding: 0 8px; font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
+/* 线上反馈 #230：.filter-bar select 保留右侧 30px 下拉箭头安全区，禁止用简写 padding 覆盖导致文字与箭头重叠 */
+.filter-bar select { height: var(--btn-h-sm); padding: 0 30px 0 8px; font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
 .filter-bar input[type="date"], .filter-bar input[type="month"] { width: 140px; }
 .filter-bar .filter-label { color: var(--text-muted); }
 
@@ -2304,29 +2305,52 @@ input[type="search"] {
 .admin-overview-split { display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; align-items: start; }
 .admin-overview-split > * { min-width: 0; }
 
-/* 后台通用紧凑分段标签栏（替代松散按钮组，覆盖任务表切换、全局设置、权限子页） */
+/* 后台通用分段标签栏（线上反馈 #234：强化容器对比度、字号与蓝底激活态，覆盖自动任务、系统设置、套利审核、账号权限、文章评论） */
 .ks-admin-tabs, .admin-segmented {
-  display: inline-flex; flex-wrap: wrap; gap: 2px; margin-bottom: 10px; padding: 2px;
-  border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--bg-muted);
+  display: inline-flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; padding: 4px;
+  border: 1px solid #bfd2ec; border-radius: var(--r-md); background: #eaf1fb;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 .ks-admin-tab, .admin-seg-btn {
-  padding: 4px 11px; min-height: 26px; border: 0; border-radius: var(--r-sm); background: transparent;
-  color: var(--text-secondary); font-size: 12px; font-weight: 500; cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 14px; min-height: 32px; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent;
+  color: var(--text-primary); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  display: inline-flex; align-items: center; gap: 6px;
 }
-.ks-admin-tab:hover, .admin-seg-btn:hover { color: var(--text-primary); }
-.ks-admin-tab.active, .admin-seg-btn.active { background: var(--bg-surface); color: var(--primary-text); font-weight: 600; box-shadow: var(--shadow-xs); }
+.ks-admin-tab:hover, .admin-seg-btn:hover { background: rgba(255, 255, 255, 0.78); color: var(--primary-text); border-color: #cbd5e1; }
+.ks-admin-tab.active, .admin-seg-btn.active {
+  background: var(--primary); color: #ffffff; border-color: var(--primary); font-weight: 700;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+}
 .admin-seg-count {
-  padding: 0 5px; border-radius: var(--r-full); font-size: 11px; font-variant-numeric: tabular-nums;
-  background: var(--bg-muted); color: var(--text-secondary);
+  padding: 1px 7px; border-radius: var(--r-full); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+  background: rgba(15, 23, 42, 0.09); color: var(--text-primary); line-height: 1.45;
 }
-.admin-seg-count--danger { background: var(--danger-soft); color: var(--danger); font-weight: 700; }
+.admin-seg-btn.active .admin-seg-count { background: rgba(255, 255, 255, 0.24); color: #ffffff; }
+.admin-seg-count--danger { background: var(--danger); color: #ffffff; font-weight: 700; }
+.admin-seg-btn.active .admin-seg-count--danger { background: var(--danger); color: #ffffff; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85); }
 .admin-toolbar-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
 }
+.admin-jobs-tabbar {
+  padding: 8px 10px; border-radius: var(--r-md); background: var(--bg-surface);
+  border: 1px solid #cbd5e1; box-shadow: var(--shadow-xs); margin-bottom: 12px;
+}
 .admin-toolbar-row .admin-segmented,
 .admin-toolbar-row .filter-bar { margin-bottom: 0; }
+
+/* 线上反馈 #233：自动任务低频运维工具折叠区（将测试告警邮件从高频操作区隔离） */
+.job-lowfreq-tools {
+  margin-top: 14px; padding: 8px 12px; border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md); background: var(--bg-subtle); font-size: 12px; color: var(--text-muted);
+}
+.job-lowfreq-tools > summary {
+  cursor: pointer; font-weight: 500; color: var(--text-secondary); user-select: none;
+}
+.job-lowfreq-tools-body {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);
+}
 
 /* 系统设置双栏与紧凑卡片 */
 .admin-settings-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; margin-bottom: 12px; }
@@ -2539,9 +2563,10 @@ input[type="search"] {
   .admin-breadcrumb-group, .admin-breadcrumb-sep, .admin-topbar-status { display: none !important; }
   .admin-refresh-btn { min-height: 44px; padding: 0 12px; }
   .filter-bar .btn, .filter-bar .filter-bar-btn { min-height: 44px; }
-  /* 手机端筛选栏控件：触控区 ≥44px、字号 16px 防 iOS 缩放 */
-  .filter-bar input:not([type=checkbox]):not([type=radio]),
-  .filter-bar select { height: auto; min-height: 44px; font-size: 16px; }
+  /* 手机端筛选栏控件：触控区 ≥44px、字号 16px 防 iOS 缩放；select 保持右侧箭头安全留白 */
+  .filter-bar input:not([type=checkbox]):not([type=radio]) { height: auto; min-height: 44px; font-size: 16px; }
+  .filter-bar select { height: auto; min-height: 44px; padding: 0 30px 0 10px; font-size: 16px; }
+  .ks-admin-tab, .admin-seg-btn { min-height: 44px; padding: 6px 14px; font-size: 14px; }
   .filter-bar input[type="date"], .filter-bar input[type="month"] { width: 100%; }
   body { font-size: 15px; }
   .main-page, .page, .feature-page-shell, .home-dashboard-shell, .table-wrap,

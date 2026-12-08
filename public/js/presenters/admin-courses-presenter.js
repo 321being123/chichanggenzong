@@ -10,6 +10,7 @@
     courses: [],
     selectedCourseId: null,
     courseDetail: null,
+    courseSettingsExpanded: false,
     editingLessonId: null,
     lessonEditor: null,         // 页内课时编辑器状态：{ courseId, chapterId, chapterTitle, lessonId, lesson, lectureMarkdown, assignmentPromptMd }
     // 批改工作台
@@ -128,7 +129,9 @@
   }
 
   async function selectCourse(courseId) {
+    var switching = String(state.selectedCourseId || '') !== String(courseId || '');
     state.selectedCourseId = String(courseId);
+    if (switching) state.courseSettingsExpanded = false;
     state.editingLessonId = null;
     state.lessonEditor = null;
     state.loading = true;
@@ -143,6 +146,11 @@
       state.error = err.message || '加载课程详情失败';
       render();
     }
+  }
+
+  function toggleCourseSettings(force) {
+    state.courseSettingsExpanded = typeof force === 'boolean' ? force : !state.courseSettingsExpanded;
+    render();
   }
 
   async function createCourse(payload) {
@@ -166,6 +174,7 @@
     render();
     try {
       await global.CoursesApi.adminUpdateCourse(courseId, payload);
+      state.courseSettingsExpanded = false;
       await refreshCourses();
       await selectCourse(courseId);
       toast('课程设置已更新');
@@ -456,6 +465,7 @@
       });
       toast('批改已发布并通知学员');
       state.saving = false;
+      if (typeof global.adminLoadWorkbenchBadges === 'function') global.adminLoadWorkbenchBadges();
       if (goNext && res.nextPendingHomeworkId) {
         await loadWorkbench(res.nextPendingHomeworkId);
       } else {
@@ -512,6 +522,7 @@
     preparePendingGrading: preparePendingGrading,
     switchSub: switchSub,
     selectCourse: selectCourse,
+    toggleCourseSettings: toggleCourseSettings,
     createCourse: createCourse,
     updateCourse: updateCourse,
     deleteCourse: deleteCourse,

@@ -223,10 +223,10 @@ async function test(name, fn) {
         `INSERT INTO market.fx_rates(base_currency, quote_currency, rate_date, source_id, rate, fetched_at)
          VALUES('HKD','CNY',$1::date,7,0.8501,now()) ON CONFLICT (base_currency, quote_currency, rate_date) DO NOTHING`, [fxDate]);
     }
-    // CI 空库仅覆盖 2026-10-17..2026-11-08 的 SSE 日历，缺少 HKEX 及 12 月交易日历；按需幂等预置并在 finally 仅清本轮新增行。
+    // CI 空库仅覆盖 2026-10-17..2026-11-08 的 SSE 日历，缺少 HKEX 及 12 月交易日历（含跨周末 12-05/12-06 休市）；按需幂等预置并在 finally 仅清本轮新增行。
     for (const [exchange, calDate, isOpen] of [
-      ['SSE', D_HK_CLOSED, true], ['SSE', D_PREV, true], ['SSE', D_TARGET, true],
-      ['HKEX', D_HK_CLOSED, false], ['HKEX', D_PREV, true], ['HKEX', D_TARGET, true],
+      ['SSE', D_HK_CLOSED, true], ['SSE', D_PREV, true], ['SSE', '2026-12-05', false], ['SSE', '2026-12-06', false], ['SSE', D_TARGET, true],
+      ['HKEX', D_HK_CLOSED, false], ['HKEX', D_PREV, true], ['HKEX', '2026-12-05', false], ['HKEX', '2026-12-06', false], ['HKEX', D_TARGET, true],
     ]) {
       const ins = await pool.query(
         `INSERT INTO market.trade_calendar(exchange, trade_date, is_open, source_code)

@@ -121,6 +121,16 @@ async function test(name, fn) {
   }
 
   const CoreDate = require('../../public/shared/core-date.js');
+  // 只在最外层网络边界替身：第三方行情（腾讯/Tushare 等，含 fetch 与 http/https 直连）一律阻断，
+  // 站内账本、路由、行情缓存读取与数据库全部真实运行，同时避免盘中写入 market_quote_cache 污染同库后续用例。
+  const tencentQuote = require('../services/tencentQuote');
+  const realFetchTencentQuotes = tencentQuote.fetchTencentQuotes;
+  tencentQuote.fetchTencentQuotes = async () => { throw new Error('测试禁止访问外部腾讯行情'); };
+  const realFetch = global.fetch;
+  global.fetch = (url, options) => (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/)/.test(String(url && url.url || url))
+    ? realFetch(url, options)
+    : Promise.reject(new Error('测试禁止访问外部行情源')));
+
   const accountsRouter = require('../routes/accounts');
   const tradeLedger = require('../services/tradeLedger');
   const navSnapshot = require('../jobs/navSnapshot');
@@ -138,13 +148,6 @@ async function test(name, fn) {
   const D_PREV = '2026-12-04';
   const D_TARGET = '2026-12-07';
   const D_HK_CLOSED = '2026-10-19';
-
-  // 只在最外层网络边界替身：第三方行情（腾讯/Tushare 等）一律拒绝，站内账本、路由与数据库全部真实运行。
-  // B 方案的净值计算不依赖建仓时是否拿到实时价，这里正好覆盖「行情刷新失败」的真实序列。
-  const realFetch = global.fetch;
-  global.fetch = (url, options) => (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/)/.test(String(url && url.url || url))
-    ? realFetch(url, options)
-    : Promise.reject(new Error('测试禁止访问外部行情源')));
 
   async function cleanupUser(username) {
     for (const table of ['trades', 'nav_position_snapshots', 'nav_history', 'positions', 'daily_prices', 'cash_flows', 'account_data']) {
@@ -374,6 +377,7 @@ async function test(name, fn) {
       assert.strictEqual(CoreDate.dateInZone(TOXIC_FIXTURES.PG_TIMESTAMPTZ_CROSS_UTC_DAY(), 'Asia/Shanghai'), '2026-12-05');
     });
   } finally {
+    tencentQuote.fetchTencentQuotes = realFetchTencentQuotes;
     global.fetch = realFetch;
     for (const u of ALL_USERS) await cleanupUser(u).catch(() => {});
     await pool.end();

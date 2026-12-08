@@ -1,7 +1,55 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-04T14:25:00+08:00",
+  "lastReviewed": "2026-12-08T11:35:00+08:00",
   "rules": [
+    {
+      "id": "NAV-LEDGER-INITIAL-BASIS-001",
+      "title": "主账本建仓/调仓/清仓/首笔交易与清空交易入口在账户尚无历史锚点且无权威导入快照时，必须在账户级事务锁内自动同步当日 manual_reconciliation 持仓基准快照（更新同日调仓数量、清理同日清仓残留、绝不覆盖既有历史/导入锚点）；实时价暂缺时自动入队 account_price_backfill 续批",
+      "implementation": {
+        "file": "server/services/accountPositionBasis.js",
+        "symbol": "syncInitialAccountPositionBasis"
+      },
+      "tests": [
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "真实路由分批建仓、同日调仓与清仓后，同日持仓基准快照精确收敛且次日净值闭合"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "账户已有历史锚点时，当日交易与调仓必须跳过基准同步且不改写既有快照"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "首次建仓遇实时价暂缺时，路由自动入队 account_price_backfill 受管任务"
+        }
+      ],
+      "owner": "持仓与净值",
+      "status": "implemented"
+    },
+    {
+      "id": "NAV-SNAPSHOT-VERIFIED-NO-CHANGE-001",
+      "title": "navSnapshot 在目标日零未闭合缺口且明确命中“无活跃持仓且现金归零（verified_no_holdings）”或“所持市场当日全休市（verified_markets_closed）”时必须显式返回 verifiedNoChange=true 及原因，避免误标 incomplete 阻断全站分区；有现金或有持仓缺基准快照时严禁伪装无变更",
+      "implementation": {
+        "file": "server/jobs/navSnapshot.js",
+        "symbol": "recordNavSnapshots"
+      },
+      "tests": [
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "已清空持仓但留有历史净值的账户，recordNavSnapshots 必须显式返回 verifiedNoChange=true（verified_no_holdings）"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "纯港股持仓账户在港股休市日（A 股开市日）必须显式返回 verifiedNoChange=true（verified_markets_closed）"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "负向红线：有活跃持仓却缺失基准快照时，必须返回 partial 且 missingCodes 包含「持仓基准快照」"
+        }
+      ],
+      "owner": "任务与告警治理",
+      "status": "implemented"
+    },
     {
       "id": "EXCHANGE-BOND-TARGET-DATE-001",
       "title": "交易所公告核心转债子阶段扫描上限使用目标交易日并保持历史恢复后的游标不回退",

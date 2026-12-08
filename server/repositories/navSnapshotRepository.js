@@ -19,7 +19,7 @@ async function select_market_fx_rates(params, client = pool) {
 }
 
 async function select_accounts_1(params, client = pool) {
-  return client.query(`SELECT username, account_name FROM accounts ORDER BY username, created_at`);
+  return client.query(`SELECT id, username, account_name FROM accounts ORDER BY username, created_at`);
 }
 
 async function select_nav_history(params, client = pool) {

@@ -66,6 +66,94 @@ async function countPositionSnapshots(params, client = pool) {
   return (rows[0] && rows[0].n) || 0;
 }
 
+// 检查该账户是否存在受保护的既有锚点：
+// ① 任意早于 targetDate 的快照（账户已建立历史锚点，当日买卖/调整应通过交易重放而非改写锚点）；
+// ② targetDate 当日或之后的非 manual_reconciliation 快照（如券商权威 imported 批次）。
+async function countProtectedPositionAnchors(params, client) {
+  if (!client || typeof client.query !== 'function') {
+    throw new Error('countProtectedPositionAnchors 必须在 withAccountBasisLock 事务内调用，不允许直接用连接池');
+  }
+  const [username, accountName, date] = params;
+  const { rows } = await client.query(
+    `SELECT count(*)::int AS n
+       FROM nav_position_snapshots
+      WHERE username = $1 AND account_name = $2
+        AND (snapshot_date < $3::date
+             OR (snapshot_date >= $3::date AND COALESCE(source, '') <> 'manual_reconciliation'))`,
+    [username, accountName, date]
+  );
+  return (rows[0] && rows[0].n) || 0;
+}
+
+// 首次建仓当日（已核验无受保护历史/权威锚点）清理同日已清仓或已删除的 manual_reconciliation 基准行。
+async function deleteStaleSameDayManualBasis(params, client) {
+  if (!client || typeof client.query !== 'function') {
+    throw new Error('deleteStaleSameDayManualBasis 必须在 withAccountBasisLock 事务内调用，不允许直接用连接池');
+  }
+  const [username, accountName, date] = params;
+  return client.query(
+    `DELETE FROM nav_position_snapshots s
+      WHERE s.username = $1 AND s.account_name = $2
+        AND s.snapshot_date = $3::date
+        AND s.source = 'manual_reconciliation'
+        AND NOT EXISTS (
+              SELECT 1 FROM positions p
+               WHERE p.username = s.username AND p.account_name = s.account_name
+                 AND p.code = s.instrument_code AND p.quantity > 0)`,
+    [username, accountName, date]
+  );
+}
+
+// 首次建仓当日（已核验无受保护历史/权威锚点）同步同日既有 manual_reconciliation 基准行的数量与有效价格，
+// 避免同日分批智能导入或 adjust 调仓后，同日快照停留在首批旧数量并因 tradeDay <= cutoff 遮蔽后续调整。
+async function updateSameDayManualBasisFromPositions(params, client) {
+  if (!client || typeof client.query !== 'function') {
+    throw new Error('updateSameDayManualBasisFromPositions 必须在 withAccountBasisLock 事务内调用，不允许直接用连接池');
+  }
+  const [username, accountName, date] = params;
+  return client.query(
+    `UPDATE nav_position_snapshots s
+        SET quantity = src.quantity,
+            price = src.price,
+            quote_currency = src.quote_currency,
+            fx_rate_to_cny = src.fx_rate_to_cny,
+            market_value_cny = src.market_value_cny,
+            account_id = COALESCE(s.account_id, src.account_id)
+       FROM (
+         SELECT p.code, p.quantity, px.price, p.account_id,
+                CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN 'HKD' ELSE 'CNY' END AS quote_currency,
+                CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END AS fx_rate_to_cny,
+                round((p.quantity * px.price * (CASE WHEN coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%' THEN fx.rate ELSE 1 END))::numeric, 2) AS market_value_cny
+           FROM positions p
+           CROSS JOIN LATERAL (
+             SELECT (SELECT rate::float8 FROM market.fx_rates
+                      WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date <= $3::date
+                      ORDER BY rate_date DESC, fetched_at DESC LIMIT 1) AS rate
+           ) fx
+           CROSS JOIN LATERAL (
+             SELECT coalesce(
+                      (SELECT d.price::float8 FROM daily_prices d
+                        WHERE d.username=p.username AND d.account_name=p.account_name
+                          AND d.code=p.code AND d.price_date=$3::date ORDER BY d.price_date DESC LIMIT 1),
+                      p.price::float8) AS price
+           ) px
+          WHERE p.username=$1 AND p.account_name=$2 AND p.quantity > 0
+            AND px.price > 0
+            AND NOT ((coalesce(p.market,'') = '港股' OR coalesce(p.subtype,'') LIKE '%港股%') AND fx.rate IS NULL)
+       ) src
+      WHERE s.username=$1 AND s.account_name=$2
+        AND s.snapshot_date=$3::date
+        AND s.source='manual_reconciliation'
+        AND s.instrument_code=src.code
+        AND (s.quantity IS DISTINCT FROM src.quantity
+             OR s.price IS DISTINCT FROM src.price
+             OR s.quote_currency IS DISTINCT FROM src.quote_currency
+             OR s.fx_rate_to_cny IS DISTINCT FROM src.fx_rate_to_cny
+             OR s.market_value_cny IS DISTINCT FROM src.market_value_cny)`,
+    [username, accountName, date]
+  );
+}
+
 // 账户级写锁：把同一账户的「读缺口 → 写入基准」串行化。
 //
 // 必须在【独立语句】里先拿锁，再执行写入，且两条语句在同一个显式事务/同一连接上：
@@ -175,6 +263,9 @@ module.exports = {
   selectPositionCodesMissingPrice,
   countPositionCodesMissingPrice,
   countPositionSnapshots,
+  countProtectedPositionAnchors,
+  deleteStaleSameDayManualBasis,
+  updateSameDayManualBasisFromPositions,
   selectUncoveredPositionDetails,
   selectUncoveredPositionCodes,
   withAccountBasisLock,

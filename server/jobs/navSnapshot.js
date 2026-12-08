@@ -271,6 +271,10 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
   const incompleteDates = [];
   const fixedDelistedCodes = new Set();
   let currentPerformance = data.performanceHistory;
+  // 精确追踪目标业务日的处置结论：仅当零未闭合缺口且目标日命中可核验的无变更条件
+  // （无活跃持仓 / 所持市场全休市 / 目标日无需处理）时返回 verifiedNoChange=true，
+  // 防止空仓留旧净值或纯港股休市账户把全站 nav_snapshot 分区误判为 incomplete。
+  let targetDateStatus = datesToProcess.includes(targetDate) ? null : 'verified_not_applicable';
   async function saveCanonical(rec) {
     try {
       const saved = await upsertNav(username, accountName, { ...rec, calculationMode: 'system' });
@@ -328,6 +332,7 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
       priceKind: reference.priceKind, suspensionEvidence: reference } : null;
   }
   for (const d of datesToProcess) {
+    const isTarget = d === targetDate;
     const anchor = latestPositionAnchor(d);
     const hasActivity = (data.positions || []).length > 0 || trades.some(t => tradeDay(t) <= d);
     const held = heldQty(d, anchor);
@@ -339,16 +344,32 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
         relevantMarkets.add(holdingMarket(position.subtype, position.quoteCurrency, position.market));
       });
     }
-    if (relevantMarkets.size === 0) continue;
+    if (relevantMarkets.size === 0) {
+      if (isTarget) {
+        const cashOnTarget = cashAsOf(d);
+        // 只有持仓与现金（含账户期初现金）均明确归零时，才属于可核验的无资产无变更；
+        // 有现金的账户绝不能冒充无资产跳过（遵守 nav-current-history-evidence 不变量）。
+        if (!cashOnTarget.incomplete && Number(cashOnTarget.value) === 0 && cashBase === 0) {
+          targetDateStatus = 'verified_no_holdings';
+        }
+      }
+      continue;
+    }
     const marketStates = {};
     for (const market of relevantMarkets) marketStates[market] = await stateFor(market, d);
-    if (![...relevantMarkets].some(market => marketStates[market].status === 'open')) continue;
+    if (![...relevantMarkets].some(market => marketStates[market].status === 'open')) {
+      if (isTarget) targetDateStatus = 'verified_markets_closed';
+      continue;
+    }
 
     const existing = navByDate.get(d);
     if (existing) {
       const projected = currentPerformance?.find(n => n.date === d);
       if (projected && projected.nav == null) {
         incompleteDates.push({ date: d, missingCodes: ['首页净值基准'], reason: projected.basisStatus });
+        if (isTarget) targetDateStatus = 'incomplete';
+      } else if (isTarget) {
+        targetDateStatus = 'recorded';
       }
       // 已有记录：保留不动，仅作续链锚点
       prev = { date: d, nav: existing.nav, totalAsset: (existing.totalAsset != null ? existing.totalAsset : (prev ? prev.totalAsset : 0)) };
@@ -358,6 +379,7 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     // 有持仓/交易数据时，必须先找到券商导入或人工校准快照；禁止退回到“从第一笔交易重算”的旧逻辑。
     if (!anchor && hasActivity) {
       incompleteDates.push({ date: d, missingCodes: ['持仓基准快照'] });
+      if (isTarget) targetDateStatus = 'incomplete';
       continue;
     }
     const hkOpen = marketStates.HK && marketStates.HK.status === 'open';
@@ -395,12 +417,14 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     }
     if (incomplete) {
       incompleteDates.push({ date: d, missingCodes: missingCodes.slice(0, 50) });
+      if (isTarget) targetDateStatus = 'incomplete';
       continue; // 缺任一基准持仓数据时不近似，交由统一任务重试/告警
     }
 
     const cash = cashAsOf(d);
     if (cash.incomplete) {
       incompleteDates.push({ date: d, missingCodes: ['HKD交易人民币结算额'] });
+      if (isTarget) targetDateStatus = 'incomplete';
       continue;
     }
     const totalAsset = cash.value + mvs.reduce(function (s, v) { return s + v; }, 0);
@@ -408,7 +432,11 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     usedPriceDates[d] = usedDateByCode;
 
     if (!prev) {
-      if (!await saveCanonical({ date: d, nav: 1.0, totalAsset: totalAsset, invested: invested, hkRate: hkRate })) continue;
+      if (!await saveCanonical({ date: d, nav: 1.0, totalAsset: totalAsset, invested: invested, hkRate: hkRate })) {
+        if (isTarget) targetDateStatus = 'incomplete';
+        continue;
+      }
+      if (isTarget) targetDateStatus = 'recorded';
       prev = { date: d, nav: 1.0, totalAsset: totalAsset }; affected++; continue;
     }
     let pcf = 0;
@@ -416,17 +444,25 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
     const baseAsset = prev.totalAsset + pcf;
     if (baseAsset <= 0) {
       incompleteDates.push({ date: d, missingCodes: ['有效续链资产基准'] });
+      if (isTarget) targetDateStatus = 'incomplete';
       continue;
     }
     const nav = chainNav(prev.nav, prev.totalAsset, totalAsset, pcf);
-    if (!await saveCanonical({ date: d, nav: nav, totalAsset: totalAsset, invested: invested, hkRate: hkRate })) continue;
+    if (!await saveCanonical({ date: d, nav: nav, totalAsset: totalAsset, invested: invested, hkRate: hkRate })) {
+      if (isTarget) targetDateStatus = 'incomplete';
+      continue;
+    }
+    if (isTarget) targetDateStatus = 'recorded';
     prev = { date: d, nav: nav, totalAsset: totalAsset }; affected++;
   }
+  const verifiedNoChange = incompleteDates.length === 0
+    && ['verified_no_holdings', 'verified_markets_closed', 'verified_not_applicable'].includes(targetDateStatus);
   return {
     cashIncome,
     ok: incompleteDates.length === 0,
     status: incompleteDates.length ? 'partial' : 'succeeded',
     days: affected,
+    ...(verifiedNoChange ? { verifiedNoChange: true, verifiedNoChangeReason: targetDateStatus } : {}),
     missingDates: incompleteDates.map(item => item.date),
     missingCodes: [...new Set(incompleteDates.flatMap(item => item.missingCodes))],
     diagnostics: incompleteDates,
@@ -457,19 +493,42 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
     const { rows: accountRows } = await repository.select_accounts_1();
     for (const account of accountRows) {
       const accountName = account.account_name;
+      const accountId = account.id ? String(account.id) : null;
       try {
         const r = await recordNavSnapshots(account.username, accountName, null, targetDate, fromDate);
         if (r && r.days > 0) { total += r.days; accountCount++; }
+        const failedBefore = failedAccounts.length;
         if (r && r.ok === false) {
-          failedAccounts.push({ accountName, missingDates: r.missingDates || [], missingCodes: r.missingCodes || [], diagnostics: r.diagnostics || [] });
+          failedAccounts.push({
+            ...(accountId ? { accountId } : {}),
+            accountName,
+            missingDates: r.missingDates || [],
+            missingCodes: r.missingCodes || [],
+            diagnostics: r.diagnostics || [],
+          });
         }
         const { rows: currentRows } = await repository.select_nav_history([account.username, accountName, targetDate]);
-        currentAccounts.push({ accountName, status: currentRows.length && !(r?.missingDates || []).includes(targetDate)
-          ? 'complete' : r?.verifiedNoChange && r?.ok === true ? 'verified_no_change' : 'incomplete' });
+        const accountStatus = currentRows.length && !(r?.missingDates || []).includes(targetDate)
+          ? 'complete' : r?.verifiedNoChange && r?.ok === true ? 'verified_no_change' : 'incomplete';
+        if (accountStatus === 'incomplete' && failedAccounts.length === failedBefore) {
+          failedAccounts.push({
+            ...(accountId ? { accountId } : {}),
+            accountName,
+            missingDates: [targetDate],
+            missingCodes: ['当日净值未生成'],
+            diagnostics: [{ date: targetDate, reason: 'target_date_not_recorded' }],
+          });
+        }
+        currentAccounts.push({
+          ...(accountId ? { accountId } : {}),
+          accountName,
+          status: accountStatus,
+          ...(r?.verifiedNoChangeReason ? { reason: r.verifiedNoChangeReason } : {}),
+        });
       } catch (e) {
         console.warn('[nav_snapshot] ' + account.username + '/' + accountName + ' 失败:', e.message);
-        failedAccounts.push({ accountName, error: e.message || String(e) });
-        currentAccounts.push({ accountName, status: 'incomplete' });
+        failedAccounts.push({ ...(accountId ? { accountId } : {}), accountName, error: e.message || String(e) });
+        currentAccounts.push({ ...(accountId ? { accountId } : {}), accountName, status: 'incomplete' });
       }
     }
     const currentComplete = repoRates?.ok !== false && currentAccounts.length > 0 && currentAccounts.every(account => ['complete', 'verified_no_change'].includes(account.status));

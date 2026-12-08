@@ -38,4 +38,48 @@ async function ensurePositionBasis(username, accountName, options = {}) {
   });
 }
 
-module.exports = { ensurePositionBasis };
+// 首次建仓当日（尚无任何更早锚点、且无当日/更晚权威导入快照）的实时基准同步：
+// 供智能导入批量建仓、手动期初建仓/调整、新账户首笔交易及删除/清空交易入口调用。
+// 若账户已存在 < date 的历史锚点或 >= date 的非 manual_reconciliation 权威快照，立刻安全跳过，
+// 绝不覆盖历史锚点或券商导入批次；若处于首次建仓当日，则同事务内清理已清仓证券、更新同日调仓数量
+// 并补写新增持仓，最后补后重读返回真实覆盖状态（partial_coverage 时由调用方入队 account_price_backfill）。
+async function syncInitialAccountPositionBasis(username, accountName, options = {}) {
+  if (!username || !accountName) return { created: 0, updated: 0, deleted: 0, reason: 'missing_scope', covered: false };
+  const date = options.date || todayShanghai(options.now);
+  return repository.withAccountBasisLock([username, accountName], async client => {
+    const protectedCount = await repository.countProtectedPositionAnchors([username, accountName, date], client);
+    if (protectedCount > 0) {
+      return {
+        created: 0,
+        updated: 0,
+        deleted: 0,
+        date,
+        protectedCount,
+        covered: true,
+        skipped: [],
+        reasons: {},
+        reason: 'anchor_already_exists',
+      };
+    }
+    const delResult = await repository.deleteStaleSameDayManualBasis([username, accountName, date], client);
+    const updResult = await repository.updateSameDayManualBasisFromPositions([username, accountName, date], client);
+    const insResult = await repository.insertBasisSnapshotsFromPositions([username, accountName, date], client);
+    const uncovered = await repository.selectUncoveredPositionDetails([username, accountName, date], client);
+    const skipped = uncovered.map(row => row.code);
+    const reasons = {};
+    uncovered.forEach(row => { reasons[row.reason] = (reasons[row.reason] || 0) + 1; });
+    return {
+      created: insResult.rowCount || 0,
+      updated: updResult.rowCount || 0,
+      deleted: delResult.rowCount || 0,
+      date,
+      protectedCount: 0,
+      covered: skipped.length === 0,
+      skipped,
+      reasons,
+      reason: skipped.length ? 'partial_coverage' : 'complete',
+    };
+  });
+}
+
+module.exports = { ensurePositionBasis, syncInitialAccountPositionBasis };

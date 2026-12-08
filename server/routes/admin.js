@@ -182,9 +182,9 @@ function audit(req, action, target, opt) {
   }).catch(function () {});
 }
 
-// 平台概览：总用户/管理员/禁用/账户数/今日新增/全平台总资产
+// 平台概览：总用户/后台员工（有效角色授权）/禁用/账户数/今日新增/全平台总资产
 router.get('/overview', asyncHandler(async (req, res) => {
-  res.json(await adminOverview());
+  res.json(await adminOverview(accessControl.adminPermissionCodes()));
 }));
 
 // 网站数据看板：独立只读权限 analytics.read，响应禁止缓存。

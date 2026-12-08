@@ -152,10 +152,22 @@
     }
   }
 
+  function preparePendingFilter(todoMode) {
+    state.page = 1;
+    state.status = '';
+    state.type = '';
+    state.author = '';
+    state.q = '';
+    state.from = '';
+    state.to = '';
+    state.todo = (todoMode === 'mine' || todoMode === 'unassigned' || todoMode === 'pending') ? todoMode : 'pending';
+  }
+
   // 最小桥：View（含 HTML 与 window.renderAdminFeedback）经此转调取数；state 供事件绑定读写筛选
   window.adminFeedbackPresenter = {
     state: state,
     load: renderAdminFeedback,
+    preparePendingFilter: preparePendingFilter,
     openDetail: openDetail,
     saveDetail: saveDetail,
     commentAction: commentAction,

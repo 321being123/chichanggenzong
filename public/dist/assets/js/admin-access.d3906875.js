@@ -448,6 +448,9 @@ async function openAccessAssign(username) {
       var privCnt = (out.payload && out.payload.privatizedBenchmarks && out.payload.privatizedBenchmarks.length) || 0;
       showToast('角色已保存' + (privCnt ? '（已同步撤回 ' + privCnt + ' 个公开标杆）' : ''));
       renderAccess();
+      if (window.SiteSession && typeof window.SiteSession.refreshProfile === 'function') {
+        window.SiteSession.refreshProfile({ reason: 'access-member-roles-saved' });
+      }
     });
   }
 }
@@ -773,6 +776,9 @@ function openRoleImpactConfirmModal(ctx) {
     if (ctx.mode === 'update') accessState.roleEditor = null;
     showToast(ctx.mode === 'toggle' ? (ctx.isActive ? '角色已重新启用' : '角色已停用（成员绑定已保留）') : '角色变更已保存');
     renderAccess();
+    if (window.SiteSession && typeof window.SiteSession.refreshProfile === 'function') {
+      window.SiteSession.refreshProfile({ reason: 'access-role-saved' });
+    }
   });
 }
 

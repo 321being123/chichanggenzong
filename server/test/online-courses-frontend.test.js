@@ -69,6 +69,15 @@ async function flush(ms = 30) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitFor(predicate, timeoutMs = 2500, label = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await flush(15);
+  }
+  throw new Error('等待异步渲染条件超时：' + label);
+}
+
 async function main() {
   await check('前台接缝：课程大厅 -> 学习页播放器 -> 课后作业互看预览 -> 零内联属性与加载收口', async () => {
     let viewPostCount = 0;
@@ -668,10 +677,14 @@ async function main() {
       });
 
       try {
-        env.window.renderAdminCourses();
-        await flush(80);
-
         const root = env.document.getElementById('view-courses');
+        env.window.renderAdminCourses();
+        await waitFor(
+          () => Boolean(root.querySelector('.crs-node-course-banner')) && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '课程三级节点横幅首次挂载'
+        );
+
         assertSettledUI(env, { rootSelector: '#view-courses' });
 
         // ---------- #227 断言：课程 -> 第 N 章 -> 课时 N.K 三级逻辑节点视觉与 DOM 结构清晰区分 ----------
@@ -712,21 +725,31 @@ async function main() {
 
         // 进入编辑课时页，核查顶栏三级节点归属面包屑
         userEvents.click(env.window, lessonNodes[0].querySelector('[data-acrs-act="edit-lesson"]'));
-        await flush(40);
+        await waitFor(() => Boolean(root.querySelector('.crs-editor-breadcrumb')), 2000, '课时编辑器面包屑渲染');
         const breadcrumb = root.querySelector('.crs-editor-breadcrumb');
         assert.ok(breadcrumb, '课时编辑页须展示三级节点归属面包屑');
         assert.ok(breadcrumb.querySelector('.crs-node-tag--course'), '面包屑须包含课程标签');
         assert.ok(breadcrumb.querySelector('.crs-node-tag--chapter'), '面包屑须包含章节标签');
         assert.ok(breadcrumb.querySelector('.crs-node-tag--lesson'), '面包屑须包含课时标签');
         userEvents.click(env.window, root.querySelector('[data-acrs-act="close-lesson-editor"]'));
-        await flush(40);
+        await waitFor(
+          () => Boolean(root.querySelector('.crs-node-course-banner')) && !root.querySelector('.crs-editor-breadcrumb'),
+          2000,
+          '关闭课时编辑器返回课程目录'
+        );
 
         // ---------- #226 断言：全部 4 类后台删除/移除动作经真实 client.js -> Express DELETE 顺畅闭环 ----------
         // 1) 移除助教（含 64 位十六进制毒性 ID）
         const removeStaffBtn = root.querySelector(`[data-acrs-act="remove-staff"][data-staff-id="${toxicStaffId}"]`);
         assert.ok(removeStaffBtn, '应渲染助教移除按钮');
         userEvents.click(env.window, removeStaffBtn);
-        await flush(60);
+        await waitFor(
+          () => toasts.includes('已移除课程工作人员')
+            && !root.querySelector(`[data-staff-id="${toxicStaffId}"]`)
+            && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '移除助教及课程详情回读完成'
+        );
         assert.ok(
           !toasts.some((t) => t.includes('is not a function')),
           '移除人员严禁再抛出 apiClient(...).delete is not a function: ' + toasts.join(' | ')
@@ -737,25 +760,46 @@ async function main() {
 
         // 2) 删除课时 602 + 601
         userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-lesson"][data-lesson-id="602"]'));
-        await flush(60);
+        await waitFor(
+          () => deleteCalls.some((c) => c.kind === 'lesson' && c.id === '602')
+            && !root.querySelector('[data-acrs-act="delete-lesson"][data-lesson-id="602"]')
+            && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '删除课时602及回读完成'
+        );
         userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-lesson"][data-lesson-id="601"]'));
-        await flush(60);
+        await waitFor(
+          () => Boolean(root.querySelector('.crs-lesson-tree-empty')) && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '删除课时601及空课时态回读完成'
+        );
         assert.ok(toasts.includes('课时已删除'));
         assert.ok(root.querySelector('.crs-lesson-tree-empty'), '删空本章课时后应展示本章暂无课时引导空态');
 
         // 3) 删除章节 501
         userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-chapter"][data-chapter-id="501"]'));
-        await flush(60);
+        await waitFor(
+          () => Boolean(root.querySelector('.crs-outline-empty')) && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '删除章节501及空章节态回读完成'
+        );
         assert.ok(toasts.includes('章节已删除'));
         assert.ok(root.querySelector('.crs-outline-empty'), '删空章节后应展示课程暂无章节引导空态');
 
         // 4) 删除课程 101
         userEvents.click(env.window, root.querySelector('[data-acrs-act="delete-course"]'));
-        await flush(60);
+        await waitFor(
+          () => toasts.includes('课程已删除')
+            && deleteCalls.length === 5
+            && !env.window.AdminCoursesPresenter.state.loading,
+          2500,
+          '删除课程101及列表回读完成'
+        );
         assert.ok(toasts.includes('课程已删除'));
         assert.strictEqual(deleteCalls.map((c) => c.kind).join(','), 'staff,lesson,lesson,chapter,course');
 
         assertSettledUI(env, { rootSelector: '#view-courses' });
+        await flush(15);
       } finally {
         env.close();
       }

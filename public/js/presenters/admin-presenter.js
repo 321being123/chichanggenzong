@@ -7,8 +7,31 @@
 // 后台登录身份与权限判断由 Presenter 持有；跳转和用户文字由 View 执行。
 var adminProfile = typeof adminProfile === 'object' ? adminProfile : null;
 var adminAuthEpoch = 0;
-async function checkAuth() {
+var adminDeniedSummaryKeys = {};
+
+function adminPermsSignature() {
+  if (window.SiteAuth && typeof window.SiteAuth.getPermissions === 'function') {
+    var saPerms = window.SiteAuth.getPermissions();
+    if (Array.isArray(saPerms) && (saPerms.length || !adminProfile)) {
+      return saPerms.slice().sort().join(',');
+    }
+  }
+  var perms = (typeof adminProfile !== 'undefined' && adminProfile && Array.isArray(adminProfile.permissions))
+    ? adminProfile.permissions
+    : [];
+  return perms.slice().sort().join(',');
+}
+
+function adminCurrentSubjectKey() {
+  var user = typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.username || '') : '';
+  var identity = typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.accountIdentity || '') : '';
+  return user + '|' + identity + '|' + adminPermsSignature();
+}
+
+async function checkAuth(opts) {
   var authEpoch = ++adminAuthEpoch;
+  var prevSubjectKey = adminCurrentSubjectKey();
+  var prevPermsSig = adminPermsSignature();
   try {
     var response = await adminFetchMe(), profile = response.payload;
     if (authEpoch !== adminAuthEpoch) return false;
@@ -21,18 +44,34 @@ async function checkAuth() {
       : (profile.role === 'admin' || Object.keys(caps).some(function (key) { return caps[key]; }));
     if (!hasAny) {
       adminProfile = null;
+      adminDeniedSummaryKeys = {};
       if (window.SiteAuth) window.SiteAuth.clear('not_staff');
       window.adminNavigateHome();
       return false;
     }
     adminProfile = profile;
-    if (window.SiteAuth) window.SiteAuth.setProfile(profile, { reason: 'admin-checkAuth' });
+    if (window.SiteAuth) {
+      window.SiteAuth.setProfile(profile, {
+        reason: (opts && opts.reason) || 'admin-checkAuth',
+        forceNotify: Boolean(opts && opts.forceNotify),
+      });
+    }
     window.adminShowIdentity(profile);
-    adminLoadWorkbenchBadges();
+    var nextSubjectKey = adminCurrentSubjectKey();
+    var nextPermsSig = adminPermsSignature();
+    if (prevSubjectKey !== nextSubjectKey) {
+      // 身份或权限集实际变化时清空旧 403 记忆（恢复授权后可正常重新取数）
+      adminDeniedSummaryKeys = {};
+    }
+    // 首屏启动由 checkAuth 拉取一次角标；启动完成后由 site:permissions-updated / site:permission-refreshed 合并刷新，避免双发与 403 循环
+    if (!window.__adminBootReady) {
+      adminLoadWorkbenchBadges();
+    }
     return true;
   } catch (error) {
     if (authEpoch === adminAuthEpoch) {
       adminProfile = null;
+      adminDeniedSummaryKeys = {};
       if (window.SiteAuth) window.SiteAuth.clear('error');
       window.adminNavigateLogin();
     }
@@ -42,33 +81,37 @@ async function checkAuth() {
 async function adminLogout() {
   adminAuthEpoch += 1;
   adminProfile = null;
+  adminDeniedSummaryKeys = {};
   if (window.SiteAuth) window.SiteAuth.clear('logout');
   await adminPostLogout();
   window.adminNavigateLoggedOut();
 }
 
 window.SiteSession = {
-  refreshProfile: function () { return checkAuth(); },
+  refreshProfile: function (opts) { return checkAuth(opts); },
   hasAction: function (code) { return window.SiteAuth ? window.SiteAuth.hasAction(code) : false; },
   getAccountIdentity: function () { return window.SiteAuth ? window.SiteAuth.getAccountIdentity() : ''; },
 };
 
-// ====== 身份＋序号守卫（通用） ======
+// ====== 身份＋权限签名＋序号守卫（通用） ======
 function adminBegin(state) {
   var authEpoch = adminAuthEpoch;
   var user = typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.username || '') : '';
   var identity = typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.accountIdentity || '') : '';
+  var permsSig = adminPermsSignature();
   if (state.ownerUser !== user || state.ownerIdentity !== identity) {
+    var hadPreviousOwner = Boolean(state.ownerUser || state.ownerIdentity);
     state.ownerUser = user; state.ownerIdentity = identity;
     state.seq = (state.seq || 0) + 1;
-    if (state.resetOnSwitch) state.resetOnSwitch();
+    if (hadPreviousOwner && state.resetOnSwitch) state.resetOnSwitch();
   }
   var seq = (state.seq = (state.seq || 0) + 1);
   return function current() {
     return state.seq === seq
       && authEpoch === adminAuthEpoch
       && user === (typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.username || '') : '')
-      && identity === (typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.accountIdentity || '') : '');
+      && identity === (typeof adminProfile !== 'undefined' && adminProfile ? String(adminProfile.accountIdentity || '') : '')
+      && permsSig === adminPermsSignature();
   };
 }
 
@@ -152,11 +195,18 @@ function adminPresenterHasAnyExplicit(codes) {
 }
 function adminSafeGet(url) {
   if (!window.siteApi || typeof window.siteApi.get !== 'function') return Promise.resolve(null);
-  return Promise.resolve().then(function () { return window.siteApi.get(url); }).catch(function () { return null; });
+  var denyKey = adminCurrentSubjectKey() + '|' + url;
+  if (adminDeniedSummaryKeys[denyKey]) return Promise.resolve(null);
+  return Promise.resolve().then(function () { return window.siteApi.get(url); }).then(function (r) {
+    if (r && r.status === 403) adminDeniedSummaryKeys[denyKey] = true;
+    return r;
+  }).catch(function () { return null; });
 }
 async function adminCollectAuthorizedSummary(includeDetails) {
   var out = { badges: {}, todos: [], jobsOverview: null, jobSlots: null, recentAudits: null, authorized: false };
-  var perms = adminProfile && Array.isArray(adminProfile.permissions) ? adminProfile.permissions : [];
+  var perms = (window.SiteAuth && typeof window.SiteAuth.getPermissions === 'function')
+    ? window.SiteAuth.getPermissions()
+    : (adminProfile && Array.isArray(adminProfile.permissions) ? adminProfile.permissions : []);
   if (!perms.length) return out;
   out.authorized = true;
   var tasks = [];
@@ -167,7 +217,7 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       var pending = list.reduce(function (sum, b) { return sum + (b && b.is_active !== false ? Number(b.pending_count || 0) : 0); }, 0);
       var approved = list.reduce(function (sum, b) { return sum + Number((b && b.approved_count) || 0); }, 0);
       out.badges.membership = pending;
-      out.todos.push({ view: 'membership', title: '社群会员待核对', count: pending, desc: '已通过 ' + approved + ' 人 · 支持粘贴手机号核对' });
+      out.todos.push({ order: 1, view: 'membership', filter: 'pending', title: '社群会员待核对', count: pending, desc: '已通过 ' + approved + ' 人 · 支持粘贴手机号核对' });
     }));
   }
   if (adminPresenterHasAnyExplicit(['holdings_review.handle', 'holdings_review.assign'])) {
@@ -177,18 +227,21 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       var mine = Number(pc.mine_pending || 0);
       var unassigned = Number(pc.unassigned_pending || 0);
       var total = mine + unassigned;
+      var canHandle = adminPresenterHasExplicitPerm('holdings_review.handle');
+      var hrFilter = (!canHandle || (mine === 0 && unassigned > 0)) ? 'unassigned' : 'mine';
       out.badges['holdings-review'] = total;
-      out.todos.push({ view: 'holdings-review', title: '持仓分析待处理', count: total, desc: '我的待办 ' + mine + ' · 待领队列 ' + unassigned });
+      out.todos.push({ order: 2, view: 'holdings-review', filter: hrFilter, title: '持仓分析待处理', count: total, desc: '我的待办 ' + mine + ' · 待领队列 ' + unassigned });
     }));
   }
-  if (adminPresenterHasAnyExplicit(['course.admin_all', 'course.grade'])) {
+  // 作业批改接口 /api/admin/courses/homeworks* 后端强制要求 course.grade（仅持有 course.admin_all 或 course.manage 不具备读作业权限）
+  if (adminPresenterHasExplicitPerm('course.grade')) {
     tasks.push(adminSafeGet('/api/admin/courses/homeworks?status=submitted').then(function (r) {
       if (!r || !r.ok || !r.payload) return;
       var counts = r.payload.counts || {};
       var submitted = counts.submitted != null ? Number(counts.submitted) : ((r.payload.items && r.payload.items.length) || 0);
       var rev = Number(counts.needs_revision || 0);
       out.badges.courses = submitted;
-      out.todos.push({ view: 'courses', title: '课程作业待批改', count: submitted, desc: '待学生订正 ' + rev + ' 份' });
+      out.todos.push({ order: 3, view: 'courses', filter: 'grading', title: '课程作业待批改', count: submitted, desc: '待学生订正 ' + rev + ' 份' });
     }));
   }
   if (adminPresenterHasExplicitPerm('feedback.read')) {
@@ -197,8 +250,9 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       var mine = Number(r.payload.mine || 0);
       var unassigned = Number(r.payload.unassigned || 0);
       var total = mine + unassigned;
+      var fbFilter = (mine > 0 && unassigned === 0) ? 'mine' : ((mine === 0 && unassigned > 0) ? 'unassigned' : 'pending');
       out.badges.feedback = total;
-      out.todos.push({ view: 'feedback', title: '用户反馈待跟进', count: total, desc: '待我处理 ' + mine + ' · 待领取 ' + unassigned });
+      out.todos.push({ order: 4, view: 'feedback', filter: fbFilter, title: '用户反馈待跟进', count: total, desc: '待我处理 ' + mine + ' · 待领取 ' + unassigned });
     }));
   }
   if (adminPresenterHasExplicitPerm('arbitrage.read')) {
@@ -206,7 +260,7 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       if (!r || !r.ok || !r.payload) return;
       var pending = Number(r.payload.total || 0);
       out.badges.arbitrage = pending;
-      out.todos.push({ view: 'arbitrage', title: '套利候选待审核', count: pending, desc: pending ? '有新抓取公告事件待审核' : '当前无待审候选' });
+      out.todos.push({ order: 5, view: 'arbitrage', filter: 'pending', title: '套利候选待审核', count: pending, desc: pending ? '有新抓取公告事件待审核' : '当前无待审候选' });
     }));
   }
   if (adminPresenterHasExplicitPerm('jobs.read')) {
@@ -216,15 +270,16 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       var counts = (r.payload.counts || []).reduce(function (m, i) { m[i.status] = Number(i.count || 0); return m; }, {});
       var alertGroups = (r.payload.alerts || []).reduce(function (s, i) { return s + Number(i.count || 0); }, 0);
       var badSlots = (counts.failed || 0) + (counts.blocked || 0) + (counts.degraded || 0);
-      var totalAlert = Math.max(badSlots, alertGroups);
+      var totalAlert = badSlots + alertGroups;
+      var jobsFilter = (alertGroups > 0 || badSlots === 0) ? 'alerts' : 'slots:abnormal';
       out.badges.jobs = totalAlert;
       out.todos.push({
-        view: 'jobs', title: '自动任务异常与告警', count: totalAlert, isAlert: totalAlert > 0,
-        desc: '今日成功 ' + (counts.succeeded || 0) + ' · 告警组 ' + alertGroups
+        order: 6, view: 'jobs', filter: jobsFilter, title: '自动任务异常与告警', count: totalAlert, isAlert: totalAlert > 0,
+        desc: '异常任务 ' + badSlots + ' · 告警组 ' + alertGroups + ' · 今日成功 ' + (counts.succeeded || 0)
       });
     }));
     if (includeDetails) {
-      tasks.push(adminSafeGet('/api/admin/jobs/slots?limit=8').then(function (r) {
+      tasks.push(adminSafeGet('/api/admin/jobs/slots?limit=50').then(function (r) {
         if (r && r.ok && r.payload) out.jobSlots = r.payload.list || [];
       }));
     }
@@ -235,6 +290,7 @@ async function adminCollectAuthorizedSummary(includeDetails) {
     }));
   }
   await Promise.all(tasks);
+  out.todos.sort(function (a, b) { return (a.order || 99) - (b.order || 99); });
   return out;
 }
 
@@ -357,6 +413,10 @@ async function loadArbCandidates(status) {
 function adminArbStatusFilterChange(status) {
   return loadArbCandidates(status || 'approved');
 }
+function adminArbPreparePendingFilter() {
+  adminArbCandidatesState.status = 'pending';
+}
+window.adminArbPreparePendingFilter = adminArbPreparePendingFilter;
 
 // 设置和休市日历状态、加载与身份守卫。
 var settingsTab = 'site';

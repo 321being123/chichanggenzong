@@ -64,6 +64,13 @@ function membershipRefreshView() {
   if (typeof renderAccess === 'function') return renderAccess();
 }
 
+window.adminMembershipPreparePendingFilter = function () {
+  membershipAdminState.filterStatus = 'pending';
+  membershipAdminState.filterBatchId = '';
+  membershipAdminState.filterSearch = '';
+  membershipAdminState.selectedIds = {};
+};
+
 async function loadMembershipAdminData() {
   var qs = 'limit=100&offset=0'
     + (membershipAdminState.filterBatchId ? '&batchId=' + encodeURIComponent(membershipAdminState.filterBatchId) : '')

@@ -523,6 +523,12 @@
     });
   }
 
+  window.adminHoldingsReviewPreparePendingFilter = function (scope) {
+    wb.activeDetail = null;
+    wb.status = 'open';
+    wb.scope = scope === 'unassigned' ? 'unassigned' : 'mine';
+  };
+
   window.renderAdminHoldingsReview = function () {
     bindWorkbenchEvents();
     var params = new URLSearchParams(window.location.search);

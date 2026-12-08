@@ -2,6 +2,9 @@
 let jobsPollTimer = null;
 let jobsVisibilityBound = false;
 let jobsActiveTab = 'slots';
+let jobsPendingSlotStatusFilter = null;
+let adminPermSyncScheduled = false;
+let adminLastSyncedPermSig = null;
 
 const VIEW_TITLES = {
   overview: '工作台总览',
@@ -93,6 +96,24 @@ function adminCanPermission(perm) {
 function adminCanAny(perms) {
   return (perms || []).some(function (p) { return adminCanPermission(p); });
 }
+function adminCanView(view) {
+  const key = view === 'users' ? 'access' : String(view || '');
+  if (!key) return false;
+  const perms = VIEW_PERMISSION[key];
+  if (perms && perms.length && !adminCanAny(perms)) return false;
+  const item = document.querySelector('.admin-menu-item[data-view="' + key.replace(/"/g, '') + '"]');
+  if (item && item.dataset.permission && !adminCanPermission(item.dataset.permission)) return false;
+  return Boolean(perms);
+}
+function adminCanTodoCard(view) {
+  if (view === 'membership') return adminCanPermission('access.manage');
+  if (view === 'holdings-review') return adminCanAny(['holdings_review.handle', 'holdings_review.assign']);
+  if (view === 'courses') return adminCanPermission('course.grade');
+  if (view === 'feedback') return adminCanPermission('feedback.read');
+  if (view === 'arbitrage') return adminCanPermission('arbitrage.read');
+  if (view === 'jobs') return adminCanPermission('jobs.read');
+  return adminCanView(view);
+}
 
 // Toast（复用风格，utils.js 未提供）
 function showToast(msg) {
@@ -177,25 +198,74 @@ function formatWorkerStatusLabel(raw) {
   return {
     online: '运行正常', active: '运行正常', ok: '运行正常', healthy: '运行正常',
     running: '正在执行', idle: '空闲待命', offline: '未响应', stale: '响应超时',
-    down: '已停止', unknown: '状态未知'
-  }[key] || '运行中';
+    stopped: '已停止', down: '已停止', unknown: '状态未知'
+  }[key] || '状态未知';
+}
+
+function resolveWorkerHealth(workers) {
+  const list = Array.isArray(workers) ? workers.filter(Boolean) : [];
+  const hasExplicitRole = list.some(function (w) { return Boolean(w && w.role); });
+  const workerCandidates = (hasExplicitRole
+    ? list.filter(function (w) { return String(w.role || '').trim().toLowerCase() === 'worker'; })
+    : list.slice()
+  ).sort(function (a, b) {
+    const ta = a && a.last_seen_at ? new Date(a.last_seen_at).getTime() : 0;
+    const tb = b && b.last_seen_at ? new Date(b.last_seen_at).getTime() : 0;
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+  if (!workerCandidates.length) {
+    return {
+      healthy: false,
+      shortLabel: '未响应',
+      detailStatus: '未响应',
+      fullText: '未检测到后台任务进程响应',
+    };
+  }
+  const primary = workerCandidates[0];
+  const key = String(primary.status || '').trim().toLowerCase();
+  const detailStatus = formatWorkerStatusLabel(key);
+  let healthy = false;
+  let shortLabel = detailStatus;
+  if (key === 'online' || key === 'running' || key === 'active' || key === 'ok' || key === 'healthy' || key === 'idle') {
+    healthy = true;
+    shortLabel = '正常';
+  }
+  return {
+    healthy: healthy,
+    shortLabel: shortLabel,
+    detailStatus: detailStatus,
+    fullText: '后台任务进程：' + detailStatus + '（最近响应 ' + fmtTime(primary.last_seen_at) + '）',
+  };
 }
 
 function formatWorkerHealthText(workers) {
-  const list = Array.isArray(workers) ? workers.slice() : [];
-  list.sort(function (a, b) { return (a.role === 'worker' ? 0 : 1) - (b.role === 'worker' ? 0 : 1); });
-  if (!list.length) return '未检测到后台任务进程响应';
-  const st = formatWorkerStatusLabel(list[0].status);
-  return '后台任务进程：' + st + '（最近响应 ' + fmtTime(list[0].last_seen_at) + '）';
+  return resolveWorkerHealth(workers).fullText;
+}
+
+function adminSyncTopbarWorkerStatus(jobsOverview) {
+  const statusEl = document.getElementById('admin-topbar-status');
+  if (!statusEl) return;
+  if (!jobsOverview || !adminCanPermission('jobs.read')) {
+    statusEl.innerHTML = '';
+    statusEl.hidden = true;
+    return;
+  }
+  const health = resolveWorkerHealth(jobsOverview.workers);
+  statusEl.innerHTML =
+    '<span class="admin-status-dot' + (health.healthy ? '' : ' admin-status-dot--danger') + '"></span>' +
+    '<span>后台任务进程：' + escapeHtml(health.shortLabel) + '</span>';
+  statusEl.hidden = false;
 }
 
 function adminPaintSidebarBadges(badges, jobsOverview) {
-  window.__adminLastBadges = { badges: badges || {}, jobsOverview: jobsOverview || null };
+  const safeJobsOverview = adminCanPermission('jobs.read') ? (jobsOverview || null) : null;
+  window.__adminLastBadges = { badges: badges || {}, jobsOverview: safeJobsOverview };
   ensureMenuDecorated();
   const map = badges || {};
   document.querySelectorAll('[data-menu-badge]').forEach(function (el) {
     const view = el.getAttribute('data-menu-badge') || '';
-    const n = Number(map[view] || 0);
+    const allowed = adminCanTodoCard(view);
+    const n = allowed ? Number(map[view] || 0) : 0;
     if (n > 0) {
       el.textContent = n > 99 ? '99+' : String(n);
       el.hidden = false;
@@ -204,15 +274,7 @@ function adminPaintSidebarBadges(badges, jobsOverview) {
       el.hidden = true;
     }
   });
-  const statusEl = document.getElementById('admin-topbar-status');
-  if (statusEl && jobsOverview) {
-    const workers = Array.isArray(jobsOverview.workers) ? jobsOverview.workers : [];
-    const healthy = workers.length > 0 && String(workers[0].status || 'online').toLowerCase() !== 'offline';
-    statusEl.innerHTML =
-      '<span class="admin-status-dot' + (healthy ? '' : ' admin-status-dot--danger') + '"></span>' +
-      '<span>后台任务进程：' + (healthy ? '正常' : '未响应') + '</span>';
-    statusEl.hidden = false;
-  }
+  adminSyncTopbarWorkerStatus(safeJobsOverview);
 }
 
 function setupMenu() {
@@ -234,7 +296,8 @@ function setupMenu() {
 // 显示态每次重算：撤权后刷新权限即可收起菜单，不需要重新登录；某分组全部无权时自动整组隐藏
 function applyMenuPermissions() {
   let firstVisible = null;
-  document.querySelectorAll('.admin-menu-item').forEach(function (item) {
+  const menuItems = document.querySelectorAll('.admin-menu-item');
+  menuItems.forEach(function (item) {
     const perms = VIEW_PERMISSION[item.dataset.view];
     let visible = !perms || !perms.length || adminCanAny(perms);
     if (visible && item.dataset.permission && !adminCanPermission(item.dataset.permission)) visible = false;
@@ -250,25 +313,104 @@ function applyMenuPermissions() {
     group.style.display = anyVisible ? '' : 'none';
   });
   // 当前视图被撤权后落到首个仍有权限的模块，避免停在无权页面
+  if (!adminCanPermission('jobs.read') && jobsPollTimer) {
+    clearInterval(jobsPollTimer);
+    jobsPollTimer = null;
+  }
   const active = document.querySelector('.admin-menu-item.active');
-  if (active && active.style.display === 'none' && firstVisible) switchView(firstVisible.dataset.view);
+  if (menuItems.length > 0 && !firstVisible) {
+    adminNavigateHome();
+    return;
+  }
+  if (active && active.style.display === 'none' && firstVisible) {
+    switchView(firstVisible.dataset.view);
+  }
+}
+
+function adminCurrentPermSig() {
+  return adminPermissions().slice().sort().join(',');
+}
+
+function adminHandlePermissionsChanged() {
+  if (!window.__adminBootReady) return;
+  applyMenuPermissions();
+  const prev = window.__adminLastBadges || { badges: {}, jobsOverview: null };
+  adminPaintSidebarBadges(prev.badges, adminCanPermission('jobs.read') ? prev.jobsOverview : null);
+  if (window.__adminCurrentView === 'overview' && adminCanView('overview') && window.__adminLastOverviewPayload) {
+    adminPaintOverview(window.__adminLastOverviewPayload.d, window.__adminLastOverviewPayload.extra);
+  }
+  const nextSig = adminCurrentPermSig();
+  if (nextSig === adminLastSyncedPermSig || adminPermSyncScheduled) return;
+  adminPermSyncScheduled = true;
+  Promise.resolve().then(function () {
+    adminPermSyncScheduled = false;
+    const settledSig = adminCurrentPermSig();
+    if (settledSig === adminLastSyncedPermSig) return;
+    adminLastSyncedPermSig = settledSig;
+    if (typeof window.adminLoadWorkbenchBadges === 'function') {
+      window.adminLoadWorkbenchBadges();
+    }
+    if (window.__adminCurrentView === 'overview' && adminCanView('overview') && typeof window.adminLoadOverview === 'function') {
+      window.adminLoadOverview();
+    }
+  });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('site:permissions-updated', adminHandlePermissionsChanged);
+  window.addEventListener('site:permission-refreshed', adminHandlePermissionsChanged);
 }
 
 function adminSwitchViewAct(view) {
   if (view) switchView(String(view));
 }
 
+function adminOpenTodoAct(view, filter) {
+  const targetView = String(view || '');
+  const targetFilter = String(filter || '');
+  if (!targetView || !adminCanView(targetView)) return;
+  if (targetView === 'membership' && typeof window.adminMembershipPreparePendingFilter === 'function') {
+    window.adminMembershipPreparePendingFilter();
+  } else if (targetView === 'holdings-review' && typeof window.adminHoldingsReviewPreparePendingFilter === 'function') {
+    window.adminHoldingsReviewPreparePendingFilter(targetFilter);
+  } else if (targetView === 'courses' && window.AdminCoursesPresenter && typeof window.AdminCoursesPresenter.preparePendingGrading === 'function') {
+    window.AdminCoursesPresenter.preparePendingGrading();
+  } else if (targetView === 'feedback' && window.adminFeedbackPresenter && typeof window.adminFeedbackPresenter.preparePendingFilter === 'function') {
+    window.adminFeedbackPresenter.preparePendingFilter(targetFilter);
+  } else if (targetView === 'arbitrage' && typeof window.adminArbPreparePendingFilter === 'function') {
+    window.adminArbPreparePendingFilter();
+  } else if (targetView === 'jobs') {
+    if (targetFilter.indexOf('slots:') === 0) {
+      jobsActiveTab = 'slots';
+      jobsPendingSlotStatusFilter = targetFilter.slice(6);
+    } else {
+      jobsActiveTab = 'alerts';
+      jobsPendingSlotStatusFilter = '';
+    }
+  }
+  switchView(targetView, { keepSubQuery: targetView === 'courses', subQuery: targetView === 'courses' ? 'grading' : '' });
+}
+
 function adminRefreshCurrentView() {
   const view = window.__adminCurrentView || 'overview';
   if (typeof window.adminLoadWorkbenchBadges === 'function') window.adminLoadWorkbenchBadges();
-  switchView(view);
+  switchView(view, { preserveQuery: true });
 }
 
-function switchView(view) {
+function switchView(view, navOpts) {
+  const opts = navOpts || {};
   // 旧链接兼容：原「用户管理」导向合并后的「账号与权限 → 用户」子页
   if (view === 'users') {
     view = 'access';
     if (typeof accessState === 'object' && accessState) accessState.tab = 'users';
+  }
+  const menuItems = document.querySelectorAll('.admin-menu-item');
+  if (menuItems.length > 0 && !adminCanView(view)) {
+    const fallbackItem = Array.prototype.find.call(
+      menuItems,
+      function (item) { return item.style.display !== 'none' && adminCanView(item.dataset.view); }
+    );
+    if (!fallbackItem) return;
+    view = fallbackItem.dataset.view;
   }
   if (view !== 'jobs' && jobsPollTimer) { clearInterval(jobsPollTimer); jobsPollTimer = null; }
   document.querySelectorAll('.admin-menu-item').forEach(function (i) {
@@ -283,12 +425,29 @@ function switchView(view) {
   if (title) title.textContent = VIEW_TITLES[view] || '管理后台';
   const groupTitle = document.getElementById('admin-group-title');
   if (groupTitle) groupTitle.textContent = VIEW_GROUPS[view] || '后台管理';
+  const prevView = window.__adminCurrentView;
   window.__adminCurrentView = view;
   try {
     const url = new URL(window.location.href);
-    if (url.searchParams.get('view') !== view) {
-      url.searchParams.set('view', view);
-      window.history.replaceState(null, '', url.pathname + '?' + url.searchParams.toString());
+    const switchingModule = Boolean(prevView && prevView !== view);
+    if (!opts.preserveQuery && switchingModule) {
+      ['sub', 'homework', 'attempt', 'request', 'notification'].forEach(function (k) {
+        url.searchParams.delete(k);
+      });
+    }
+    if (opts.keepSubQuery && opts.subQuery) {
+      url.searchParams.set('sub', opts.subQuery);
+    } else if (!opts.preserveQuery && !switchingModule && view === 'holdings-review' && !opts.keepRequestQuery) {
+      // 从速办卡进入持仓分析列表时清理可能残留的单据详情参数
+      if (url.searchParams.has('request') && prevView === 'overview') {
+        url.searchParams.delete('request');
+        url.searchParams.delete('notification');
+      }
+    }
+    url.searchParams.set('view', view);
+    const nextHref = url.pathname + '?' + url.searchParams.toString();
+    if ((window.location.pathname + window.location.search) !== nextHref) {
+      window.history.replaceState(null, '', nextHref);
     }
   } catch (_) {}
   if (view === 'overview') renderOverview();
@@ -326,6 +485,7 @@ function renderOverview() {
 }
 function adminPaintOverview(d, extra) {
   const el = document.getElementById('view-overview'); if (!el) return;
+  window.__adminLastOverviewPayload = { d: d || {}, extra: extra || null };
   const metrics = [
     { label: '平台总用户', value: d.totalUsers ?? 0, sub: '全部注册账号' },
     { label: '今日新增用户', value: d.todayNewUsers ?? 0, sub: '今日新注册' },
@@ -342,7 +502,8 @@ function adminPaintOverview(d, extra) {
     '</div>';
   }).join('') + '</div>';
 
-  const todos = extra && Array.isArray(extra.todos) ? extra.todos : [];
+  const rawTodos = extra && Array.isArray(extra.todos) ? extra.todos : [];
+  const todos = rawTodos.filter(function (t) { return t && adminCanTodoCard(t.view); });
   if (todos.length) {
     const pendingSum = todos.reduce(function (s, t) { return s + Number(t.count || 0); }, 0);
     html += '<div class="admin-panel-card">' +
@@ -353,7 +514,7 @@ function adminPaintOverview(d, extra) {
       '<div class="admin-todo-grid">' + todos.map(function (t) {
         const n = Number(t.count || 0);
         const cls = 'admin-todo-card' + (t.isAlert && n > 0 ? ' has-alert' : (n > 0 ? ' has-pending' : ''));
-        return '<button type="button" class="' + cls + '" data-act="adminSwitchViewAct" data-arg1="' + escapeHtml(t.view) + '">' +
+        return '<button type="button" class="' + cls + '" data-act="adminOpenTodoAct" data-arg1="' + escapeHtml(t.view) + '" data-arg2="' + escapeHtml(t.filter || '') + '">' +
           '<span class="admin-todo-top">' +
             '<span class="admin-todo-name">' + escapeHtml(t.title) + '</span>' +
             '<span class="admin-todo-num">' + n + '</span>' +
@@ -364,43 +525,81 @@ function adminPaintOverview(d, extra) {
     '</div>';
   }
 
-  const hasSlots = extra && Array.isArray(extra.jobSlots);
-  const hasAudits = extra && Array.isArray(extra.recentAudits);
+  const hasSlots = adminCanPermission('jobs.read') && extra && (Array.isArray(extra.jobSlots) || Boolean(extra.jobsOverview));
+  const hasAudits = adminCanPermission('audit.read') && extra && Array.isArray(extra.recentAudits);
   if (hasSlots || hasAudits) {
     html += '<div class="admin-overview-split">';
     if (hasSlots) {
-      const sortedSlots = extra.jobSlots.slice().sort(function (a, b) {
+      const allSlots = Array.isArray(extra.jobSlots) ? extra.jobSlots : [];
+      const ovCounts = (extra.jobsOverview && Array.isArray(extra.jobsOverview.counts))
+        ? extra.jobsOverview.counts.reduce(function (m, i) { m[i.status] = Number(i.count || 0); return m; }, {})
+        : {};
+      const countSum = Object.keys(ovCounts).reduce(function (s, k) { return s + Number(ovCounts[k] || 0); }, 0);
+      const plannedTotal = Math.max(countSum, allSlots.length);
+      const succeededTotal = ovCounts.succeeded != null
+        ? Number(ovCounts.succeeded)
+        : allSlots.filter(function (s) { return s.status === 'succeeded' || s.status === 'done'; }).length;
+      const waitingPendingExtra = allSlots.filter(function (s) {
+        return s.status === 'pending' && Boolean(s.waiting_state && s.waiting_state.waiting);
+      }).length;
+      const waitingTotal = (ovCounts.waiting_readiness != null
+        ? Number(ovCounts.waiting_readiness)
+        : allSlots.filter(function (s) { return s.status === 'waiting_readiness'; }).length) + waitingPendingExtra;
+      const abnormalTotal = (ovCounts.failed != null || ovCounts.blocked != null || ovCounts.degraded != null)
+        ? (Number(ovCounts.failed || 0) + Number(ovCounts.blocked || 0) + Number(ovCounts.degraded || 0))
+        : allSlots.filter(function (s) { return s.status === 'failed' || s.status === 'blocked' || s.status === 'degraded'; }).length;
+
+      const sortedSlots = allSlots.slice().sort(function (a, b) {
         const rank = function (s) {
           if (s.status === 'failed' || s.status === 'blocked' || s.status === 'degraded') return 0;
-          if (s.status === 'running') return 1;
-          return 2;
+          if (s.status === 'running' || (s.is_late && s.status === 'pending')) return 1;
+          if (s.status === 'waiting_readiness' || (s.waiting_state && s.waiting_state.waiting)) return 2;
+          if (s.status === 'succeeded' || s.status === 'done') return 3;
+          return 4;
         };
-        return rank(a) - rank(b);
-      }).slice(0, 6);
+        const dr = rank(a) - rank(b);
+        if (dr !== 0) return dr;
+        const ta = new Date(a.updated_at || a.scheduled_for || 0).getTime() || 0;
+        const tb = new Date(b.updated_at || b.scheduled_for || 0).getTime() || 0;
+        return tb - ta;
+      }).slice(0, 5);
       const slotRows = sortedSlots.length ? sortedSlots.map(function (slot) {
         const waiting = Boolean(slot.waiting_state && slot.waiting_state.waiting);
+        const detailBtn = slot.slot_id != null
+          ? '<button type="button" class="btn btn-outline btn-xs" data-act="openJobSlotDetail" data-arg1="' + Number(slot.slot_id) + '">详情</button>'
+          : '—';
         return '<tr>' +
           '<td>' + escapeHtml(formatSlotDisplayName(slot)) + '</td>' +
           '<td>' + fmtTime(slot.scheduled_for) + '</td>' +
           '<td>' + jobSlotStatusTag(slot.status, slot.is_late, waiting) + '</td>' +
           '<td>' + escapeHtml(slot.data_as_of ? String(slot.data_as_of).slice(0, 10) : '—') + '</td>' +
+          '<td class="biz-table-nowrap">' + detailBtn + '</td>' +
         '</tr>';
-      }).join('') : '<tr><td colspan="4" class="biz-table-state-cell">今日暂无任务计划</td></tr>';
+      }).join('') : '<tr><td colspan="5" class="biz-table-state-cell">今日暂无任务计划</td></tr>';
       html += '<div class="admin-panel-card">' +
         '<div class="admin-panel-head">' +
           '<h3 class="admin-panel-title">今日自动任务动态</h3>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="jobs">查看全部</button>' +
         '</div>' +
-        '<div class="biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>计划时间</th><th>状态</th><th>数据日期</th></tr></thead><tbody>' + slotRows + '</tbody></table></div>' +
+        '<div class="admin-job-health-bar">' +
+          '<span>计划总数 <b>' + plannedTotal + '</b></span>' +
+          '<span>已成功 <b class="u-c-good">' + succeededTotal + '</b></span>' +
+          '<span>等待复查 <b>' + waitingTotal + '</b></span>' +
+          '<span>异常 <b' + (abnormalTotal > 0 ? ' class="u-c-danger"' : '') + '>' + abnormalTotal + '</b></span>' +
+        '</div>' +
+        '<div class="biz-table-scroll"><table class="biz-table"><thead><tr><th>任务</th><th>计划时间</th><th>状态</th><th>数据日期</th><th>操作</th></tr></thead><tbody>' + slotRows + '</tbody></table></div>' +
       '</div>';
     }
     if (hasAudits) {
-      const auditRows = extra.recentAudits.slice(0, 6).map(function (x) {
+      const auditRows = extra.recentAudits.slice(0, 8).map(function (x) {
         const actText = adminAuditActionLabel(x.action);
+        const isFail = x && x.result === 'failure';
+        const tagCls = isFail ? 'tag tag-over' : 'tag';
+        const suffix = isFail ? '（失败）' : '';
         return '<tr>' +
           '<td>' + escapeHtml(String(x.created_at || '').slice(5, 19)) + '</td>' +
           '<td>' + escapeHtml(x.actor || '—') + '</td>' +
-          '<td><span class="tag" title="' + escapeHtml(x.action || '') + '">' + escapeHtml(actText) + '</span></td>' +
+          '<td><span class="' + tagCls + '" title="' + escapeHtml(x.action || '') + '">' + escapeHtml(actText + suffix) + '</span></td>' +
           '<td>' + escapeHtml(x.target || '—') + '</td>' +
         '</tr>';
       }).join('') || '<tr><td colspan="4" class="biz-table-state-cell">暂无操作记录</td></tr>';
@@ -705,6 +904,7 @@ const JOB_LABELS = {
   system_retention: '系统数据保留与投影对账清理',
   manual_backfill: '手动补漏收盘数据',
   manual_holiday_sync: '手动核对休市日历',
+  worker_health: '后台任务进程健康监控',
 };
 const JOB_FIELD_LABELS = {
   reason: '执行原因', executable: '执行程序', retryOf: '关联重试', ok: '执行结果', source: '数据来源', bootstrap: '是否首次初始化',
@@ -849,6 +1049,7 @@ const JOB_PURPOSE = {
   system_retention: ['系统维护', '每日 04:00 清理过期数据并抽样核对市净率月度汇总'],
   manual_backfill: ['手动操作', '人工触发补漏收盘数据'],
   manual_holiday_sync: ['手动操作', '人工核对并更新休市日历'],
+  worker_health: ['后台任务进程', '监控独立后台任务进程心跳是否按时更新'],
 };
 function jobPurpose(job) {
   if (!job) return null;
@@ -1483,17 +1684,22 @@ function adminPaintJobs(data) {
     }
     const workerText = formatWorkerHealthText(overview.workers || []);
     const workerEl = document.getElementById('job-worker-status'); if (workerEl) workerEl.textContent = workerText;
+    adminSyncTopbarWorkerStatus(overview);
+    const statusFilterVal = (document.getElementById('job-status-filter') || {}).value || '';
+    const visibleSlots = statusFilterVal === 'abnormal'
+      ? slots.filter(function (s) { return s.status === 'failed' || s.status === 'blocked' || s.status === 'degraded'; })
+      : slots;
     const setTabCount = function (id, val, danger) {
       const cEl = document.getElementById(id);
       if (!cEl) return;
       cEl.textContent = String(val);
       cEl.classList.toggle('admin-seg-count--danger', Boolean(danger && val > 0));
     };
-    setTabCount('jobs-tab-count-slots', slots.length, false);
+    setTabCount('jobs-tab-count-slots', visibleSlots.length, statusFilterVal === 'abnormal');
     setTabCount('jobs-tab-count-alerts', alerts.length, true);
     setTabCount('jobs-tab-count-history', alertHistory.length, false);
     setTabCount('jobs-tab-count-runs', (runs.recent && runs.recent.length) || 0, false);
-    if (slotBody) slotBody.innerHTML = slots.length ? slots.map(renderJobSlotRow).join('') : '<tr><td colspan="7" class="biz-table-state-cell">暂无计划</td></tr>';
+    if (slotBody) slotBody.innerHTML = visibleSlots.length ? visibleSlots.map(renderJobSlotRow).join('') : '<tr><td colspan="7" class="biz-table-state-cell">暂无计划</td></tr>';
     const freshness = document.getElementById('jobs-freshness');
     if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return formatSlotDisplayName(slot) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
     if (runBody) runBody.innerHTML = runs.recent && runs.recent.length ? runs.recent.map(function (j) {
@@ -1521,23 +1727,34 @@ function adminPaintJobsError() {
 
 function ensureJobMonitorControls() {
   const host = document.getElementById('jobs-slots-filters') || document.getElementById('jobs-summary');
-  if (!host || document.getElementById('job-status-filter')) return;
-  const barHtml =
-    '<div class="filter-bar">' +
-      '<label>日期 <input id="job-date-filter" type="date" data-act="loadJobsData"></label>' +
-      '<label>任务状态 <select id="job-status-filter" data-act="loadJobsData">' +
-        '<option value="">全部</option><option value="pending">待执行</option><option value="running">运行中</option>' +
-        '<option value="failed">失败</option><option value="blocked">阻塞</option><option value="degraded">降级</option>' +
-        '<option value="succeeded">成功</option></select></label>' +
-      '<label>分类 <select id="job-category-filter" data-act="loadJobsData"><option value="">全部分类</option><option value="data_sync">数据同步</option><option value="system">系统任务</option></select></label>' +
-      '<label>触发方式 <select id="job-trigger-filter" data-act="loadJobsData"><option value="">全部触发</option><option value="scheduled">定时</option><option value="manual_retry">人工补跑</option><option value="auto_retry">自动重试</option></select></label>' +
-      '<label>关键词 <input id="job-keyword-filter" type="search" placeholder="任务或错误内容"></label>' +
-    '</div>' +
-    '<div id="jobs-freshness" class="u-mb-10"></div>';
-  if (host.id === 'jobs-slots-filters') host.innerHTML = barHtml;
-  else host.insertAdjacentHTML('afterend', barHtml);
-  const kw = document.getElementById('job-keyword-filter');
-  if (kw) kw.addEventListener('keydown', function (event) { if (event.key === 'Enter') loadJobsData(); });
+  if (!host) return;
+  if (!document.getElementById('job-status-filter')) {
+    const barHtml =
+      '<div class="filter-bar">' +
+        '<label>日期 <input id="job-date-filter" type="date" data-act="loadJobsData"></label>' +
+        '<label>任务状态 <select id="job-status-filter" data-act="loadJobsData">' +
+          '<option value="">全部</option><option value="abnormal">待处理异常</option><option value="pending">待执行</option><option value="running">运行中</option>' +
+          '<option value="failed">失败</option><option value="blocked">阻塞</option><option value="degraded">降级</option>' +
+          '<option value="succeeded">成功</option></select></label>' +
+        '<label>分类 <select id="job-category-filter" data-act="loadJobsData"><option value="">全部分类</option><option value="data_sync">数据同步</option><option value="system">系统任务</option></select></label>' +
+        '<label>触发方式 <select id="job-trigger-filter" data-act="loadJobsData"><option value="">全部触发</option><option value="scheduled">定时</option><option value="manual_retry">人工补跑</option><option value="auto_retry">自动重试</option></select></label>' +
+        '<label>关键词 <input id="job-keyword-filter" type="search" placeholder="任务或错误内容"></label>' +
+      '</div>' +
+      '<div id="jobs-freshness" class="u-mb-10"></div>';
+    if (host.id === 'jobs-slots-filters') host.innerHTML = barHtml;
+    else host.insertAdjacentHTML('afterend', barHtml);
+    const kw = document.getElementById('job-keyword-filter');
+    if (kw) kw.addEventListener('keydown', function (event) { if (event.key === 'Enter') loadJobsData(); });
+  }
+  if (jobsPendingSlotStatusFilter !== null) {
+    const stEl = document.getElementById('job-status-filter');
+    if (stEl) stEl.value = jobsPendingSlotStatusFilter;
+    ['job-date-filter', 'job-category-filter', 'job-trigger-filter', 'job-keyword-filter'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    jobsPendingSlotStatusFilter = null;
+  }
 }
 
 function jobSlotQuery() {
@@ -1549,7 +1766,8 @@ function jobSlotQuery() {
   return fields.reduce(function (query, item) {
     const el = document.getElementById(item[1]);
     const value = el && el.value ? String(el.value).trim() : '';
-    return value ? query + '&' + item[0] + '=' + encodeURIComponent(value) : query;
+    if (!value || (item[0] === 'status' && value === 'abnormal')) return query;
+    return query + '&' + item[0] + '=' + encodeURIComponent(value);
   }, '');
 }
 
@@ -2720,10 +2938,14 @@ async function submitArbEdit(caseId) {
   if (!ok) return;
   setupMenu();
   applyMenuPermissions();
-  // 从首个已授权的后台模块进入：没有概览权限的账号不会被留在无权页面
-  const requestedView = new URLSearchParams(window.location.search).get('view');
-  const requestedItem = requestedView
-    ? document.querySelector('.admin-menu-item[data-view="' + requestedView.replace(/"/g, '') + '"]')
+  adminLastSyncedPermSig = adminCurrentPermSig();
+  window.__adminBootReady = true;
+  // 从首个已授权的后台模块进入：没有概览权限的账号不会被留在无权页面；兼容旧 ?view=users 导向账号与权限「用户」子页
+  const rawRequestedView = new URLSearchParams(window.location.search).get('view');
+  const isLegacyUsersRequest = rawRequestedView === 'users';
+  const lookupView = isLegacyUsersRequest ? 'access' : rawRequestedView;
+  const requestedItem = lookupView
+    ? document.querySelector('.admin-menu-item[data-view="' + lookupView.replace(/"/g, '') + '"]')
     : null;
   const active = document.querySelector('.admin-menu-item.active');
   const firstVisible = Array.prototype.find.call(
@@ -2731,9 +2953,9 @@ async function submitArbEdit(caseId) {
     function (item) { return item.style.display !== 'none'; }
   );
   const startView = (requestedItem && requestedItem.style.display !== 'none')
-    ? requestedItem.dataset.view
+    ? (isLegacyUsersRequest ? 'users' : requestedItem.dataset.view)
     : ((active && active.style.display !== 'none')
       ? active.dataset.view
       : (firstVisible ? firstVisible.dataset.view : 'overview'));
-  switchView(startView);
+  switchView(startView, { preserveQuery: true });
 })();

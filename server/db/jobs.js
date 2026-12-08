@@ -61,10 +61,46 @@ async function adminJobRuns(limit = 50) {
 }
 
 // ====== 管理后台：平台概览聚合（供后台仪表盘）======
-async function adminOverview() {
+// 后台管理人员（adminUsers）统计口径与 requireStaff / isStaffActor 严格同源：
+// 仅统计当前状态为 active、主体一致且持有未过期启用角色（含任一 scope='admin' 动作权限）的有效员工。
+const DEFAULT_ADMIN_PERMISSIONS = Object.freeze([
+  'holdings_review.handle', 'holdings_review.assign',
+  'course.admin_all', 'course.manage', 'course.grade',
+  'articles.moderate',
+  'feedback.read', 'feedback.read_private', 'feedback.handle', 'feedback.assign',
+  'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing', 'feedback.release', 'feedback.verify',
+  'users.read', 'users.status', 'users.reset_password', 'users.delete',
+  'system.overview_read', 'audit.read', 'analytics.read',
+  'settings.read', 'settings.write',
+  'brokers.read', 'brokers.write',
+  'integrations.read', 'integrations.write',
+  'jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts',
+  'arbitrage.read', 'arbitrage.review', 'arbitrage.sync',
+  'access.manage', 'notifications.broadcast', 'ops.manage', 'users.manage',
+]);
+
+async function adminOverview(adminPermissions) {
+  const staffPermissions = Array.isArray(adminPermissions) && adminPermissions.length
+    ? adminPermissions
+    : DEFAULT_ADMIN_PERMISSIONS;
   const [u, admin, dis, acct, today, asset] = await Promise.all([
     pool.query('SELECT COUNT(*)::int AS c FROM users'),
-    pool.query("SELECT COUNT(*)::int AS c FROM users WHERE role='admin'"),
+    pool.query(
+      `SELECT COUNT(*)::int AS c
+         FROM public.users u
+        WHERE u.status = 'active'
+          AND EXISTS (
+            SELECT 1
+              FROM public.auth_member_roles mr
+              JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active = TRUE
+              JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
+             WHERE mr.username = u.username
+               AND mr.subject_id = u.subject_id
+               AND (mr.expires_at IS NULL OR mr.expires_at > now())
+               AND rp.permission = ANY($1::text[])
+          )`,
+      [staffPermissions]
+    ),
     pool.query("SELECT COUNT(*)::int AS c FROM users WHERE status<>'active'"),
     pool.query('SELECT COUNT(*)::int AS c FROM accounts'),
     pool.query('SELECT COUNT(*)::int AS c FROM users WHERE created_at::date = CURRENT_DATE'),
@@ -91,4 +127,5 @@ module.exports = {
   finishJobRun,
   adminJobRuns,
   adminOverview,
+  DEFAULT_ADMIN_PERMISSIONS,
 };

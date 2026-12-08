@@ -338,6 +338,9 @@ function isAdminPermission(code) {
 function assignablePermissionCodes() {
   return permissionCodes().filter(isAssignablePermission);
 }
+function adminPermissionCodes() {
+  return permissionCodes().filter(isAdminPermission);
+}
 function roleDefinition(code) {
   return BUILTIN_ROLES.find(function (r) { return r.code === code; }) || null;
 }
@@ -1275,6 +1278,7 @@ module.exports = {
   LEGACY_CAPABILITY_MAP,
   permissionCodes,
   assignablePermissionCodes,
+  adminPermissionCodes,
   isKnownPermission,
   isAssignablePermission,
   isAdminPermission,

@@ -5,6 +5,7 @@
 
   var state = {
     sub: 'manage',              // 'manage' | 'grading'
+    pendingEntrySub: null,
     capabilities: { adminAll: false, canManageAny: false, canGradeAny: false },
     courses: [],
     selectedCourseId: null,
@@ -40,9 +41,27 @@
     return (prefix || 'rev') + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
   }
 
+  function preparePendingGrading() {
+    state.pendingEntrySub = 'grading';
+    state.lessonEditor = null;
+    state.editingLessonId = null;
+    state.gradingCourseFilter = '';
+    state.gradingStatusFilter = 'submitted';
+    state.selectedHomeworkId = null;
+    state.homeworkDetail = null;
+  }
+
   async function initFromUrl() {
     var params = new URLSearchParams(global.location.search);
-    var urlSub = params.get('sub');
+    var forcedSub = state.pendingEntrySub;
+    state.pendingEntrySub = null;
+    var urlSub = forcedSub || params.get('sub');
+    if (forcedSub === 'grading') {
+      state.gradingCourseFilter = '';
+      state.gradingStatusFilter = 'submitted';
+      state.selectedHomeworkId = null;
+      state.homeworkDetail = null;
+    }
     var urlHomework = params.get('homework');
     var urlAttempt = params.get('attempt');
     var urlNotif = params.get('notification');
@@ -490,6 +509,7 @@
   global.AdminCoursesPresenter = {
     state: state,
     initFromUrl: initFromUrl,
+    preparePendingGrading: preparePendingGrading,
     switchSub: switchSub,
     selectCourse: selectCourse,
     createCourse: createCourse,

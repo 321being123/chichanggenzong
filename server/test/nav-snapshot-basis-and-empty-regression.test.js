@@ -214,6 +214,7 @@ async function test(name, fn) {
     return (await pool.query(`SELECT rate::float8 AS rate FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date<=$1::date ORDER BY rate_date DESC, fetched_at DESC LIMIT 1`, [date])).rows[0].rate;
   }
 
+  const seededCalendarKeys = [];
   try {
     const stale = await pool.query(`SELECT username FROM users WHERE username LIKE 'nav\\_basis\\_reg\\_%'`);
     for (const row of stale.rows) await cleanupUser(row.username);
@@ -221,6 +222,20 @@ async function test(name, fn) {
       await pool.query(
         `INSERT INTO market.fx_rates(base_currency, quote_currency, rate_date, source_id, rate, fetched_at)
          VALUES('HKD','CNY',$1::date,7,0.8501,now()) ON CONFLICT (base_currency, quote_currency, rate_date) DO NOTHING`, [fxDate]);
+    }
+    // CI 空库仅覆盖 2026-10-17..2026-11-08 的 SSE 日历，缺少 HKEX 及 12 月交易日历；按需幂等预置并在 finally 仅清本轮新增行。
+    for (const [exchange, calDate, isOpen] of [
+      ['SSE', D_HK_CLOSED, true], ['SSE', D_PREV, true], ['SSE', D_TARGET, true],
+      ['HKEX', D_HK_CLOSED, false], ['HKEX', D_PREV, true], ['HKEX', D_TARGET, true],
+    ]) {
+      const ins = await pool.query(
+        `INSERT INTO market.trade_calendar(exchange, trade_date, is_open, source_code)
+         VALUES($1, $2::date, $3, 'test_seed')
+         ON CONFLICT (exchange, trade_date) DO NOTHING
+         RETURNING exchange, trade_date::text AS trade_date`,
+        [exchange, calDate, isOpen]
+      );
+      if (ins.rows.length) seededCalendarKeys.push([ins.rows[0].exchange, ins.rows[0].trade_date]);
     }
 
     await test('真实路由智能导入分批建仓+同日调仓/清仓：不写派生快照，次日净值按账本起点完整重放闭合', async () => {
@@ -380,6 +395,9 @@ async function test(name, fn) {
     tencentQuote.fetchTencentQuotes = realFetchTencentQuotes;
     global.fetch = realFetch;
     for (const u of ALL_USERS) await cleanupUser(u).catch(() => {});
+    for (const [exchange, calDate] of seededCalendarKeys) {
+      await pool.query(`DELETE FROM market.trade_calendar WHERE exchange=$1 AND trade_date=$2::date AND source_code='test_seed'`, [exchange, calDate]).catch(() => {});
+    }
     await pool.end();
   }
 

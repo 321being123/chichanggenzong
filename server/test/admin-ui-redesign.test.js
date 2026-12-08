@@ -681,7 +681,10 @@ async function runCase(name, fn) {
         fetch: bridge.fetch,
       });
       try {
-        await waitForBoot(env);
+        await waitForBoot(env, () => {
+          const ov = env.document.getElementById('view-overview');
+          return Boolean(ov && ov.textContent.includes('平台总用户') && ov.textContent.includes('重新解析套利公告'));
+        });
         assertSettledUI(env, { statusSelectors: ['#admin-topbar-status'] });
 
         const { document: doc, window: win } = env;

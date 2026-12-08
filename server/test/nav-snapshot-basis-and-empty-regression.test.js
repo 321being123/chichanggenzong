@@ -1,8 +1,11 @@
-// 2026-12-08 生产净值快照告警根治回归：
-// 1) 主账本建仓/调仓/清仓/首笔交易/清空交易走真实 Express 路由时，在首次建仓当日自动维护 nav_position_snapshots；
-//    已有历史锚点或券商 imported 锚点绝不覆盖；暂缺实时价时自动入队 account_price_backfill 兜底；
-// 2) navSnapshot 对「0 持仓但留有历史 nav_history」与「所持市场当日全休市」显式返回 verifiedNoChange=true 及原因，
-//    不再误标 incomplete 阻断全站 nav_snapshot 分区发布；同时锁住“有持仓缺基准快照必须报 partial”的红线。
+// 2026-12-08 净值快照告警根治回归（B 方案 + 统一持仓时间线 + 账户级分区）：
+// 1) 账本自洽起点：没有券商导入/人工校准快照的账户，账本重放与当前持仓一致时以首笔交易前空仓为锚点，
+//    智能导入分批建仓、同日调仓/清仓、跨日改单都由完整重放自动算对，不再写派生基准快照；
+//    账本对不上或首笔交易前已有净值时仍报「持仓基准快照」，禁止倒推；
+// 2) 只持现金的账户按「总资产 = 现金」记录净值，持仓与现金均为零才算可核验无变化；
+// 3) 单账户缺口进入账户级分区 nav_snapshot_account 与账户级告警，只由同账户同日分区证据关闭；
+//    共享依赖缺口、区间内历史缺口、所有账户同时失败仍阻断全站；
+// 4) navSnapshot / replayNav / navAttribution 共用 domain/holdingsTimeline 的锚点判定。
 const assert = require('assert');
 const express = require('express');
 const path = require('path');
@@ -28,45 +31,120 @@ async function test(name, fn) {
 }
 
 (async () => {
+  // ---------- 纯领域：统一时间线与账户缺口分级（零数据库） ----------
+  const Timeline = require('../domain/holdingsTimeline');
+  const { planAccountGaps } = require('../jobs/navSnapshot');
+
+  await test('统一时间线：账本自洽时以首笔交易前空仓为锚点，同日 adjust 按成交顺序绝对设置', async () => {
+    const data = {
+      positionSnapshots: [], navHistory: [{ date: '2026-12-04', nav: 1 }],
+      positions: [{ code: '00586', market: '港股', subtype: '股票', quantity: 4000 }, { code: '601995', market: '沪市', subtype: '股票', quantity: 1465 }],
+      trades: [
+        { code: '00586', direction: 'open', quantity: 4000, market: '港股', quote_currency: 'HKD', trade_date: '2026-12-04', created_at: '2026-12-04 09:48:45' },
+        { code: '601995', direction: 'open', quantity: 1465, market: '沪市', trade_date: '2026-12-04', created_at: '2026-12-04 09:48:45' },
+        { code: '00586', direction: 'adjust', quantity: 4000, market: '港股', quote_currency: 'HKD', trade_date: '2026-12-04', created_at: '2026-12-04 09:51:13' },
+        { code: '111027', direction: 'open', quantity: 10, market: '沪市', trade_date: '2026-12-04', created_at: '2026-12-04 09:58:11' },
+        { code: '111027', direction: 'adjust', quantity: 0, market: '沪市', trade_date: '2026-12-04', created_at: '2026-12-04 10:05:31' },
+      ],
+    };
+    const anchor = Timeline.resolvePositionAnchor(data, '2026-12-07');
+    assert.ok(anchor && anchor.source === 'ledger_genesis', '账本自洽必须得到账本起点锚点');
+    const held = Timeline.holdingsAsOf(data, '2026-12-07', anchor);
+    assert.strictEqual(held.get('HK|00586').qty, 4000, '同日 open 后 adjust 必须按绝对数量 4000，不能累加成 8000');
+    assert.strictEqual(held.get('CN|601995').qty, 1465);
+    assert.strictEqual(held.get('CN|111027').qty, 0, '同日清仓必须归零');
+  });
+
+  await test('统一时间线：账本对不上、首笔交易前已有净值、存在券商导入时都不得使用账本起点', async () => {
+    const base = { positionSnapshots: [], navHistory: [], trades: [{ code: '000001', direction: 'open', quantity: 1000, market: '深市', trade_date: '2026-12-04' }] };
+    assert.strictEqual(Timeline.ledgerGenesisAnchor({ ...base, positions: [{ code: '000001', market: '深市', quantity: 900 }] }), null, '数量对不上不得倒推');
+    assert.strictEqual(Timeline.ledgerGenesisAnchor({ ...base, positions: [{ code: '000001', market: '深市', quantity: 1000 }],
+      navHistory: [{ date: '2026-11-30', nav: 1 }] }), null, '首笔交易前已有净值说明存在未入账历史持仓');
+    assert.strictEqual(Timeline.ledgerGenesisAnchor({ ...base, positions: [{ code: '000001', market: '深市', quantity: 1000 }],
+      navHistory: [{ date: '2026-12-04', snapshotSource: 'imported' }] }), null, '有券商导入时必须走导入锚点');
+    // A/H 同形代码不得合并：港股 00001 与 A 股 000001 各自对账
+    const homomorphic = { positionSnapshots: [], navHistory: [],
+      positions: [{ code: '00001', market: '港股', quantity: 500 }, { code: '000001', market: '深市', quantity: 1000 }],
+      trades: [{ code: '00001', direction: 'open', quantity: 500, quote_currency: 'HKD', trade_date: '2026-12-04' },
+        { code: '000001', direction: 'open', quantity: 1000, market: '深市', trade_date: '2026-12-04' }] };
+    assert.ok(Timeline.ledgerGenesisAnchor(homomorphic), 'A/H 同形代码分别对账后应自洽');
+    assert.strictEqual(Timeline.instrumentMarket('00001', '股票', null, null), 'HK', '缺市场与币种的 5 位代码按港股兜底');
+  });
+
+  await test('统一时间线：券商导入作底座、人工校准按证券覆盖，各证券只重放自身锚点之后的交易', async () => {
+    const data = {
+      navHistory: [{ date: '2026-10-01', snapshotSource: 'imported', isLocked: true, importBatchId: 'b1' }],
+      positionSnapshots: [
+        { snapshotId: 'b1', snapshotDate: '2026-10-01', code: '600000', quantity: 100, quoteCurrency: 'CNY', source: 'imported' },
+        { snapshotId: 'b1', snapshotDate: '2026-10-01', code: '600036', quantity: 200, quoteCurrency: 'CNY', source: 'imported' },
+        { snapshotId: 'm1', snapshotDate: '2026-10-10', code: '600036', quantity: 250, quoteCurrency: 'CNY', source: 'manual_reconciliation' },
+      ],
+      positions: [],
+      trades: [
+        { code: '600000', direction: 'buy', quantity: 999, trade_date: '2026-09-20' },
+        { code: '600000', direction: 'buy', quantity: 50, trade_date: '2026-10-05' },
+        { code: '600036', direction: 'buy', quantity: 10, trade_date: '2026-10-05' },
+        { code: '600036', direction: 'buy', quantity: 5, trade_date: '2026-10-12' },
+      ],
+    };
+    const anchor = Timeline.resolvePositionAnchor(data, '2026-10-15');
+    const held = Timeline.holdingsAsOf(data, '2026-10-15', anchor);
+    assert.strictEqual(held.get('CN|600000').qty, 150, '导入锚点之前的交易不得重复累加');
+    assert.strictEqual(held.get('CN|600036').qty, 255, '人工校准覆盖后只重放校准日之后的交易');
+  });
+
+  await test('账户缺口分级：目标日锚点类缺口记账户级；行情缺口、区间内历史缺口、全部账户失败仍阻断', async () => {
+    const T = '2026-12-07';
+    const current = [{ accountName: 'A', status: 'complete' }, { accountName: 'B', status: 'incomplete' }, { accountName: 'C', status: 'verified_no_change' }];
+    let plan = planAccountGaps([{ accountId: 'b', accountName: 'B', missingDates: [T], missingCodes: ['持仓基准快照'] }], current, T);
+    assert.strictEqual(plan.accountGaps.length, 1);
+    assert.strictEqual(plan.blocking.length, 0);
+    plan = planAccountGaps([{ accountId: 'b', accountName: 'B', missingDates: [T], missingCodes: ['600519'] }], current, T);
+    assert.strictEqual(plan.blocking.length, 1, '缺行情属于共享事实，必须阻断');
+    plan = planAccountGaps([{ accountId: 'b', accountName: 'B', missingDates: ['2026-12-04', T], missingCodes: ['持仓基准快照'] }], current, T);
+    assert.strictEqual(plan.blocking.length, 1, '补算区间内的历史缺口不能由目标日账户分区代替');
+    plan = planAccountGaps([{ accountId: 'b', accountName: 'B', missingDates: [T], missingCodes: ['持仓基准快照'] }],
+      [{ accountName: 'B', status: 'incomplete' }, { accountName: 'C', status: 'verified_no_change' }], T);
+    assert.strictEqual(plan.systemic, true, '所有需要计算的账户都失败时视为系统性问题');
+    assert.strictEqual(plan.blocking.length, 1);
+  });
+
+  // ---------- 真实 PostgreSQL + 真实 Express 路由 ----------
   const { pool } = require('../db');
   const required = ['users', 'accounts', 'account_data', 'positions', 'trades', 'nav_history', 'nav_position_snapshots', 'daily_prices'];
   const { rows: tableRows } = await pool.query(
-    `SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])`,
-    [required]
-  );
-  const missing = required.filter(name => !tableRows.some(row => row.table_name === name));
-  if (missing.length) {
-    console.log('[SKIP] 测试库缺少表 ' + missing.join(','));
+    `SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])`, [required]);
+  if (required.some(name => !tableRows.some(row => row.table_name === name))) {
+    console.log('[SKIP] 测试库缺少必要表，真实库场景未验证');
     await pool.end();
-    process.exit(0);
+    process.exit(fail ? 1 : 0);
   }
 
   const CoreDate = require('../../public/shared/core-date.js');
   const accountsRouter = require('../routes/accounts');
   const tradeLedger = require('../services/tradeLedger');
-  const jobSlots = require('../services/jobScheduleSlots');
-  const basisService = require('../services/accountPositionBasis');
   const navSnapshot = require('../jobs/navSnapshot');
+  const { verifyAlertScope } = require('../services/jobAlertMailer');
 
   const RUN_ID = Date.now();
   const USER_PREFIX = `nav_basis_reg_${RUN_ID}`;
-  const U_IMPORT = `${USER_PREFIX}_imp`;
-  const U_PROTECT = `${USER_PREFIX}_prot`;
-  const U_BACKFILL = `${USER_PREFIX}_bf`;
+  const U_LEDGER = `${USER_PREFIX}_ledger`;
+  const U_MISMATCH = `${USER_PREFIX}_mismatch`;
   const U_EMPTY = `${USER_PREFIX}_empty`;
+  const U_CASH = `${USER_PREFIX}_cash`;
   const U_HK_CLOSED = `${USER_PREFIX}_hkc`;
-  const U_NO_BASIS = `${USER_PREFIX}_nobasis`;
-  const ALL_USERS = [U_IMPORT, U_PROTECT, U_BACKFILL, U_EMPTY, U_HK_CLOSED, U_NO_BASIS];
+  const ALL_USERS = [U_LEDGER, U_MISMATCH, U_EMPTY, U_CASH, U_HK_CLOSED];
   const ACCT = '默认账户';
-
-  const TODAY = CoreDate.todayInZone('Asia/Shanghai');
-  // 选用明确的历史交易日做 nav_snapshot 次日/休市回放验证，避免受运行当日盘中时刻干扰。
   const D_PREV = '2026-12-04';
   const D_TARGET = '2026-12-07';
-  const D_HK_CLOSED = '2026-10-19'; // 2026-10-19 周一，A 股开市，测试隔离写入 HK closed 验证纯港股休市收口
+  const D_HK_CLOSED = '2026-10-19';
 
-  const origRefresh = tradeLedger.refreshPositionPrices;
-  const origEnqueue = jobSlots.enqueueManualJob;
+  // 只在最外层网络边界替身：第三方行情（腾讯/Tushare 等）一律拒绝，站内账本、路由与数据库全部真实运行。
+  // B 方案的净值计算不依赖建仓时是否拿到实时价，这里正好覆盖「行情刷新失败」的真实序列。
+  const realFetch = global.fetch;
+  global.fetch = (url, options) => (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/)/.test(String(url && url.url || url))
+    ? realFetch(url, options)
+    : Promise.reject(new Error('测试禁止访问外部行情源')));
 
   async function cleanupUser(username) {
     for (const table of ['trades', 'nav_position_snapshots', 'nav_history', 'positions', 'daily_prices', 'cash_flows', 'account_data']) {
@@ -77,36 +155,26 @@ async function test(name, fn) {
   }
 
   async function seedUserAccount(username, accountId, cashBase = 0) {
-    const { rows: uRows } = await pool.query(
+    const { rows } = await pool.query(
       `INSERT INTO users(username, password, accounts) VALUES($1,'test',$2)
        ON CONFLICT (username) DO UPDATE SET accounts = EXCLUDED.accounts
        RETURNING subject_id::text AS subject_id, COALESCE(auth_version, 1)::int AS auth_version`,
-      [username, JSON.stringify([ACCT])]
-    );
+      [username, JSON.stringify([ACCT])]);
     await pool.query(
       `INSERT INTO accounts(id, username, account_name, cash_base, hk_rate, version, updated_at)
        VALUES($1,$2,$3,$4,0.8501,0,to_char(now(),'YYYY-MM-DD HH24:MI:SS'))
-       ON CONFLICT (username, account_name) DO NOTHING`,
-      [accountId, username, ACCT, cashBase]
-    );
+       ON CONFLICT (username, account_name) DO NOTHING`, [accountId, username, ACCT, cashBase]);
     await pool.query(
       `INSERT INTO account_data(username, account_name, data, version, pos_version, trade_version, nav_version, cashflow_version)
-       VALUES($1,$2,'{}',0,0,0,0,0)
-       ON CONFLICT (username, account_name) DO NOTHING`,
-      [username, ACCT]
-    );
-    return uRows[0];
+       VALUES($1,$2,'{}',0,0,0,0,0) ON CONFLICT (username, account_name) DO NOTHING`, [username, ACCT]);
+    return rows[0];
   }
 
   function makeApp(sessionUser, userAuth) {
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => {
-      req.session = {
-        user: sessionUser,
-        subjectId: userAuth && userAuth.subject_id,
-        authVersion: (userAuth && userAuth.auth_version) || 1,
-      };
+      req.session = { user: sessionUser, subjectId: userAuth && userAuth.subject_id, authVersion: (userAuth && userAuth.auth_version) || 1 };
       next();
     });
     app.use('/api', accountsRouter);
@@ -118,313 +186,196 @@ async function test(name, fn) {
     return rows[0] ? rows[0].v : 0;
   }
 
-  async function readBasisRows(username, date = TODAY) {
-    const { rows } = await pool.query(
-      `SELECT snapshot_date::text AS date, instrument_code AS code, quantity::float8 AS qty,
-              price::float8 AS price, quote_currency, fx_rate_to_cny::float8 AS fx, source
-         FROM nav_position_snapshots
-        WHERE username=$1 AND account_name=$2 AND snapshot_date=$3::date
-        ORDER BY instrument_code, source`,
-      [username, ACCT, date]
-    );
-    return rows;
+  async function postJson(baseUrl, username, route, body) {
+    const v = await readVersion(username);
+    const resp = await fetch(`${baseUrl}/api/accounts/${encodeURIComponent(ACCT)}${route}?version=${v}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const text = await resp.text();
+    assert.strictEqual(resp.status, 200, `${route} 应返回 200，实际 ${resp.status}：${text.slice(0, 200)}`);
+  }
+
+  async function seedClose(username, rows) {
+    for (const [date, code, market, price] of rows) {
+      await pool.query(
+        `INSERT INTO daily_prices(username, account_name, price_date, code, price, quality, is_final, source, market)
+         VALUES($1,$2,$3::date,$4,$5,'confirmed',true,'test_close',$6)`, [username, ACCT, date, code, price, market]);
+    }
+  }
+
+  async function navRow(username, date) {
+    return (await pool.query(`SELECT nav::float8 AS nav, total_asset::float8 AS ta FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+      [username, ACCT, date])).rows[0] || null;
+  }
+
+  async function hkRate(date) {
+    return (await pool.query(`SELECT rate::float8 AS rate FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date<=$1::date ORDER BY rate_date DESC, fetched_at DESC LIMIT 1`, [date])).rows[0].rate;
   }
 
   try {
-    // 清理可能残留的旧样本
     const stale = await pool.query(`SELECT username FROM users WHERE username LIKE 'nav\\_basis\\_reg\\_%'`);
     for (const row of stale.rows) await cleanupUser(row.username);
-
-    // 准备港币汇率（覆盖历史日与今日）
-    for (const fxDate of [D_HK_CLOSED, D_PREV, D_TARGET, TODAY]) {
+    for (const fxDate of [D_HK_CLOSED, D_PREV, D_TARGET]) {
       await pool.query(
         `INSERT INTO market.fx_rates(base_currency, quote_currency, rate_date, source_id, rate, fetched_at)
-         VALUES('HKD','CNY',$1::date,7,0.8501,now())
-         ON CONFLICT (base_currency, quote_currency, rate_date) DO NOTHING`,
-        [fxDate]
-      );
+         VALUES('HKD','CNY',$1::date,7,0.8501,now()) ON CONFLICT (base_currency, quote_currency, rate_date) DO NOTHING`, [fxDate]);
     }
 
-    // =========================================================================
-    // 场景 1：真实路由分批智能导入 + 同日调仓 + 同日清仓 + 同形 A/H 代码 → 自动维护当日基准快照
-    // =========================================================================
-    await test('真实路由分批建仓、同日调仓与清仓后，同日持仓基准快照精确收敛且次日净值闭合', async () => {
-      // 使用毒性 64 位十六进制 ID，确保账户 ID 全程保留字符串
-      const hex64Id = TOXIC_FIXTURES.HEX64_ACCOUNT_ID;
-      const userAuth = await seedUserAccount(U_IMPORT, hex64Id, 0);
-
-      // 仅在最外层替换行情刷新，模拟实时价回写 positions.price（A 股 000001 与港股 00001 同形代码并存）
-      const quotePrices = { '000001': 12.18, '00001': 42.5, '111027': 108.5, '600519': 1500.0 };
-      tradeLedger.refreshPositionPrices = async (username, accountName, codes) => {
-        for (const c of codes || []) {
-          if (quotePrices[c]) {
-            await pool.query('UPDATE positions SET price=$1 WHERE username=$2 AND account_name=$3 AND code=$4', [quotePrices[c], username, accountName, c]);
-          }
-        }
-        return { ok: true, refreshed: codes || [], unavailable: [] };
-      };
-
-      const queuedCalls = [];
-      jobSlots.enqueueManualJob = async (jobCode, payload) => {
-        queuedCalls.push({ jobCode, payload });
-        return { slot_id: 'mock-slot-1' };
-      };
-
-      await withExpressBridge(makeApp(U_IMPORT, userAuth), async ({ baseUrl }) => {
-        const encAcct = encodeURIComponent(ACCT);
-        // 第 1 批智能导入：A 股 000001 + 港股 00001 + 转债 111027
-        let v = await readVersion(U_IMPORT);
-        let resp = await fetch(`${baseUrl}/api/accounts/${encAcct}/ledger/position-events/batch?version=${v}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            events: [
-              { code: '000001', name: '平安银行', direction: 'open', price: 9.5, quantity: 1000, type: '股权', market: '深市', subtype: '股票', date: `${TODAY} 09:30:00`, import_batch_id: 'imp_b1' },
-              { code: '00001', name: '长和', direction: 'open', price: 40.0, quantity: 500, type: '股权', market: '港股', subtype: '股票', quote_currency: 'HKD', date: `${TODAY} 09:30:00`, import_batch_id: 'imp_b1' },
-              { code: '111027', name: '测试转债', direction: 'open', price: 100.0, quantity: 10, type: '债权', market: '沪市', subtype: '可转债', date: `${TODAY} 09:30:00`, import_batch_id: 'imp_b1' },
-            ],
-          }),
-        });
-        assert.strictEqual(resp.status, 200, '第 1 批智能导入应返回 200');
-        let rows = await readBasisRows(U_IMPORT, TODAY);
-        assert.strictEqual(rows.length, 3, '第 1 批后应即时建立 3 条当日基准快照');
-        assert.deepStrictEqual(rows.map(r => [r.code, r.qty, r.quote_currency]), [
-          ['000001', 1000, 'CNY'],
-          ['00001', 500, 'HKD'],
-          ['111027', 10, 'CNY'],
-        ]);
-
-        // 第 2 批智能导入追加 600519
-        v = await readVersion(U_IMPORT);
-        resp = await fetch(`${baseUrl}/api/accounts/${encAcct}/ledger/position-events/batch?version=${v}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            events: [
-              { code: '600519', name: '贵州茅台', direction: 'open', price: 1480.0, quantity: 100, type: '股权', market: '沪市', subtype: '股票', date: `${TODAY} 09:35:00`, import_batch_id: 'imp_b2' },
-            ],
-          }),
-        });
-        assert.strictEqual(resp.status, 200, '第 2 批智能导入应返回 200');
-
-        // 同日 adjust 调整港股 00001 数量 500 -> 800
-        v = await readVersion(U_IMPORT);
-        resp = await fetch(`${baseUrl}/api/accounts/${encAcct}/ledger/position-events?version=${v}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            event: { code: '00001', name: '长和', direction: 'adjust', price: 40.0, quantity: 800, type: '股权', market: '港股', subtype: '股票', quote_currency: 'HKD', date: `${TODAY} 09:40:00` },
-          }),
-        });
-        assert.strictEqual(resp.status, 200, '同日 adjust 调仓应返回 200');
-
-        // 同日 adjust qty=0 清仓误导入的 111027
-        v = await readVersion(U_IMPORT);
-        resp = await fetch(`${baseUrl}/api/accounts/${encAcct}/ledger/position-events?version=${v}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            event: { code: '111027', name: '测试转债', direction: 'adjust', price: 100.0, quantity: 0, type: '债权', market: '沪市', subtype: '可转债', date: `${TODAY} 09:45:00` },
-          }),
-        });
-        assert.strictEqual(resp.status, 200, '同日 adjust 清仓应返回 200');
-
-        // 核验最终当日基准快照：00001 已更新为 800，600519 已补入，111027 已清理，无缺价入队
-        rows = await readBasisRows(U_IMPORT, TODAY);
-        assert.deepStrictEqual(rows.map(r => [r.code, r.qty]), [
-          ['000001', 1000],
-          ['00001', 800],
-          ['600519', 100],
-        ], '同日多次建仓/调仓/清仓后基准快照必须精确收敛为最终 3 只持仓');
-        assert.strictEqual(queuedCalls.length, 0, '全部持仓已有实时价覆盖，不应额外入队补齐任务');
+    await test('真实路由智能导入分批建仓+同日调仓/清仓：不写派生快照，次日净值按账本起点完整重放闭合', async () => {
+      const accountId = TOXIC_FIXTURES.HEX64_ACCOUNT_ID; // 64 位十六进制账户 ID 全程保持字符串
+      const userAuth = await seedUserAccount(U_LEDGER, accountId, 0);
+      await withExpressBridge(makeApp(U_LEDGER, userAuth), async ({ baseUrl }) => {
+        await postJson(baseUrl, U_LEDGER, '/ledger/position-events/batch', { events: [
+          { code: '000001', name: '平安银行', direction: 'open', price: 9.5, quantity: 1000, type: '股权', market: '深市', subtype: '股票', date: `${D_PREV} 09:30:00`, import_batch_id: 'imp_b1' },
+          { code: '00001', name: '长和', direction: 'open', price: 40.0, quantity: 500, type: '股权', market: '港股', subtype: '股票', quote_currency: 'HKD', date: `${D_PREV} 09:30:00`, import_batch_id: 'imp_b1' },
+          { code: '111027', name: '测试转债', direction: 'open', price: 100.0, quantity: 10, type: '债权', market: '沪市', subtype: '可转债', date: `${D_PREV} 09:30:00`, import_batch_id: 'imp_b1' },
+        ] });
+        await postJson(baseUrl, U_LEDGER, '/ledger/position-events/batch', { events: [
+          { code: '600519', name: '贵州茅台', direction: 'open', price: 1480.0, quantity: 100, type: '股权', market: '沪市', subtype: '股票', date: `${D_PREV} 09:35:00`, import_batch_id: 'imp_b2' },
+        ] });
+        await postJson(baseUrl, U_LEDGER, '/ledger/position-events', { event:
+          { code: '00001', name: '长和', direction: 'adjust', price: 40.0, quantity: 800, type: '股权', market: '港股', subtype: '股票', quote_currency: 'HKD', date: `${D_PREV} 09:40:00` } });
+        await postJson(baseUrl, U_LEDGER, '/ledger/position-events', { event:
+          { code: '111027', name: '测试转债', direction: 'adjust', price: 100.0, quantity: 0, type: '债权', market: '沪市', subtype: '可转债', date: `${D_PREV} 09:45:00` } });
       });
-
-      // 把基准快照日期与首日净值模拟平移至 D_PREV (2026-12-04)，补入 D_TARGET (2026-12-07) 确认收盘价，验次日 nav_snapshot 完整闭合
-      await pool.query(`UPDATE nav_position_snapshots SET snapshot_date=$3::date WHERE username=$1 AND account_name=$2`, [U_IMPORT, ACCT, D_PREV]);
-      await pool.query(`UPDATE trades SET trade_date_d=$3::date, date=$3 WHERE username=$1 AND account_name=$2`, [U_IMPORT, ACCT, D_PREV]);
-      await pool.query(
-        `INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status, diagnostics)
-         VALUES($1,$2,$3,$4::date,1.0,190000,190000,'legacy','complete','{"homepageBasis":{"version":"homepage-v1","initial":true,"totalAsset":190000}}'::jsonb)`,
-        [U_IMPORT, ACCT, hex64Id, D_PREV]
-      );
-      for (const [code, mkt, prevPx, targetPx] of [['000001', 'CN', 12.18, 12.5], ['00001', 'HK', 42.5, 43.0], ['600519', 'CN', 1500.0, 1510.0]]) {
-        await pool.query(
-          `INSERT INTO daily_prices(username, account_name, price_date, code, price, quality, is_final, source, market)
-           VALUES($1,$2,$3::date,$4,$5,'confirmed',true,'test_close',$6),
-                 ($1,$2,$7::date,$4,$8,'confirmed',true,'test_close',$6)`,
-          [U_IMPORT, ACCT, D_PREV, code, prevPx, mkt, D_TARGET, targetPx]
-        );
-      }
-      const navRes = await navSnapshot.recordNavSnapshots(U_IMPORT, ACCT, null, D_TARGET, D_TARGET);
-      assert.strictEqual(navRes.ok, true, `次日净值应成功生成，实际: ${JSON.stringify(navRes)}`);
-      assert.strictEqual(navRes.days, 1, '应为目标交易日生成 1 条净值记录');
-      const nh = (await pool.query(`SELECT total_asset::float8 AS ta FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, [U_IMPORT, ACCT, D_TARGET])).rows[0];
-      const fxRow = (await pool.query(`SELECT rate::float8 AS rate FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date<=$1::date ORDER BY rate_date DESC, fetched_at DESC LIMIT 1`, [D_TARGET])).rows[0];
-      const expectedTa = 1000 * 12.5 + 800 * 43.0 * fxRow.rate + 100 * 1510.0;
-      assert.ok(nh && Math.abs(nh.ta - expectedTa) < 0.05, `总资产应精确等于更新后 3 只持仓市值 ${expectedTa.toFixed(2)}（不含已清仓 111027），实际 ${nh && nh.ta}`);
+      const snapCount = (await pool.query('SELECT count(*)::int n FROM nav_position_snapshots WHERE username=$1', [U_LEDGER])).rows[0].n;
+      assert.strictEqual(snapCount, 0, 'B 方案不再写派生基准快照，避免出现第二份事实');
+      // 首日净值按收盘重算（对应线上恢复步骤：首日净值不得停留在盘中首批导入时的资产）
+      await pool.query(`INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
+        VALUES($1,$2,$3,$4::date,1.0,0,0,'legacy','complete')`, [U_LEDGER, ACCT, accountId, D_PREV]);
+      await seedClose(U_LEDGER, [
+        [D_PREV, '000001', 'CN', 12.18], [D_PREV, '00001', 'HK', 42.5], [D_PREV, '600519', 'CN', 1500.0],
+        [D_TARGET, '000001', 'CN', 12.5], [D_TARGET, '00001', 'HK', 43.0], [D_TARGET, '600519', 'CN', 1510.0],
+      ]);
+      const recompute = await require('../jobs/replayNav').recomputeNav(U_LEDGER, ACCT, D_PREV);
+      assert.strictEqual(recompute.ok, true, `首日净值按收盘重算应成功：${JSON.stringify(recompute).slice(0, 300)}`);
+      const rate = await hkRate(D_TARGET);
+      const prevRate = await hkRate(D_PREV);
+      const firstTa = 1000 * 12.18 + 800 * 42.5 * prevRate + 100 * 1500;
+      const first = await navRow(U_LEDGER, D_PREV);
+      assert.ok(first && Math.abs(first.ta - firstTa) < 0.05 && Math.abs(first.nav - 1) < 1e-9,
+        `首日净值必须按收盘全部持仓重算为 ${firstTa.toFixed(2)} 且净值 1.0，实际 ${JSON.stringify(first)}`);
+      const res = await navSnapshot.recordNavSnapshots(U_LEDGER, ACCT, null, D_TARGET, D_TARGET);
+      assert.strictEqual(res.ok, true, `次日净值应成功：${JSON.stringify(res).slice(0, 400)}`);
+      const nextTa = 1000 * 12.5 + 800 * 43.0 * rate + 100 * 1510;
+      const next = await navRow(U_LEDGER, D_TARGET);
+      assert.ok(next && Math.abs(next.ta - nextTa) < 0.05, `次日总资产应为 ${nextTa.toFixed(2)}，实际 ${next && next.ta}`);
+      assert.ok(Math.abs(next.nav - nextTa / firstTa) < 1e-5, '次日净值必须接在按收盘重算后的首日资产上，不得出现凭空收益');
     });
 
-    // =========================================================================
-    // 场景 2：受保护的历史锚点与券商 imported 快照绝不被当日交易/调仓覆盖
-    // =========================================================================
-    await test('账户已有历史锚点时，当日交易与调仓必须跳过基准同步且不改写既有快照', async () => {
-      await seedUserAccount(U_PROTECT, `prot-${RUN_ID}`, 50000);
-      // 预先植入一条早于今日的历史锚点（D_PREV）
-      await pool.query(
-        `INSERT INTO nav_position_snapshots(snapshot_id, username, account_name, snapshot_date, instrument_code, quantity, price, quote_currency, fx_rate_to_cny, market_value_cny, source)
-         VALUES('hist-anchor-1',$1,$2,$3::date,'000001',1000,12.0,'CNY',1,12000,'manual_reconciliation')`,
-        [U_PROTECT, ACCT, D_PREV]
-      );
-      await pool.query(
-        `INSERT INTO positions(id, username, account_name, code, name, price, quantity, cost, type, market, subtype)
-         VALUES('pos-prot-1',$1,$2,'000001','平安银行',12.5,1000,10.0,'股权','深市','股票')`,
-        [U_PROTECT, ACCT]
-      );
-      tradeLedger.refreshPositionPrices = async () => ({ ok: true, refreshed: ['000001'], unavailable: [] });
-
-      const syncRes = await basisService.syncInitialAccountPositionBasis(U_PROTECT, ACCT, { date: TODAY });
-      assert.strictEqual(syncRes.reason, 'anchor_already_exists');
-      assert.strictEqual(syncRes.created, 0);
-      assert.strictEqual(syncRes.updated, 0);
-      assert.strictEqual(syncRes.deleted, 0);
-
-      const todayRows = await readBasisRows(U_PROTECT, TODAY);
-      assert.strictEqual(todayRows.length, 0, '已有历史锚点时，绝不应在当日再写入覆盖性基准快照');
-      const histRows = await readBasisRows(U_PROTECT, D_PREV);
-      assert.strictEqual(histRows.length, 1);
-      assert.strictEqual(histRows[0].qty, 1000, '历史锚点必须保持原样');
+    await test('跨日改单：次日补录前一日的持仓更正，净值按完整账本重放自动生效', async () => {
+      // 用户 12-07 发现 12-04 长和录错，补一笔 12-04 的 adjust 到 600 股
+      await tradeLedger.applyTrade(U_LEDGER, ACCT, { code: '00001', name: '长和', direction: 'adjust', price: 40.0, quantity: 600,
+        type: '股权', market: '港股', subtype: '股票', quote_currency: 'HKD', date: `${D_PREV} 14:00:00` }, null, await readVersion(U_LEDGER));
+      await pool.query('DELETE FROM nav_history WHERE username=$1 AND nav_date=$2::date', [U_LEDGER, D_TARGET]);
+      const res = await navSnapshot.recordNavSnapshots(U_LEDGER, ACCT, null, D_TARGET, D_TARGET);
+      assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 300));
+      const rate = await hkRate(D_TARGET);
+      const next = await navRow(U_LEDGER, D_TARGET);
+      const expected = 1000 * 12.5 + 600 * 43.0 * rate + 100 * 1510;
+      assert.ok(Math.abs(next.ta - expected) < 0.05, `跨日更正必须生效：期望 ${expected.toFixed(2)}，实际 ${next.ta}`);
     });
 
-    // =========================================================================
-    // 场景 3：盘中暂缺实时价（positions.price=0）时，路由自动入队 account_price_backfill 兜底
-    // =========================================================================
-    await test('首次建仓遇实时价暂缺时，路由自动入队 account_price_backfill 受管任务', async () => {
-      const userAuth = await seedUserAccount(U_BACKFILL, `bf-${RUN_ID}`, 0);
-      // 模拟行情刷新失败/暂不可用，positions.price 保持 0
-      tradeLedger.refreshPositionPrices = async () => ({ ok: false, refreshed: [], unavailable: ['601995'] });
-      const queuedCalls = [];
-      jobSlots.enqueueManualJob = async (jobCode, payload) => {
-        queuedCalls.push({ jobCode, payload });
-        return { slot_id: 'bf-slot-1' };
-      };
-
-      await withExpressBridge(makeApp(U_BACKFILL, userAuth), async ({ baseUrl }) => {
-        const v = await readVersion(U_BACKFILL);
-        const resp = await fetch(`${baseUrl}/api/accounts/${encodeURIComponent(ACCT)}/ledger/position-events?version=${v}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            event: { code: '601995', name: '中金公司', direction: 'open', price: 30.0, quantity: 200, type: '股权', market: '沪市', subtype: '股票', date: TODAY },
-          }),
-        });
-        assert.strictEqual(resp.status, 200, '即使暂缺实时价，建仓响应也必须成功返回 200');
-      });
-
-      assert.strictEqual(queuedCalls.length, 1, '首次建仓缺价未能覆盖基准时必须入队 1 次 account_price_backfill');
-      assert.strictEqual(queuedCalls[0].jobCode, 'account_price_backfill');
-      assert.strictEqual(queuedCalls[0].payload.username, U_BACKFILL);
-      assert.strictEqual(queuedCalls[0].payload.accountName, ACCT);
-      assert.strictEqual(queuedCalls[0].payload.targetDate, TODAY);
+    await test('负向红线：持仓表与账本对不上时不得倒推，必须报「持仓基准快照」缺口', async () => {
+      await seedUserAccount(U_MISMATCH, `mismatch-${RUN_ID}`, 0);
+      await pool.query(`INSERT INTO positions(id, username, account_name, code, name, price, quantity, cost, type, market, subtype)
+        VALUES('pos-mm-1',$1,$2,'000001','平安银行',12.0,1000,10.0,'股权','深市','股票')`, [U_MISMATCH, ACCT]);
+      await pool.query(`INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
+        VALUES($1,$2,$3,$4::date,1.0,12000,12000,'legacy','complete')`, [U_MISMATCH, ACCT, `mismatch-${RUN_ID}`, D_PREV]);
+      const res = await navSnapshot.recordNavSnapshots(U_MISMATCH, ACCT, null, D_TARGET, D_TARGET);
+      assert.strictEqual(res.ok, false);
+      assert.notStrictEqual(res.verifiedNoChange, true);
+      assert.ok((res.missingCodes || []).includes('持仓基准快照'), JSON.stringify(res.missingCodes));
     });
 
-    // =========================================================================
-    // 场景 4：复现线上 1751cb0c —— 0 持仓 0 交易 0 现金但留有历史 nav_history，返回 verifiedNoChange=true
-    // =========================================================================
-    await test('已清空持仓但留有历史净值的账户，recordNavSnapshots 必须显式返回 verifiedNoChange=true（verified_no_holdings）', async () => {
-      // 顺便覆盖毒性跨 UTC 日界 PG Date 输入经 CoreDate 规范化（UTC 12-04 16:30+ => 上海 12-05）
-      const crossUtcDate = CoreDate.dateInZone(TOXIC_FIXTURES.PG_TIMESTAMPTZ_CROSS_UTC_DAY(), 'Asia/Shanghai');
-      assert.strictEqual(crossUtcDate, '2026-12-05', '毒性跨 UTC 日界时刻应按上海时区归一');
-
+    await test('持仓与现金均为零的留旧净值账户：显式返回 verified_no_holdings', async () => {
       await seedUserAccount(U_EMPTY, `empty-${RUN_ID}`, 0);
-      await pool.query(
-        `INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
-         VALUES($1,$2,$3,$4::date,1.0,7415.49,0,'legacy','complete')`,
-        [U_EMPTY, ACCT, `empty-${RUN_ID}`, D_PREV]
-      );
-
+      await pool.query(`INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
+        VALUES($1,$2,$3,$4::date,1.0,7415.49,0,'legacy','complete')`, [U_EMPTY, ACCT, `empty-${RUN_ID}`, D_PREV]);
       const res = await navSnapshot.recordNavSnapshots(U_EMPTY, ACCT, null, D_TARGET, D_TARGET);
       assert.strictEqual(res.ok, true);
-      assert.strictEqual(res.days, 0);
-      assert.strictEqual(res.verifiedNoChange, true, '无活跃持仓合法跳过时必须显式返回 verifiedNoChange=true，不能被误标为 incomplete');
+      assert.strictEqual(res.verifiedNoChange, true);
       assert.strictEqual(res.verifiedNoChangeReason, 'verified_no_holdings');
     });
 
-    // =========================================================================
-    // 场景 5：同类防漏 —— 纯港股账户遇到「A 股开市、港股休市日」，返回 verifiedNoChange=true
-    // =========================================================================
-    await test('纯港股持仓账户在港股休市日（A 股开市日）必须显式返回 verifiedNoChange=true（verified_markets_closed）', async () => {
-      await seedUserAccount(U_HK_CLOSED, `hkc-${RUN_ID}`, 0);
-      // 植入 2026-10-19 HK 休市日历事实（隔离测试仅作用于该日期）
-      const prevCal = await pool.query(`SELECT is_open, source_code, raw_payload FROM market.trade_calendar WHERE exchange='HKEX' AND trade_date=$1::date`, [D_HK_CLOSED]);
-      await pool.query(
-        `INSERT INTO market.trade_calendar(exchange, trade_date, is_open, source_code, raw_payload, ingested_at)
-         VALUES('HKEX', $1::date, false, 'test_hk_holiday', '{"official_schedule":{"is_open":false,"status":"closed"}}'::jsonb, now())
-         ON CONFLICT (exchange, trade_date) DO UPDATE SET is_open=false, source_code='test_hk_holiday', raw_payload=EXCLUDED.raw_payload`,
-        [D_HK_CLOSED]
-      );
-      try {
-        await pool.query(
-          `INSERT INTO positions(id, username, account_name, code, name, price, quantity, cost, type, market, subtype)
-           VALUES('pos-hkc-1',$1,$2,'00001','长和',42.0,500,40.0,'股权','港股','股票')`,
-          [U_HK_CLOSED, ACCT]
-        );
-        await pool.query(
-          `INSERT INTO nav_position_snapshots(snapshot_id, username, account_name, snapshot_date, instrument_code, quantity, price, quote_currency, fx_rate_to_cny, market_value_cny, source)
-           VALUES('snap-hkc-1',$1,$2,'2026-10-16'::date,'00001',500,42.0,'HKD',0.8501,17852.1,'manual_reconciliation')`,
-          [U_HK_CLOSED, ACCT]
-        );
-        await pool.query(
-          `INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
-           VALUES($1,$2,$3,'2026-10-16'::date,1.0,17852.1,17852.1,'legacy','complete')`,
-          [U_HK_CLOSED, ACCT, `hkc-${RUN_ID}`]
-        );
+    await test('只持现金的账户：按「总资产 = 现金」记录净值，不冒充无资产', async () => {
+      await seedUserAccount(U_CASH, `cash-${RUN_ID}`, 50000);
+      // 首条净值按系统写入时的真实形态带 homepageBasis.initial 标记
+      await pool.query(`INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status, diagnostics)
+        VALUES($1,$2,$3,$4::date,1.0,50000,50000,'legacy','complete','{"homepageBasis":{"version":"homepage-v1","initial":true,"totalAsset":50000}}'::jsonb)`, [U_CASH, ACCT, `cash-${RUN_ID}`, D_PREV]);
+      const res = await navSnapshot.recordNavSnapshots(U_CASH, ACCT, null, D_TARGET, D_TARGET);
+      assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 300));
+      assert.notStrictEqual(res.verifiedNoChange, true, '有现金不能当成无资产跳过');
+      const row = await navRow(U_CASH, D_TARGET);
+      assert.ok(row && Math.abs(row.ta - 50000) < 0.01 && Math.abs(row.nav - 1) < 1e-9, `现金账户净值应为 1、总资产 50000，实际 ${JSON.stringify(row)}`);
+    });
 
+    await test('纯港股持仓遇港股休市（A 股开市日）：显式返回 verified_markets_closed', async () => {
+      await seedUserAccount(U_HK_CLOSED, `hkc-${RUN_ID}`, 0);
+      const prevCal = await pool.query(`SELECT is_open, source_code, raw_payload FROM market.trade_calendar WHERE exchange='HKEX' AND trade_date=$1::date`, [D_HK_CLOSED]);
+      await pool.query(`INSERT INTO market.trade_calendar(exchange, trade_date, is_open, source_code, raw_payload, ingested_at)
+        VALUES('HKEX',$1::date,false,'test_hk_holiday','{"official_schedule":{"is_open":false,"status":"closed"}}'::jsonb,now())
+        ON CONFLICT (exchange, trade_date) DO UPDATE SET is_open=false, source_code='test_hk_holiday', raw_payload=EXCLUDED.raw_payload`, [D_HK_CLOSED]);
+      try {
+        await pool.query(`INSERT INTO positions(id, username, account_name, code, name, price, quantity, cost, type, market, subtype)
+          VALUES('pos-hkc-1',$1,$2,'00001','长和',42.0,500,40.0,'股权','港股','股票')`, [U_HK_CLOSED, ACCT]);
+        await pool.query(`INSERT INTO nav_position_snapshots(snapshot_id, username, account_name, snapshot_date, instrument_code, quantity, price, quote_currency, fx_rate_to_cny, market_value_cny, source)
+          VALUES('snap-hkc-1',$1,$2,'2026-10-16'::date,'00001',500,42.0,'HKD',0.8501,17852.1,'manual_reconciliation')`, [U_HK_CLOSED, ACCT]);
+        await pool.query(`INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
+          VALUES($1,$2,$3,'2026-10-16'::date,1.0,17852.1,17852.1,'legacy','complete')`, [U_HK_CLOSED, ACCT, `hkc-${RUN_ID}`]);
         const res = await navSnapshot.recordNavSnapshots(U_HK_CLOSED, ACCT, null, D_HK_CLOSED, D_HK_CLOSED);
         assert.strictEqual(res.ok, true);
-        assert.strictEqual(res.days, 0);
-        assert.strictEqual(res.verifiedNoChange, true, '所持港股市场当日休市时必须显式返回 verifiedNoChange=true');
         assert.strictEqual(res.verifiedNoChangeReason, 'verified_markets_closed');
       } finally {
         if (prevCal.rows.length) {
           const r = prevCal.rows[0];
-          await pool.query(
-            `UPDATE market.trade_calendar SET is_open=$2, source_code=$3, raw_payload=$4 WHERE exchange='HKEX' AND trade_date=$1::date`,
-            [D_HK_CLOSED, r.is_open, r.source_code, r.raw_payload]
-          );
+          await pool.query(`UPDATE market.trade_calendar SET is_open=$2, source_code=$3, raw_payload=$4 WHERE exchange='HKEX' AND trade_date=$1::date`,
+            [D_HK_CLOSED, r.is_open, r.source_code, r.raw_payload]);
         } else {
           await pool.query(`DELETE FROM market.trade_calendar WHERE exchange='HKEX' AND trade_date=$1::date`, [D_HK_CLOSED]);
         }
       }
     });
 
-    // =========================================================================
-    // 场景 6：负向红线 —— 有活跃持仓却确实缺失基准快照时，严禁返回 verifiedNoChange，必须报 partial
-    // =========================================================================
-    await test('负向红线：有活跃持仓却缺失基准快照时，必须返回 partial 且 missingCodes 包含「持仓基准快照」', async () => {
-      await seedUserAccount(U_NO_BASIS, `nobasis-${RUN_ID}`, 0);
-      await pool.query(
-        `INSERT INTO positions(id, username, account_name, code, name, price, quantity, cost, type, market, subtype)
-         VALUES('pos-nb-1',$1,$2,'000001','平安银行',12.0,1000,10.0,'股权','深市','股票')`,
-        [U_NO_BASIS, ACCT]
-      );
-      await pool.query(
-        `INSERT INTO nav_history(username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_source, calc_status)
-         VALUES($1,$2,$3,$4::date,1.0,12000,12000,'legacy','complete')`,
-        [U_NO_BASIS, ACCT, `nobasis-${RUN_ID}`, D_PREV]
-      );
+    await test('账户级分区：缺口账户发布 rejected，补齐后 published/passed，账户级告警作用域按同账户同日证据恢复', async () => {
+      const accountId = `acctgap${RUN_ID}`;
+      const scopeKey = `nav_snapshot_account:account:${accountId}:${D_TARGET}`;
+      await pool.query(`DELETE FROM ops.dataset_partitions WHERE dataset_code='nav_snapshot_account' AND scope_key=$1`, [`account:${accountId}`]);
+      try {
+        let summary = await navSnapshot.publishAccountPartitions([{ accountId, accountName: ACCT, status: 'incomplete' }],
+          [{ accountId, accountName: ACCT, missingDates: [D_TARGET], missingCodes: ['持仓基准快照'] }], D_TARGET);
+        assert.strictEqual(summary.rejected, 1);
+        const alert = { alert_type: 'data_quality', scope_type: 'dataset', scope_key: scopeKey, job_code: 'nav_snapshot' };
+        let verdict = await verifyAlertScope(alert, pool.query.bind(pool), { historical: true });
+        assert.strictEqual(verdict.recovered, false, 'rejected 分区不能作为恢复证据');
+        // 其他账户的通过分区不能关闭本账户告警
+        await navSnapshot.publishAccountPartitions([{ accountId: `${accountId}x`, accountName: '其他', status: 'complete' }], [], D_TARGET);
+        verdict = await verifyAlertScope(alert, pool.query.bind(pool), { historical: true });
+        assert.strictEqual(verdict.recovered, false, '其他账户的证据不能跨作用域关闭');
+        summary = await navSnapshot.publishAccountPartitions([{ accountId, accountName: ACCT, status: 'complete' }], [], D_TARGET);
+        assert.strictEqual(summary.published, 1);
+        verdict = await verifyAlertScope(alert, pool.query.bind(pool), { historical: true });
+        assert.strictEqual(verdict.recovered, true, '同账户同日 published/passed 分区才可关闭');
+      } finally {
+        await pool.query(`DELETE FROM ops.dataset_partitions WHERE dataset_code='nav_snapshot_account' AND scope_key = ANY($1::text[])`,
+          [[`account:${accountId}`, `account:${accountId}x`]]);
+      }
+    });
 
-      const res = await navSnapshot.recordNavSnapshots(U_NO_BASIS, ACCT, null, D_TARGET, D_TARGET);
-      assert.strictEqual(res.ok, false, '有持仓却缺基准快照时严禁报成功');
-      assert.strictEqual(res.status, 'partial');
-      assert.notStrictEqual(res.verifiedNoChange, true, '真实缺失绝不能伪装为 verifiedNoChange');
-      assert.ok(Array.isArray(res.missingCodes) && res.missingCodes.includes('持仓基准快照'), '必须明确报告「持仓基准快照」缺失');
+    await test('统一锚点：归因模块对账本自洽账户给出历史总资产（不再依赖盘中首页基准）', async () => {
+      const { computeNavHistoryTotals } = require('../services/navAttribution');
+      const { loadAccountData } = require('../db');
+      const data = await loadAccountData(U_LEDGER, ACCT);
+      const totals = await computeNavHistoryTotals(U_LEDGER, ACCT, data, pool.query.bind(pool));
+      assert.ok(totals[D_PREV] != null && Number.isFinite(Number(totals[D_PREV])), `首日历史总资产应可计算，实际 ${JSON.stringify(totals)}`);
+    });
+
+    // 跨 UTC 日界毒性夹具：PG timestamptz 时刻必须按上海时区归一，不能截成 UTC 日期
+    await test('毒性夹具：跨 UTC 日界时刻按上海时区归一', async () => {
+      assert.strictEqual(CoreDate.dateInZone(TOXIC_FIXTURES.PG_TIMESTAMPTZ_CROSS_UTC_DAY(), 'Asia/Shanghai'), '2026-12-05');
     });
   } finally {
-    tradeLedger.refreshPositionPrices = origRefresh;
-    jobSlots.enqueueManualJob = origEnqueue;
-    for (const u of ALL_USERS) {
-      await cleanupUser(u).catch(() => {});
-    }
+    global.fetch = realFetch;
+    for (const u of ALL_USERS) await cleanupUser(u).catch(() => {});
     await pool.end();
   }
 

@@ -1,4 +1,5 @@
 const layerRepository = require('../repositories/navAttributionRepository');
+const HoldingsTimeline = require('../domain/holdingsTimeline');
 const NavMath = require('../../public/shared/nav-math');
 // 净值涨跌归因的唯一后端实现。
 // 前端只展示结果，不再自行拼接价格、汇率和账本公式。
@@ -69,6 +70,16 @@ function isAuthoritativeSnapshot(nav) {
 }
 
 function latestImportedPositionAnchor(data, date) {
+  // 锚点判定与收盘净值任务、净值重算共用 domain/holdingsTimeline：券商导入快照作底座、人工校准按证券覆盖、
+  // 都没有时仅在账本自洽时以首笔交易前空仓为起点。三处不再各自解释「某日持有什么」。
+  const shared = HoldingsTimeline.resolvePositionAnchor(data, date);
+  if (shared) return shared;
+  // 仅当没有任何共享锚点时，才退回首页净值记录里保存的当日持仓（homepage-v1）作为展示用基准；
+  // 它可能写于盘中、早于当日后续建仓，故不再优先于券商/人工/账本自洽锚点。
+  return legacySystemNavAnchor(data, date);
+}
+
+function legacySystemNavAnchor(data, date) {
   const imports = (data.navHistory || []).filter((n) => n.snapshotSource === 'imported' && n.isLocked !== false &&
     dateKey(n.date) <= date)
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) ||
@@ -163,11 +174,16 @@ function quantityAsOf(data, date, snapshotAt) {
   if (trades.length) {
     for (const t of trades) {
       const td = String(t.trade_date || t.date || '').slice(0, 10);
-      if (importedAnchor && td <= importedAnchor.anchorDate) continue;
-      if (!eventAtOrBefore(t, td, date, snapshotAt)) continue;
       const code = String(t.code || '');
       if (!code) continue;
       const key = resolveIdentity(code, t.subtype, t.quote_currency, t.market);
+      // 与收盘净值同口径：各证券只重放其自身锚点之后的交易（人工校准可能只覆盖部分证券）。
+      const cutoff = importedAnchor
+        ? ((importedAnchor.holdingCutoffs && importedAnchor.holdingCutoffs.get(HoldingsTimeline.holdingBucketKey(key.split('|')[0], HoldingsTimeline.holdingCode(code, t.name))))
+          || importedAnchor.anchorDate)
+        : '';
+      if (cutoff && td <= cutoff) continue;
+      if (!eventAtOrBefore(t, td, date, snapshotAt)) continue;
       const row = map.get(key) || { code, market: key.split('|')[0], quantity: 0, subtype: t.subtype || '' };
       if (t.direction === 'sell') row.quantity -= Number(t.quantity) || 0;
       else if (t.direction === 'adjust') row.quantity = Math.max(0, Number(t.quantity) || 0);

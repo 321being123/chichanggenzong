@@ -1,26 +1,54 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-08T11:35:00+08:00",
+  "lastReviewed": "2026-12-08T12:30:00+08:00",
   "rules": [
     {
-      "id": "NAV-LEDGER-INITIAL-BASIS-001",
-      "title": "主账本建仓/调仓/清仓/首笔交易与清空交易入口在账户尚无历史锚点且无权威导入快照时，必须在账户级事务锁内自动同步当日 manual_reconciliation 持仓基准快照（更新同日调仓数量、清理同日清仓残留、绝不覆盖既有历史/导入锚点）；实时价暂缺时自动入队 account_price_backfill 续批",
+      "id": "NAV-LEDGER-GENESIS-ANCHOR-001",
+      "title": "没有券商导入/人工校准快照的账户，只有在全部交易日合法、首条净值不早于首笔交易日、且从空仓重放全部交易与当前持仓逐只一致时，才以首笔交易前空仓为持仓锚点完整重放；任一条件不满足仍报「持仓基准快照」缺口，禁止倒推",
       "implementation": {
-        "file": "server/services/accountPositionBasis.js",
-        "symbol": "syncInitialAccountPositionBasis"
+        "file": "server/domain/holdingsTimeline.js",
+        "symbol": "ledgerGenesisAnchor"
       },
       "tests": [
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "真实路由分批建仓、同日调仓与清仓后，同日持仓基准快照精确收敛且次日净值闭合"
+          "pattern": "统一时间线：账本自洽时以首笔交易前空仓为锚点，同日 adjust 按成交顺序绝对设置"
         },
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "账户已有历史锚点时，当日交易与调仓必须跳过基准同步且不改写既有快照"
+          "pattern": "统一时间线：账本对不上、首笔交易前已有净值、存在券商导入时都不得使用账本起点"
         },
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "首次建仓遇实时价暂缺时，路由自动入队 account_price_backfill 受管任务"
+          "pattern": "真实路由智能导入分批建仓+同日调仓/清仓：不写派生快照，次日净值按账本起点完整重放闭合"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "跨日改单：次日补录前一日的持仓更正，净值按完整账本重放自动生效"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "负向红线：持仓表与账本对不上时不得倒推，必须报「持仓基准快照」缺口"
+        }
+      ],
+      "owner": "持仓与净值",
+      "status": "implemented"
+    },
+    {
+      "id": "NAV-HOLDINGS-TIMELINE-UNIFIED-001",
+      "title": "收盘净值（navSnapshot）、净值重算（replayNav）与收益归因（navAttribution）共用 domain/holdingsTimeline.resolvePositionAnchor 判定持仓锚点（券商导入作底座、人工校准按证券覆盖、各证券只重放自身锚点之后的交易）；首页 homepage-v1 持仓只在没有任何共享锚点时作为归因展示兜底",
+      "implementation": {
+        "file": "server/domain/holdingsTimeline.js",
+        "symbol": "resolvePositionAnchor"
+      },
+      "tests": [
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "统一时间线：券商导入作底座、人工校准按证券覆盖，各证券只重放自身锚点之后的交易"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "统一锚点：归因模块对账本自洽账户给出历史总资产（不再依赖盘中首页基准）"
         }
       ],
       "owner": "持仓与净值",
@@ -28,7 +56,7 @@
     },
     {
       "id": "NAV-SNAPSHOT-VERIFIED-NO-CHANGE-001",
-      "title": "navSnapshot 在目标日零未闭合缺口且明确命中“无活跃持仓且现金归零（verified_no_holdings）”或“所持市场当日全休市（verified_markets_closed）”时必须显式返回 verifiedNoChange=true 及原因，避免误标 incomplete 阻断全站分区；有现金或有持仓缺基准快照时严禁伪装无变更",
+      "title": "navSnapshot 目标日零未闭合缺口且持仓与现金均为零（verified_no_holdings）或所持市场全休市（verified_markets_closed）时显式返回 verifiedNoChange；只持现金的账户按「总资产 = 现金」记录净值，不得当成无资产跳过；有持仓缺锚点时严禁伪装无变化",
       "implementation": {
         "file": "server/jobs/navSnapshot.js",
         "symbol": "recordNavSnapshots"
@@ -36,18 +64,58 @@
       "tests": [
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "已清空持仓但留有历史净值的账户，recordNavSnapshots 必须显式返回 verifiedNoChange=true（verified_no_holdings）"
+          "pattern": "持仓与现金均为零的留旧净值账户：显式返回 verified_no_holdings"
         },
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "纯港股持仓账户在港股休市日（A 股开市日）必须显式返回 verifiedNoChange=true（verified_markets_closed）"
+          "pattern": "只持现金的账户：按「总资产 = 现金」记录净值，不冒充无资产"
         },
         {
           "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
-          "pattern": "负向红线：有活跃持仓却缺失基准快照时，必须返回 partial 且 missingCodes 包含「持仓基准快照」"
+          "pattern": "纯港股持仓遇港股休市（A 股开市日）：显式返回 verified_markets_closed"
         }
       ],
       "owner": "任务与告警治理",
+      "status": "implemented"
+    },
+    {
+      "id": "NAV-ACCOUNT-SCOPED-PARTITION-001",
+      "title": "nav_snapshot 只把目标日锚点类单账户缺口（持仓基准/首页基准/续链基准/本账户港股结算额/账户运行异常）记入账户级分区 nav_snapshot_account（scope=account:<accountId>）与账户级 data_quality 告警，仅由同账户同日 published/passed 分区关闭；行情/汇率/利率/现金收益依赖、补算区间内历史缺口、全部需计算账户同时失败仍阻断全站分区与任务",
+      "implementation": {
+        "file": "server/jobs/navSnapshot.js",
+        "symbol": "planAccountGaps"
+      },
+      "tests": [
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "账户缺口分级：目标日锚点类缺口记账户级；行情缺口、区间内历史缺口、全部账户失败仍阻断"
+        },
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "账户级分区：缺口账户发布 rejected，补齐后 published/passed，账户级告警作用域按同账户同日证据恢复"
+        },
+        {
+          "file": "server/test/nav-current-history-evidence.test.js",
+          "pattern": "单账户缺口不得拖垮全站当日分区"
+        }
+      ],
+      "owner": "任务与告警治理",
+      "status": "implemented"
+    },
+    {
+      "id": "NAV-FIRST-RECORD-INITIAL-BASIS-001",
+      "title": "系统写入净值时，账户在目标日之前没有任何净值记录即视为首条净值（净值 1.0 起链），重算账户首日时不再因该日记录已存在而报 missing_nav_basis",
+      "implementation": {
+        "file": "server/db/accounts.js",
+        "symbol": "upsertNav"
+      },
+      "tests": [
+        {
+          "file": "server/test/nav-snapshot-basis-and-empty-regression.test.js",
+          "pattern": "真实路由智能导入分批建仓+同日调仓/清仓：不写派生快照，次日净值按账本起点完整重放闭合"
+        }
+      ],
+      "owner": "持仓与净值",
       "status": "implemented"
     },
     {

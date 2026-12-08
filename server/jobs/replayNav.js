@@ -9,6 +9,7 @@ const navAttributionRepository = require('../repositories/navAttributionReposito
 const { toTsCode, normDate } = require('../services/market');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const classifyCode = require('../../public/js/code-classify');
+const HoldingsTimeline = require('../domain/holdingsTimeline');
 const { isCnHoliday } = require('../config/holidays');
 const { investedAt, chainNav, cashAt, isExternalTransfer } = require('../../public/shared/nav-math.js');
 const { getCurrentFxRate } = require('../services/fxRate');
@@ -476,27 +477,12 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
 
   // 复刻 investedAt(date)（与前端 core-earnings.js:116 一致）—— 已收口到 public/shared/nav-math.js
 
-  // 持仓-as-of 某日（FIX-02/FIX-03：按「市场|代码」建桶，避免 A/H 同形代码互相覆盖）
+  // 持仓-as-of 某日：与收盘净值任务共用 domain/holdingsTimeline 的锚点与重放规则（FIX-02/FIX-03 按「市场|代码」建桶）。
+  // 有券商导入/人工校准/账本自洽锚点时只重放锚点之后的交易；完全没有锚点时保持历史行为，完整重放全部交易。
   // 方向语义：buy/open 累加数量；sell 减数量；adjust 数量=调整后目标数量（绝对设置，P0-2）
   function heldQty(date) {
-    const m = new Map();
-    trades.forEach(function (t) {
-      if (tradeDay(t) > date) return;
-      const currency = String(t.quote_currency || t.quoteCurrency || '').toUpperCase();
-      const market = (classifyCode.isHkMarketOrSubtype(t) || currency === 'HKD' || String(t.code || '').trim().length === 5) ? 'HK' : 'CN';
-      const key = market + '|' + String(t.code || '').trim();
-      const cur = m.get(key) || { code: t.code, market, qty: 0, subtype: t.subtype };
-      if (t.direction === 'sell') {
-        cur.qty -= (t.quantity || 0);
-      } else if (t.direction === 'adjust') {
-        cur.qty = Math.max(0, (t.quantity || 0)); // 目标数量绝对设置
-      } else {
-        cur.qty += (t.quantity || 0); // buy / open 累加
-      }
-      cur.subtype = t.subtype || cur.subtype;
-      m.set(key, cur);
-    });
-    return m;
+    const anchor = HoldingsTimeline.resolvePositionAnchor(data, date);
+    return HoldingsTimeline.holdingsAsOf(data, date, anchor);
   }
   // 现金-as-of 某日：cashBase + 现金流(<=d) + 交易净额(tradeDay<=d)
   // open（期初建仓）/ adjust（持仓调整）不产生现金变动（P0-2）

@@ -918,8 +918,11 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     let canonicalPerformance = null;
     if (rec.calculationMode === 'system') {
       const input = await loadAccountDataInSession(username, accountName, client);
+      // 首条净值判定：账户在目标日之前没有任何净值记录。旧写法用「库里一条净值都没有」判断，
+      // 导致重算账户首日（该日记录已存在）时永远拿不到初始基准而报 missing_nav_basis。
+      const hasEarlierNav = input.navHistory.some(n => String(n.date instanceof Date ? CoreDate.dateInZone(n.date, 'Asia/Shanghai') : n.date).slice(0, 10) < rec.date);
       const candidate = { ...rec, snapshot_at: serverSnapshotAt,
-        diagnostics: { homepageBasis: { initial: input.navHistory.length === 0 } } };
+        diagnostics: { homepageBasis: { initial: !hasEarlierNav } } };
       input.navHistory = input.navHistory.filter(n => n.date !== rec.date).concat(candidate);
       const totals = await computeNavHistoryTotals(username, accountName, input, client.query.bind(client));
       const performance = await buildNavPerformance(input, totals, { requireLive: false });

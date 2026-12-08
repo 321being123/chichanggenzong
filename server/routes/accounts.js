@@ -69,31 +69,6 @@ async function ensureLedgerClosePrice(username, accountName, trade, result) {
   }
 }
 
-// 主账本建仓/交易/清空及系统记录当日净值后同步首次建仓当日持仓基准快照：
-// 仅在账户尚无早于当日的历史锚点且无权威导入快照时生效，绝不覆盖历史事实；
-// 若个别持仓暂缺实时价/汇率，自动入队既有受管任务 account_price_backfill 续批补齐。
-async function ensureLedgerPositionBasis(username, accountName, basisDate = todayCN()) {
-  try {
-    const { syncInitialAccountPositionBasis } = require('../services/accountPositionBasis');
-    const basis = await syncInitialAccountPositionBasis(username, accountName, { date: basisDate });
-    if (basis && basis.covered === false && basis.reason === 'partial_coverage') {
-      try {
-        await require('../services/jobScheduleSlots').enqueueManualJob('account_price_backfill', {
-          username,
-          accountName,
-          targetDate: basis.date || basisDate,
-        });
-      } catch (queueErr) {
-        console.warn('[ledger] 持仓基准未全覆盖，补齐任务入队失败:', queueErr && queueErr.message);
-      }
-    }
-    return basis;
-  } catch (error) {
-    console.warn('[ledger] 首次持仓基准同步异常（已保存账本不受影响）:', error && error.message);
-    return null;
-  }
-}
-
 // 根据当前持仓反向回放导入日之后的交易，得到导入日的系统持仓数量。
 // 导入历史收益时不能直接拿当前数量估值，否则导入日之后的买卖会被重复计入。
 function buildAnchorPositions(positionRows, tradeRows, anchorDate) {
@@ -189,7 +164,6 @@ router.post('/accounts/:name/ledger/trades', requireLogin, asyncHandler(assertOw
     // 历史成交日的正式收盘价单独补齐：已有共享确认价直接复用，真缺才定点取价；
     // 当天/未来日期交给现有收盘任务，不在这里写盘中候选价。
     const closePrice = await ensureLedgerClosePrice(req.session.user, name, trade, r);
-    await ensureLedgerPositionBasis(req.session.user, name);
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, id: r.id, cash: r.cash, tradeDate: r.tradeDate, quoteRefresh, closePrice, data: fresh });
   } catch (e) {
@@ -204,7 +178,6 @@ router.delete('/accounts/:name/ledger/trades/:tradeId', requireLogin, asyncHandl
   if (!tradeId) return res.status(400).json({ error: '缺少 tradeId' });
   try {
     const r = await tradeLedger.deleteTrade(req.session.user, name, tradeId, req.query.version);
-    await ensureLedgerPositionBasis(req.session.user, name);
     // P1-3：服务端自动触发历史净值重算闭环（删除交易影响该日之后净值，不依赖前端）
     try { await recomputeNav(req.session.user, name, r.fromDate || todayCN()); } catch (e) { console.warn('[ledger] 净值重算跳过:', e.message); }
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
@@ -219,7 +192,6 @@ router.delete('/accounts/:name/ledger/trades', requireLogin, asyncHandler(assert
   const name = req.params.name;
   try {
     const r = await tradeLedger.clearTrades(req.session.user, name);
-    await ensureLedgerPositionBasis(req.session.user, name);
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, cash: r.cash, data: fresh });
   } catch (e) {
@@ -256,7 +228,6 @@ router.post('/accounts/:name/ledger/position-events', requireLogin, asyncHandler
   try {
     const r = await tradeLedger.applyTrade(req.session.user, name, event, null, req.query.version);
     const quoteRefresh = await tradeLedger.refreshPositionPrices(req.session.user, name, [r.code || event.code]);
-    await ensureLedgerPositionBasis(req.session.user, name);
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, id: r.id, quoteRefresh, data: fresh });
   } catch (e) {
@@ -279,7 +250,6 @@ router.post('/accounts/:name/ledger/position-events/batch', requireLogin, asyncH
   try {
     const r = await tradeLedger.applyTradesBatch(req.session.user, name, events, req.query.version);
     const quoteRefresh = await tradeLedger.refreshPositionPrices(req.session.user, name, r.codes || events.map(event => event.code));
-    await ensureLedgerPositionBasis(req.session.user, name);
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, ids: r.ids, added: r.added, quoteRefresh, data: fresh });
   } catch (e) {
@@ -825,7 +795,6 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
     // fromDate：编辑改日期时传旧日期，服务端事务内先删旧再写新（2026-08-04 阻断修复）
     // bumpVersion=true：前端主动保存净值，提升总版本（后台任务的 upsertNav 不提升）
     await upsertNav(username, accountName, rec, req.body.fromDate || null, req.query.version, true);
-    if (systemCalculated) await ensureLedgerPositionBasis(username, accountName, date);
     // 前端需要同步版本号 → 返回加载结果即可（含版本号）
     const result = await loadAccountData(username, accountName);
     res.json({ ok: true, data: result });

@@ -31,6 +31,9 @@ function selectionPeriodDataset(market, runKind, shadow) {
 
 const DATASET_PARTITION_REGISTRY = Object.freeze({
   account_cash_income:{scopeKey:null,scopeType:'account',table:'public.cash_flows'},
+  // 单账户目标日净值结论（ADR-0003 2026-12-08）：由 nav_snapshot Runner 直接发布，作为账户级告警的恢复证据；
+  // 不列入任何任务的 producesDatasets，避免单账户缺口触发数据集熔断。作用域用不含用户名的账户 ID。
+  nav_snapshot_account:{scopeKey:null,scopeType:'account_id',table:'public.nav_history'},
   stock_cash_dividend_facts:{scopeKey:'GLOBAL',table:'fundamental.corporate_actions',countSql:"SELECT COUNT(*)::int AS row_count",whereSql:"WHERE action_type='dividend'",dataAsOfSql:'SELECT MAX(announced_at)::text AS data_as_of'},
   stock_swap_settlements:{scopeKey:'GLOBAL',table:'event.stock_swap_settlements',countSql:'SELECT COUNT(*)::int AS row_count',dataAsOfSql:'SELECT MAX(settlement_date)::text AS data_as_of'},
   repo_daily_rates:{scopeKey:'CN',table:'market.repo_daily_rates',partitionedCountSql:"SELECT COUNT(*)::int AS row_count FROM market.repo_daily_rates WHERE trade_date=$1::date AND quality_status='passed'",partitionedDataAsOfSql:"SELECT MAX(trade_date)::text AS data_as_of FROM market.repo_daily_rates WHERE trade_date=$1::date AND quality_status='passed'"},
@@ -198,6 +201,8 @@ function resolveDatasetScope(datasetCode,context={}) {
   const definition=DATASET_PARTITION_REGISTRY[datasetCode];
   if(definition?.scopeType==='account') return typeof context.username==='string'&&context.username&&typeof context.accountName==='string'&&context.accountName
     ? 'account:'+encodeURIComponent(context.username)+':'+encodeURIComponent(context.accountName):null;
+  if(definition?.scopeType==='account_id') return typeof context.accountId==='string'&&/^[A-Za-z0-9_-]+$/.test(context.accountId)
+    ? 'account:'+context.accountId:null;
   if (MARKET_SCOPED_DATASETS.has(datasetCode) && String(context.market||'').toUpperCase()==='HK') return 'HK';
   return definition?.scopeKey||null;
 }
@@ -207,7 +212,7 @@ async function readSnapshot(datasetCode, optionsOrExecutor = {}, maybeExecutor =
   const executor = typeof optionsOrExecutor === 'function' ? optionsOrExecutor : maybeExecutor || pool.query.bind(pool);
   const definition = DATASET_PARTITION_REGISTRY[datasetCode];
   if (!definition) return { published: false, reason: 'not_registered', datasetCode };
-  if(definition.scopeType==='account') return {published:false,reason:'account_runner_evidence_required',datasetCode,scopeKey:resolveDatasetScope(datasetCode,options)};
+  if(definition.scopeType==='account'||definition.scopeType==='account_id') return {published:false,reason:'account_runner_evidence_required',datasetCode,scopeKey:resolveDatasetScope(datasetCode,options)};
   const scopeKey = resolveDatasetScope(datasetCode, options);
   const partitionKey = dateValue(options.partitionKey);
   if (definition.partitionedCountSql) {
@@ -446,7 +451,7 @@ async function publishJobDatasets(jobCode, businessDate, result) {
  */
 const STRICT_QUALITY_DATASETS = new Set([
   'ipo_history', 'hk_ipo_facts', 'bond_redemption_events', 'bond_listing_liquidity',
-  'account_cash_income', 'repo_daily_rates', 'stock_cash_dividend_facts', 'stock_swap_settlements',
+  'account_cash_income', 'repo_daily_rates', 'stock_cash_dividend_facts', 'stock_swap_settlements', 'nav_snapshot_account',
 ]);
 const ACCEPTED_QUERY_STATUS = new Set(['success', 'passed', 'verified']);
 

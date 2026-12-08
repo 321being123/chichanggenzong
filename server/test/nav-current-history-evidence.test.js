@@ -12,11 +12,12 @@ let emptyCash = 0;
 let published = [];
 let historicalGap = true;
 let expectedHistoricalGap = true;
+const upsertCalls = [];
 db.tryClaimJob = async () => true;
 db.releaseJob = async () => {};
 db.startJobRun = async () => 1;
 db.finishJobRun = async () => {};
-db.upsertNav = async () => { throw new Error('缺持仓基准不能补造净值'); };
+db.upsertNav = async (username, accountName, rec) => { upsertCalls.push({ accountName, rec }); throw new Error('缺持仓基准不能补造净值'); };
 db.loadAccountData = async (username, accountName) => accountName === '空账户'
   ? { positions: [], trades: [], cashFlows: [], positionSnapshots: [], navHistory: [], cashBase: emptyCash }
   : ({ positions: [{ code: '600000', name: '测试股', quantity: 100 }],
@@ -63,9 +64,18 @@ const { runNavSnapshotJob } = require('../jobs/navSnapshot');
   assert.strictEqual(published.length, 1, '当日缺真实基准不得发布');
   currentExists = true;
   emptyCash = 100;
+  upsertCalls.length = 0;
   const cashOnly = await runNavSnapshotJob({ targetDate: '2026-09-30' });
-  assert.strictEqual(cashOnly.currentDate.complete, false, '有现金的账户不能冒充无资产');
-  assert.strictEqual(published.length, 1);
+  // 有现金的账户不能冒充无资产：必须按「总资产 = 现金」尝试记录净值，而不是跳过。
+  assert.ok(upsertCalls.some(call => call.accountName === '空账户'), '只持现金的账户必须尝试记录净值，不能当成无资产跳过');
+  assert.notStrictEqual(cashOnly.currentDate.accounts[2].status, 'verified_no_change', '有现金的账户不能冒充无资产');
+  // ADR-0003 2026-12-08：该账户记录失败只作为账户级缺口，全站当日分区照常发布并标注 partial_accounts。
+  assert.strictEqual(cashOnly.currentDate.complete, true, '单账户缺口不得拖垮全站当日分区');
+  assert.strictEqual(cashOnly.currentDate.allAccountsComplete, false);
+  assert.strictEqual((cashOnly.accountGaps || []).length, 1, '该账户必须进入账户级缺口清单');
+  assert.strictEqual(cashOnly.datasetDiagnostics.nav_snapshot.coverage_status, 'partial_accounts');
+  assert.strictEqual(cashOnly.ok, false, '范围内的历史缺口仍然阻断');
+  assert.strictEqual(published.length, 2);
   // NAV-RECOVERY-WATERMARK-001：零新增也必须传递经核验的目标日，不借用运行当天。
   historicalGap = false;
   emptyCash = 0;

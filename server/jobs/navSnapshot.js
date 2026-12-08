@@ -59,15 +59,9 @@ function dateText(value) {
   return value instanceof Date ? cnDate(value) : String(value || '').slice(0, 10);
 }
 
-// 持仓身份键（FIX-02）：桶键必须是「市场 + 代码」，避免同形 A/H 代码覆盖。
-function holdingMarket(subtype, quoteCurrency, explicitMarket) {
-  return explicitMarket === '港股' || String(explicitMarket || '').toUpperCase() === 'HK'
-    || subtype === '港股' || String(quoteCurrency || '').toUpperCase() === 'HKD' ? 'HK' : 'CN';
-}
-
-function holdingBucketKey(market, code) {
-  return String(market) + '|' + String(code || '');
-}
+// 持仓身份键（FIX-02）：桶键必须是「市场 + 代码」，统一实现见 domain/holdingsTimeline。
+const HoldingsTimeline = require('../domain/holdingsTimeline');
+const { holdingMarket } = HoldingsTimeline;
 
 // 退市债没有后续行情，价格固定为持仓/快照/成交里保留的最后退市价（与净值归因同一口径）。
 // 只认明确标记为退市债的证券；普通证券缺行情仍按缺口处理。不抓行情、不猜价格。
@@ -139,107 +133,13 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
   navs.forEach(function (n) { navByDate.set(dateText(n.date), n); });
 
   // 投入本金 investedAt() 已收口到 public/shared/nav-math.js（前后端共用）
-  // 统一证券代码，兼容历史导入把港股 00152 写成 000152 的旧数据。
-  // 正式数据修正仍需回写数据库；这里保留受控兜底，避免一条历史脏交易阻断整户补链。
-  function holdingCode(code, name) {
-    return classifyCode.normalizeCode(code, name) || String(code || '');
-  }
-  function tradeDay(t) { return String(t.trade_date || (t.date || '')).slice(0, 10); }
-
-  function snapshotHolding(s) {
-    const code = holdingCode(s.code || s.instrumentCode, s.name);
-    const info = classifyCode(code, s.name) || {};
-    const subtype = String(s.quoteCurrency || '').toUpperCase() === 'HKD' ? '港股' : info.subtype || '';
-    const market = holdingMarket(subtype, s.quoteCurrency);
-    return { code, market, subtype, key: holdingBucketKey(market, code) };
-  }
-
-  // 券商导入/人工校准快照是指定时点的持仓事实，优先于旧交易历史；
-  // 人工快照可能只校准部分证券：以最近券商导入快照作全量底座，再按证券覆盖人工校准行，
-  // 各证券只重放其对应锚点之后的交易，避免把快照前的交易再次累加。
-  function latestPositionAnchor(date) {
-    const snapshots = (data.positionSnapshots || []).filter(s => {
-      const d = dateText(s.snapshotDate || s.date);
-      return d && d <= date;
-    });
-    const imports = (data.navHistory || []).filter(n => n.snapshotSource === 'imported' && n.isLocked !== false &&
-      dateText(n.date) <= date)
-      .sort((a, b) => dateText(a.date).localeCompare(dateText(b.date)) ||
-        String(a.snapshot_at || '').localeCompare(String(b.snapshot_at || '')));
-    const imported = imports.length ? imports[imports.length - 1] : null;
-    const importedRows = imported && imported.importBatchId
-      ? snapshots.filter(s => String(s.snapshotId || '') === String(imported.importBatchId))
-      : [];
-    let rows = importedRows.slice();
-    if (imported && !rows.length) {
-      const importedDate = dateText(imported.date);
-      rows = snapshots.filter(s => dateText(s.snapshotDate || s.date) === importedDate);
-    }
-    const manualDates = snapshots
-      .filter(s => String(s.source || '') === 'manual_reconciliation')
-      .map(s => dateText(s.snapshotDate || s.date));
-    const manualDate = manualDates.length ? manualDates.reduce((max, d) => d > max ? d : max, '') : '';
-    const manualRows = manualDate
-      ? snapshots.filter(s => String(s.source || '') === 'manual_reconciliation' &&
-        dateText(s.snapshotDate || s.date) === manualDate)
-      : [];
-    const holdingCutoffs = new Map();
-    for (const s of rows) {
-      const { code, key } = snapshotHolding(s);
-      if (code) holdingCutoffs.set(key, imported ? dateText(imported.date) : dateText(s.snapshotDate || s.date));
-    }
-    for (const s of manualRows) {
-      const { code, key } = snapshotHolding(s);
-      if (!code) continue;
-      rows = rows.filter(existing => snapshotHolding(existing).key !== key);
-      rows.push(s);
-      holdingCutoffs.set(key, manualDate);
-    }
-    if (!rows.length) return null;
-    return {
-      anchorDate: [imported ? dateText(imported.date) : '', manualDate].filter(Boolean).sort().pop() || '',
-      rows,
-      holdingCutoffs
-    };
-  }
-
-  // 持仓-as-of 某日（与券商/人工快照锚定规则一致；adjust = 目标数量绝对设置）
+  // 锚点判定与交易重放统一由 domain/holdingsTimeline 承担（与 replayNav、navAttribution 同一份规则）：
+  // 券商导入快照作全量底座、人工校准快照按证券覆盖；都没有时，仅在账本自洽时以首笔交易前空仓为起点完整重放。
+  function tradeDay(t) { return HoldingsTimeline.tradeDay(t); }
+  function latestPositionAnchor(date) { return HoldingsTimeline.resolvePositionAnchor(data, date); }
   function heldQty(date, anchorOverride = undefined) {
-    const m = new Map();
-    const marketByCode = new Map();
     const anchor = anchorOverride === undefined ? latestPositionAnchor(date) : anchorOverride;
-    if (anchor) {
-      for (const s of anchor.rows) {
-        const { code, market, subtype, key } = snapshotHolding(s);
-        if (!code) continue;
-        if (!marketByCode.has(code)) marketByCode.set(code, market);
-        else if (marketByCode.get(code) !== market) marketByCode.set(code, null);
-        const cur = m.get(key) || { code, market, qty: 0, subtype, name: positionNames.get(code) || s.name || '' };
-        cur.qty += Number(s.quantity) || 0;
-        cur.subtype = subtype || cur.subtype;
-        cur.name = positionNames.get(code) || s.name || cur.name;
-        m.set(key, cur);
-      }
-    }
-    trades.forEach(function (t) {
-      const code = holdingCode(t.code, t.name);
-      const info = classifyCode(code, t.name) || {};
-      const currency = t.quote_currency || t.quoteCurrency;
-      const market = (!t.subtype && !currency && marketByCode.get(code)) ||
-        holdingMarket(t.subtype || info.subtype, currency);
-      const key = holdingBucketKey(market, code);
-      const cutoff = anchor && (anchor.holdingCutoffs.get(key) || anchor.anchorDate);
-      if (tradeDay(t) > date || (cutoff && tradeDay(t) <= cutoff)) return;
-      const cur = m.get(key) || { code, market, qty: 0, subtype: t.subtype || info.subtype, name: positionNames.get(code) || t.name || '' };
-      const q = Number(t.quantity) || 0;
-      if (t.direction === 'sell') cur.qty -= q;
-      else if (t.direction === 'adjust') cur.qty = Math.max(0, q); // 目标数量绝对设置（0=清仓）
-      else cur.qty += q; // buy / open 均累加
-      cur.subtype = t.subtype || info.subtype || cur.subtype;
-      cur.name = positionNames.get(code) || t.name || cur.name;
-      m.set(key, cur);
-    });
-    return m;
+    return HoldingsTimeline.holdingsAsOf(data, date, anchor, { positionNames });
   }
   // 现金-as-of 某日（open/adjust 不产生现金）
   function cashAsOf(date) { return cashAt(data, date); }
@@ -344,16 +244,23 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
         relevantMarkets.add(holdingMarket(position.subtype, position.quoteCurrency, position.market));
       });
     }
+    let cashOnly = false;
     if (relevantMarkets.size === 0) {
-      if (isTarget) {
-        const cashOnTarget = cashAsOf(d);
-        // 只有持仓与现金（含账户期初现金）均明确归零时，才属于可核验的无资产无变更；
-        // 有现金的账户绝不能冒充无资产跳过（遵守 nav-current-history-evidence 不变量）。
-        if (!cashOnTarget.incomplete && Number(cashOnTarget.value) === 0 && cashBase === 0) {
-          targetDateStatus = 'verified_no_holdings';
-        }
+      // 走到这里说明：按锚点/完整账本重放后当日无持仓，且当前持仓表也为空，持仓事实可以确认是零。
+      const cashOnDate = cashAsOf(d);
+      if (cashOnDate.incomplete) {
+        incompleteDates.push({ date: d, missingCodes: ['HKD交易人民币结算额'] });
+        if (isTarget) targetDateStatus = 'incomplete';
+        continue;
       }
-      continue;
+      if (!(Number(cashOnDate.value) > 0)) {
+        // 持仓与现金均为零：无资产、无需记录，可核验无变化。
+        if (isTarget) targetDateStatus = 'verified_no_holdings';
+        continue;
+      }
+      // 只持有现金：按内地交易日记录净值，总资产 = 现金；有现金的账户不能冒充无资产跳过。
+      cashOnly = true;
+      relevantMarkets.add('CN');
     }
     const marketStates = {};
     for (const market of relevantMarkets) marketStates[market] = await stateFor(market, d);
@@ -376,8 +283,9 @@ async function recordNavSnapshots(username, accountName, hkRateOverride = null, 
       continue;
     }
     // 缺失日 → 用当日收盘价估值
-    // 有持仓/交易数据时，必须先找到券商导入或人工校准快照；禁止退回到“从第一笔交易重算”的旧逻辑。
-    if (!anchor && hasActivity) {
+    // 有持仓时必须先有可信锚点（券商导入、人工校准，或账本自洽起点）；账本对不上时仍禁止从第一笔交易倒推。
+    // 纯现金日持仓已确认为零，不依赖持仓锚点。
+    if (!anchor && hasActivity && !cashOnly) {
       incompleteDates.push({ date: d, missingCodes: ['持仓基准快照'] });
       if (isTarget) targetDateStatus = 'incomplete';
       continue;
@@ -531,23 +439,42 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
         currentAccounts.push({ ...(accountId ? { accountId } : {}), accountName, status: 'incomplete' });
       }
     }
-    const currentComplete = repoRates?.ok !== false && currentAccounts.length > 0 && currentAccounts.every(account => ['complete', 'verified_no_change'].includes(account.status));
+    // 单账户缺口与共享缺口分开判定（ADR-0003 2026-12-08）：只影响某个账户、可由该账户自身证据恢复的目标日缺口，
+    // 由账户级分区 nav_snapshot_account 与账户级告警承载，不再拖垮全站 nav_snapshot 分区与任务；
+    // 行情/汇率/利率等共享依赖缺口、补算区间内的历史缺口，以及「所有需要计算的账户都失败」的系统性问题，仍然阻断。
+    const plan = planAccountGaps(failedAccounts, currentAccounts, targetDate);
+    const blockingFailed = plan.blocking;
+    const accountGaps = plan.accountGaps;
+    const accountGapKeys = new Set(accountGaps.map(accountGapKey));
+    for (const account of currentAccounts) {
+      if (account.status === 'incomplete') account.scope = accountGapKeys.has(accountGapKey(account)) ? 'account' : 'blocking';
+    }
+    const currentComplete = repoRates?.ok !== false && currentAccounts.length > 0 && currentAccounts.every(account =>
+      ['complete', 'verified_no_change'].includes(account.status) || account.scope === 'account');
+    const allAccountsComplete = currentAccounts.every(account => ['complete', 'verified_no_change'].includes(account.status));
     const currentDiagnostics={query_status:'success',quality_status:currentComplete?'passed':'failed',current_accounts_complete:currentComplete,
-      coverage_status:currentComplete?(currentAccounts.some(account=>account.status==='complete')?'complete':'verified_no_change'):'incomplete',
-      checked_accounts:currentAccounts.length,historical_missing_dates:[...new Set(failedAccounts.flatMap(account=>account.missingDates||[]))]};
-    // 全部账户已完成当日事实时单独发布当日分区；历史缺口仍返回partial并保留原日期告警。
+      coverage_status:currentComplete
+        ?(accountGaps.length?'partial_accounts':(currentAccounts.some(account=>account.status==='complete')?'complete':'verified_no_change'))
+        :'incomplete',
+      checked_accounts:currentAccounts.length,historical_missing_dates:[...new Set(blockingFailed.flatMap(account=>account.missingDates||[]))],
+      ...(accountGaps.length?{account_gap_count:accountGaps.length,account_gaps:accountGaps.map(account=>({accountId:account.accountId||null,missingCodes:account.missingCodes||[],error:account.error?'account_runner_error':undefined}))}:{})};
+    // 共享事实已完整时单独发布当日分区；单账户缺口在诊断中如实标注 partial_accounts，历史缺口仍返回 partial。
     const currentPublication = currentComplete ? await require('../services/datasetPartitionRegistry').publishDatasetSnapshot('nav_snapshot', {
       partitionKey: targetDate, dataAsOf: targetDate, reason: 'nav_snapshot:current_date',
       diagnostics: currentDiagnostics,
     }) : null;
+    const accountEvidence = await publishAccountPartitions(currentAccounts, failedAccounts, targetDate);
+    if (!plan.systemic) await notifyAccountGaps(accountGaps, targetDate);
     const result = {
-      ok: failedAccounts.length === 0 && repoRates?.ok !== false,
-      status: failedAccounts.length || repoRates?.ok === false ? 'partial' : 'succeeded',
+      ok: blockingFailed.length === 0 && repoRates?.ok !== false,
+      status: blockingFailed.length || repoRates?.ok === false ? 'partial' : 'succeeded',
       days: total,
       accountCount,
       ...(fromDate ? { requestedRange: { fromDate, throughDate: targetDate } } : {}),
-      failedAccounts,
-      currentDate: { date: targetDate, complete: currentComplete, accounts: currentAccounts },
+      failedAccounts: blockingFailed,
+      ...(accountGaps.length ? { accountGaps } : {}),
+      accountPartitions: accountEvidence,
+      currentDate: { date: targetDate, complete: currentComplete, allAccountsComplete, accounts: currentAccounts },
       dataAsOf: currentComplete ? targetDate : null,
       repoRates,
       // 回购利率分区由利率服务（sync / 补发）负责写入，净值任务不能再交给通用发布器：
@@ -555,18 +482,18 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
       publishDatasetCodes:[...NAV_PUBLISH_DATASETS],
       datasetDiagnostics:{nav_snapshot:currentDiagnostics},
       datasets: currentPublication?.published ? [currentPublication] : [],
-      missingDates: [...new Set(failedAccounts.flatMap(item => item.missingDates || []))],
-      failedDatasets: [...(failedAccounts.length ? ['nav_snapshot'] : []),...(repoRates?.ok===false?['repo_daily_rates']:[])],
+      missingDates: [...new Set(blockingFailed.flatMap(item => item.missingDates || []))],
+      failedDatasets: [...(blockingFailed.length ? ['nav_snapshot'] : []),...(repoRates?.ok===false?['repo_daily_rates']:[])],
       ...(repoRates?.ok===false?{error:'目标日回购利率未通过质量核验',errorType:'data_quality',pendingStages:['repoDailyRates']}:{}),
-      ...(failedAccounts.length ? { error: '部分账户净值快照未完成', errorType: 'data_quality' } : {}),
+      ...(blockingFailed.length ? { error: '部分账户净值快照未完成', errorType: 'data_quality' } : {}),
     };
     // 只是"目标日还没就绪"时不再每 60 分钟自行续跑：逆回购利率当日未发布（无账户失败），
     // 或账户现金收益等待的依赖未就绪（含 missing_repo_daily_rate），都交给编排器转
     // waiting_readiness，由 18:30 检查点后的统一重验按 repo_daily_rates 分区证据唤醒。
     // 但只有"上游尚未发布/缺行"才算未就绪：超时、5xx、限流、权限等真实失败必须走
     // 失败计数与退避，不能被这里吞成就绪等待（否则一次 TIMEOUT 也能永久挂在等待队列）。
-    const ratePublicationPending = isRatePublicationWait(repoRates, failedAccounts);
-    if (result.ok === false && (ratePublicationPending || isCashIncomeDependencyWait(failedAccounts, repoRates))) {
+    const ratePublicationPending = isRatePublicationWait(repoRates, blockingFailed);
+    if (result.ok === false && (ratePublicationPending || isCashIncomeDependencyWait(blockingFailed, repoRates))) {
       result.readinessWait = { waitKind: 'dependency', target: `repo_daily_rates/204001.SH/${targetDate}` };
       if (!Array.isArray(result.pendingStages) || !result.pendingStages.length) result.pendingStages = ['repoDailyRates'];
       result.waitReason = 'target_dataset_not_ready';
@@ -582,6 +509,97 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
   }
 }
 
+// ===== 账户级缺口（ADR-0003 2026-12-08）=====
+// 只影响单个账户、且可由该账户自身证据（锚点、首页基准、本账户港股结算额）恢复的缺口代码。
+// 行情代码、`:HKD汇率`、`:交易日历未知`、现金收益依赖等属于共享事实，仍阻断全站分区与任务。
+const ACCOUNT_LOCAL_GAP_CODES = new Set(['持仓基准快照', '首页净值基准', '有效续链资产基准', 'HKD交易人民币结算额', '当日净值未生成']);
+
+function accountGapKey(account) {
+  return String(account.accountId || '') + '|' + String(account.accountName || '');
+}
+
+function isAccountLocalGap(account, targetDate) {
+  if (account.error) return true; // 单账户运行异常不影响其他账户的事实
+  const dates = account.missingDates || [];
+  if (!dates.length || dates.some(date => date !== targetDate)) return false; // 补算区间内的历史缺口仍阻断
+  if ((account.diagnostics || []).some(item => item && item.reason === 'cash_income_recalculation_incomplete')) return false;
+  const codes = account.missingCodes || [];
+  return codes.length > 0 && codes.every(code => ACCOUNT_LOCAL_GAP_CODES.has(code));
+}
+
+// 返回 { blocking, accountGaps, systemic }：所有需要计算的账户都失败时视为系统性问题，全部阻断。
+function planAccountGaps(failedAccounts, currentAccounts, targetDate) {
+  const local = [];
+  const blocking = [];
+  for (const account of failedAccounts) (isAccountLocalGap(account, targetDate) ? local : blocking).push(account);
+  const activeCount = currentAccounts.filter(account => account.status !== 'verified_no_change').length;
+  const systemic = local.length > 0 && blocking.length === 0 && local.length >= activeCount;
+  if (systemic) return { blocking: failedAccounts.slice(), accountGaps: [], systemic: true };
+  return { blocking, accountGaps: local, systemic: false };
+}
+
+// 每个账户的目标日结论单独落分区（scope=account:<accountId>），作为账户级告警唯一的恢复证据。
+// 写分区失败不影响任务结论，但会在结果里如实列出，不静默吞掉。
+async function publishAccountPartitions(currentAccounts, failedAccounts, targetDate) {
+  const { publishDatasetPartition } = require('../services/datasetPartitions');
+  const { resolveDatasetScope } = require('../services/datasetPartitionRegistry');
+  const failedByKey = new Map(failedAccounts.map(account => [accountGapKey(account), account]));
+  const summary = { published: 0, rejected: 0, errors: 0 };
+  for (const account of currentAccounts) {
+    const scopeKey = resolveDatasetScope('nav_snapshot_account', { accountId: account.accountId });
+    if (!scopeKey) continue;
+    const passed = ['complete', 'verified_no_change'].includes(account.status);
+    const failure = failedByKey.get(accountGapKey(account)) || null;
+    try {
+      await publishDatasetPartition('nav_snapshot_account', scopeKey, {
+        partitionKey: targetDate,
+        dataAsOf: targetDate,
+        status: passed ? 'published' : 'rejected',
+        rowCount: account.status === 'complete' ? 1 : 0,
+        diagnostics: {
+          query_status: 'success',
+          quality_status: passed ? 'passed' : 'failed',
+          coverage_status: passed ? account.status : 'incomplete',
+          account_status: account.status,
+          ...(account.reason ? { verified_no_change_reason: account.reason } : {}),
+          ...(failure ? { missing_codes: failure.missingCodes || [], error: failure.error ? 'account_runner_error' : undefined } : {}),
+        },
+      });
+      summary[passed ? 'published' : 'rejected'] += 1;
+    } catch (error) {
+      summary.errors += 1;
+      console.warn('[nav_snapshot] 账户分区写入失败:', account.accountId, error && error.message);
+    }
+  }
+  return summary;
+}
+
+// 单账户缺口只发账户级告警：作用域 dataset:nav_snapshot_account:account:<id>:<date>，
+// 只能由同账户、同日分区 published/passed 证据关闭，不被全站任务成功代替。
+async function notifyAccountGaps(accountGaps, targetDate) {
+  if (!accountGaps.length) return;
+  const { notifyJobFailure } = require('../services/jobAlertMailer');
+  for (const account of accountGaps) {
+    if (!account.accountId) continue;
+    const scopeKey = `nav_snapshot_account:account:${account.accountId}:${targetDate}`;
+    const reason = account.error ? '账户计算异常' : (account.missingCodes || []).join('、') || '当日净值未生成';
+    try {
+      await notifyJobFailure({
+        jobCode: 'nav_snapshot',
+        scopeType: 'dataset',
+        scopeKey,
+        alertKey: `dataset:${scopeKey}:incomplete`,
+        alertType: 'data_quality',
+        severity: 'warning',
+        subject: `单个账户净值未完成：${account.accountName}（${String(account.accountId).slice(0, 8)}）`,
+        summary: `账户 ${account.accountName}（${String(account.accountId).slice(0, 8)}）${targetDate} 净值未完成：${reason}。其他账户与全站净值分区不受影响；该账户补齐后由账户分区证据自动关闭。`,
+      });
+    } catch (error) {
+      console.warn('[nav_snapshot] 账户级告警写入失败:', account.accountId, error && error.message);
+    }
+  }
+}
+
 function isCashIncomeDependencyWait(failedAccounts,repoRates){
   const waits=failedAccounts.flatMap(account=>(account.diagnostics||[]).flatMap(d=>d.pending||[]));
   return failedAccounts.length>0&&waits.length>0&&failedAccounts.every(account=>!account.error&&(account.diagnostics||[]).length>0)
@@ -589,4 +607,4 @@ function isCashIncomeDependencyWait(failedAccounts,repoRates){
     &&waits.every(p=>['missing_repo_daily_rate','bond_interest_window_not_verified','dividend_window_not_verified','missing_hk_dividend_facts'].includes(p.reason))
     &&(repoRates?.ok!==false||repoRates?.failures?.length>0&&repoRates.failures.every(f=>f.code==='EMPTY_DATA'));
 }
-module.exports = { recordNavSnapshots, runNavSnapshotJob, cnDate, buildFxByDate, isCashIncomeDependencyWait, isRatePublicationWait, NAV_PUBLISH_DATASETS, fixedDelistedPrice };
+module.exports = { recordNavSnapshots, runNavSnapshotJob, cnDate, buildFxByDate, isCashIncomeDependencyWait, isRatePublicationWait, NAV_PUBLISH_DATASETS, fixedDelistedPrice, planAccountGaps, publishAccountPartitions, ACCOUNT_LOCAL_GAP_CODES };

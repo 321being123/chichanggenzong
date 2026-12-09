@@ -983,6 +983,41 @@ try:
     finally:
         ipo_lib_fetch.fetch_stock_historical_detail = prior_fetch
         sync.sync_sw_industry_taxonomies = prior_taxonomy
+    cur.execute("""INSERT INTO market.trade_calendar(exchange,trade_date,is_open,raw_payload)
+                   VALUES ('SSE','2099-12-08',true,'{}'),('SSE','2099-12-09',true,'{}')
+                   ON CONFLICT(exchange,trade_date) DO UPDATE SET is_open=true""")
+    cur.execute("""INSERT INTO ipo_history(security_code,security_name,market_code,ipo_date,issue_price,
+                     issue_pe,total_shares,online_shares,subscribe_upper_limit,fund_raised,circulation_mv)
+                   VALUES('969971','已披露夹具','CN','2099-12-08',28.08,30,2666,680,6.8,7.488,1.91),
+                         ('969972','后续待披露夹具','CN','2099-12-09',NULL,NULL,2666,NULL,6.8,NULL,NULL)""")
+    publication_records = [
+        {"security_code": "969971", "ipo_date": "2099-12-08"},
+        {"security_code": "969972", "ipo_date": "2099-12-09"},
+    ]
+    quality = sync.publication_quality(cur, publication_records, date(2099, 12, 7), 35668)
+    check('前一日 IPO 分区核验只覆盖其下一交易日的证券',
+          quality["quality_status"] == "passed" and quality["target_date"] == "2099-12-08"
+          and quality["security_codes"] == ["969971"])
+    try:
+        sync.publication_quality(cur, publication_records, date(2099, 12, 8), 35669)
+    except RuntimeError as exc:
+        check('同一未披露证券到了实际核验周期仍阻止发布',
+              "969972" in str(exc) and "issue_price" in str(exc))
+    else:
+        check('同一未披露证券到了实际核验周期仍阻止发布', False)
+
+    latest_cursor_day = date(2026, 12, 9)
+    prior_cursor_day = date(2026, 12, 8)
+    cur.execute("DELETE FROM ops.sync_cursors WHERE scope_key=%s AND dataset_code=%s", (sync.SCOPE_KEY, sync.DATASET_CODE))
+    sync.mark_cursor(cur, latest_cursor_day)
+    sync.mark_cursor(cur, prior_cursor_day)
+    cur.execute("SELECT last_success_date FROM ops.sync_cursors WHERE scope_key=%s AND dataset_code=%s",
+                (sync.SCOPE_KEY, sync.DATASET_CODE))
+    check('IPO 较早分区补跑成功不得倒退同步水位', cur.fetchone()[0] == latest_cursor_day)
+    sync.mark_cursor(cur, date(2026, 12, 10))
+    cur.execute("SELECT last_success_date FROM ops.sync_cursors WHERE scope_key=%s AND dataset_code=%s",
+                (sync.SCOPE_KEY, sync.DATASET_CODE))
+    check('IPO 新分区同步仍可推进水位', cur.fetchone()[0] == date(2026, 12, 10))
     conn.rollback()
     cur.close()
     conn.close()

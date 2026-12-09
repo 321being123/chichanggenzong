@@ -128,11 +128,35 @@
       "tests": [
         {
           "file": "server/test/job-convergence-stage234.test.js",
-          "pattern": "core 必须向转债公告、分红与换股子阶段透传目标交易日"
+          "pattern": "凌晨公告、IPO、分红与换股子阶段使用目标交易日"
         }
       ],
       "owner": "后台任务",
       "status": "implemented"
+    },
+    {
+      "id": "IPO-OVERNIGHT-PARTITION-DATE-001",
+      "title": "凌晨 IPO 核验与发布使用同一业务日期，拒绝覆盖异日证据；历史补跑不得倒退同步水位",
+      "implementation": {
+        "file": "server/services/jobConvergence.js",
+        "symbol": "runExchangeAnnouncementsSync"
+      },
+      "tests": [
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "凌晨公告、IPO、分红与换股子阶段使用目标交易日"
+        },
+        {
+          "file": "ipo-report/test_ipo_history_sync.py",
+          "pattern": "前一日 IPO 分区核验只覆盖其下一交易日的证券"
+        },
+        {
+          "file": "ipo-report/test_ipo_history_sync.py",
+          "pattern": "IPO 较早分区补跑成功不得倒退同步水位"
+        }
+      ],
+      "owner": "后台任务",
+      "status": "local_verified"
     },
     {
       "id": "BOND-CALL-ISSUER-EVIDENCE-001",

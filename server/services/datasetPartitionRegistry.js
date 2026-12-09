@@ -253,6 +253,12 @@ async function publishDatasetSnapshot(datasetCode, options = {}, executor = pool
   const dataAsOf = dateValue(options.dataAsOf) || snapshot.dataAsOf;
   const rowCount = Number.isFinite(Number(options.rowCount)) ? Number(options.rowCount) : snapshot.rowCount;
   const diagnostics = options.diagnostics || {};
+  const partitionKey = requestedPartitionKey || snapshot.dataAsOf;
+  // IPO 的 target_date 是下一交易日的证券范围，partition_key 才是质量证据所属分区。
+  if (datasetCode === 'ipo_history' && diagnostics.partition_key != null
+      && strictBusinessDate(diagnostics.partition_key) !== partitionKey) {
+    return { ...snapshot, reason: 'partition_evidence_date_mismatch' };
+  }
   // 动态行情信号失败时只能保留上一份已落库事实，不能把旧快照再次发布成“本次成功”。
   // 这样页面仍可读取历史数据，但任务诊断不会被错误覆盖为完整。
   if (datasetCode === 'hk_ipo_subscription_signals' && diagnostics.query_status !== 'success') {
@@ -261,7 +267,6 @@ async function publishDatasetSnapshot(datasetCode, options = {}, executor = pool
   const allowEmpty = options.allowEmpty === true
     || ['verified_no_suspension', 'verified_no_change'].includes(diagnostics.coverage_status);
   if (!dataAsOf || (rowCount <= 0 && !allowEmpty)) return { ...snapshot, reason: 'empty_or_no_date' };
-  const partitionKey = dateValue(options.partitionKey) || snapshot.dataAsOf;
   const published = await publishDatasetPartition(datasetCode, scopeKey, {
     partitionKey,
     dataAsOf,

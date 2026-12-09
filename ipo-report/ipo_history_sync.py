@@ -1413,7 +1413,8 @@ def mark_cursor(cur, today, error=None):
         cur.execute("""
           INSERT INTO ops.sync_cursors(scope_key,dataset_code,last_success_date,last_source_update,last_attempt_at,last_error,retry_count,updated_at)
           VALUES(%s,%s,%s,now(),now(),'',0,now())
-          ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_success_date=EXCLUDED.last_success_date,
+          ON CONFLICT(scope_key,dataset_code) DO UPDATE SET
+            last_success_date=GREATEST(ops.sync_cursors.last_success_date,EXCLUDED.last_success_date),
             last_source_update=now(),last_attempt_at=now(),last_error='',retry_count=0,updated_at=now()
         """, (SCOPE_KEY, DATASET_CODE, today))
 

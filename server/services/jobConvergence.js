@@ -340,7 +340,13 @@ async function runExchangeAnnouncementsSync(reason, businessDate, context, runCh
       // This Runner treats its business date as the announcement scan end.
       run: () => runChild('convertible_bond_announcement_history_sync', reason, targetDate, { mode: 'core' }),
     },
-    { id: 'ipo_history', jobCode: 'ipo_history_sync', datasets: ['ipo_history'], context: { mode: 'core' } },
+    {
+      id: 'ipo_history',
+      jobCode: 'ipo_history_sync',
+      datasets: ['ipo_history'],
+      // IPO 核验的是基准日的下一交易日。凌晨槽应以分区日为基准，避免提前核验下一个披露周期。
+      run: () => runChild('ipo_history_sync', reason, targetDate, { mode: 'core' }),
+    },
     { id: 'arbitrage_cases', jobCode: 'arbitrage_sync', datasets: ['arbitrage_cases'], context: { mode: 'core', targetDate } },
     // 现金分红与换股结算是同一任务的两个独立阶段：任一失败都不得阻断另一阶段；
     // 两者均须显式传入 targetDate（上一交易日），否则子 Runner 会退回使用执行日 businessDate 导致分区日期错位与校验失败。

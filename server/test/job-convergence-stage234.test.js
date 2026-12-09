@@ -9,6 +9,8 @@
 //  D. pruneSelectionCandidates 真实清理、入选行全保留、断链 0、生产缺 --allow-production 拒绝执行
 
 const assert = require('assert');
+const { TOXIC_FIXTURES } = require('./helpers/regression-harness');
+const { todayInZone } = require('../../public/shared/core-date');
 
 process.env.NODE_ENV = 'test';
 process.env.ALERT_EMAIL_TO = '';
@@ -905,9 +907,12 @@ async function main() {
       await cleanup();
     }
   });
-  await checkAsync('后台告警根因回归：exchange_announcements_sync core 必须向转债公告、分红与换股子阶段透传目标交易日而非执行日', async () => {
-    const execDate = '2027-01-16';
-    const tradeDate = '2027-01-15';
+  await checkAsync('后台告警根因回归：凌晨公告、IPO、分红与换股子阶段使用目标交易日', async () => {
+    const scheduledAt = TOXIC_FIXTURES.PG_TIMESTAMPTZ_CROSS_UTC_DAY();
+    const execDate = todayInZone('Asia/Shanghai', scheduledAt);
+    const tradeDate = scheduledAt.toISOString().slice(0, 10);
+    assert.notStrictEqual(execDate, tradeDate);
+    const { normalizeIpoDiagnostics } = require('../jobs/ipoHistorySync');
     const { publishDatasetPartition } = require('../services/datasetPartitions');
     const { publishJobDatasets } = require('../services/datasetPartitionRegistry');
     const cleanup = async () => {
@@ -921,7 +926,10 @@ async function main() {
       );
     };
     await cleanup();
+    const ipoFixtureCode = 'IPO_NIGHT_DATE_FIXTURE';
     try {
+      await pool.query(`INSERT INTO ipo_history(security_code, security_name, market_code, ipo_date, updated_at)
+                        VALUES($1, '凌晨核验夹具', 'CN', '2026-12-07', $2)`, [ipoFixtureCode, tradeDate]);
       const seenArbitrageTargets = {};
       const res = await convergence.runExchangeAnnouncementsSync('scheduled', execDate, { targetTradeDate: tradeDate }, async (jobCode, reason, businessDate, stageContext) => {
         if (jobCode === 'convertible_bond_announcement_history_sync') {
@@ -938,7 +946,14 @@ async function main() {
             analysis.syncConvertibleBondAnnouncementHistories = original;
           }
         }
-        if (jobCode === 'ipo_history_sync') return fakeSuccess('core', ['ipo_history'], tradeDate);
+        if (jobCode === 'ipo_history_sync') {
+          assert.strictEqual(businessDate, tradeDate, 'IPO Runner 的核验基准日必须与分区日期相同');
+          // 返回 Python 核心同步的诊断形状，不替它预填发布日或覆盖编排器的分区键。
+          return normalizeIpoDiagnostics({
+            ok: true, mode: 'core', dataAsOf: businessDate, publishDatasetCodes: ['ipo_history'],
+            datasetDiagnostics: { ipo_history: { ingestion_run_id: 35668, quality_status: 'passed', target_date: '2026-12-07' } },
+          }, businessDate);
+        }
         seenArbitrageTargets[stageContext.mode] = stageContext.targetDate;
         if (stageContext.mode === 'cash_dividends') {
           // 真实 cashDividendFacts 行为：按传入的 targetDate 自行发布分区并返回 publishDatasets: false
@@ -965,6 +980,29 @@ async function main() {
       assert.strictEqual(res.ok, true, `core 聚合必须成功，实际错误：${res.error || '无'}`);
       assert.deepStrictEqual(res.failedDatasets, []);
       await publishJobDatasets('exchange_announcements_sync', tradeDate, res);
+      const { rows: ipoPartitions } = await pool.query(
+        `SELECT partition_key::text AS partition_key, status, diagnostics->>'partition_key' AS evidence_date,
+                diagnostics->>'target_date' AS disclosure_date, diagnostics->>'quality_status' AS quality
+           FROM ops.dataset_partitions
+          WHERE dataset_code='ipo_history' AND scope_key='GLOBAL' AND partition_key=ANY($1::date[])`,
+        [[tradeDate, execDate]],
+      );
+      assert.deepStrictEqual(ipoPartitions, [{
+        partition_key: tradeDate, status: 'published', evidence_date: tradeDate,
+        disclosure_date: '2026-12-07', quality: 'passed',
+      }]);
+
+      const mismatchedIpo = normalizeIpoDiagnostics({
+        ok: true, mode: 'core', dataAsOf: execDate, publishDatasetCodes: ['ipo_history'],
+        datasetDiagnostics: { ipo_history: { ingestion_run_id: 35669, quality_status: 'passed', target_date: '2026-12-07' } },
+      }, execDate);
+      await assert.rejects(publishJobDatasets('ipo_history_sync', tradeDate, mismatchedIpo), /partition_evidence_date_mismatch/,
+        '发布器拒绝用其他日期的通过证据覆盖原分区');
+      const { rows: [retainedIpo] } = await pool.query(
+        `SELECT diagnostics->>'ingestion_run_id' AS ingestion_run_id FROM ops.dataset_partitions
+          WHERE dataset_code='ipo_history' AND scope_key='GLOBAL' AND partition_key=$1::date`, [tradeDate],
+      );
+      assert.strictEqual(retainedIpo.ingestion_run_id, '35668');
       const { rows } = await pool.query(
         `SELECT dataset_code, partition_key::text AS partition_key, status
            FROM ops.dataset_partitions
@@ -994,6 +1032,7 @@ async function main() {
       assert.strictEqual(diagAlerts.length, 1, '失败数据集仍必须产出降级诊断告警');
       assert.strictEqual(diagAlerts[0].scopeKey, `stock_cash_dividend_facts:GLOBAL:${tradeDate}`);
     } finally {
+      await pool.query('DELETE FROM ipo_history WHERE security_code=$1', [ipoFixtureCode]);
       await cleanup();
     }
   });

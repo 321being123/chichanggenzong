@@ -201,6 +201,20 @@ function marketConfig(market) {
  * 供 stockSelectionService.auditInputsForCodes 做"本批对象规则重算"，
  * 不改变全市场调用的默认语义（不传即全市场）。
  */
+// #245：港股主档名可能是英文（如 Tushare hk_basic 返回的 BRILLIANCE CHI / HTSC / VITASOY INT'L）；
+// 腾讯行情缓存里已有官方中文简称，仅对名称不含汉字的港股回退到含汉字的中文简称，中文名与 A 股不变。
+const HK_INSTRUMENT_NAME_FALLBACK = `
+      LEFT JOIN LATERAL (
+        SELECT q.name FROM market_quote_cache q
+         WHERE i.market = 'HK' AND i.canonical_code LIKE '%.HK' AND q.source = 'tencent'
+           AND q.symbol = 'hk' || substring(i.canonical_code from 1 for 5)
+           AND q.name ~ '[一-龥]'
+         ORDER BY q.fetched_at DESC LIMIT 1
+      ) q_zh ON true`;
+
+const HK_INSTRUMENT_NAME_EXPR = `CASE WHEN i.name ~ '[一-龥]' THEN i.name
+           ELSE COALESCE(NULLIF(q_zh.name, ''), i.name) END AS name`;
+
 async function loadUniverse({ market, asOfDate, codes = null }, tx) {
   const config = marketConfig(market);
   const exec = executorOf(tx);
@@ -208,7 +222,7 @@ async function loadUniverse({ market, asOfDate, codes = null }, tx) {
     ? Array.from(new Set(codes.map(code => String(code || '').trim().toUpperCase()).filter(Boolean)))
     : null;
   const { rows } = await exec(`
-    SELECT i.instrument_id, i.canonical_code AS code, i.name, i.market, i.currency_code,
+    SELECT i.instrument_id, i.canonical_code AS code, ${HK_INSTRUMENT_NAME_EXPR}, i.market, i.currency_code,
            i.exchange_code, i.list_date::text AS list_date, i.delist_date::text AS delist_date,
            ${RISK_NAME_SQL} AS risk_warning,
            ci.company_id,
@@ -224,6 +238,7 @@ async function loadUniverse({ market, asOfDate, codes = null }, tx) {
            b.close AS price, b.trade_date::text AS price_date,
            s.suspend_type
       FROM core.instruments i
+      ${HK_INSTRUMENT_NAME_FALLBACK}
       LEFT JOIN LATERAL (
         SELECT c.company_id FROM core.company_instruments c
          WHERE c.instrument_id = i.instrument_id AND c.relation_type = 'issued_by'
@@ -372,7 +387,7 @@ async function loadUniverseRoster({ market, asOfDate }, tx) {
   const config = marketConfig(market);
   const exec = executorOf(tx);
   const { rows } = await exec(`
-    SELECT i.instrument_id, i.canonical_code AS code, i.name, i.market, i.exchange_code,
+    SELECT i.instrument_id, i.canonical_code AS code, ${HK_INSTRUMENT_NAME_EXPR}, i.market, i.exchange_code,
            i.currency_code, i.list_date::text AS list_date, i.delist_date::text AS delist_date,
            EXISTS (SELECT 1 FROM market.daily_bars bx WHERE bx.instrument_id = i.instrument_id) AS has_any_data,
            EXISTS (SELECT 1 FROM market.daily_bars bt
@@ -380,6 +395,7 @@ async function loadUniverseRoster({ market, asOfDate }, tx) {
                       AND bt.trade_date <= $2::date
                       AND bt.trade_date > ($2::date - INTERVAL '60 days')) AS has_recent_bars
       FROM core.instruments i
+      ${HK_INSTRUMENT_NAME_FALLBACK}
      WHERE i.asset_class = 'stock'
        AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
        AND i.market = $1
@@ -2620,6 +2636,7 @@ const HK_NAME_FALLBACK = `
         SELECT q.name FROM market_quote_cache q
          WHERE c.code LIKE '%.HK' AND q.source = 'tencent'
            AND q.symbol = 'hk' || substring(c.code from 1 for 5)
+           AND q.name ~ '[一-龥]'
          ORDER BY q.fetched_at DESC LIMIT 1
       ) q ON true`;
 
@@ -2714,7 +2731,12 @@ async function findCandidate({ runId, code }, tx) {
   const exec = executorOf(tx);
   const candidateRunId = await resolveCandidateRunId(runId, tx);
   const { rows } = await exec(`
-    SELECT * FROM analytics.stock_selection_candidates WHERE run_id = $1 AND code = $2 LIMIT 1`, [candidateRunId, code]);
+    SELECT c.*,
+           CASE WHEN c.name ~ '[一-龥]' THEN c.name
+                ELSE COALESCE(NULLIF(q.name, ''), c.name) END AS name
+      FROM analytics.stock_selection_candidates c
+      ${HK_NAME_FALLBACK}
+     WHERE c.run_id = $1 AND c.code = $2 LIMIT 1`, [candidateRunId, code]);
   return rows[0] || null;
 }
 
@@ -2761,9 +2783,11 @@ const {
 async function findInstrumentMeta({ tsCode }, tx) {
   const exec = executorOf(tx);
   const { rows } = await exec(
-    `SELECT i.instrument_id, i.canonical_code AS ts_code, i.name, i.market, i.list_date::text AS list_date,
+    `SELECT i.instrument_id, i.canonical_code AS ts_code, ${HK_INSTRUMENT_NAME_EXPR}, i.market, i.list_date::text AS list_date,
             i.currency_code, i.raw_data
-       FROM core.instruments i WHERE i.canonical_code = $1 LIMIT 1`, [tsCode]);
+       FROM core.instruments i
+       ${HK_INSTRUMENT_NAME_FALLBACK}
+      WHERE i.canonical_code = $1 LIMIT 1`, [tsCode]);
   return rows[0] || null;
 }
 

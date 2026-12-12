@@ -10,12 +10,17 @@ async function listOwnedSecurities(params, tx) {
     `SELECT code,MAX(name) AS name,BOOL_OR(held) AS held,BOOL_OR(watchlisted) AS watchlisted FROM (
        SELECT CASE
                 WHEN p.code ~ '^[0-9]{5}(\\.HK)?$' THEN lpad(replace(upper(p.code),'.HK',''),5,'0')||'.HK'
-                WHEN p.code ~ '^[0-9]{6}$' THEN CASE WHEN p.code ~ '^6' THEN p.code||'.SH'
-                     WHEN p.code ~ '^(4|8|92)' THEN p.code||'.BJ' ELSE p.code||'.SZ' END
+                WHEN upper(p.code) ~ '^[0-9]{6}\\.(SH|SZ|BJ)$' THEN upper(p.code)
+                WHEN p.code ~ '^[0-9]{6}$' THEN CASE
+                     WHEN p.code ~ '^(6|11)' THEN p.code||'.SH'
+                     WHEN p.code ~ '^(4|8|92)' THEN p.code||'.BJ'
+                     ELSE p.code||'.SZ' END
               END AS code,
               MAX(p.name) AS name,true AS held,false AS watchlisted
          FROM positions p
-        WHERE p.username=$1 AND p.code ~ '^[0-9]{5,6}(\\.(HK|SH|SZ|BJ))?$'
+        WHERE p.username=$1
+          AND COALESCE(p.quantity, 0) > 0
+          AND upper(p.code) ~ '^[0-9]{5,6}(\\.(HK|SH|SZ|BJ))?$'
         GROUP BY 1
        UNION ALL
        SELECT w.ts_code,MAX(w.name),false,true FROM stock_watchlist w
@@ -39,11 +44,19 @@ async function searchSecurities(params, tx) {
           AND m.ts_code ~ '^(60|68|00|30|43|83|87|92)[0-9]{4}\\.(SH|SZ|BJ)$'
           AND (m.name ILIKE $1 OR m.ts_code ILIKE $1 OR substring(m.ts_code,1,6) ILIKE $1)
        UNION ALL
-       SELECT i.canonical_code,i.canonical_code,i.name,'stock'::text,''::text
+       SELECT i.canonical_code,i.canonical_code,
+              CASE WHEN i.name ~ '[一-龥]' THEN i.name ELSE COALESCE(NULLIF(q_zh.name,''),i.name) END,
+              'stock'::text,''::text
          FROM core.instruments i
+         LEFT JOIN LATERAL (
+           SELECT q.name FROM market_quote_cache q
+            WHERE q.source='tencent' AND q.symbol='hk'||substring(i.canonical_code from 1 for 5)
+              AND q.name ~ '[一-龥]'
+            ORDER BY q.fetched_at DESC LIMIT 1
+         ) q_zh ON true
         WHERE i.market='HK' AND i.asset_class='stock'
           AND i.canonical_code ~ '^[0-9]{5}\\.HK$'
-          AND (i.name ILIKE $1 OR i.canonical_code ILIKE $1 OR substring(i.canonical_code,1,5) ILIKE $1)
+          AND (i.name ILIKE $1 OR COALESCE(q_zh.name,'') ILIKE $1 OR i.canonical_code ILIKE $1 OR substring(i.canonical_code,1,5) ILIKE $1)
        UNION ALL
        SELECT substring(b.canonical_code,1,6),b.canonical_code,p.bond_short_name,'bond',COALESCE(s.name,'')
          FROM fundamental.convertible_bond_profiles p

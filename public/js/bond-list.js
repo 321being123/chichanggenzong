@@ -386,7 +386,10 @@ function bondListRender() {
     var cls = 'sortable' + (selected ? ' is-sorted sort-' + (bondListState.sortDir > 0 ? 'asc' : 'desc') : '');
     return '<th class="' + cls + '" data-key="' + escapeHtml(col[0]) + '" aria-sort="' + direction + '">' + escapeHtml(col[1]) + arrow + '</th>';
   }).join('');
-  var body = bondListState.filtered.map(function(row) { return '<tr>' + BOND_LIST_COLUMNS.map(function(col) { return '<td>' + bondListCell(row, col[0]) + '</td>'; }).join('') + '</tr>'; }).join('');
+  var body = bondListState.filtered.map(function(row) {
+    var rowAttr = typeof bondHeldRowAttr === 'function' ? bondHeldRowAttr(row) : '';
+    return '<tr' + rowAttr + '>' + BOND_LIST_COLUMNS.map(function(col) { return '<td>' + bondListCell(row, col[0]) + '</td>'; }).join('') + '</tr>';
+  }).join('');
   el.innerHTML = '<div class="biz-table-scroll"><table class="biz-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
   el.querySelectorAll('th[data-key]').forEach(function(th) {
     th.tabIndex = 0;

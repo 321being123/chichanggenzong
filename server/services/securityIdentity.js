@@ -631,7 +631,11 @@ async function ensureInstrumentIdentity({ canonicalCode, name = '', assetClass =
     `INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,currency_code,list_date,status,raw_data)
      VALUES($1,$2,$3,$4,$5,$6,$7::date,$8,$9::jsonb)
      ON CONFLICT(canonical_code) DO UPDATE SET
-       name=CASE WHEN EXCLUDED.name<>'' THEN EXCLUDED.name ELSE core.instruments.name END,
+       name=CASE
+              WHEN EXCLUDED.name='' THEN core.instruments.name
+              WHEN core.instruments.name ~ '[一-龥]' AND EXCLUDED.name !~ '[一-龥]' THEN core.instruments.name
+              ELSE EXCLUDED.name
+            END,
        asset_class=EXCLUDED.asset_class,market=EXCLUDED.market,exchange_code=EXCLUDED.exchange_code,
        currency_code=EXCLUDED.currency_code,list_date=COALESCE(core.instruments.list_date,EXCLUDED.list_date),
        status=CASE

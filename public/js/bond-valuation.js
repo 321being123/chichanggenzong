@@ -144,7 +144,11 @@ function renderBondValTable() {
   }
   for (var j = 0; j < rows.length; j++) {
     var r = rows[j];
-    head += '<tr class="' + (EVAL_CLASS[r.eval_class] || '') + '" data-act="openBondValDetail" data-arg1="' + esc(r.bond_code) + '">';
+    var evalCls = EVAL_CLASS[r.eval_class] || '';
+    var rowAttr = typeof bondHeldRowAttr === 'function'
+      ? bondHeldRowAttr(r, evalCls)
+      : (evalCls ? (' class="' + evalCls + '"') : '');
+    head += '<tr' + rowAttr + ' data-act="openBondValDetail" data-arg1="' + esc(r.bond_code) + '">';
     for (var m = 0; m < BOND_VAL_COLS.length; m++) {
       var col = BOND_VAL_COLS[m];
       var v = r[col.k];

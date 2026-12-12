@@ -166,7 +166,8 @@ function bondSafetyRenderTable() {
   });
   html += '</tr></thead><tbody>';
   rows.forEach(function(row) {
-    html += '<tr>';
+    var rowAttr = typeof bondHeldRowAttr === 'function' ? bondHeldRowAttr(row) : '';
+    html += '<tr' + rowAttr + '>';
     BOND_SAFETY_COLUMNS.forEach(function(col, index) {
       var cls = index === 0 ? 'bond-safety-code' : ((index >= 3 && index <= 10) || index >= 14 ? 'bond-safety-number' : '');
       html += '<td class="' + cls + '">' + bondSafetyCell(row, col[0]) + '</td>';

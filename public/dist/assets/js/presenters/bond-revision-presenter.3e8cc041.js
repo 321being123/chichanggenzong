@@ -5,6 +5,7 @@
 var bondRevisionState = { rows: [], filtered: [], loaded: false, loading: false, seq: 0 };
 
 async function loadBondRevision(force) {
+  if (typeof ensureHeldBondCodes === 'function') ensureHeldBondCodes(Boolean(force));
   if (!force && bondRevisionState.loaded) { bondRevisionApplyFilters(); return; }
   // 请求序号守卫（防旧响应覆盖新状态）：真正发请求才领序号，旧响应直接丢弃（不渲染、不写状态、不提示）。
   // loading 仅作 UI 提示，不再拦截新调用，每次取数都领新序号作废旧请求。

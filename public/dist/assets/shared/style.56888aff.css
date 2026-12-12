@@ -517,7 +517,12 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 .table-wrap { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); overflow: hidden; margin-bottom: var(--section-gap); }
 .table-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; gap: 8px; }
 .table-header h3 { font-size: var(--fs-base); font-weight: 600; color: var(--text-primary); }
-.biz-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; overflow-y: clip; background: var(--bg-surface); }
+.biz-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; overflow-y: clip; background: var(--bg-surface); scrollbar-width: auto; scrollbar-color: #94a3b8 var(--bg-subtle); }
+.biz-table-scroll::-webkit-scrollbar { height: 14px; }
+.biz-table-scroll::-webkit-scrollbar-track { background: var(--bg-subtle); border-top: 1px solid var(--border-subtle); }
+.biz-table-scroll::-webkit-scrollbar-thumb { background: #94a3b8; border: 2px solid var(--bg-subtle); border-radius: var(--r-full); min-width: 48px; }
+.biz-table-scroll::-webkit-scrollbar-thumb:hover { background: #64748b; }
+.biz-table-scroll::-webkit-scrollbar-thumb:active { background: #475569; }
 .biz-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-xs); background: var(--bg-surface); }
 .biz-table th { position: relative; height: 52px; box-sizing: border-box; padding: 8px 6px; background: var(--table-head-bg); color: var(--text-secondary); font-weight: 600; text-align: center; white-space: normal; line-height: 1.35; overflow-wrap: break-word; border-bottom: 1px solid var(--border-default); }
 .biz-table th .biz-table-head-label { display: inline-block; line-height: 1.35; text-align: center; vertical-align: middle; }
@@ -527,6 +532,10 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 .biz-table th .biz-sort-indicator { position: absolute; top: 3px; left: 50%; display: block; margin: 0; transform: translateX(-50%); color: var(--primary); font-size: 10px; line-height: 1; pointer-events: none; }
 .biz-table td { padding: 9px; border-bottom: 1px solid var(--border-subtle); color: var(--text-primary); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .biz-table tbody tr:hover td { background: #f5f8ff; }
+/* #241：当前登录用户持仓可转债所在行高亮（覆盖上市可转债、强赎、下修、安全性、估值） */
+.biz-table tbody tr.bond-held-row > td { background: #fffbeb; }
+.biz-table tbody tr.bond-held-row > td:first-child { box-shadow: inset 3px 0 0 #d97706; }
+.biz-table tbody tr.bond-held-row:hover > td { background: #fef3c7; }
 .biz-table td.positive, .biz-table .positive { color: var(--up); font-weight: 600; }
 .biz-table td.negative, .biz-table .negative { color: var(--down); font-weight: 600; }
 .biz-table .muted-cell { color: var(--text-placeholder); }
@@ -664,10 +673,13 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 .biz-table-floating-head .biz-table { min-width: 0; margin: 0; transform: translateX(0); }
 .biz-table-floating-head .biz-table thead, .biz-table-floating-head .biz-table tr { height: 52px; }
 .biz-table-floating-head .biz-table th { display: table-cell; height: 52px; box-sizing: border-box; vertical-align: middle; }
-.biz-table-floating-scroll { position: fixed; bottom: 0; z-index: 95; height: 12px; overflow-x: auto; overflow-y: hidden; background: var(--bg-subtle); border-top: 1px solid var(--border-default); scrollbar-width: thin; scrollbar-color: var(--border-strong) var(--bg-subtle); }
-.biz-table-floating-scroll::-webkit-scrollbar { height: 10px; }
+/* #242：加粗底部吸底横向滚动条，提升宽表拖拽命中面积 */
+.biz-table-floating-scroll { position: fixed; bottom: 0; z-index: 95; height: 18px; overflow-x: auto; overflow-y: hidden; background: var(--bg-subtle); border-top: 1px solid var(--border-default); box-shadow: 0 -1px 4px rgba(15, 23, 42, 0.06); scrollbar-width: auto; scrollbar-color: #94a3b8 var(--bg-subtle); }
+.biz-table-floating-scroll::-webkit-scrollbar { height: 16px; }
 .biz-table-floating-scroll::-webkit-scrollbar-track { background: var(--bg-subtle); }
-.biz-table-floating-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-full); }
+.biz-table-floating-scroll::-webkit-scrollbar-thumb { background: #94a3b8; border: 2px solid var(--bg-subtle); border-radius: var(--r-full); min-width: 48px; }
+.biz-table-floating-scroll::-webkit-scrollbar-thumb:hover { background: #64748b; }
+.biz-table-floating-scroll::-webkit-scrollbar-thumb:active { background: #475569; }
 .biz-table-floating-scroll-inner { height: 1px; }
 
 table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
@@ -2633,6 +2645,8 @@ input[type="search"] {
   .biz-table-scroll { min-width: 0; overscroll-behavior-x: contain; }
   .biz-table-scroll-hint:not([hidden]) { display: block; padding: 8px 12px; font-size: 12px; color: var(--text-muted); background: var(--bg-subtle); }
   .biz-table .biz-identity { position: sticky; left: 0; z-index: 2; min-width: 96px; width: 112px; max-width: 112px; white-space: normal; overflow-wrap: anywhere; background: var(--bg-surface); box-shadow: 2px 0 3px rgba(15,23,42,.06); }
+  .biz-table tbody tr.bond-held-row td.biz-identity { background: #fffbeb; }
+  .biz-table tbody tr.bond-held-row:hover td.biz-identity { background: #fef3c7; }
   .biz-table th.biz-identity { background: var(--bg-subtle); z-index: 3; }
   .biz-identity-code { display: block; font-size: 12px; color: var(--text-muted); font-weight: normal; white-space: nowrap; }
   .biz-table-floating-scroll { display: none; }

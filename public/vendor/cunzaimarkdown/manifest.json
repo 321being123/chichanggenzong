@@ -1,38 +1,38 @@
 {
   "package": "cunzaimarkdown",
-  "version": "1.0.18",
+  "version": "1.0.23",
   "upstreamRepo": "https://github.com/321being123/cunzai-kit",
   "monorepoPackage": "packages/markdown",
-  "gitCommit": "3b28254",
-  "syncedAt": "2026-12-12T03:33:39.063Z",
+  "gitCommit": "1c5ac68",
+  "syncedAt": "2026-12-12T13:53:46.036Z",
   "files": {
     "reader.iife.min.js": {
-      "bytes": 128820,
-      "sha256": "3793ed1d1effaeeef8de868601d6e7a13cdbdc5366477e7965f11f05e75c9082"
+      "bytes": 135173,
+      "sha256": "8d796d7da16c8482f30937b1bf7aa11d6ea9706d30378319dc0235daf1abad12"
     },
     "editor.iife.min.js": {
-      "bytes": 745019,
-      "sha256": "9135e7804b446c164c3f816e35461fb674a10214b8367070add4a53d36fde296"
+      "bytes": 753886,
+      "sha256": "7b570d6fb849c68baeb6d9321f3417e7e6430f63d692e9055d2e3e6322945082"
     },
     "katex-mathml.iife.min.js": {
       "bytes": 268541,
-      "sha256": "8888e529cb01686bfca134c93b8860439d06a5abf5fd6b72ee8b4b91011aa9db"
+      "sha256": "6646b69180558bfa0e9c009570a6a842d2cf2534ed81d94ec5d3264e0dc0651d"
     },
     "reader.css": {
-      "bytes": 28903,
-      "sha256": "ba2909eff988544aabe4db0237c3c32b7d0b1d41b9868712190a69059c8395f7"
+      "bytes": 29199,
+      "sha256": "214f2057dd557e1df7852860b214d4984fe41c120e43460b317d488e153d4679"
     },
     "editor.css": {
-      "bytes": 48169,
-      "sha256": "4c21d511f66c87e63dbf620f830e6842b4ef73a8c18547ffe89192110805484a"
+      "bytes": 49687,
+      "sha256": "afff29f6d5cab6a195cee0420ebc6f4b67535de72c0192386456a7db907c5eaa"
     },
     "core.cjs": {
-      "bytes": 71935,
-      "sha256": "a359bfba6fc544f66a0da4ab75ed4970bf53dc73fd4089d252dddb67d1ef286a"
+      "bytes": 87196,
+      "sha256": "0ed9107f87295d8c2833fa9c8583ba9f4cb35f930da1c654a6b67dd1c5f7995d"
     },
     "LICENSE.txt": {
       "bytes": 630,
-      "sha256": "cb6be3a4bbb1e3e7c55c5948a238bc51fd07b6909d54adb4cd3b2bfd09e439ab"
+      "sha256": "daab451aa2ffac972a7508707f6882fbeac8041421fd6d31bc478074d85329f2"
     }
   }
 }

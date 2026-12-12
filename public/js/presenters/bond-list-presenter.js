@@ -8,6 +8,64 @@ var bondListState = {
   seq: 0, exportSeq: 0, prefSeq: 0, prefSaveSeq: 0,
   prefLoadedFor: null, tradeDate: null,
   draftRatings: null, draftSafeties: null, committedFilters: null,
+  heldSeq: 0, heldLoadedFor: null, heldPromise: null,
+};
+
+function rerenderLoadedBondTables() {
+  if (bondListState.loaded && typeof bondListRender === 'function') bondListRender();
+  if (typeof bondRedemptionState !== 'undefined' && bondRedemptionState.loaded && typeof bondRedemptionRender === 'function') bondRedemptionRender();
+  if (typeof bondRevisionState !== 'undefined' && bondRevisionState.loaded && typeof bondRevisionRender === 'function') bondRevisionRender();
+  if (typeof bondSafetyState !== 'undefined' && bondSafetyState.loaded && typeof bondSafetyRenderTable === 'function') bondSafetyRenderTable();
+  if (typeof bondValState !== 'undefined' && bondValState.data && !bondValState.detailCode && typeof renderBondValTable === 'function') renderBondValTable();
+}
+
+async function ensureHeldBondCodes(force) {
+  var identity = bondListCurrentAuthIdentity();
+  if (!identity) {
+    bondListState.heldSeq = (bondListState.heldSeq || 0) + 1;
+    bondListState.heldLoadedFor = null;
+    bondListState.heldPromise = null;
+    if (window.BondMarks && typeof window.BondMarks.setHeldCodes === 'function') {
+      window.BondMarks.setHeldCodes([]);
+    }
+    return [];
+  }
+  if (!force && bondListState.heldLoadedFor === identity) return null;
+  if (!force && bondListState.heldPromise && bondListState.heldPromise.identity === identity) {
+    return bondListState.heldPromise.promise;
+  }
+  var seq = (bondListState.heldSeq = (bondListState.heldSeq || 0) + 1);
+  var promise = (async function () {
+    try {
+      var res = await window.siteApi.get('/api/bond-analysis/list/securities', { cache: 'no-store' });
+      if (bondListState.heldSeq !== seq || bondListCurrentAuthIdentity() !== identity) return [];
+      if (!res || !res.ok) return [];
+      var rows = (res.payload && Array.isArray(res.payload.data)) ? res.payload.data : [];
+      var codes = rows
+        .filter(function (item) { return item && item.held && item.type === 'bond' && item.code; })
+        .map(function (item) { return item.code; });
+      bondListState.heldLoadedFor = identity;
+      if (window.BondMarks && typeof window.BondMarks.setHeldCodes === 'function') {
+        window.BondMarks.setHeldCodes(codes);
+      }
+      rerenderLoadedBondTables();
+      return codes;
+    } catch (_) {
+      return [];
+    } finally {
+      if (bondListState.heldPromise && bondListState.heldPromise.seq === seq) {
+        bondListState.heldPromise = null;
+      }
+    }
+  })();
+  bondListState.heldPromise = { seq: seq, identity: identity, promise: promise };
+  return promise;
+}
+window.ensureHeldBondCodes = ensureHeldBondCodes;
+window.invalidateHeldBondCodes = function () {
+  bondListState.heldLoadedFor = null;
+  bondListState.heldPromise = null;
+  if (bondListCurrentAuthIdentity()) ensureHeldBondCodes(true);
 };
 
 function bondListCurrentAuthIdentity() {
@@ -80,6 +138,12 @@ function bondListResetAccount() {
   bondListState.prefSeq = (bondListState.prefSeq || 0) + 1;
   bondListState.prefSaveSeq = (bondListState.prefSaveSeq || 0) + 1;
   bondListState.prefLoadedFor = null;
+  bondListState.heldSeq = (bondListState.heldSeq || 0) + 1;
+  bondListState.heldLoadedFor = null;
+  bondListState.heldPromise = null;
+  if (window.BondMarks && typeof window.BondMarks.setHeldCodes === 'function') {
+    window.BondMarks.setHeldCodes([]);
+  }
   if (typeof bondListResetFilters === 'function') {
     bondListResetFilters({ skipPersist: true });
   } else {
@@ -87,8 +151,10 @@ function bondListResetAccount() {
     bondListState.draftSafeties = null;
     bondListState.committedFilters = null;
   }
-  if (bondListState.loaded && bondListCurrentAuthIdentity()) {
-    syncBondListFilterPreferenceAndApply();
+  rerenderLoadedBondTables();
+  if (bondListCurrentAuthIdentity()) {
+    if (bondListState.loaded) syncBondListFilterPreferenceAndApply();
+    ensureHeldBondCodes(true);
   }
 }
 window.bondListResetAccount = bondListResetAccount;
@@ -103,6 +169,7 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
         bondListHydrateSavedFilters(cachedPref.filters);
       }
     }
+    ensureHeldBondCodes();
     bondListApplyFilters();
     return;
   }
@@ -118,6 +185,7 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
     var fetched = await Promise.all([
       window.siteApi.get(url, { cache: 'no-store' }),
       needPref ? fetchBondListFilterPreference(identity) : Promise.resolve({ applied: false }),
+      ensureHeldBondCodes(forceRefresh),
     ]);
     var result = fetched[0];
     var prefOutcome = fetched[1];

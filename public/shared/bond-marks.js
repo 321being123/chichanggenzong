@@ -68,7 +68,68 @@
     return maturityMark(row.maturity_date, now);
   }
 
+  // #241：当前登录用户持仓可转债行高亮共享状态（纯内存集合，0 网络、0 DOM，覆盖上市/强赎/下修/安全性/估值）。
+  var heldBondCodeSet = Object.create(null);
+
+  function normalizeBondCode6(value) {
+    if (value == null) return '';
+    var text = String(value).trim().toUpperCase();
+    var m = text.match(/^(1[12]\d{4})(?:\.(?:SH|SZ))?$/);
+    if (m) return m[1];
+    var bare = text.replace(/\.(SH|SZ|BJ|HK)$/, '');
+    return /^\d{6}$/.test(bare) ? bare : '';
+  }
+
+  function extractRowBondCode(row) {
+    if (!row || typeof row !== 'object') return normalizeBondCode6(row);
+    return normalizeBondCode6(row.bond_code || row.security_code || row.ts_code || row.code || '');
+  }
+
+  function setHeldCodes(codes) {
+    var next = Object.create(null);
+    if (Array.isArray(codes)) {
+      for (var i = 0; i < codes.length; i++) {
+        var code = normalizeBondCode6(codes[i]);
+        if (code) next[code] = true;
+      }
+    }
+    heldBondCodeSet = next;
+    return Object.keys(next);
+  }
+
+  function isHeld(row) {
+    var code = extractRowBondCode(row);
+    return Boolean(code && heldBondCodeSet[code]);
+  }
+
+  function heldRowClass(row, extraClass) {
+    var base = String(extraClass || '').trim();
+    if (!isHeld(row)) return base;
+    return base ? (base + ' bond-held-row') : 'bond-held-row';
+  }
+
+  function heldRowAttr(row, extraClass) {
+    var cls = heldRowClass(row, extraClass);
+    var held = isHeld(row);
+    var out = '';
+    if (cls) out += ' class="' + cls + '"';
+    if (held) out += ' data-bond-held="1" title="当前持仓可转债"';
+    return out;
+  }
+
   root.bondLifecycleMark = lifecycleMark;
   root.bondMaturityMark = maturityMark;
-  root.BondMarks = { lifecycle: lifecycleMark, maturity: maturityMark, daysBetween: daysBetween };
+  root.bondIsHeld = isHeld;
+  root.bondHeldRowClass = heldRowClass;
+  root.bondHeldRowAttr = heldRowAttr;
+  root.BondMarks = {
+    lifecycle: lifecycleMark,
+    maturity: maturityMark,
+    daysBetween: daysBetween,
+    normalizeBondCode: normalizeBondCode6,
+    setHeldCodes: setHeldCodes,
+    isHeld: isHeld,
+    heldRowClass: heldRowClass,
+    heldRowAttr: heldRowAttr,
+  };
 })(typeof self !== 'undefined' ? self : this);

@@ -156,13 +156,23 @@ async function resolveInstrumentsByCodes({ market, codes = [] }, tx) {
   const padded = bare.map(code => (/^\d+$/.test(code) ? code.padStart(5, '0') : code));
   const exec = executorOf(tx);
   const { rows } = await exec(`
-    SELECT instrument_id, canonical_code AS code, name, market, asset_class,
-           list_date::text AS list_date, delist_date::text AS delist_date
-      FROM core.instruments
-     WHERE market = $1
-       AND (canonical_code = ANY($2::text[])
-            OR split_part(canonical_code, '.', 1) = ANY($3::text[])
-            OR split_part(canonical_code, '.', 1) = ANY($4::text[]))`,
+    SELECT i.instrument_id, i.canonical_code AS code,
+           CASE WHEN i.name ~ '[一-龥]' THEN i.name
+                ELSE COALESCE(NULLIF(q_zh.name, ''), i.name) END AS name,
+           i.market, i.asset_class,
+           i.list_date::text AS list_date, i.delist_date::text AS delist_date
+      FROM core.instruments i
+      LEFT JOIN LATERAL (
+        SELECT q.name FROM market_quote_cache q
+         WHERE i.market = 'HK' AND i.canonical_code LIKE '%.HK' AND q.source = 'tencent'
+           AND q.symbol = 'hk' || substring(i.canonical_code from 1 for 5)
+           AND q.name ~ '[一-龥]'
+         ORDER BY q.fetched_at DESC LIMIT 1
+      ) q_zh ON true
+     WHERE i.market = $1
+       AND (i.canonical_code = ANY($2::text[])
+            OR split_part(i.canonical_code, '.', 1) = ANY($3::text[])
+            OR split_part(i.canonical_code, '.', 1) = ANY($4::text[]))`,
   [market, list, bare, padded]);
   return rows;
 }

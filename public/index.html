@@ -60,6 +60,31 @@
 <!-- 首页：核心模块统一工作台 -->
 <div class="main-page active" id="main-home">
   <div class="home-dashboard-shell">
+    <section class="home-section home-indices-section" id="home-section-indices" aria-label="常见指数行情">
+      <div class="mv-controls table-wrap mvi-period-bar">
+        <div class="mv-control-group mvi-period-group">
+          <span>周期</span>
+          <button type="button" class="active" data-mvi-period="1d">日涨跌</button>
+          <button type="button" data-mvi-period="1w">周涨跌</button>
+          <button type="button" data-mvi-period="1m">月涨跌</button>
+          <button type="button" data-mvi-period="1q">季度涨跌</button>
+          <button type="button" data-mvi-period="ytd">今年涨跌</button>
+          <button type="button" data-mvi-period="ytd_mdd">今年最大回撤</button>
+          <button type="button" data-mvi-period="1y">近一年</button>
+          <button type="button" data-mvi-period="3y">三年</button>
+          <button type="button" data-mvi-period="5y">五年</button>
+          <button type="button" data-mvi-period="10y">十年</button>
+        </div>
+        <div class="mvi-refresh-group">
+          <span id="home-mvi-last-time" class="mvi-last-time"></span>
+          <button type="button" id="home-mvi-refresh-btn" class="btn btn-outline btn-sm">刷新行情</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-act="switchMain" data-arg="market-volatility">走势与分位 →</button>
+        </div>
+      </div>
+      <div id="home-mvi-status" class="mv-status" hidden></div>
+      <div id="home-mvi-cards" class="mvi-cards-grid"></div>
+    </section>
+
     <section class="home-latest-feature" id="home-section-articles">
       <div class="home-latest-feature-head">
         <div>
@@ -1599,13 +1624,13 @@
 <script type="text/lazy" data-lazy-section="stock-analysis" src="js/stock-analysis-valuation-chart.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="market-volatility" src="js/market-volatility.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="market-volatility" src="js/presenters/market-volatility-presenter.js?v=__APP_VERSION__"></script>
-<script type="text/lazy" data-lazy-section="market-volatility" src="js/market-cycle-indices.js?v=__APP_VERSION__"></script>
-<script type="text/lazy" data-lazy-section="market-volatility" src="js/presenters/market-cycle-indices-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="market-volatility" src="js/market-cycle-metrics.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="market-volatility" src="js/presenters/market-cycle-metrics-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="stock-selection" src="js/api/stock-selection-api.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="stock-selection" src="js/presenters/stock-selection-presenter.js?v=__APP_VERSION__"></script>
 <script type="text/lazy" data-lazy-section="stock-selection" src="js/stock-selection.js?v=__APP_VERSION__"></script>
+<script src="js/market-cycle-indices.js?v=__APP_VERSION__" defer></script>
+<script src="js/presenters/market-cycle-indices-presenter.js?v=__APP_VERSION__" defer></script>
 <script src="js/home-dashboard.js?v=__APP_VERSION__" defer></script>
 <script src="js/presenters/home-dashboard-presenter.js?v=__APP_VERSION__" defer></script>
 <!-- 持仓页标题右侧的「仓位对比」按钮与官方标杆发布下拉也由本脚本渲染，故 holdings 栏目同样需要加载 -->

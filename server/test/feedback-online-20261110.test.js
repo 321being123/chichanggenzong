@@ -24,8 +24,8 @@ check('#27 选股候选与组合都复用既有腾讯行情中文名', () => {
   const repo = read('server/repositories/stockSelectionRepository.js');
   assert.ok(/const HK_NAME_FALLBACK = `[\s\S]*?market_quote_cache q/.test(repo), '候选/组合查询要有统一的中文名回退片段');
   assert.ok(/q\.source = 'tencent'/.test(repo), '只读取已落库的腾讯行情缓存，不在页面请求里回源');
-  assert.ok((repo.match(/CASE WHEN c\.name ~ '\[一-龥\]' THEN c\.name/g) || []).length === 2,
-    '候选列表与正式组合两个出口都要按「已有中文名优先」回退');
+  assert.ok((repo.match(/CASE WHEN c\.name ~ '\[一-龥\]' THEN c\.name/g) || []).length >= 3,
+    '候选列表、单股明细与正式组合出口都要按「已有中文名优先」回退');
   assert.ok(/COALESCE\(NULLIF\(q\.name, ''\), c\.name\)/.test(repo), '缓存没有中文名时必须保留原名称');
   assert.ok(/c\.code LIKE '%\.HK'/.test(repo), '回退只作用于港股，不改 A 股名称');
 });

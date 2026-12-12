@@ -263,9 +263,9 @@ function renderHomeMarketCycle(payload) {
   });
 }
 
-// HOME-01：首页展示周期、文章和次要内容，游客与登录用户共用顺序。
-var HOME_ORDER_GUEST = ['home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
-var HOME_ORDER_LOGGED = ['home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
+// HOME-01 + #244：常见指数卡片置于首页最上方，其余沿用周期、文章和次要内容顺序，游客与登录用户共用顺序。
+var HOME_ORDER_GUEST = ['home-section-indices', 'home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
+var HOME_ORDER_LOGGED = ['home-section-indices', 'home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
 
 function applyHomeOrder(root, isLoggedIn) {
   var shell = root && root.querySelector ? root.querySelector('.home-dashboard-shell') : null;

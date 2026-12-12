@@ -16,7 +16,7 @@ const { window } = dom;
 window.eval(js);
 const doc = window.document;
 
-const EXPECT_ORDER = ['home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
+const EXPECT_ORDER = ['home-section-indices', 'home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
 function sectionOrder() {
   return Array.from(doc.querySelector('.home-dashboard-shell').children).map(c => c.id);
 }

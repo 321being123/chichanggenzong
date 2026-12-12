@@ -83,7 +83,8 @@ function bondRevisionRender() {
   if (!bondRevisionState.filtered.length) { el.innerHTML = '<div class="bond-revision-empty">暂无符合条件的数据</div>'; return; }
   var head = BOND_REVISION_COLUMNS.map(function (col) { return '<th>' + escapeHtml(col[1]) + '</th>'; }).join('');
   var body = bondRevisionState.filtered.map(function (row) {
-    return '<tr>' + BOND_REVISION_COLUMNS.map(function (col) { return '<td>' + bondRevisionCell(row, col[0]) + '</td>'; }).join('') + '</tr>';
+    var rowAttr = typeof bondHeldRowAttr === 'function' ? bondHeldRowAttr(row) : '';
+    return '<tr' + rowAttr + '>' + BOND_REVISION_COLUMNS.map(function (col) { return '<td>' + bondRevisionCell(row, col[0]) + '</td>'; }).join('') + '</tr>';
   }).join('');
   el.innerHTML = '<div class="biz-table-scroll"><table class="biz-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
   if (window.BusinessTable) window.BusinessTable.attach(el, { page: '#sub-bond-revision', top: '#main-bond-safety > .bond-header' });

@@ -7,6 +7,7 @@ var bondValState = { data: null, loading: false, sortKey: '__default__', sortDir
 
 // ---------- 加载列表 ----------
 async function loadBondValuation() {
+  if (typeof ensureHeldBondCodes === 'function') ensureHeldBondCodes();
   // 请求序号守卫（防旧响应覆盖新状态）：列表/详情/区间历史共用 bondValState.seq，
   // 每次取数领新序号作废旧请求，旧响应直接丢弃（不渲染、不写状态、不提示）；loading 仅作 UI 提示，不再拦截新调用。
   var seq = (bondValState.seq = (bondValState.seq || 0) + 1);

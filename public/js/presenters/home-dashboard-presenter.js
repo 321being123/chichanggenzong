@@ -490,11 +490,14 @@ async function loadHomeDashboard(options) {
   if (typeof window.homeApplyDashboardOrder === 'function') window.homeApplyDashboardOrder();
   homeDashboardLoading = true;
   loadHomeWorkbench();
+  var pIndices = typeof loadMarketCycleIndices === 'function'
+    ? loadMarketCycleIndices(force, { skipHistory: true })
+    : Promise.resolve();
   var pArticles = refreshHomeCard('articles', { force: force });
   var pCycles = loadHomeMarketCycles({ force: force });
   var pIpo = refreshHomeCard('ipo', { force: force });
   var pBondRisk = refreshHomeCard('bondRisk', { force: force });
-  await Promise.all([pArticles, pCycles, pIpo, pBondRisk]);
+  await Promise.all([pIndices, pArticles, pCycles, pIpo, pBondRisk]);
   if (current()) homeDashboardLoading = false;
 }
 

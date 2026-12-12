@@ -120,10 +120,20 @@
 
   function topTabsHtml(state) {
     var inAdminShell = typeof document !== 'undefined' && !!document.getElementById('admin-shell');
-    var html = '<div class="crs-header-bar">';
-    if (!inAdminShell) {
-      html += '<div><h2 class="crs-header-title">在线课程管理与作业批改</h2></div>';
+    if (inAdminShell) {
+      var adminHtml = '<div class="crs-admin-tabbar"><div class="admin-segmented crs-admin-segmented">';
+      if (state.capabilities.canManageAny) {
+        adminHtml += '<button type="button" class="admin-seg-btn crs-pill-btn' + (state.sub === 'manage' ? ' active' : '') + '" data-acrs-act="sub-manage">课程与名单管理</button>';
+      }
+      if (state.capabilities.canGradeAny) {
+        adminHtml += '<button type="button" class="admin-seg-btn crs-pill-btn' + (state.sub === 'grading' ? ' active' : '') + '" data-acrs-act="sub-grading">作业批改工作台'
+          + (state.workbenchCounts.submitted > 0 ? ('<span class="admin-seg-count">' + state.workbenchCounts.submitted + '</span>') : '') + '</button>';
+      }
+      adminHtml += '</div></div>';
+      return adminHtml;
     }
+    var html = '<div class="crs-header-bar">';
+    html += '<div><h2 class="crs-header-title">在线课程管理与作业批改</h2></div>';
     html += '<div class="crs-nav-pills">';
     if (state.capabilities.canManageAny) {
       html += '<button type="button" class="crs-pill-btn' + (state.sub === 'manage' ? ' active' : '') + '" data-acrs-act="sub-manage">课程与名单管理</button>';
@@ -493,10 +503,14 @@
       html += '</section>';
 
       // 二级与三级节点：章节容器 -> 缩进课时树
-      html += '<section class="crs-card crs-admin-detail crs-Outline-card">';
-      html += '<div class="crs-panel-block-head">'
-        + '<div><h4 class="crs-section-heading crs-mb-0">课程目录编排（章节与课时）</h4>'
-        + '<p class="crs-field-hint crs-mt-xs">结构层级：<span class="crs-node-tag crs-node-tag--course">课程</span> &rsaquo; <span class="crs-node-tag crs-node-tag--chapter">章节</span> &rsaquo; <span class="crs-node-tag crs-node-tag--lesson">课时</span>（含每节课后作业收件与完结互看双开关）</p></div>'
+      html += '<section class="crs-card crs-admin-detail crs-admin-module-card crs-Outline-card">';
+      html += '<div class="crs-admin-module-head">'
+        + '<div class="crs-admin-module-head-main">'
+        + '<span class="crs-admin-module-kicker">目录编排</span>'
+        + '<h4 class="crs-admin-module-title">课程目录（章节与课时）</h4>'
+        + '<span class="crs-admin-module-count">' + chapters.length + ' 章 · ' + totalLessons + ' 课时</span>'
+        + '</div>'
+        + '<span class="crs-admin-module-legend"><span class="crs-node-tag crs-node-tag--course">课程</span> &rsaquo; <span class="crs-node-tag crs-node-tag--chapter">章节</span> &rsaquo; <span class="crs-node-tag crs-node-tag--lesson">课时</span></span>'
         + '</div>';
       html += '<div class="crs-actions-row crs-chapter-create-bar">'
         + '<input class="crs-input crs-input--grow" id="acrs-new-chapter-title" placeholder="输入新章节名称（例如：第一章 财报阅读基础）…">'
@@ -572,30 +586,47 @@
       }
       html += '</section>';
 
-      // 课程人员与白名单卡片（下拉搜索站内人员，修复 #218 / #221 / #226）
-      html += '<section class="crs-card crs-admin-detail">';
-      html += '<h4 class="crs-section-heading">课程负责人与助教</h4>';
+      // 模块 3：授课团队（负责人与助教）独立卡片，与学员白名单清晰区分（修复 #239）
+      var staffList = d.staff || [];
+      html += '<section class="crs-card crs-admin-detail crs-admin-module-card" data-course-module="staff">';
+      html += '<div class="crs-admin-module-head">'
+        + '<div class="crs-admin-module-head-main">'
+        + '<span class="crs-admin-module-kicker">授课团队</span>'
+        + '<h4 class="crs-admin-module-title">课程负责人与助教</h4>'
+        + '<span class="crs-admin-module-count">' + staffList.length + ' 人</span>'
+        + '</div>'
+        + '</div>';
       html += '<div class="crs-actions-row crs-picker-bar">'
         + userPickerHtml('staff', '点击下拉选择或输入昵称/用户名搜索…')
         + '<select class="crs-select" id="acrs-staff-role"><option value="grader">助教（仅批改）</option><option value="manager">课程负责人</option></select>'
         + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="add-staff">+ 添加人员</button></div>';
-      if ((d.staff || []).length) {
+      if (staffList.length) {
         html += '<div class="crs-member-list">';
-        (d.staff || []).forEach(function (s) {
+        staffList.forEach(function (s) {
           html += '<div class="crs-member-row"><span>' + esc(s.nickname) + ' (' + esc(s.username) + ') · <strong>' + esc(labelOf(STAFF_ROLE_LABELS, s.staff_role)) + '</strong></span>'
             + '<button type="button" class="crs-pill-btn crs-pill-btn--danger" data-acrs-act="remove-staff" data-staff-id="' + esc(s.id) + '">移除</button></div>';
         });
         html += '</div>';
       }
+      html += '</section>';
 
-      html += '<div class="crs-divider"></div><h4 class="crs-section-heading">单课特批 / 训练营白名单</h4>';
+      // 模块 4：学员白名单（单课特批 / 训练营）独立卡片（修复 #239）
+      var enrollList = d.enrollments || [];
+      html += '<section class="crs-card crs-admin-detail crs-admin-module-card" data-course-module="enrollments">';
+      html += '<div class="crs-admin-module-head">'
+        + '<div class="crs-admin-module-head-main">'
+        + '<span class="crs-admin-module-kicker">学员权限</span>'
+        + '<h4 class="crs-admin-module-title">单课特批 / 训练营白名单</h4>'
+        + '<span class="crs-admin-module-count">' + enrollList.length + ' 人</span>'
+        + '</div>'
+        + '</div>';
       html += '<div class="crs-actions-row crs-picker-bar">'
         + userPickerHtml('enroll', '点击下拉选择或输入学员昵称/用户名搜索…')
         + '<input class="crs-input crs-input--note" id="acrs-enroll-note" placeholder="备注（选填）">'
         + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="add-enroll">+ 加入白名单</button></div>';
-      if ((d.enrollments || []).length) {
+      if (enrollList.length) {
         html += '<div class="crs-member-list">';
-        (d.enrollments || []).forEach(function (en) {
+        enrollList.forEach(function (en) {
           html += '<div class="crs-member-row"><span>' + esc(en.nickname) + ' (' + esc(en.username) + ') · ' + esc(labelOf(ENROLL_STATUS_LABELS, en.status))
             + (en.note ? (' · ' + esc(en.note)) : '') + '</span>'
             + '<button type="button" class="crs-pill-btn" data-acrs-act="toggle-enroll" data-enroll-id="' + esc(en.id) + '" data-next="' + (en.status === 'active' ? 'revoked' : 'active') + '">'

@@ -16,12 +16,15 @@ var mviState = {
   historySeq: 0,
 };
 
-async function loadMarketCycleIndices(force) {
+async function loadMarketCycleIndices(force, options) {
+  var skipHistory = Boolean(options && options.skipHistory);
   if (typeof mviInit === 'function') mviInit();
   if (mviState.overview && !force) {
     if (typeof mviRender === 'function') mviRender();
-    if (!mviState.historyCache[mviState.selectedCode]) {
+    if (!skipHistory && !mviState.historyCache[mviState.selectedCode]) {
       await loadMarketCycleIndexHistory(mviState.selectedCode);
+    } else if (!skipHistory && typeof mviRenderChartSection === 'function') {
+      mviRenderChartSection();
     }
     return;
   }
@@ -35,7 +38,9 @@ async function loadMarketCycleIndices(force) {
     if (!res.ok) throw new Error('接口返回 ' + res.status);
     mviState.overview = res.payload || { asOfDate: null, indices: [] };
     if (typeof mviRender === 'function') mviRender();
-    await loadMarketCycleIndexHistory(mviState.selectedCode);
+    if (!skipHistory) {
+      await loadMarketCycleIndexHistory(mviState.selectedCode);
+    }
   } catch (e) {
     if (seq === mviState.seq && typeof mviSetLoadError === 'function') {
       mviSetLoadError(e);
@@ -91,12 +96,23 @@ async function mviRefreshRealtime() {
       mviState.overview = payload.overview;
       if (typeof mviRender === 'function') mviRender();
     }
-    if (typeof mviSetStatus === 'function') {
-      mviSetStatus(payload.message || '');
+    if (typeof mviSetStatus === 'function' && mviState.overview && mviState.overview.asOfDate) {
+      mviSetStatus('');
+    }
+    var toastMsg = payload.message || '已刷新最新实时行情';
+    if (typeof mviNotify === 'function') {
+      mviNotify(toastMsg);
+    } else if (typeof showToast === 'function') {
+      showToast(toastMsg);
     }
   } catch (e) {
-    if (typeof mviSetStatus === 'function') {
-      mviSetStatus('刷新行情失败：' + (e && e.message ? e.message : '请稍后重试'));
+    var errMsg = '刷新行情失败：' + (e && e.message ? e.message : '请稍后重试');
+    if (typeof mviNotify === 'function') {
+      mviNotify(errMsg);
+    } else if (typeof showToast === 'function') {
+      showToast(errMsg);
+    } else if (typeof mviSetStatus === 'function') {
+      mviSetStatus(errMsg);
     }
   } finally {
     mviState.refreshing = false;
@@ -104,10 +120,16 @@ async function mviRefreshRealtime() {
   }
 }
 
-function mviSelectIndex(code) {
+function mviSelectIndex(code, options) {
   if (!code) return;
   mviState.selectedCode = code;
   if (typeof mviRenderCards === 'function') mviRenderCards();
+  if (options && options.fromHome && typeof switchMain === 'function') {
+    Promise.resolve(switchMain('market-volatility')).then(function () {
+      loadMarketCycleIndexHistory(code);
+    });
+    return;
+  }
   loadMarketCycleIndexHistory(code);
 }
 

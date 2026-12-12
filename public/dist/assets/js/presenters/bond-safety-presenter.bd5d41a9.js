@@ -37,6 +37,7 @@ async function exportBondSafety() {
 }
 
 async function loadBondSafety(force) {
+  if (typeof ensureHeldBondCodes === 'function') ensureHeldBondCodes(Boolean(force));
   if (bondSafetyState.loaded && !force) return;
   // 请求序号守卫（防旧响应覆盖新状态）：真正发请求才领序号，旧响应直接丢弃（不渲染、不写状态、不提示）。
   var seq = (bondSafetyState.seq = (bondSafetyState.seq || 0) + 1);

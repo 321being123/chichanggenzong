@@ -9,23 +9,112 @@
   gap: var(--section-gap, 16px);
 }
 
-/* 后台在线课程全宽铺满内容区（修复 #220：消除左右无意义留白，给足编排与写作空间） */
+/* 后台在线课程：贴合左侧导航栏紧凑高密度工作台风格，模块分类更清晰（修复 #220 / #239） */
 .crs-shell--admin {
   max-width: none;
   width: 100%;
   margin: 0;
-  gap: 10px;
+  gap: 8px;
+}
+
+.crs-admin-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crs-admin-segmented {
+  margin-bottom: 0;
+}
+
+.crs-admin-segmented .crs-pill-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-primary, #1e293b);
+}
+
+.crs-admin-segmented .crs-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: var(--border-strong, #cbd5e1);
+  color: var(--primary-text, #1d4ed8);
+}
+
+.crs-admin-segmented .crs-pill-btn.active {
+  background: var(--primary, #2563eb);
+  border-color: var(--primary, #2563eb);
+  color: var(--text-inverse, #ffffff);
 }
 
 .crs-shell--admin .crs-header-bar {
-  padding: 8px 12px;
-  border-radius: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-md, 8px);
+}
+
+.crs-admin-module-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle, #f1f5f9);
+}
+
+.crs-admin-module-head-main {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.crs-admin-module-kicker {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--r-xs, 4px);
+  background: var(--bg-subtle, #f8fafc);
+  border: 1px solid var(--border-default, #e2e8f0);
+  color: var(--text-muted, #64748b);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.crs-admin-module-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+  line-height: 1.35;
+}
+
+.crs-admin-module-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-full, 999px);
+  background: var(--primary-soft, #eff6ff);
+  color: var(--primary-text, #1d4ed8);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.crs-admin-module-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
 }
 
 @media (min-width: 901px) {
   .crs-shell--admin .crs-admin-split {
-    grid-template-columns: 256px minmax(0, 1fr);
-    gap: 12px;
+    grid-template-columns: 224px minmax(0, 1fr);
+    gap: 10px;
   }
 }
 
@@ -33,13 +122,124 @@
   .crs-shell--admin .crs-pill-btn {
     min-height: 28px;
     padding: 0 10px;
+    border-radius: var(--r-sm, 6px);
     font-size: 12px;
   }
   .crs-shell--admin .crs-card {
-    padding: 12px 14px;
+    padding: 10px 12px;
+    border-radius: var(--r-md, 8px);
+    box-shadow: var(--shadow-xs);
+  }
+  .crs-shell--admin .crs-card-head {
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-subtle, #f1f5f9);
+  }
+  .crs-shell--admin .crs-card-head-title {
+    font-size: 13px;
+  }
+  .crs-shell--admin .crs-admin-sidebar .crs-course-list {
+    gap: 2px;
   }
   .crs-shell--admin .crs-lesson-item {
+    padding: 6px 8px;
+    margin-bottom: 0;
+    border: 0;
+    border-left: 2px solid transparent;
+    border-radius: var(--r-sm, 6px);
+    font-size: 12px;
+    gap: 2px;
+  }
+  .crs-shell--admin .crs-lesson-item:hover {
+    background: var(--bg-subtle, #f8fafc);
+  }
+  .crs-shell--admin .crs-lesson-item.active {
+    background: var(--primary-soft, #eff6ff);
+    color: var(--primary-text, #1d4ed8);
+    border-left-color: var(--primary, #2563eb);
+    font-weight: 600;
+  }
+  .crs-shell--admin .crs-admin-detail-stack {
+    gap: 10px;
+  }
+  .crs-shell--admin .crs-course-node-card {
+    border-top-width: 2px;
+  }
+  .crs-shell--admin .crs-course-node-card--collapsed {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .crs-shell--admin .crs-node-course-banner {
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border-radius: var(--r-sm, 6px);
+  }
+  .crs-shell--admin .crs-node-course-banner--collapsed {
+    margin-bottom: 0;
+  }
+  .crs-shell--admin .crs-node-course-title {
+    font-size: 15px;
+  }
+  .crs-shell--admin .crs-node-course-stats {
+    font-size: 12px;
+  }
+  .crs-shell--admin .crs-chapter-create-bar {
+    padding: 6px 8px;
+    border-radius: var(--r-sm, 6px);
+    gap: 6px;
+  }
+  .crs-shell--admin .crs-chapter-list {
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .crs-shell--admin .crs-chapter-node {
+    border-radius: var(--r-md, 8px);
+    border-left-width: 3px;
+  }
+  .crs-shell--admin .crs-chapter-node-head {
     padding: 7px 10px;
+    gap: 8px;
+  }
+  .crs-shell--admin .crs-chapter-node-title {
+    font-size: 13px;
+  }
+  .crs-shell--admin .crs-lesson-tree {
+    margin: 8px 10px 10px 18px;
+    padding-left: 12px;
+    gap: 6px;
+  }
+  .crs-shell--admin .crs-lesson-node {
+    padding: 7px 10px;
+    border-radius: var(--r-sm, 6px);
+    gap: 6px 10px;
+  }
+  .crs-shell--admin .crs-lesson-node::before {
+    left: -15px;
+    width: 12px;
+  }
+  .crs-shell--admin .crs-lesson-node-title {
+    font-size: 13px;
+  }
+  .crs-shell--admin .crs-input,
+  .crs-shell--admin .crs-select {
+    height: 28px;
+    min-height: 28px;
+    padding: 3px 8px;
+    border-radius: var(--r-sm, 6px);
+    font-size: 12px;
+  }
+  .crs-shell--admin .crs-actions-row {
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .crs-shell--admin .crs-member-list {
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .crs-shell--admin .crs-member-row {
+    padding: 6px 10px;
+    border-radius: var(--r-sm, 6px);
+    font-size: 12px;
   }
 }
 

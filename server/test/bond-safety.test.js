@@ -215,8 +215,8 @@ check('安全性完整列表缓存版本覆盖强赎状态，静态响应只保�
   assert.ok(repository.includes('event.convertible_bond_call_events'), '未读取强赎公告更新时间');
   ['nginx-portfolio.conf', 'nginx-portfolio-http.conf'].forEach(file => {
     const nginx = fs.readFileSync(path.resolve(__dirname, '..', '..', 'deploy', file), 'utf8');
-    assert.strictEqual((nginx.match(/proxy_hide_header Cache-Control/g) || []).length, 2,
-      file + ' 的两个静态 location 都必须隐藏 Node 上游 Cache-Control');
+    assert.strictEqual((nginx.match(/proxy_hide_header Cache-Control/g) || []).length, 3,
+      file + ' 的三个静态 location（/dist/、js/css、图片字体）都必须隐藏 Node 上游 Cache-Control');
     const apiLocationIndex = nginx.indexOf('location ^~ /api/');
     const dynamicLocationIndex = nginx.indexOf('location / {');
     const staticLocationIndex = nginx.indexOf('location ~* [.](js|css)$');

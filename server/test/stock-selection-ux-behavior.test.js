@@ -304,6 +304,7 @@ async function main() {
     // 路由新增只读就绪摘要（GET /readiness）：沙箱白名单必须显式给出替身，
     // 否则 vm 里的 require 会直接抛错让整条路由装配失败。
     '../services/stockSelectionReadiness': { assessPeriodReadiness: async () => ({ ready: true, evidence: {} }) },
+    '../application/stockSelection/changesService': { getRunChanges: async () => ({ comparable: false, incomparableReason: 'no_previous_run' }) },
     '../db': { auditEvent: async () => {}, getUserAuth: async () => ({}) },
     '../services/jobScheduleSlots': {},
   };

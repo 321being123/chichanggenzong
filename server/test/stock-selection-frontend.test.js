@@ -382,8 +382,9 @@ check('行业排除使用体系、版本和代码的完整身份，并有请求�
   assert.ok(portfolio.includes('industryIdentityKey'), '领域层缺少行业完整身份键');
   assert.ok(service.includes('excludedIndustryKeys'), '服务层未传递行业完整身份');
   assert.ok(migration.includes('stock_selection_request_bindings'), '缺少请求绑定表');
-  assert.ok(repository.includes('findStockSelectionRequestBinding'), '缺少请求绑定查询');
-  assert.ok(repository.includes('ON CONFLICT DO NOTHING'), '请求绑定必须原子去重');
+  const settingsRepo = fs.readFileSync(path.join(root, 'server/repositories/stockSelection/settingsRepository.js'), 'utf8');
+  assert.ok(repository.includes('findStockSelectionRequestBinding') || settingsRepo.includes('findStockSelectionRequestBinding'), '缺少请求绑定查询');
+  assert.ok(repository.includes('ON CONFLICT DO NOTHING') || settingsRepo.includes('ON CONFLICT DO NOTHING'), '请求绑定必须原子去重');
   assert.ok(migrations.includes("193_stock_selection_ux_request_bindings"), '迁移未注册');
 });
 

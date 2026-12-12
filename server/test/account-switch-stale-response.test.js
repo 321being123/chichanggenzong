@@ -268,8 +268,9 @@ const okHistory = { ok: true, status: 200, payload: { history: [] } };
         siteApi: { get },
         homeApplyDashboardOrder() {},
         homeArticlesReady: () => false,
-        homePaintMarketCycles() {}, homePaintMarketCyclesError() {},
-        homePaintDashboardResults: (results) => painted.push(results[0].data && results[0].data.tag),
+        homePaintBondCycle() {}, homePaintMarketCycle() {},
+        homePaintIpo: (model) => { if (model && model.state === 'ready' && model.value && model.value.tag) painted.push(model.value.tag); },
+        homePaintBondRisk() {},
         homePaintArticles() {}, homePaintArticlesError() {},
       },
     });
@@ -278,23 +279,25 @@ const okHistory = { ok: true, status: 200, payload: { history: [] } };
     const pA = context.loadHomeDashboard();
     context.username = 'userB'; context.accountIdentity = 'accB';
     const pB = context.loadHomeDashboard();
-    // A/B 各 4 个请求（周期卡 2 + 面板 2），B 的请求必须不被 A 的 loading 拦截
-    assert.strictEqual(pending.length, 8, 'B 的首页加载被 loading 拦截');
+    // A/B 各 6 个请求（4 张市场卡 + 登录工作台 2 项：未读通知与研究记录），B 的请求必须不被 A 的 loading 拦截
+    assert.strictEqual(pending.length, 12, 'B 的首页加载被 loading 拦截');
 
-    // A 的 4 个返回先到：全部丢弃
-    for (const item of pending.splice(0, 4)) {
-      item.resolve(item.url.indexOf('bond-safety') >= 0
-        ? { ok: true, status: 200, payload: { tag: 'A-bond' } }
-        : { ok: true, status: 200, payload: { tag: 'A-ipo' } });
+    function resolveFor(item, tagPrefix) {
+      if (item.url.indexOf('ipo/calendar') >= 0) {
+        item.resolve({ ok: true, status: 200, payload: { tag: tagPrefix + '-ipo', calendar: [] } });
+      } else if (item.url.indexOf('bond-safety') >= 0) {
+        item.resolve({ ok: true, status: 200, payload: { snapshot_available: true, total: 0, safety_counts: { '安全': 0, '低风险': 0, '中风险': 0, '高风险': 0, '未评级': 0 } } });
+      } else {
+        item.resolve({ ok: true, status: 200, payload: { history: [], items: [], total: 0 } });
+      }
     }
+
+    // A 的 6 个返回先到：全部丢弃
+    for (const item of pending.splice(0, 6)) resolveFor(item, 'A');
     await pA;
     assert.deepStrictEqual(painted, [], 'A 的旧响应不得写入 B 的首页');
 
-    for (const item of pending.splice(0, 4)) {
-      item.resolve(item.url.indexOf('bond-safety') >= 0
-        ? { ok: true, status: 200, payload: { tag: 'B-bond' } }
-        : { ok: true, status: 200, payload: { tag: 'B-ipo' } });
-    }
+    for (const item of pending.splice(0, 6)) resolveFor(item, 'B');
     await pB;
     assert.deepStrictEqual(painted, ['B-ipo'], 'B 的响应应正常绘制');
   }

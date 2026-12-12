@@ -8,6 +8,7 @@ const rateLimit = require('../middleware/rateLimit');
 const { requireLogin } = require('../middleware/auth');
 const service = require('../services/notificationService');
 const preferences = require('../services/notificationPreferenceService');
+const securitySubscriptions = require('../application/securityEventSubscriptionService');
 
 const router = express.Router();
 
@@ -51,6 +52,26 @@ router.get('/preferences', requireLogin, asyncHandler(async function (req, res) 
 router.put('/preferences', requireLogin, preferenceLimiter, asyncHandler(async function (req, res) {
   noStore(res);
   res.json(await preferences.save(actorSubject(req), req.body || {}));
+}));
+
+// 自选与持仓事件订阅（Item 22）：静态路径必须先于 /:id 注册
+router.get('/security-subscriptions', requireLogin, asyncHandler(async function (req, res) {
+  noStore(res);
+  res.json(await securitySubscriptions.read(actorSubject(req)));
+}));
+
+router.put('/security-subscriptions', requireLogin, preferenceLimiter, asyncHandler(async function (req, res) {
+  noStore(res);
+  try {
+    res.json(await securitySubscriptions.save(actorSubject(req), req.body || {}));
+  } catch (err) {
+    const status = err && err.status ? err.status : 500;
+    if (status >= 500) throw err;
+    const payload = { error: err.message };
+    if (err.code) payload.code = err.code;
+    if (err.currentRevision !== undefined) payload.currentRevision = err.currentRevision;
+    res.status(status).json(payload);
+  }
 }));
 
 router.get('/', requireLogin, asyncHandler(async function (req, res) {

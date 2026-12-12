@@ -8,13 +8,19 @@ const { pool } = require('../connection');
 async function migration217SecurityHubArticlesPreferences() {
   await pool.query(`
     -- 通知类型新增 article（关注标的有新分析文章），目标类型新增 article（定位到文章本身）
+    -- 保持向后超集：避免 217 幂等重跑时回退后续迁移（246/248/251）扩展的合法取值
     ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
     ALTER TABLE public.notifications ADD CONSTRAINT notifications_type_check
-      CHECK (type IN ('feedback','system','comment','article'));
+      CHECK (type IN ('feedback','system','comment','article','security_event'));
 
     ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS notifications_target_kind_check;
     ALTER TABLE public.notifications ADD CONSTRAINT notifications_target_kind_check
-      CHECK (target_kind IN ('none','feedback','notification','article_comment','article','holdings_review_report','holdings_review_workbench'));
+      CHECK (target_kind IN (
+        'none','feedback','notification','article_comment','article',
+        'holdings_review_report','holdings_review_workbench',
+        'course_homework_review','course_homework_workbench',
+        'security'
+      ));
 
     -- 文章撤回/删除时按文章定位失效
     CREATE INDEX IF NOT EXISTS idx_notifications_article_target

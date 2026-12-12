@@ -15,6 +15,10 @@ const bondValuationRouter = require('../routes/bondValuation');
 const marketVolatilityRouter = require('../routes/marketVolatility');
 const knowledgeRouter = require('../routes/knowledge');
 const ipoRouter = require('../routes/ipo');
+const notificationsRouter = require('../routes/notifications');
+const researchEntriesRouter = require('../routes/researchEntries');
+const stockSelectionRouter = require('../routes/stockSelection');
+const profileRouter = require('../routes/profile');
 
 const U = 'access_matrix_test';
 const results = [];
@@ -40,6 +44,10 @@ async function check(name, fn) {
   app.use('/api/market-volatility', marketVolatilityRouter);
   app.use('/api/knowledge', knowledgeRouter);
   app.use('/api/ipo', ipoRouter);
+  app.use('/api/notifications', notificationsRouter);
+  app.use('/api/research', researchEntriesRouter);
+  app.use('/api/stock-selection', stockSelectionRouter);
+  app.use('/api', profileRouter);
 
   const server = await new Promise(function (resolve) {
     const s = app.listen(0, '127.0.0.1', function () { resolve(s); });
@@ -74,6 +82,26 @@ async function check(name, fn) {
   await check('游客 POST /bond-safety/refresh（刷新）→ 401', async () => {
     const r = await fetch(base + '/bond-safety/refresh', { method: 'POST' });
     assert.strictEqual(r.status, 401, '未登录刷新转债安全性应 401，实际 ' + r.status);
+  });
+  await check('游客 GET /notifications/security-subscriptions → 401', async () => {
+    const r = await fetch(base + '/notifications/security-subscriptions');
+    assert.strictEqual(r.status, 401, '未登录访问事件订阅应 401，实际 ' + r.status);
+  });
+  await check('游客 GET /research/entries → 401', async () => {
+    const r = await fetch(base + '/research/entries');
+    assert.strictEqual(r.status, 401, '未登录访问私人研究记录应 401，实际 ' + r.status);
+  });
+  await check('游客 GET /stock-selection/changes?currentRunId=1 → 401', async () => {
+    const r = await fetch(base + '/stock-selection/changes?currentRunId=1');
+    assert.strictEqual(r.status, 401, '未登录访问选股变化应 401，实际 ' + r.status);
+  });
+  await check('游客 GET /profile/filter-preferences/stock_selection → 401', async () => {
+    const r = await fetch(base + '/profile/filter-preferences/stock_selection');
+    assert.strictEqual(r.status, 401, '未登录访问筛选偏好应 401，实际 ' + r.status);
+  });
+  await check('游客 GET /admin/jobs/data-quality → 401', async () => {
+    const r = await fetch(base + '/admin/jobs/data-quality');
+    assert.strictEqual(r.status, 401, '未登录访问数据质量视图应 401，实际 ' + r.status);
   });
 
   // ===== 2) 游客访问公开研究快照不应被拦截（非 401） =====

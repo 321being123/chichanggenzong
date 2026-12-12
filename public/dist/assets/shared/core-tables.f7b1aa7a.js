@@ -165,14 +165,44 @@ function valuationIncompleteText(valuation) {
   return '估值不完整（' + present.join('；') + '）';
 }
 
-// ===== #125 总资产显隐偏好 =====
+// ===== #125 / Item 02 总资产与个人金额显隐偏好（按登录主体隔离，实时联动表格与图表浮层） =====
 var STATS_PRIVACY_KEY = 'portfolio.statsHidden';
 function statsHidden() {
+  if (typeof readPrivacy === 'function') return readPrivacy();
   try { return localStorage.getItem(STATS_PRIVACY_KEY) === '1'; } catch (e) { return false; }
 }
+function closeActivePrivacyPopovers() {
+  try {
+    if (typeof chartCategory !== 'undefined' && chartCategory && chartCategory.tooltip && typeof chartCategory.tooltip.setActiveElements === 'function') {
+      chartCategory.tooltip.setActiveElements([], { x: 0, y: 0 });
+      chartCategory.update('none');
+    }
+    if (typeof chartSubtype !== 'undefined' && chartSubtype && chartSubtype.tooltip && typeof chartSubtype.tooltip.setActiveElements === 'function') {
+      chartSubtype.tooltip.setActiveElements([], { x: 0, y: 0 });
+      chartSubtype.update('none');
+    }
+  } catch (_) {}
+  try {
+    var tips = document.querySelectorAll('.change-tip-popover, .stat-tip-popover, .app-help-popover');
+    tips.forEach(function (node) { if (node && node.parentNode) node.parentNode.removeChild(node); });
+  } catch (_) {}
+}
+function refreshPrivacyMountedViews() {
+  closeActivePrivacyPopovers();
+  if (typeof renderStats === 'function') renderStats();
+  if (typeof renderTable === 'function') { try { renderTable(); } catch (_) {} }
+  if (typeof renderHomeHoldings === 'function' && document.getElementById('home-holdings-body')) {
+    try { renderHomeHoldings(); } catch (_) {}
+  }
+}
 function toggleStatsPrivacy() {
-  try { localStorage.setItem(STATS_PRIVACY_KEY, statsHidden() ? '0' : '1'); } catch (e) {}
-  renderStats();
+  var next = !statsHidden();
+  if (typeof setPrivacy === 'function') {
+    setPrivacy(undefined, next);
+  } else {
+    try { localStorage.setItem(STATS_PRIVACY_KEY, next ? '1' : '0'); } catch (e) {}
+  }
+  refreshPrivacyMountedViews();
 }
 function applyStatsPrivacy() {
   var hidden = statsHidden();
@@ -189,10 +219,27 @@ function applyStatsPrivacy() {
   ['stat-total', 'stat-equity', 'stat-debt', 'stat-cash', 'stat-total-sub',
     'pnl-today', 'pnl-month', 'pnl-year', 'pnl-custom'].forEach(function (id) {
     var el = document.getElementById(id);
-    if (el) el.textContent = '****';
+    if (el) {
+      el.textContent = '****';
+      if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('title');
+        el.removeAttribute('aria-label');
+      }
+    }
   });
   var change = document.getElementById('stat-change');
-  if (change) change.innerHTML = '<span>****</span>';
+  if (change) {
+    change.innerHTML = '<span>****</span>';
+    if (typeof change.removeAttribute === 'function') change.removeAttribute('title');
+  }
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('site:privacy-changed', function (ev) {
+    if (ev && ev.detail && ev.detail.crossTab) refreshPrivacyMountedViews();
+  });
+  window.addEventListener('site:auth-changed', function () {
+    refreshPrivacyMountedViews();
+  });
 }
 
 // ===== #124 今日/本月/本年/可选区间盈亏 =====
@@ -681,7 +728,8 @@ function renderCharts() {
             label: function (ctx) {
               var v = ctx.raw;
               var p = s.total > 0 ? (v / s.total * 100).toFixed(1) : 0;
-              return ' ' + ctx.label + ': ' + fmt(v) + ' (' + p + '%)';
+              var amountText = statsHidden() ? '****' : fmt(v);
+              return ' ' + ctx.label + ': ' + amountText + ' (' + p + '%)';
             }
           }
         })
@@ -739,7 +787,8 @@ function renderCharts() {
           callbacks: {
             label: function (ctx) {
               const p = s.total > 0 ? (ctx.raw / s.total * 100).toFixed(1) : 0;
-              return ' ' + ctx.label + ': ' + fmt(ctx.raw) + ' (' + p + '%)';
+              const amountText = statsHidden() ? '****' : fmt(ctx.raw);
+              return ' ' + ctx.label + ': ' + amountText + ' (' + p + '%)';
             }
           }
         })

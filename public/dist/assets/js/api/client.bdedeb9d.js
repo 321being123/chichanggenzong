@@ -103,18 +103,35 @@
     } catch (_) {}
   }
 
+  function classifyHttpErrorCode(status) {
+    if (status === 401) return 'UNAUTHORIZED';
+    if (status === 403) return 'FORBIDDEN';
+    if (status === 404) return 'NOT_FOUND';
+    if (status === 409) return 'CONFLICT';
+    if (status === 429) return 'RATE_LIMITED';
+    if (status >= 500) return 'SERVER_ERROR';
+    if (status >= 400) return 'CLIENT_ERROR';
+    return null;
+  }
+
   /**
-   * 统一请求：返回 { ok, status, payload }，永不因 JSON 解析失败抛出。
+   * 统一请求：返回 { ok, status, payload, errorCode?, retryable?, timedOut? }。
+   * options.expectJson=true 时严格区分 JSON 解析失败、204 空响应、304 缺实体重取与真实有效空对象（Item 03）。
    * options.timeoutMs 为 0 时禁用超时（长任务可用）。
    */
   async function request(path, options) {
     var opts = Object.assign({}, options || {});
     var timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
+    var expectJson = opts.expectJson === true;
+    var allowNoContent = opts.allowNoContent === true;
     var externalSignal = opts.signal || null;
     delete opts.timeoutMs;
+    delete opts.expectJson;
+    delete opts.allowNoContent;
     opts.headers = withTelemetry(opts.headers);
     var controller = null;
     var timer = null;
+    var timedOut = false;
     var onExternalAbort = null;
     if ((timeoutMs > 0 || externalSignal) && typeof AbortController === 'function') {
       controller = new AbortController();
@@ -127,26 +144,82 @@
         }
       }
       opts.signal = controller.signal;
-      if (timeoutMs > 0) timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+      if (timeoutMs > 0) {
+        timer = setTimeout(function () {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+      }
     }
     var startIdentity = currentAuthIdentity();
     var startEpoch = currentAuthEpoch();
     try {
       var response = await fetch(endpoint(path), opts);
+      // 304 公共缓存命中但客户端无本地实体时执行一次无条件站内读取，不把 304 当成空对象
+      if (expectJson && response.status === 304) {
+        var retryOpts = Object.assign({}, opts, { cache: 'no-store' });
+        var retryHeaders = Object.assign({}, retryOpts.headers || {});
+        delete retryHeaders['If-None-Match'];
+        delete retryHeaders['if-none-match'];
+        delete retryHeaders['If-Modified-Since'];
+        delete retryHeaders['if-modified-since'];
+        retryOpts.headers = retryHeaders;
+        response = await fetch(endpoint(path), retryOpts);
+      }
+      if (expectJson && response.status === 204 && !allowNoContent) {
+        return {
+          ok: false,
+          status: 204,
+          payload: null,
+          errorCode: 'EMPTY_RESPONSE',
+          retryable: true,
+          error: '响应为空，缺少预期数据',
+        };
+      }
       var payload = {};
-      try { payload = await response.json(); } catch (_) { payload = {}; }
+      var jsonFailed = false;
+      if (response.status !== 204) {
+        try {
+          payload = await response.json();
+        } catch (_) {
+          jsonFailed = true;
+          payload = expectJson ? null : {};
+        }
+      }
       if (response.status === 403 && payload && payload.denied === 'permission') {
         schedulePermissionRefresh({ path: path, permission: payload.permission || '' }, startIdentity, startEpoch);
       }
-      return { ok: response.ok, status: response.status, payload: payload };
+      if (expectJson && response.ok && jsonFailed) {
+        return {
+          ok: false,
+          status: response.status,
+          payload: null,
+          errorCode: 'INVALID_JSON',
+          retryable: true,
+          error: '响应数据格式异常，请重试',
+        };
+      }
+      var httpErrorCode = response.ok ? null : classifyHttpErrorCode(response.status);
+      return {
+        ok: response.ok,
+        status: response.status,
+        payload: payload,
+        errorCode: httpErrorCode,
+        retryable: response.status >= 500 || response.status === 429,
+      };
     } catch (error) {
-      var aborted = Boolean((externalSignal && externalSignal.aborted) || (error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0)));
+      var externallyAborted = Boolean(externalSignal && externalSignal.aborted);
+      var aborted = Boolean(externallyAborted || timedOut || (error && (error.name === 'AbortError' || String(error.message || '').indexOf('abort') >= 0)));
+      var errorCode = timedOut ? 'TIMEOUT' : (externallyAborted || aborted ? 'ABORTED' : 'NETWORK_ERROR');
       return {
         ok: false,
         status: 0,
-        payload: {},
+        payload: expectJson ? null : {},
         aborted: aborted,
-        error: aborted ? '请求已取消或超时' : (error && error.message) || '网络异常',
+        timedOut: timedOut,
+        errorCode: errorCode,
+        retryable: timedOut || !aborted,
+        error: timedOut ? '请求超时，请重试' : (aborted ? '请求已取消或超时' : (error && error.message) || '网络异常'),
       };
     } finally {
       if (timer) clearTimeout(timer);

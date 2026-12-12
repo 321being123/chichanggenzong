@@ -322,26 +322,57 @@ async function settleOne(caseRow, plan, options) {
 
   try {
     return await withTransaction(async client => {
-      // 对所有已接入的版本化账户写入口先持同一行锁，再读取持仓和生成计划。
-      const account = await swapRepository.lockAccountVersion(plan.username, plan.account_name, client);
+      // 1. 与 renameAccountData 统一锁序：先锁 accounts 行并按不可变 account_id 重定位现名。
+      //    若账户在生成计划后被改名，锁后自动切到新账户名；若账户已不存在或无唯一身份，终止并留证。
+      const lockedAccount = await swapRepository.lockAccountForSwap(
+        { username: plan.username, accountName: plan.account_name, accountId: plan.account_id },
+        client
+      );
+      if (!lockedAccount) {
+        return { ...preview, status: 'skipped', reason: 'missing_account_identity' };
+      }
+      const currentAccountName = lockedAccount.account_name;
+      const resolvedAccountId = lockedAccount.id;
+      const effectivePreview = {
+        ...preview,
+        account_name: currentAccountName,
+        account_id: resolvedAccountId,
+      };
+      // 2. 再持 account_data 版本行锁，与账本及快照导入共享顺序。
+      const account = await swapRepository.lockAccountVersion(plan.username, currentAccountName, client);
       if (!account) throw new Error('账户版本记录缺失，拒绝自动换股结算');
-      const source = await swapRepository.selectAccountSourceHolding(plan.username, plan.account_name,
+      const source = await swapRepository.selectAccountSourceHolding(plan.username, currentAccountName,
         caseRow.source_instrument_id, bareCode(caseRow.source_code), client);
-      const existing = await swapRepository.selectExistingTargetHolding(plan.username, plan.account_name,
+      const existing = await swapRepository.selectExistingTargetHolding(plan.username, currentAccountName,
         caseRow.target_instrument_id, bareCode(caseRow.target_code), client) || {};
-      const currentPlan = buildPlan(caseRow, { ...source, username: plan.username, account_name: plan.account_name }, {
+      const currentPlan = buildPlan(caseRow, {
+        ...source,
+        username: plan.username,
+        account_name: currentAccountName,
+        account_id: resolvedAccountId,
+      }, {
         quantity: toNumber(existing.quantity) || 0, costTotal: toNumber(existing.cost_total) || 0,
         type: existing.type || '', subtype: existing.subtype || '',
       });
-      if (!currentPlan) return { ...preview, status: 'skipped', reason: 'source_no_longer_held' };
+      if (!currentPlan) return { ...effectivePreview, status: 'skipped', reason: 'source_no_longer_held' };
       if (!currentPlan.settlement_date) throw new Error('证据公告缺少可用的上海业务日');
+      // 3. 锁后按不可变身份核查既有结算单，防止改名并发或重试重复生成结算。
+      const existingSettlement = await swapRepository.selectSettlementByAccountIdentity(
+        caseRow.case_id, plan.username, resolvedAccountId, currentAccountName, caseRow.source_instrument_id, client
+      );
+      if (existingSettlement) {
+        if (existingSettlement.status === 'applied') {
+          return { ...effectivePreview, settlement_id: existingSettlement.settlement_id, status: 'applied', reason: 'already_applied' };
+        }
+        throw new Error('已有未完成结算单，需要核查后处理');
+      }
       // 账本记账日=实际执行日（见 buildLedgerEvents 注释），结算单 settlement_date 仍用公告日。
       currentPlan.ledger_date = todayShanghai(options.now);
       const inserted = await swapRepository.insertSettlement(currentPlan, client);
       const settlement = inserted || await swapRepository.selectSettlementByScope(
         currentPlan.case_id, currentPlan.username, currentPlan.account_name, currentPlan.source_instrument_id, client);
       if (!settlement) throw new Error('结算单写入失败');
-      if (settlement.status === 'applied') return { ...preview, settlement_id: settlement.settlement_id, status: 'applied', reason: 'already_applied' };
+      if (settlement.status === 'applied') return { ...effectivePreview, settlement_id: settlement.settlement_id, status: 'applied', reason: 'already_applied' };
       // 历史 pending/failed 计划可能与当前持仓不一致，禁止使用其旧快照冒充本次结果。
       if (!inserted) throw new Error('已有未完成结算单，需要核查后处理');
       const ids = [];
@@ -378,7 +409,7 @@ async function settleOne(caseRow, plan, options) {
       } catch (basisError) {
         basisSync = { updated: false, reason: 'error:' + ((basisError && basisError.message) || String(basisError)) };
       }
-      return { ...preview, source_quantity: currentPlan.source_quantity, target_quantity: currentPlan.target_quantity,
+      return { ...effectivePreview, source_quantity: currentPlan.source_quantity, target_quantity: currentPlan.target_quantity,
         existing_target_quantity: currentPlan.existing_target_quantity, cost_unit_after: currentPlan.cost_unit_after,
         settlement_id: settlement.settlement_id, status: 'applied', reason: 'applied', trade_ids: ids, basis_sync: basisSync };
     });

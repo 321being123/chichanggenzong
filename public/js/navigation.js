@@ -4,6 +4,65 @@
 // 加载入口（loadHomeDashboard / loadProfile / loadIpo ...）仍由各页面/内联脚本定义，
 // 此处只做分发，保持 DOM ID / API / 业务结果兼容。
 
+// Item 09：单一显示分组配置（桌面端与移动端共用 ACCESS_POLICY，分组只决定组织归类，不创造新权限）
+var NAV_DISPLAY_GROUPS = Object.freeze([
+  { id: 'home', label: '首页', pages: ['home'] },
+  { id: 'research', label: '投资研究', pages: ['stock-analysis', 'stock-selection', 'bond-safety'] },
+  { id: 'opportunities', label: '市场机会', pages: ['market-volatility', 'ipo', 'arbitrage'] },
+  { id: 'portfolio', label: '我的投资', pages: ['holdings', 'position-compare', 'holdings-review'] },
+  { id: 'learning', label: '学习中心', pages: ['knowledge', 'courses'] },
+  { id: 'personal', label: '个人中心', pages: ['profile', 'notifications', 'feedback'] },
+]);
+
+function getVisibleNavGroups() {
+  return NAV_DISPLAY_GROUPS.map(function (group) {
+    var visiblePages = group.pages.filter(function (pageKey) {
+      if (typeof ACCESS_POLICY === 'undefined' || !ACCESS_POLICY.requiredAction) return true;
+      var needed = ACCESS_POLICY.requiredAction(pageKey);
+      if (!needed) return true;
+      return typeof ACCESS_POLICY.hasRequiredAction === 'function' && ACCESS_POLICY.hasRequiredAction(pageKey);
+    });
+    return { id: group.id, label: group.label, pages: visiblePages };
+  }).filter(function (group) { return group.pages.length > 0; });
+}
+
+// Item 24：跨页进入证券全景时保留来源页面键、筛选上下文与滚动位置（按当前身份作用域隔离）
+var _securityReturnStack = [];
+function openSecurityAnalysisWithContext(code, options) {
+  var opts = options || {};
+  var ownerIdentity = (window.SiteAuth && typeof window.SiteAuth.getAccountIdentity === 'function')
+    ? String(window.SiteAuth.getAccountIdentity() || '') : '';
+  if (opts.fromMain) {
+    _securityReturnStack.push({
+      ownerIdentity: ownerIdentity,
+      fromMain: String(opts.fromMain),
+      querySummary: opts.querySummary || null,
+      scrollY: typeof window.scrollY === 'number' ? window.scrollY : 0,
+      savedAt: Date.now(),
+    });
+    if (_securityReturnStack.length > 10) _securityReturnStack.shift();
+  }
+  if (typeof window.openSecurityAnalysis === 'function') {
+    return window.openSecurityAnalysis(code, opts);
+  }
+  return switchMain('stock-analysis');
+}
+
+function popSecurityReturnContext() {
+  var ownerIdentity = (window.SiteAuth && typeof window.SiteAuth.getAccountIdentity === 'function')
+    ? String(window.SiteAuth.getAccountIdentity() || '') : '';
+  while (_securityReturnStack.length) {
+    var ctx = _securityReturnStack.pop();
+    if (ctx && ctx.ownerIdentity === ownerIdentity) return ctx;
+  }
+  return null;
+}
+
+window.NAV_DISPLAY_GROUPS = NAV_DISPLAY_GROUPS;
+window.getVisibleNavGroups = getVisibleNavGroups;
+window.openSecurityAnalysisWithContext = openSecurityAnalysisWithContext;
+window.popSecurityReturnContext = popSecurityReturnContext;
+
 // 一级页面切换（首页 / 持仓管理 / 个人中心 / 版本记录）
 // U-5：栏目脚本按栏目懒加载——分发页面入口前先确保该栏目脚本就绪；返回 Promise 供启动段深链后置动作使用。
 function switchMain(main, noPushState, bondSub) {

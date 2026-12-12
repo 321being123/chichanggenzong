@@ -89,6 +89,34 @@ check('白名单比对：新增失败与过期登记都要被发现', function (
   assert.deepStrictEqual(diff.stale.map(item => item.file), ['b.js'], '已登记但已修好的要被标出');
 });
 
+check('Item 13 AST 追踪 executorOf(tx) 包装并排除同名非 SQL 函数', function () {
+  const source = [
+    'function executorOf(tx) {',
+    '  if (!tx) return (sql, params) => pool.query(sql, params);',
+    '  return (sql, params) => tx.query(sql, params);',
+    '}',
+    'async function goodRepo(tx) {',
+    '  const exec = executorOf(tx);',
+    '  await exec(`SELECT id FROM users WHERE username = $1`, ["a"]);',
+    '  const dyn = `SELECT * FROM ${tbl}`;',
+    '  await exec(dyn);',
+    '  await exec(unknownVar);',
+    '}',
+    'function helper() {',
+    '  const exec = (x) => x.toUpperCase();',
+    '  return exec("SELECT 1");',
+    '}',
+  ].join('\n');
+  const items = coverage.extractFromSource(source, 'wrapped.js');
+  const statics = items.filter(i => i.classification === 'static');
+  const dynamics = items.filter(i => i.classification === 'dynamic');
+  const manuals = items.filter(i => i.classification === 'manual_review');
+  assert.strictEqual(statics.length, 1, '应提取出 executorOf 内的静态 SELECT');
+  assert.strictEqual(dynamics.length, 1, '应识别 executorOf 内的动态模板');
+  assert.strictEqual(manuals.length, 1, '未知绑定应标记为 manual_review 而不猜测假 SQL');
+  assert.ok(!items.some(i => i.fn === 'helper'), '同名非 SQL 局部函数 exec 不得被误判');
+});
+
 // ---------- 2) 真实扫描 + PREPARE ----------
 (async function main() {
   const single = coverage.collectStatements(['server/repositories'], ROOT);
@@ -136,6 +164,25 @@ check('白名单比对：新增失败与过期登记都要被发现', function (
       check('可静态校验的语句占多数（动态拼接不能成为免检借口）', function () {
         const preparable = result.passed.length + result.failed.length;
         assert.ok(preparable > 900, '可校验语句只有 ' + preparable + ' 条，检查是否有大范围漏抓');
+      });
+      check('Item 13 三个包装仓储不再被报零查询', function () {
+        const summary = coverage.summarize(statements, result);
+        const stockCount = Object.entries(summary.byFile)
+          .filter(([f]) => f.includes('stockSelection'))
+          .reduce((acc, [, v]) => acc + v.total, 0);
+        const pbCount = (summary.byFile['server/repositories/pbProjectionRepository.js'] || {}).total || 0;
+        const indCount = (summary.byFile['server/repositories/industryRepository.js'] || {}).total || 0;
+        assert.ok(stockCount >= 80, '选股仓储覆盖过少：' + stockCount);
+        assert.ok(pbCount >= 30, 'PB 投影仓储覆盖过少：' + pbCount);
+        assert.ok(indCount >= 9, '行业仓储覆盖过少：' + indCount);
+      });
+      // 反例：错误列在真实库 PREPARE 时必须失败
+      const badCheck = await coverage.prepareStatements(client, [{
+        file: 'synthetic.js', line: 1, fn: 'badCol', dynamic: false,
+        sql: 'SELECT nonexistent_column_item13_xyz FROM users',
+      }]);
+      check('Item 13 反例：错误列必须被真实库 PREPARE 拦下', function () {
+        assert.strictEqual(badCheck.failed.length, 1);
       });
     } finally {
       await client.end().catch(function () {});

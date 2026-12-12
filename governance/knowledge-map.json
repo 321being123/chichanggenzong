@@ -858,7 +858,6 @@
         "ipo-report/test_ipo_unit.py",
         "server/services/jobDefinitions.js",
         "server/services/tushare.js",
-        "server/routes/ipo.js",
         "server/test/ipo-api.test.js",
         "server/test/ipo-history-sync.test.js",
         "docs/decisions/ADR-0004-A股IPO行业事实与PE口径隔离.md",
@@ -944,8 +943,7 @@
         "ipo-report/ipo_lib_prediction.py",
         "ipo-report/ipo_lib_report.py",
         "ipo-report/ipo_history_sync.py",
-        "ipo-report/test_ipo_unit.py",
-        "server/routes/ipo.js"
+        "ipo-report/test_ipo_unit.py"
       ],
       "keywords": [
         "A股打新预测",
@@ -1163,7 +1161,6 @@
       "risk": "high",
       "paths": [
         "ipo-report/**",
-        "server/routes/ipo.js",
         "server/jobs/ipoHistorySync.js",
         "server/jobs/ipoCalendarRefresh.js",
         "server/jobs/hkIpoSync.js",

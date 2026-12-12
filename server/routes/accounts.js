@@ -530,18 +530,21 @@ router.post('/migrate-json', requireLogin, requirePermission('jobs.backfill'), a
 // 删除/重命名均走 db 层 deleteAccountData / renameAccountData（单事务覆盖业务表 + 兼容 JSON +
 // users.accounts 列表同步），路由仅做参数校验与鉴权，事务逻辑与测试共用同一真实实现。
 
-// 删除账户：单事务删除该账户全部业务数据 + 账户元数据 + 兼容 JSON + users.accounts 列表项
+// 删除账户：单事务删除该账户全部允许删除的业务数据 + 账户元数据 + users.accounts 列表项
 router.delete('/accounts/:name', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
   const name = req.params.name;
   try {
     await deleteAccountData(req.session.user, name);
     res.json({ ok: true });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    if (e && (e.status === 409 || e.conflict)) {
+      return res.status(409).json({ error: e.conflict || e.message, requestId: req.requestId || null });
+    }
+    res.status(500).json({ error: e.message, requestId: req.requestId || null });
   }
 }));
 
-// 重命名账户：单事务内把所有业务表 + 账户元数据 + 兼容 JSON + users.accounts 列表改为新名
+// 重命名账户：单事务内把所有业务表（含换股结算）+ 账户元数据 + users.accounts 列表改为新名
 router.post('/accounts/:name/rename', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
   const oldName = req.params.name;
   const newName = (req.body && req.body.newName) || '';
@@ -549,10 +552,10 @@ router.post('/accounts/:name/rename', requireLogin, asyncHandler(assertOwnership
   if (newName === oldName) return res.json({ ok: true });
   try {
     const r = await renameAccountData(req.session.user, oldName, newName);
-    if (r.conflict) return res.status(409).json({ error: r.conflict });
-    res.json({ ok: true });
+    if (r.conflict) return res.status(r.status || 409).json({ error: r.conflict, requestId: req.requestId || null });
+    res.json({ ok: true, accountId: r.accountId || null });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: e.message, requestId: req.requestId || null });
   }
 }));
 

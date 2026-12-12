@@ -11,6 +11,8 @@ const {
 } = require('../domain/financialReportPeriod');
 const { reportPeriodTypeExpression } = require('./reportPeriodSql');
 const pbProjectionRepository = require('./pbProjectionRepository');
+const settingsRepository = require('./stockSelection/settingsRepository');
+const backtestRepository = require('./stockSelection/backtestRepository');
 
 // PB 投影读开关：生产未显式设置时默认关闭（先部署、回填验收后再置 1）；
 // 非生产默认开启，测试可在同一进程内切换两条路径做零差异对照。
@@ -2740,192 +2742,21 @@ async function listMembers(runId, tx) {
   return rows;
 }
 
-async function readUserSettings(username, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT stock_selection_settings, stock_selection_settings_revision FROM users WHERE username = $1`, [username]);
-  const row = rows[0];
-  if (!row) return null;
-  return {
-    settings: row.stock_selection_settings || {},
-    revision: Number(row.stock_selection_settings_revision || 0),
-  };
-}
-
-async function readUserSettingsForUpdate(username, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT stock_selection_settings, stock_selection_settings_revision, subject_id::text AS subject_id
-      FROM users WHERE username = $1 FOR UPDATE`, [username]);
-  const row = rows[0];
-  if (!row) return null;
-  return {
-    settings: row.stock_selection_settings || {},
-    revision: Number(row.stock_selection_settings_revision || 0),
-    subjectId: row.subject_id,
-  };
-}
-
-/** 不可复用主体 id（迁移 187）：私人批次绑定它，读取时按会话主体核验，不只按 username。 */
-async function readUserSubjectId(username, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`SELECT subject_id::text AS subject_id FROM users WHERE username = $1`, [username]);
-  return rows[0] ? rows[0].subject_id : null;
-}
-
-/**
- * 同一请求 id 的私人批次（幂等判定用），返回 run_id 与规范化载荷哈希。
- * 主体优先：同一 username 被删除重建后不能复用旧主体的私人结果（方案 27.9）。
- */
-async function findPersonalRunByRequestId({ username, subjectId, requestId }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT run_id, market, input_hash, input_manifest, settings_revision, supersedes_run_id,
-           position_ratio, budget_ratio, owner_subject_id::text AS owner_subject_id
-      FROM analytics.stock_selection_runs
-     WHERE request_id = $2 AND run_kind = 'personal'
-       AND (
-         ($3::uuid IS NOT NULL AND owner_subject_id = $3::uuid)
-         OR ($3::uuid IS NULL AND owner_subject_id IS NULL AND owner_username = $1)
-       )
-     ORDER BY run_id DESC LIMIT 1`, [username || null, requestId, subjectId || null]);
-  return rows[0] || null;
-}
-
-async function findStockSelectionRequestBinding({ username, subjectId, requestId }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT b.binding_id, b.run_id, b.input_hash, b.owner_subject_id::text AS owner_subject_id,
-           r.market, r.input_manifest, r.settings_revision, r.supersedes_run_id, r.position_ratio, r.budget_ratio
-      FROM analytics.stock_selection_request_bindings b
-      JOIN analytics.stock_selection_runs r ON r.run_id = b.run_id
-     WHERE b.owner_username = $1
-       AND b.client_request_id = $2
-       AND ($3::uuid IS NOT DISTINCT FROM b.owner_subject_id)
-     ORDER BY b.binding_id DESC LIMIT 1`, [username, requestId, subjectId || null]);
-  return rows[0] || null;
-}
-
-async function bindStockSelectionRequest({ username, subjectId, requestId, inputHash, runId }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    INSERT INTO analytics.stock_selection_request_bindings
-      (owner_username, owner_subject_id, client_request_id, input_hash, run_id)
-    VALUES ($1,$2::uuid,$3,$4,$5)
-    ON CONFLICT DO NOTHING
-    RETURNING binding_id, run_id, input_hash`, [username, subjectId || null, requestId, inputHash, runId]);
-  if (rows[0]) return rows[0];
-  return findStockSelectionRequestBinding({ username, subjectId, requestId }, tx);
-}
-
-async function saveUserSettings({ username, settings, expectedRevision, expectedSubjectId }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    UPDATE users
-       SET stock_selection_settings = $2::jsonb,
-           stock_selection_settings_revision = stock_selection_settings_revision + 1
-     WHERE username = $1 AND stock_selection_settings_revision = $3
-       AND ($4::uuid IS NULL OR subject_id = $4::uuid)
-     RETURNING stock_selection_settings_revision`, [username, JSON.stringify(settings), expectedRevision, expectedSubjectId || null]);
-  if (!rows.length) {
-    const error = new Error('设置已被其他窗口修改，请刷新后重试');
-    error.status = 409;
-    error.code = 'STOCK_SELECTION_SETTINGS_REVISION_CONFLICT';
-    throw error;
-  }
-  return { settings, revision: Number(rows[0].stock_selection_settings_revision) };
-}
-
-/** 选股输入缺口队列（可续跑）：复用 ops.sync_cursors，不另建事实表。 */
-async function saveInputGapQueue({ market, payload }, tx) {
-  const exec = executorOf(tx);
-  const scope = `selection_inputs:${market}`;
-  const { rows } = await exec(
-    `SELECT cursor_id FROM ops.sync_cursors WHERE scope_key = $1 AND dataset_code = 'gap_queue' LIMIT 1`, [scope]);
-  if (rows.length) {
-    await exec(
-      `UPDATE ops.sync_cursors SET cursor_payload = $2::jsonb, last_attempt_at = now(), updated_at = now() WHERE cursor_id = $1`,
-      [rows[0].cursor_id, JSON.stringify(payload)]);
-    return rows[0].cursor_id;
-  }
-  const inserted = await exec(
-    `INSERT INTO ops.sync_cursors (scope_key, dataset_code, last_attempt_at, cursor_payload, last_error, retry_count, updated_at)
-     VALUES ($1, 'gap_queue', now(), $2::jsonb, '', 0, now()) RETURNING cursor_id`,
-    [scope, JSON.stringify(payload)]);
-  return inserted.rows[0].cursor_id;
-}
-
-async function readInputGapQueue({ market }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(
-    `SELECT cursor_payload, last_attempt_at FROM ops.sync_cursors
-      WHERE scope_key = $1 AND dataset_code = 'gap_queue' LIMIT 1`, [`selection_inputs:${market}`]);
-  return rows[0] || null;
-}
-
-/**
- * 该季度是否已有"可核验的完成终态"批次（R5-03）。
- * 用**存在性查询**而不是列表分页：批次修订会把完成记录推到很远，
- * 只看最近 N 条会在"N 条更新的部分批次"出现时误判"没完成"并重复排队。
- * 完成终态 = 已正式发布，或执行成功且业务结论为正常关闭/明确零合格；
- * insufficient_data 与失败不算完成，仍应继续补算。
- */
-async function hasCompletedQuarterRun({ market, quarter }, tx) {
-  if (!market || !quarter) return false;
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT 1 AS hit
-      FROM analytics.stock_selection_runs r
-     WHERE r.market = $1
-       AND r.quarter = $2
-       AND r.run_kind = 'quarterly'
-       AND r.owner_username IS NULL
-       AND (
-         r.published_at IS NOT NULL
-         OR (r.execution_status = 'succeeded'
-             AND r.business_status IN ('market_closed', 'no_eligible_member', 'insufficient_candidates'))
-       )
-     LIMIT 1`, [market, quarter]);
-  return rows.length > 0;
-}
-
-/** 证券主档最小信息（选股输入补齐用）。SQL 留在仓储层，服务不再直接持连接池查询。 */
-/**
- * 个人排除代码的统一身份解析（方案 27.9）：一次批量查询，不逐股回源。
- * 输入允许「600519」「600519.SH」「700」「00700.HK」这几种写法；返回全部候选，
- * 由服务层判定唯一匹配——不唯一就是待核验，不猜。
- */
-async function resolveInstrumentsByCodes({ market, codes = [] }, tx) {
-  const list = Array.from(new Set((codes || []).map(code => String(code || '').trim().toUpperCase()).filter(Boolean)));
-  if (!list.length) return [];
-  const bare = list.map(code => code.split('.')[0]);
-  const padded = bare.map(code => (/^\d+$/.test(code) ? code.padStart(5, '0') : code));
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT instrument_id, canonical_code AS code, name, market, asset_class,
-           list_date::text AS list_date, delist_date::text AS delist_date
-      FROM core.instruments
-     WHERE market = $1
-       AND (canonical_code = ANY($2::text[])
-            OR split_part(canonical_code, '.', 1) = ANY($3::text[])
-            OR split_part(canonical_code, '.', 1) = ANY($4::text[]))`,
-  [market, list, bare, padded]);
-  return rows;
-}
-
-/** 库内合法一级行业（按市场分类体系）：只读已落库分类，不现场调用行业源。 */
-async function listIndustryOptions({ market }, tx) {
-  const config = marketConfig(market);
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT n.industry_code AS code, n.industry_name AS name,
-           t.taxonomy_code AS system, t.version, n.level
-      FROM core.industry_nodes n
-      JOIN core.industry_taxonomies t ON t.taxonomy_id = n.taxonomy_id
-     WHERE t.taxonomy_code = ANY($1::text[]) AND n.level = 1
-     ORDER BY array_position($1::text[], t.taxonomy_code), n.industry_code`, [config.industryTaxonomies]);
-  return rows;
-}
+// 用户设置、请求幂等绑定与行业/主档辅助查询已拆分至 ./stockSelection/settingsRepository.js（Item 16）
+const {
+  readUserSettings,
+  readUserSettingsForUpdate,
+  readUserSubjectId,
+  findPersonalRunByRequestId,
+  findStockSelectionRequestBinding,
+  bindStockSelectionRequest,
+  saveUserSettings,
+  saveInputGapQueue,
+  readInputGapQueue,
+  hasCompletedQuarterRun,
+  resolveInstrumentsByCodes,
+  listIndustryOptions,
+} = settingsRepository;
 
 async function findInstrumentMeta({ tsCode }, tx) {
   const exec = executorOf(tx);
@@ -3258,145 +3089,19 @@ async function upsertDailyBarRows({ rows = [], sourceId }, tx) {
   return list.length;
 }
 
-async function insertBacktest(tx, backtest) {  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    INSERT INTO analytics.stock_selection_backtests
-      (market, strategy_id, start_date, end_date, currency, status, input_hash, execution_model_version,
-       cost_version, benchmark_code, benchmark_return_type, parameters, metrics, diagnostics)
-    VALUES ($1,$2,$3::date,$4::date,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb)
-    RETURNING backtest_id`, [
-    backtest.market, backtest.strategyId, backtest.startDate, backtest.endDate, backtest.currency || 'LOCAL',
-    backtest.status, backtest.inputHash, backtest.executionModelVersion, backtest.costVersion,
-    backtest.benchmarkCode, backtest.benchmarkReturnType || 'price', JSON.stringify(backtest.parameters || {}),
-    JSON.stringify(backtest.metrics || {}), JSON.stringify(backtest.diagnostics || {}),
-  ]);
-  return Number(rows[0].backtest_id);
-}
-
-async function insertBacktestPeriods(tx, backtestId, periods) {
-  if (!periods.length) return;
-  const exec = executorOf(tx);
-  const chunkSize = 500;
-  for (let i = 0; i < periods.length; i += chunkSize) {
-    const chunk = periods.slice(i, i + chunkSize);
-    const values = [];
-    const params = [];
-    let p = 1;
-    chunk.forEach(row => {
-      values.push(`($${p++},$${p++}::date,$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
-      params.push(backtestId, row.tradeDate, row.nav, row.cashWeight, row.turnover, row.fees,
-        row.dividendIncome, row.benchmarkNav, row.unpricedCount || 0, row.runId || null);
-    });
-    await exec(`
-      INSERT INTO analytics.stock_selection_backtest_periods
-        (backtest_id, trade_date, nav, cash_weight, turnover, fees, dividend_income, benchmark_nav, unpriced_count, run_id)
-      VALUES ${values.join(',')}
-      ON CONFLICT (backtest_id, trade_date) DO NOTHING`, params);
-  }
-}
-
-async function findBacktest(backtestId, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`SELECT * FROM analytics.stock_selection_backtests WHERE backtest_id = $1`, [backtestId]);
-  return rows[0] || null;
-}
-
-async function listBacktests({ market, limit, offset }, tx) {
-  const exec = executorOf(tx);
-  const params = [];
-  let where = '';
-  if (market) { params.push(market); where = `WHERE market = $${params.length}`; }
-  params.push(limit, offset);
-  const { rows } = await exec(`
-    SELECT backtest_id, market, start_date::text AS start_date, end_date::text AS end_date, currency, status,
-           execution_model_version, cost_version, benchmark_code, benchmark_return_type,
-           metrics, diagnostics, created_at, COUNT(*) OVER () AS total
-      FROM analytics.stock_selection_backtests
-      ${where}
-     ORDER BY created_at DESC, backtest_id DESC
-     LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
-  return { rows, total: rows.length ? Number(rows[0].total) : 0 };
-}
-
-/** 找同市场、同周期的上一份正式来源；个人派生可通过 sourceRunId 精确锁定公共来源。 */
-async function previousPublishedRun({ market, asOfDate, excludeRunId, periodType = 'quarter', sourceRunId = null }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-      SELECT run_id, market, run_kind, period_type, period_key, quarter, as_of_date::text AS as_of_date,
-             revision, selected_count
-        FROM analytics.stock_selection_runs
-       WHERE market = $1 AND published_at IS NOT NULL
-         AND period_type = $4 AND run_id <> $3
-         AND ($5::bigint IS NULL OR run_id = $5)
-         AND ($2::date IS NULL OR as_of_date < $2::date)
-       ORDER BY period_start DESC NULLS LAST, as_of_date DESC, revision DESC, run_id DESC LIMIT 1
-    `, [market, asOfDate || null, excludeRunId, periodType, sourceRunId]);
-  return rows[0] || null;
-}
-
-/** 上一份已发布组合的席位；返回 run 元数据以区分“有效零成员”和“没有基线”。 */
-async function previousPublishedMembers(options, tx) {
-  const previous = await previousPublishedRun(options, tx);
-  if (!previous) return { run: null, rows: [] };
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT r.run_id, r.market, r.run_kind, r.period_type, r.period_key,
-           m.instrument_id, c.code, c.name, r.quarter, r.as_of_date::text AS as_of_date
-      FROM analytics.stock_selection_portfolio_members m
-      JOIN analytics.stock_selection_runs r ON r.run_id = m.run_id
-      JOIN analytics.stock_selection_candidates c
-        ON c.run_id = ${EFFECTIVE_CANDIDATE_RUN_SQL}
-       AND c.instrument_id = m.instrument_id
-     WHERE m.run_id = $1`, [previous.run_id]);
-  return { run: previous, rows };
-}
-
-/** 同一主体、同一公共来源的上一份个人组合；用于解释连续排除的本次变动。 */
-async function previousPersonalRun({ market, sourceRunId, excludeRunId, ownerUsername, ownerSubjectId }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-      SELECT run_id, market, run_kind, period_type, period_key, quarter, as_of_date::text AS as_of_date,
-             revision, selected_count, created_at
-        FROM analytics.stock_selection_runs
-       WHERE market = $1 AND run_kind = 'personal'
-         AND supersedes_run_id = $2 AND run_id <> $3
-         AND (created_at, run_id) < (SELECT created_at, run_id FROM analytics.stock_selection_runs WHERE run_id = $3)
-         AND (
-           ($4::uuid IS NOT NULL AND owner_subject_id = $4::uuid)
-           OR ($4::uuid IS NULL AND owner_subject_id IS NULL AND owner_username = $5)
-         )
-       ORDER BY created_at DESC NULLS LAST, run_id DESC LIMIT 1
-    `, [market, sourceRunId, excludeRunId, ownerSubjectId || null, ownerUsername || null]);
-  return rows[0] || null;
-}
-
-async function previousPersonalMembers(options, tx) {
-  const previous = await previousPersonalRun(options, tx);
-  if (!previous) return { run: null, rows: [] };
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT r.run_id, r.market, r.run_kind, r.period_type, r.period_key,
-           m.instrument_id, c.code, c.name, r.quarter, r.as_of_date::text AS as_of_date
-      FROM analytics.stock_selection_portfolio_members m
-      JOIN analytics.stock_selection_runs r ON r.run_id = m.run_id
-      JOIN analytics.stock_selection_candidates c
-        ON c.run_id = ${EFFECTIVE_CANDIDATE_RUN_SQL}
-       AND c.instrument_id = m.instrument_id
-     WHERE m.run_id = $1`, [previous.run_id]);
-  return { run: previous, rows };
-}
-
-async function listBacktestPeriods({ backtestId, limit, offset }, tx) {
-  const exec = executorOf(tx);
-  const { rows } = await exec(`
-    SELECT trade_date::text AS trade_date, nav, cash_weight, turnover, fees, dividend_income, benchmark_nav, unpriced_count,
-           COUNT(*) OVER () AS total
-      FROM analytics.stock_selection_backtest_periods
-     WHERE backtest_id = $1
-     ORDER BY trade_date
-     LIMIT $2 OFFSET $3`, [backtestId, limit, offset]);
-  return { rows, total: rows.length ? Number(rows[0].total) : 0 };
-}
+// 回测与上一期对比基线查询已拆分至 ./stockSelection/backtestRepository.js（Item 16 / 23）
+const {
+  insertBacktest,
+  insertBacktestPeriods,
+  findBacktest,
+  listBacktests,
+  previousPublishedRun,
+  findPreviousComparablePublishedRun,
+  previousPublishedMembers,
+  previousPersonalRun,
+  previousPersonalMembers,
+  listBacktestPeriods,
+} = backtestRepository;
 
 /**
  * 最新正式结果：先限定 market／已激活策略／周期／非影子正式渠道，再按日期稳定排序。
@@ -3583,5 +3288,5 @@ module.exports = {
   saveInputGapQueue, readInputGapQueue, findInstrumentMeta, hasCompletedQuarterRun,
   upsertDailyValuationRows, upsertDailyBarRows, listCodesWithRecentBars, listCodesMissingDailyBar, listHkReadyTargetCodes, loadHkPeriodReadiness,
   loadFsTableTypes, loadHkCoverageDates, loadHkTradeCalendar,
-  insertBacktest, insertBacktestPeriods, findBacktest, listBacktestPeriods, listBacktests, previousPublishedRun, previousPublishedMembers, previousPersonalRun, previousPersonalMembers,
+  insertBacktest, insertBacktestPeriods, findBacktest, listBacktestPeriods, listBacktests, previousPublishedRun, findPreviousComparablePublishedRun, previousPublishedMembers, previousPersonalRun, previousPersonalMembers,
 };

@@ -8,6 +8,7 @@
 const { pool } = require('../db');
 const txControl = require('../repositories/transactionControl');
 const courseRepo = require('../repositories/courseRepository');
+const caseLinkRepo = require('../repositories/courseLessonCaseRepository');
 const attachmentService = require('./courseAttachmentService');
 const notificationService = require('../services/notificationService');
 const rules = require('../domain/courseRules');
@@ -192,10 +193,44 @@ async function getLessonDetail(actor, rawCourseId, rawLessonId) {
     });
   }
 
-  const [progressMap, attempts] = await Promise.all([
+  const [progressMap, attempts, rawCaseLinks] = await Promise.all([
     sub ? courseRepo.listStudentLessonProgress(courseId, sub) : Promise.resolve(new Map()),
     myHw ? courseRepo.listAttemptsAndReviewsByHomework(myHw.id) : Promise.resolve([]),
+    caseLinkRepo.listCaseLinksByLesson(lessonId),
   ]);
+  // Item 26：只返回有权读取的案例摘要；盲测课堂在身份公布前绝不泄露真实标的、加入码、班级名单或教师配置。
+  const caseLinks = (rawCaseLinks || []).map(row => {
+    if (row.kind === 'security') {
+      return {
+        id: row.id,
+        sortOrder: row.sort_order,
+        kind: 'security',
+        instrumentId: row.instrument_id,
+        canonicalCode: row.canonical_code || null,
+        securityName: row.security_name || null,
+        market: row.security_market || null,
+        asOfDate: row.as_of_date || null,
+        label: row.label || row.security_name || row.canonical_code || '证券研究案例',
+        actionPath: row.canonical_code ? `/?main=stock-analysis&code=${encodeURIComponent(row.canonical_code)}` : null,
+      };
+    }
+    const isBlindUnrevealed = row.classroom_blind_mode === true && row.classroom_identity_revealed !== true;
+    return {
+      id: row.id,
+      sortOrder: row.sort_order,
+      kind: 'classroom',
+      classroomId: row.classroom_id,
+      title: isBlindUnrevealed ? (row.label || '盲测模拟练习') : (row.classroom_title || row.label || '模拟股市练习'),
+      mode: row.classroom_mode || null,
+      status: row.classroom_status || null,
+      blindMode: row.classroom_blind_mode === true,
+      identityRevealed: row.classroom_identity_revealed === true,
+      asOfDate: row.as_of_date || null,
+      label: row.label || '',
+      // 仅导航到既有课堂入口，课程权限不授予课堂成员或教师资格（加入仍需走 POST /api/classroom/:id/join）
+      actionPath: row.classroom_id ? `/classroom.html?classroomId=${encodeURIComponent(row.classroom_id)}` : null,
+    };
+  });
   const prog = progressMap.get(lessonId) || null;
   const canSubmit = rules.canSubmitLessonHomework(actor, course, lesson, myHw, ctx);
   const canReadPeers = rules.canReadPeerHomeworks(actor, course, lesson, ctx);
@@ -243,6 +278,7 @@ async function getLessonDetail(actor, rawCourseId, rawLessonId) {
       submissionState: lesson.submission_state,
       allowRevisionAfterClose: lesson.allow_revision_after_close,
       peerShareState: lesson.peer_share_state,
+      caseLinks,
     },
     permissions: {
       canWatch: true,

@@ -79,10 +79,24 @@ function fmtGroupedNumber(value, digits, opts) {
   return (negative ? '-' : '') + text;
 }
 
+var CURRENCY_SYMBOLS = {
+  CNY: '¥',
+  RMB: '¥',
+  HKD: 'HK$',
+  USD: 'US$',
+};
+
+function currencySymbolOf(code) {
+  if (!code) return '¥';
+  var key = String(code).trim().toUpperCase();
+  return CURRENCY_SYMBOLS[key] || (key === '¥' || key === 'HK$' || key === 'US$' ? key : '¥');
+}
+
 function fmtCurrency(n, symbol) {
+  if (n === null || n === undefined || n === '') return '—';
   var sym = symbol == null ? '¥' : String(symbol);
   var num = Number(n);
-  if (isNaN(num)) return sym + '0.00';
+  if (!Number.isFinite(num)) return '—';
   var sign = num < 0 ? '-' : '';
   var abs = Math.abs(num);
   var totalCents = Math.round(abs * 100);
@@ -91,9 +105,15 @@ function fmtCurrency(n, symbol) {
   return sign + sym + groupDigits(String(intPart)) + '.' + (decPart < 10 ? '0' : '') + decPart;
 }
 
+function fmtMoney(n, currencyCode) {
+  if (n === null || n === undefined || n === '') return '—';
+  return fmtCurrency(n, currencySymbolOf(currencyCode));
+}
+
 function fmt(n) {
+  if (n === null || n === undefined || n === '') return '—';
   var num = Number(n);
-  if (isNaN(num)) return '¥0.00';
+  if (!Number.isFinite(num)) return '—';
   var sign = num < 0 ? '-' : '';
   var abs = Math.abs(num);
   // 精确到分，避免浮点精度问题（如 17.15*14000 → 240099.99999999997）
@@ -103,6 +123,172 @@ function fmt(n) {
   var intStr = String(intPart);
   // 分组位数跟随个人中心「金额显示设置」（默认千分位，可选万分位）
   return sign + '¥' + groupDigits(intStr) + '.' + String(decPart).padStart(2, '0');
+}
+
+// ===== Item 02：按登录主体隔离的个人资产隐私状态与统一格式化 =====
+var PRIVACY_LEGACY_KEY = 'portfolio.statsHidden';
+var PRIVACY_PREFIX = 'portfolio.statsHidden:';
+var _privacySessionFallback = Object.create(null);
+
+function resolvePrivacyIdentity(explicitIdentity) {
+  if (explicitIdentity !== undefined && explicitIdentity !== null && String(explicitIdentity).trim() !== '') {
+    return String(explicitIdentity).trim();
+  }
+  if (typeof window !== 'undefined') {
+    if (window.SiteAuth && typeof window.SiteAuth.getAccountIdentity === 'function') {
+      var id = window.SiteAuth.getAccountIdentity();
+      if (id) return String(id).trim();
+    }
+    if (typeof window.accountIdentity === 'string' && window.accountIdentity.trim()) {
+      return window.accountIdentity.trim();
+    }
+  }
+  return '';
+}
+
+function privacyStorageKey(identity) {
+  var id = resolvePrivacyIdentity(identity);
+  return id ? (PRIVACY_PREFIX + id) : '';
+}
+
+function readPrivacy(identity) {
+  var key = privacyStorageKey(identity);
+  if (!key) {
+    // 未确认身份时默认遵循旧键保守隐藏（仅当旧键为 '1'）
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(PRIVACY_LEGACY_KEY) === '1') return true;
+    } catch (_) {}
+    return _privacySessionFallback.__anon === true;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      var scoped = localStorage.getItem(key);
+      if (scoped === '1') return true;
+      if (scoped === '0') return false;
+      // 首次进入该主体时仅保守继承旧键 '1'；旧键 '0' 不覆盖已有或默认策略
+      if (localStorage.getItem(PRIVACY_LEGACY_KEY) === '1') return true;
+      return false;
+    }
+  } catch (_) {}
+  return _privacySessionFallback[key] === true;
+}
+
+function setPrivacy(identity, hidden) {
+  var flag = Boolean(hidden);
+  var id = resolvePrivacyIdentity(identity);
+  var key = id ? (PRIVACY_PREFIX + id) : '';
+  if (key) {
+    _privacySessionFallback[key] = flag;
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, flag ? '1' : '0');
+    } catch (_) {}
+  } else {
+    _privacySessionFallback.__anon = flag;
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(PRIVACY_LEGACY_KEY, flag ? '1' : '0');
+    } catch (_) {}
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('site:privacy-changed', { detail: { identity: id, hidden: flag } }));
+    }
+  } catch (_) {}
+  return flag;
+}
+
+function formatPersonalValue(value, options) {
+  var opts = options || {};
+  var isPersonal = opts.personal !== false;
+  if (isPersonal && readPrivacy(opts.identity)) {
+    return opts.mask || '****';
+  }
+  if (value === null || value === undefined || value === '') return opts.emptyText || '—';
+  var kind = opts.kind || 'currency';
+  if (kind === 'qty' || kind === 'quantity') {
+    var digits = opts.digits !== undefined ? opts.digits : null;
+    if (digits !== null) return fmtGroupedNumber(value, digits, { trimZeros: opts.trimZeros !== false });
+    return fmtQty(value);
+  }
+  if (kind === 'number') {
+    return fmtGroupedNumber(value, opts.digits != null ? opts.digits : 2, opts);
+  }
+  var symbol = opts.symbol !== undefined ? opts.symbol : currencySymbolOf(opts.currency);
+  return fmtCurrency(value, symbol);
+}
+
+// 跨标签页监听同一主体的隐私开关同步
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', function (ev) {
+    if (!ev || !ev.key) return;
+    var curKey = privacyStorageKey();
+    if (curKey && ev.key === curKey) {
+      try {
+        window.dispatchEvent(new CustomEvent('site:privacy-changed', {
+          detail: { identity: resolvePrivacyIdentity(), hidden: ev.newValue === '1', crossTab: true },
+        }));
+      } catch (_) {}
+    }
+  });
+}
+
+// ===== Item 11：统一数据状态模型与展示组件 =====
+var DATA_STATUS_LABELS = {
+  ready: '已核验',
+  realtime: '实时',
+  close: '收盘',
+  estimated: '估算',
+  partial: '部分数据',
+  stale: '旧快照',
+  unavailable: '暂不可用',
+};
+
+function renderDataStatusBar(model, options) {
+  var m = model || {};
+  var opts = options || {};
+  var state = String(m.state || 'ready');
+  var badgeLabel = opts.label || DATA_STATUS_LABELS[state] || '已核验';
+  var parts = [];
+  if (m.asOfDate) parts.push('业务日 ' + escapeHtml(String(m.asOfDate).slice(0, 10)));
+  if (m.source) parts.push('来源 ' + escapeHtml(String(m.source)));
+  if (state === 'partial' && Array.isArray(m.missing) && m.missing.length) {
+    parts.push('缺 ' + m.missing.length + ' 项');
+  }
+  if (state === 'stale' && m.reasonCode) {
+    parts.push('原因 ' + escapeHtml(String(m.reasonCode)));
+  }
+  var detailLines = [];
+  if (m.asOfDate) detailLines.push('数据所属日：' + escapeHtml(String(m.asOfDate)));
+  if (m.publishedAt) detailLines.push('发布时间：' + escapeHtml(String(m.publishedAt)));
+  if (m.updatedAt && m.updatedAt !== m.asOfDate) detailLines.push('更新时间：' + escapeHtml(String(m.updatedAt)));
+  if (m.source) detailLines.push('数据来源：' + escapeHtml(String(m.source)));
+  if (m.methodology) detailLines.push('口径说明：' + escapeHtml(String(m.methodology)));
+  if (Array.isArray(m.missing) && m.missing.length && !readPrivacy()) {
+    detailLines.push('缺失范围：' + escapeHtml(m.missing.slice(0, 10).join('、')));
+  } else if (Array.isArray(m.missing) && m.missing.length) {
+    detailLines.push('缺失范围：共 ' + m.missing.length + ' 项（隐私模式已隐藏明细）');
+  }
+  var summaryText = parts.join(' · ');
+  var detailHtml = detailLines.length
+    ? '<details class="data-status-details"><summary>口径与来源</summary><div class="data-status-meta">' + detailLines.join('<br>') + '</div></details>'
+    : '';
+  return '<div class="data-status-bar data-status-' + escapeHtml(state) + '" data-state="' + escapeHtml(state) + '">' +
+    '<span class="data-status-badge">' + escapeHtml(badgeLabel) + '</span>' +
+    (summaryText ? '<span class="data-status-summary">' + summaryText + '</span>' : '') +
+    detailHtml +
+    '</div>';
+}
+
+if (typeof window !== 'undefined') {
+  window.SitePrivacy = {
+    resolveIdentity: resolvePrivacyIdentity,
+    readPrivacy: readPrivacy,
+    setPrivacy: setPrivacy,
+    formatPersonalValue: formatPersonalValue,
+  };
+  window.SiteDataStatus = {
+    LABELS: DATA_STATUS_LABELS,
+    renderBar: renderDataStatusBar,
+  };
 }
 
 function fmtQty(n) {

@@ -26,17 +26,30 @@ function loadAssetManifest(publicDir) {
   }
 }
 
+function stripVersionPlaceholderParam(query) {
+  if (!query || query[0] !== '?') return query || '';
+  const body = query.slice(1);
+  const parts = body.split('&').filter(part => part && part !== 'v=__APP_VERSION__');
+  return parts.length ? ('?' + parts.join('&')) : '';
+}
+
 function rewriteHashedAssets(html, assets) {
   if (!assets) return html;
   return html.replace(/((?:src|href)=["'])([^"']+)(["'])/gi, (full, prefix, url, suffix) => {
-    const qIdx = url.indexOf('?');
-    const rawPath = qIdx >= 0 ? url.slice(0, qIdx) : url;
-    const query = qIdx >= 0 ? url.slice(qIdx) : '';
+    const hashIdx = url.indexOf('#');
+    const fragment = hashIdx >= 0 ? url.slice(hashIdx) : '';
+    const beforeHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+    const qIdx = beforeHash.indexOf('?');
+    const rawPath = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+    const query = qIdx >= 0 ? beforeHash.slice(qIdx) : '';
     const normalized = rawPath.startsWith('/') ? rawPath : '/' + rawPath.replace(/^\.\//, '');
     const mapped = assets[normalized];
     if (!mapped) return full;
     const finalPath = rawPath.startsWith('/') ? mapped : mapped.slice(1);
-    return `${prefix}${finalPath}${query}${suffix}`;
+    // Item 08：命中内容哈希清单的产物 URL 由内容哈希决定，移除专用于版本替换的 v=__APP_VERSION__，
+    // 保留其他查询参数与片段，确保仅递增应用版本号时未改内容的哈希资源 URL 变化数为 0。
+    const cleanedQuery = stripVersionPlaceholderParam(query);
+    return `${prefix}${finalPath}${cleanedQuery}${fragment}${suffix}`;
   });
 }
 

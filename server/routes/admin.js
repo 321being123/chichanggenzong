@@ -328,6 +328,16 @@ router.get('/jobs', asyncHandler(async (req, res) => {
 router.get('/jobs/overview', asyncHandler(async (req, res) => {
   res.json(await getJobOverview());
 }));
+// Item 18：后台数据质量视图（只读聚合，受 jobs.read 权限约束）
+router.get('/jobs/data-quality', requirePermission('jobs.read'), asyncHandler(async (req, res) => {
+  const dataQualityService = require('../application/dataQualityService');
+  try {
+    res.json(await dataQualityService.getDataQualityOverview(req.query || {}));
+  } catch (err) {
+    if (err && err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+}));
 router.get('/jobs/health', asyncHandler(async (req, res) => {
   const overview = await getJobOverview();
   res.json({ ok: Boolean(overview.health && overview.health.schedulerOnline), ...overview.health, today: overview.today });

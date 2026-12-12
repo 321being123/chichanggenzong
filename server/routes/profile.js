@@ -92,7 +92,7 @@ const filterPreferenceLimit = rateLimit({
   message: '筛选条件保存过于频繁，请稍后再试'
 });
 
-// 列表筛选偏好（线上反馈 #224）：按账号主体（users.subject_id）分作用域保存，换设备可自动恢复。
+// 列表筛选偏好（线上反馈 #224 + Item 23 stock_selection）：按账号主体（users.subject_id）分作用域保存，换设备可自动恢复。
 router.get('/profile/filter-preferences/:scope', requireLogin, asyncHandler(async (req, res) => {
   const scope = String(req.params.scope || '').trim();
   if (!ALLOWED_FILTER_SCOPES.includes(scope)) {
@@ -103,6 +103,7 @@ router.get('/profile/filter-preferences/:scope', requireLogin, asyncHandler(asyn
     scope,
     filters: pref ? pref.filters : null,
     version: pref ? pref.version : 0,
+    revision: pref ? (pref.revision || 0) : 0,
     updatedAt: pref ? pref.updatedAt : null,
   });
 }));
@@ -118,14 +119,37 @@ router.put('/profile/filter-preferences/:scope', requireLogin, filterPreferenceL
   if (!check.ok) {
     return res.status(400).json({ error: check.error || '筛选参数格式错误' });
   }
-  const pref = await saveFilterPreference(req.session.user, scope, check.value);
-  res.json({
-    ok: true,
-    scope,
-    filters: pref.filters,
-    version: pref.version,
-    updatedAt: pref.updatedAt,
-  });
+  const options = {};
+  if (scope === 'stock_selection' || Object.prototype.hasOwnProperty.call(body, 'expectedRevision')) {
+    if (body.expectedRevision === undefined || body.expectedRevision === null) {
+      return res.status(400).json({ error: '保存选股筛选偏好必须提供 expectedRevision' });
+    }
+    options.expectedRevision = body.expectedRevision;
+  }
+  try {
+    const pref = await saveFilterPreference(req.session.user, scope, check.value, options);
+    res.json({
+      ok: true,
+      scope,
+      filters: pref.filters,
+      version: pref.version,
+      revision: pref.revision || 0,
+      updatedAt: pref.updatedAt,
+    });
+  } catch (err) {
+    if (err && err.statusCode === 409) {
+      return res.status(409).json({
+        error: err.message,
+        code: err.code || 'FILTER_PREFERENCE_REVISION_CONFLICT',
+        currentRevision: err.currentRevision,
+        currentFilters: err.currentFilters,
+      });
+    }
+    if (err && err.statusCode === 400) {
+      return res.status(400).json({ error: err.message });
+    }
+    throw err;
+  }
 }));
 
 module.exports = router;

@@ -327,8 +327,8 @@
     var summary = d.summary;
     var html =
       '<div class="pc-summary">' +
-        '<div class="pc-ov-item"><span>预计使用资金</span><b>¥' + fmt(summary.usedCash) + '</b></div>' +
-        '<div class="pc-ov-item"><span>剩余现金</span><b>¥' + fmt(summary.remainingCash) + '</b></div>' +
+        '<div class="pc-ov-item"><span>预计使用资金</span><b>' + fmt(summary.usedCash) + '</b></div>' +
+        '<div class="pc-ov-item"><span>剩余现金</span><b>' + fmt(summary.remainingCash) + '</b></div>' +
         '<div class="pc-ov-item"><span>复制前总误差</span><b>' + (summary.errorBefore * 100).toFixed(2) + '%</b></div>' +
         '<div class="pc-ov-item"><span>复制后总误差</span><b>' + (summary.errorAfter * 100).toFixed(2) + '%</b></div>' +
         '<div class="pc-ov-item"><span>误差改善</span><b>' + (summary.improvement * 100).toFixed(2) + '%</b></div>' +
@@ -511,7 +511,7 @@
     }
     var summaryRight = isSemi
       ? '<span>脱敏标杆（只读 · 隐藏数量与金额）</span>'
-      : '<span>完整标杆（只读） · 总资产：<b>¥' + fmt(d.totalAsset) + '</b> · 现金：<b>¥' + fmt(d.cash) + '</b></span>';
+      : '<span>完整标杆（只读） · 总资产：<b>' + fmt(d.totalAsset) + '</b> · 现金：<b>' + fmt(d.cash) + '</b></span>';
     var missingNotice = (d.missingQuotes && d.missingQuotes.length)
       ? '<div class="pc-meta u-fs-11 u-c-muted">以下标杆持仓暂缺行情：' + d.missingQuotes.map(function (m) { return escapeHtml(m.code) + (m.name ? ' ' + escapeHtml(m.name) : ''); }).join('、') + '</div>'
       : '';

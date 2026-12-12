@@ -607,7 +607,19 @@ router.get('/calendar', asyncHandler(async (req, res) => {
       selectedMarket === 'CN' ? [] : loadPendingHkIpoFacts(days),
     ]);
     const calendar = mergeCalendarDays(cnCalendar, hkCalendar, bondCalendar);
-    res.json({ days, market: selectedMarket, calendar, pending_hk_stocks: pendingHkStocks });
+    const asOfDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    res.json({
+      days,
+      market: selectedMarket,
+      calendar,
+      pending_hk_stocks: pendingHkStocks,
+      as_of_date: asOfDate,
+      integrity: {
+        complete: true,
+        market: selectedMarket,
+        days,
+      },
+    });
   } catch (e) {
     res.status(500).json({ error: '读取打新日历失败' });
   }

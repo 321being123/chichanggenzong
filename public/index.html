@@ -120,13 +120,39 @@
     <section class="home-capabilities" id="home-section-capabilities">
       <div class="home-section-head"><div><h2>能力概览</h2><p>覆盖投资过程中的核心环节</p></div></div>
       <div class="home-capability-grid">
-        <div class="home-capability-card"><span>01</span><b>股债深度分析</b><p>股票估值、财务三表与可转债条款、纯债及期权价值。</p></div>
-        <div class="home-capability-card"><span>02</span><b>持仓与收益</b><p>统一管理多账户、各类资产、历史净值与投资收益。</p></div>
-        <div class="home-capability-card"><span>03</span><b>智能导入</b><p>通过图片和 Excel 识别交易、持仓及相关费用。</p></div>
-        <div class="home-capability-card"><span>04</span><b>打新研究</b><p>集中查看申购上市日历、建议、历史表现与日报。</p></div>
+        <button type="button" class="home-capability-card" data-act="switchMain" data-arg="stock-analysis"><span>01</span><b>股债深度分析</b><p>股票估值、财务三表与可转债条款、纯债及期权价值。</p></button>
+        <button type="button" class="home-capability-card" data-act="switchMain" data-arg="holdings"><span>02</span><b>持仓与收益</b><p>统一管理多账户、各类资产、历史净值与投资收益。</p></button>
+        <button type="button" class="home-capability-card" data-act="switchMain" data-arg="holdings"><span>03</span><b>智能导入</b><p>通过图片和 Excel 识别交易、持仓及相关费用。</p></button>
+        <button type="button" class="home-capability-card" data-act="switchMain" data-arg="ipo"><span>04</span><b>打新研究</b><p>集中查看申购上市日历、建议、历史表现与日报。</p></button>
       </div>
     </section>
   </div>
+  <!-- Item 21：登录态个人工作台摘要条（游客保持 hidden，绝不触发私人请求） -->
+  <section class="home-workbench-strip" id="home-workbench-strip" hidden aria-label="我的投资工作台">
+    <div class="home-wb-grid">
+      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="holdings">
+        <span class="home-wb-label">我的资产</span>
+        <strong id="home-total-asset">登录后查看</strong>
+        <small id="home-position-count">个人持仓数据</small>
+        <em id="home-cash-value">点击进入</em>
+      </button>
+      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="notifications">
+        <span class="home-wb-label">今日关注</span>
+        <strong id="home-focus-summary">正在读取…</strong>
+        <small>查看站内事件提醒</small>
+      </button>
+      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="stock-analysis">
+        <span class="home-wb-label">研究进度</span>
+        <strong id="home-research-due">正在读取…</strong>
+        <small>查看个人判断与复盘</small>
+      </button>
+      <button type="button" class="home-wb-card" id="home-wb-courses-card" data-act="switchMain" data-arg="courses" hidden>
+        <span class="home-wb-label">课程与作业</span>
+        <strong id="home-courses-due">正在读取…</strong>
+        <small>进入学习中心</small>
+      </button>
+    </div>
+  </section>
 </div>
 
 <!-- 持仓管理：二级导航 + 账户工具栏 + 原有5个二级页 -->
@@ -243,55 +269,55 @@
         <button class="btn trade-mode-btn u-trade-mode-last" id="mode-manual" data-act="switchTradeMode" data-arg="manual" >手动录入</button>
       </div>
 
-      <!-- 手动录入表单 -->
+      <!-- 手动录入表单（Item 10：全部 16 个录入控件与 2 个文件输入补齐 label for 与可访问名称） -->
       <div class="js-hidden" id="trade-manual-section">
       <div class="form-row">
-        <div class="form-group"><label>日期</label><input type="date" id="trade-date"></div>
-        <div class="form-group"><label>时间</label><input type="time" id="trade-time" value="09:30"></div>
-        <div class="form-group"><label></label></div>
+        <div class="form-group"><label for="trade-date">日期</label><input type="date" id="trade-date"></div>
+        <div class="form-group"><label for="trade-time">时间</label><input type="time" id="trade-time" value="09:30"></div>
+        <div class="form-group"><span aria-hidden="true"></span></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>代码</label><input id="trade-code" placeholder="如 600519" data-act="onTradeCodeInput" data-use-value autocomplete="off"></div>
-        <div class="form-group sec-name-wrap"><label>名称 <span class="auto-hint">输名称自动识码</span></label><input id="trade-name" placeholder="输入股票/基金名称自动识别代码" data-act="onTradeNameInput" data-use-value autocomplete="off"><div id="trade-name-suggest" class="sec-name-suggest" hidden></div></div>
-        <div class="form-group"><label>方向</label><select id="trade-dir" data-act="autoCalcTrade"><option value="buy">买入</option><option value="sell">卖出</option></select></div>
+        <div class="form-group"><label for="trade-code">代码</label><input id="trade-code" placeholder="如 600519" data-act="onTradeCodeInput" data-use-value autocomplete="off"></div>
+        <div class="form-group sec-name-wrap"><label for="trade-name">名称 <span class="auto-hint">输名称自动识码</span></label><input id="trade-name" placeholder="输入股票/基金名称自动识别代码" data-act="onTradeNameInput" data-use-value autocomplete="off"><div id="trade-name-suggest" class="sec-name-suggest" hidden></div></div>
+        <div class="form-group"><label for="trade-dir">方向</label><select id="trade-dir" data-act="autoCalcTrade"><option value="buy">买入</option><option value="sell">卖出</option></select></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label id="trade-price-label">价格 (¥) <span class="auto-hint">自动或手动</span></label><input id="trade-price" type="number" step="any" data-act="autoCalcTrade" inputmode="decimal"></div>
-        <div class="form-group"><label>数量</label><input id="trade-qty" type="number" step="any" data-act="autoCalcTrade" placeholder="股/张/份" inputmode="decimal"><span id="trade-qty-hint" class="u-trade-qty-hint">⚠ 华泰/招商证券上交所债券：1手=10张，自动转换</span></div>
-        <div class="form-group"><label id="trade-amount-label">成交额 (¥) <span class="auto-hint">自动计算</span></label><input id="trade-amount" type="number" step="any" readonly inputmode="decimal" class="u-input-plain"></div>
+        <div class="form-group"><label id="trade-price-label" for="trade-price">价格 (¥) <span class="auto-hint">自动或手动</span></label><input id="trade-price" type="number" step="any" data-act="autoCalcTrade" inputmode="decimal"></div>
+        <div class="form-group"><label for="trade-qty">数量</label><input id="trade-qty" type="number" step="any" data-act="autoCalcTrade" placeholder="股/张/份" inputmode="decimal" aria-describedby="trade-qty-hint"><span id="trade-qty-hint" class="u-trade-qty-hint">⚠ 华泰/招商证券上交所债券：1手=10张，自动转换</span></div>
+        <div class="form-group"><label id="trade-amount-label" for="trade-amount">成交额 (¥) <span class="auto-hint">自动计算</span></label><input id="trade-amount" type="number" step="any" readonly inputmode="decimal" class="u-input-plain"></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label id="trade-commission-label">手续费 (¥) <span class="auto-hint">自动</span></label><input id="trade-commission" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
-        <div class="form-group"><label id="trade-stamp-label">印花税 (¥)</label><input id="trade-stamp" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
-        <div class="form-group"><label id="trade-transfer-label">过户费 (¥)</label><input id="trade-transfer" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
-        <div class="form-group"><label id="trade-other-label">其他费 (¥)</label><input id="trade-other" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
+        <div class="form-group"><label id="trade-commission-label" for="trade-commission">手续费 (¥) <span class="auto-hint">自动</span></label><input id="trade-commission" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
+        <div class="form-group"><label id="trade-stamp-label" for="trade-stamp">印花税 (¥)</label><input id="trade-stamp" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
+        <div class="form-group"><label id="trade-transfer-label" for="trade-transfer">过户费 (¥)</label><input id="trade-transfer" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
+        <div class="form-group"><label id="trade-other-label" for="trade-other">其他费 (¥)</label><input id="trade-other" type="number" step="any" placeholder="自动算" inputmode="decimal"></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>资产类型 <span class="auto-hint">自动识别</span></label><select id="trade-type"><option value="股权">股权</option><option value="债权">债权</option><option value="现金">现金</option></select></div>
-        <div class="form-group"><label>市场 <span class="auto-hint">自动识别</span></label><select id="trade-market" data-act="autoCalcTrade"><option value="">自动/无</option><option value="沪市">沪市</option><option value="深市">深市</option><option value="京市">京市</option><option value="港股">港股</option><option value="美股">美股</option></select></div>
-        <div class="form-group"><label>细类 <span class="auto-hint">自动识别</span></label><select id="trade-subtype" data-act="autoCalcTrade"><option value="股票">股票</option><option value="可转债">可转债</option><option value="信用债">信用债</option><option value="债券基金">债券基金</option><option value="ETF">ETF</option><option value="LOF">LOF</option><option value="场外基金">场外基金</option><option value="现金">现金</option></select></div>
-        <div class="form-group"><label>备注</label><input id="trade-note" placeholder="可选"></div>
+        <div class="form-group"><label for="trade-type">资产类型 <span class="auto-hint">自动识别</span></label><select id="trade-type"><option value="股权">股权</option><option value="债权">债权</option><option value="现金">现金</option></select></div>
+        <div class="form-group"><label for="trade-market">市场 <span class="auto-hint">自动识别</span></label><select id="trade-market" data-act="autoCalcTrade"><option value="">自动/无</option><option value="沪市">沪市</option><option value="深市">深市</option><option value="京市">京市</option><option value="港股">港股</option><option value="美股">美股</option></select></div>
+        <div class="form-group"><label for="trade-subtype">细类 <span class="auto-hint">自动识别</span></label><select id="trade-subtype" data-act="autoCalcTrade"><option value="股票">股票</option><option value="可转债">可转债</option><option value="信用债">信用债</option><option value="债券基金">债券基金</option><option value="ETF">ETF</option><option value="LOF">LOF</option><option value="场外基金">场外基金</option><option value="现金">现金</option></select></div>
+        <div class="form-group"><label for="trade-note">备注</label><input id="trade-note" placeholder="可选"></div>
       </div>
-      <button class="btn btn-primary" data-act="addTrade">➕ 记录交易</button>
-      <button class="btn btn-outline u-ml-8" data-act="showCashFlowModal" >💰 资金转入转出</button>
-      <button class="btn btn-outline u-ml-8" data-act="openFeeSettings" >⚙ 税费设置</button>
+      <button type="button" class="btn btn-primary" data-act="addTrade">➕ 记录交易</button>
+      <button type="button" class="btn btn-outline u-ml-8" data-act="showCashFlowModal" >💰 资金转入转出</button>
+      <button type="button" class="btn btn-outline u-ml-8" data-act="openFeeSettings" >⚙ 税费设置</button>
       </div>
 
       <!-- 智能导入区域（图片 + Excel，自动识别交易/持仓） -->
       <div id="trade-smart-section">
         <div class="vision-row">
-          <div class="vision-zone" id="vision-zone" data-act="__click" data-target="vision-input">
+          <div class="vision-zone" id="vision-zone" role="button" tabindex="0" aria-label="上传持仓或交易图片（PNG/JPG，最多 6 张）" data-act="__click" data-target="vision-input">
             <div class="icon">📷</div>
             <p>点击上传或拖拽图片（可多选，最多 6 张）</p>
             <p class="u-hint">支持 PNG / JPG，AI 自动识别</p>
             <p class="u-hint">建议截「持仓明细」或「交割单」，避免只截首页行情总览<br>持仓截图含：代码、名称、成本价/买入均价、数量、单位、日期<br>交易截图含：代码、名称、成交价、数量、买卖方向、日期及税费<br>账号可遮住，表头和证券字段请保留</p>
-            <input type="file" id="vision-input" class="hidden-input" accept="image/png,image/jpeg,image/jpg" multiple data-act="handleVisionFile" data-use-event>
+            <input type="file" id="vision-input" class="hidden-input" aria-label="选择持仓或交易图片文件" accept="image/png,image/jpeg,image/jpg" multiple data-act="handleVisionFile" data-use-event>
           </div>
-          <div class="vision-zone" id="excel-zone" data-act="__click" data-target="excel-input">
+          <div class="vision-zone" id="excel-zone" role="button" tabindex="0" aria-label="上传交易或持仓 Excel 文件（.xlsx/.xls/.csv）" data-act="__click" data-target="excel-input">
             <div class="icon">📊</div>
             <p>点击上传 Excel</p>
             <p class="u-hint">支持 .xlsx / .xls / .csv，AI 自动识别</p>
-            <input type="file" id="excel-input" class="hidden-input" accept=".xlsx,.xls,.csv" data-act="handleExcelFile" data-use-event>
+            <input type="file" id="excel-input" class="hidden-input" aria-label="选择交易或持仓 Excel 文件" accept=".xlsx,.xls,.csv" data-act="handleExcelFile" data-use-event>
           </div>
           <div class="vision-qr">
             <img id="qr-image" src="" alt="二维码">

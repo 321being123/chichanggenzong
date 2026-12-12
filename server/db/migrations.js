@@ -291,6 +291,11 @@ const MIGRATIONS = [
   { version: '247_markdown_editor_attachments_and_idempotency', up: () => require('./migrations/era24MarkdownEditor').migration247MarkdownEditorAttachmentsAndIdempotency(pool) },
   { version: '248_online_courses', up: () => require('./migrations/era25OnlineCourses').migration248OnlineCourses(pool) },
   { version: '249_user_filter_preferences', up: () => require('./migrations/era20DisplayPreferences').migration249UserFilterPreferences(pool) },
+  { version: '250_pb_reconcile_samples', up: () => require('./migrations/era26SiteRemediation').migration250PbReconcileSamples(pool) },
+  { version: '251_security_event_subscriptions', up: () => require('./migrations/era26SiteRemediation').migration251SecurityEventSubscriptions(pool) },
+  { version: '252_research_entries', up: () => require('./migrations/era26SiteRemediation').migration252ResearchEntries(pool) },
+  { version: '253_course_lesson_case_links', up: () => require('./migrations/era26SiteRemediation').migration253CourseLessonCaseLinks(pool) },
+  { version: '254_display_preferences_revision', up: () => require('./migrations/era26SiteRemediation').migration254DisplayPreferencesRevision(pool) },
 ];
 
 async function ensureMigrationsTable() {

@@ -291,6 +291,25 @@
     return listHtml;
   }
 
+  function caseLinksHtml(caseLinks) {
+    if (!Array.isArray(caseLinks) || !caseLinks.length) return '';
+    var html = '<section class="crs-card crs-case-links" aria-label="本节关联案例与实操">';
+    html += '<h4>本节关联案例与实操</h4><div class="crs-actions-row">';
+    caseLinks.forEach(function (item) {
+      if (!item) return;
+      if (item.linkType === 'classroom' && item.classroomId) {
+        var cLabel = item.label || item.classroomTitle || '课堂实操沙盘';
+        html += '<a class="crs-pill-btn" href="/classroom.html" target="_blank" rel="noopener noreferrer">🎯 ' + esc(cLabel) + ' ↗</a>';
+      } else if (item.linkType === 'security' && item.tsCode) {
+        var sLabel = item.label || item.securityName || item.tsCode;
+        var url = '/?main=stock-analysis&code=' + encodeURIComponent(item.tsCode);
+        html += '<a class="crs-pill-btn" href="' + esc(url) + '">📈 ' + esc(sLabel) + '（' + esc(item.tsCode) + '）</a>';
+      }
+    });
+    html += '</div></section>';
+    return html;
+  }
+
   function studyHtml(state) {
     if (state.loading && !state.courseDetail) return '<div class="crs-card"><div class="crs-empty">正在加载课程…</div></div>';
     if (state.error) return '<div class="crs-card"><div class="crs-empty">' + esc(state.error) + '</div></div>';
@@ -340,6 +359,7 @@
 
       if (state.activeTab === 'lecture') {
         html += '<div class="crs-markdown-body" id="crs-lesson-lecture-md"></div>';
+        html += caseLinksHtml(data.caseLinks);
       } else if (state.activeTab === 'homework') {
         html += homeworkTabHtml(state);
       } else if (state.activeTab === 'peers') {

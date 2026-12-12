@@ -151,6 +151,11 @@ async function listSwapReferenceCandidates(username, accountName, client = pool)
       AND p.source IS NOT NULL AND p.source<>'nav_import_anchor'
       AND (p.evidence->>'price_adjust'='none' OR p.evidence->>'terminalEvidence'='unadjusted_bar_match')
     WHERE s.username=$1 AND s.account_name=$2 AND s.status='applied'
+      AND (s.account_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM accounts acct_chk
+         WHERE acct_chk.username = $1 AND acct_chk.account_name = $2
+           AND acct_chk.id IS DISTINCT FROM s.account_id
+      ))
       AND jsonb_typeof(s.applied_trade_ids)='array' AND jsonb_array_length(s.applied_trade_ids)=2
       AND old.delist_date IS NOT NULL AND s.source_quantity>0 AND s.target_quantity>0 AND s.ratio_applied>0
       AND s.settlement_date<=src.trade_date_d

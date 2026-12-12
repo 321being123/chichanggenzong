@@ -44,7 +44,7 @@
     <div class="classroom-card">
       <h2>加入课堂</h2>
       <div class="classroom-btn-group">
-        <input class="cr-input" id="join-code-input" type="text" placeholder="输入场次代码（如 ABC123）" maxlength="12" autocomplete="off">
+        <input class="cr-input" id="join-code-input" type="text" aria-label="场次加入码" placeholder="输入场次代码（如 ABC123）" maxlength="12" autocomplete="off">
         <button class="cr-btn cr-btn-primary" id="join-code-btn" type="button">进入场次</button>
       </div>
     </div>
@@ -59,7 +59,7 @@
     <h2 id="join-prompt-title">加入课堂</h2>
     <p id="join-prompt-desc"></p>
     <div class="classroom-btn-group">
-      <input class="cr-input" id="join-nickname-input" type="text" placeholder="请填写课堂昵称" maxlength="24" autocomplete="off">
+      <input class="cr-input" id="join-nickname-input" type="text" aria-label="课堂昵称" placeholder="请填写课堂昵称" maxlength="24" autocomplete="off">
       <button class="cr-btn cr-btn-primary" id="join-confirm-btn" type="button">确认加入</button>
       <button class="cr-btn" id="join-cancel-btn" type="button">返回列表</button>
     </div>
@@ -141,16 +141,16 @@
     <div class="classroom-card">
       <h2>创建新场次</h2>
       <div class="classroom-btn-group">
-        <input class="cr-input" id="teacher-new-title" type="text" placeholder="场次名称（如：2026秋季投资课）" maxlength="48">
-        <select class="cr-input" id="teacher-new-mode">
+        <input class="cr-input" id="teacher-new-title" type="text" aria-label="场次名称" placeholder="场次名称（如：2026秋季投资课）" maxlength="48">
+        <select class="cr-input" id="teacher-new-mode" aria-label="课堂模式">
           <option value="demo">演示场次（教学示例数据）</option>
           <option value="real">真实场次（15年历史行情预检）</option>
         </select>
-        <select class="cr-input" id="teacher-demo-variant">
+        <select class="cr-input" id="teacher-demo-variant" aria-label="演示变体">
           <option value="fixed">固定教学剧本</option>
           <option value="random">随机演示剧本（按种子复现）</option>
         </select>
-        <input class="cr-input" id="teacher-demo-seed" type="text" placeholder="可选：演示种子（留空自动生成）" maxlength="32" hidden>
+        <input class="cr-input" id="teacher-demo-seed" type="text" aria-label="演示种子" placeholder="可选：演示种子（留空自动生成）" maxlength="32" hidden>
         <label class="classroom-btn-group">
           <span>起始年份</span>
           <input class="cr-input cr-input-year" id="teacher-start-year" type="number" min="1995" max="2020" value="2011">
@@ -215,7 +215,7 @@
     </div>
     <div class="sheet-cap-hint" id="sheet-cap-hint"></div>
     <div class="sheet-input-row">
-      <input class="cr-input" id="sheet-amount-input" type="text" inputmode="decimal" placeholder="0" autocomplete="off">
+      <input class="cr-input" id="sheet-amount-input" type="text" aria-label="买入或卖出金额" inputmode="decimal" placeholder="0" autocomplete="off">
       <span>万元</span>
     </div>
     <div class="sheet-error" id="sheet-error"></div>

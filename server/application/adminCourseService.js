@@ -10,6 +10,7 @@
 const { pool } = require('../db');
 const txControl = require('../repositories/transactionControl');
 const courseRepo = require('../repositories/courseRepository');
+const caseLinkRepo = require('../repositories/courseLessonCaseRepository');
 const attachmentService = require('./courseAttachmentService');
 const notificationService = require('../services/notificationService');
 const accessControl = require('../services/accessControl');
@@ -812,6 +813,76 @@ async function updateLesson(actor, rawCourseId, rawLessonId, body) {
     const existing = await courseRepo.lockLessonInCourse(courseId, lessonId, client);
     if (!existing) throw createError(404, '课时不存在');
 
+    if (body && body.expectedRevision !== undefined && body.expectedRevision !== null) {
+      const expRev = Number(body.expectedRevision);
+      if (!Number.isInteger(expRev) || expRev < 1) {
+        throw createError(400, 'expectedRevision 必须为正整数');
+      }
+      if (Number(existing.revision) !== expRev) {
+        throw createError(409, '课时已在其他窗口被修改，请刷新后重试', 'lesson_revision_conflict');
+      }
+    }
+
+    // Item 26：可选 caseLinks 校验（未传保持原值，显式空数组解除关联，不删除原课堂场次）
+    let normalizedCaseLinks = null;
+    if (body && Object.prototype.hasOwnProperty.call(body, 'caseLinks')) {
+      if (!Array.isArray(body.caseLinks) || body.caseLinks.length > 20) {
+        throw createError(400, 'caseLinks 必须为数组且不超过 20 项');
+      }
+      const instIds = [];
+      const roomIds = [];
+      normalizedCaseLinks = body.caseLinks.map((raw, idx) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw createError(400, 'caseLinks 条目格式错误');
+        }
+        const kind = String(raw.kind || '').trim();
+        if (kind !== 'security' && kind !== 'classroom') {
+          throw createError(400, `不支持的案例类型：${kind}`);
+        }
+        const sortOrder = raw.sortOrder !== undefined ? parseInt(raw.sortOrder, 10) : idx;
+        if (!Number.isInteger(sortOrder) || sortOrder < 0) {
+          throw createError(400, 'caseLinks.sortOrder 必须为非负整数');
+        }
+        const asOfDate = raw.asOfDate ? String(raw.asOfDate).trim() : null;
+        if (asOfDate && !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) {
+          throw createError(400, 'caseLinks.asOfDate 必须为 YYYY-MM-DD');
+        }
+        const label = String(raw.label || '').trim().slice(0, 120);
+        if (kind === 'security') {
+          const instrumentId = raw.instrumentId != null ? String(raw.instrumentId).trim() : '';
+          if (!/^\d+$/.test(instrumentId)) throw createError(400, '证券案例必须提供有效的 instrumentId');
+          if (raw.classroomId !== undefined && raw.classroomId !== null && raw.classroomId !== '') {
+            throw createError(400, '证券案例不允许同时绑定 classroomId');
+          }
+          instIds.push(instrumentId);
+          return { kind, sortOrder, instrumentId, classroomId: null, asOfDate, label };
+        }
+        const classroomId = raw.classroomId != null ? String(raw.classroomId).trim() : '';
+        if (!/^\d+$/.test(classroomId)) throw createError(400, '模拟课堂案例必须提供有效的 classroomId');
+        if (raw.instrumentId !== undefined && raw.instrumentId !== null && raw.instrumentId !== '') {
+          throw createError(400, '模拟课堂案例不允许同时绑定 instrumentId');
+        }
+        roomIds.push(classroomId);
+        return { kind, sortOrder, instrumentId: null, classroomId, asOfDate, label };
+      });
+      const sortSet = new Set(normalizedCaseLinks.map(x => x.sortOrder));
+      if (sortSet.size !== normalizedCaseLinks.length) {
+        throw createError(400, 'caseLinks 的 sortOrder 不能重复');
+      }
+      if (instIds.length) {
+        const foundInst = await caseLinkRepo.findInstrumentsByIds(instIds, client);
+        const foundSet = new Set(foundInst.map(r => r.instrument_id));
+        const missing = instIds.filter(id => !foundSet.has(id));
+        if (missing.length) throw createError(400, `关联证券不存在：${missing[0]}`);
+      }
+      if (roomIds.length) {
+        const foundRooms = await caseLinkRepo.findClassroomsByIds(roomIds, client);
+        const foundSet = new Set(foundRooms.map(r => r.classroom_id));
+        const missing = roomIds.filter(id => !foundSet.has(id));
+        if (missing.length) throw createError(400, `关联模拟课堂不存在：${missing[0]}`);
+      }
+    }
+
     if (patch.chapterId) {
       const ch = await courseRepo.findChapterInCourse(courseId, patch.chapterId, client);
       if (!ch) throw createError(404, '目标章节不属于当前课程');
@@ -832,6 +903,12 @@ async function updateLesson(actor, rawCourseId, rawLessonId, body) {
     }
 
     const updated = await courseRepo.updateLesson(courseId, lessonId, patch, client);
+    let savedCaseLinks = null;
+    if (normalizedCaseLinks !== null) {
+      savedCaseLinks = await caseLinkRepo.replaceCaseLinksForLesson(lessonId, normalizedCaseLinks, client);
+    } else {
+      savedCaseLinks = await caseLinkRepo.listCaseLinksByLesson(lessonId, client);
+    }
 
     if (patch.lectureMarkdown !== undefined) {
       await attachmentService.syncMutableMarkdownRefs(client, {
@@ -855,7 +932,7 @@ async function updateLesson(actor, rawCourseId, rawLessonId, body) {
     }
 
     await txControl.commit(client);
-    return { lesson: updated };
+    return { lesson: updated, caseLinks: savedCaseLinks };
   } catch (err) {
     await txControl.rollback(client).catch(() => {});
     throw err;

@@ -1,37 +1,38 @@
 {
   "package": "cunzaimarkdown",
-  "version": "1.0.13",
-  "upstreamRepo": "https://github.com/321being123/cunzaimarkdown",
-  "gitCommit": "86ed435",
-  "syncedAt": "2026-12-08T10:21:34.604Z",
+  "version": "1.0.18",
+  "upstreamRepo": "https://github.com/321being123/cunzai-kit",
+  "monorepoPackage": "packages/markdown",
+  "gitCommit": "3b28254",
+  "syncedAt": "2026-12-12T03:33:39.063Z",
   "files": {
     "reader.iife.min.js": {
-      "bytes": 98123,
-      "sha256": "d8c2d2009cbeb81cbcb4c7314cb76f2663c4673255c0d47bd12bbf0927d3b2da"
+      "bytes": 128820,
+      "sha256": "3793ed1d1effaeeef8de868601d6e7a13cdbdc5366477e7965f11f05e75c9082"
     },
     "editor.iife.min.js": {
-      "bytes": 705793,
-      "sha256": "1e9f450e275452ee58b7015d0f30e7fe69b06de9f59275e00a72c3ba9558ad6b"
+      "bytes": 745019,
+      "sha256": "9135e7804b446c164c3f816e35461fb674a10214b8367070add4a53d36fde296"
     },
     "katex-mathml.iife.min.js": {
-      "bytes": 268545,
-      "sha256": "fc301e8dbbb7a36030cc0dc1f53d01bf33c78d9ad007d5bb1f38a96a02509bfd"
+      "bytes": 268541,
+      "sha256": "8888e529cb01686bfca134c93b8860439d06a5abf5fd6b72ee8b4b91011aa9db"
     },
     "reader.css": {
-      "bytes": 28150,
-      "sha256": "7b8866b5f453faaadf227e2c33af2cbec5760eab18ddf19d582dcca865ceb365"
+      "bytes": 28903,
+      "sha256": "ba2909eff988544aabe4db0237c3c32b7d0b1d41b9868712190a69059c8395f7"
     },
     "editor.css": {
-      "bytes": 46740,
-      "sha256": "c4619f201035f1068380f15e42ee0f7297a6e850249f54cb577796bc39fb0080"
+      "bytes": 48169,
+      "sha256": "4c21d511f66c87e63dbf620f830e6842b4ef73a8c18547ffe89192110805484a"
     },
     "core.cjs": {
-      "bytes": 67737,
-      "sha256": "b2b602cda4600046527c5c0e4da4a981cd66e38009ef4e9ca02f164ff3084a69"
+      "bytes": 71935,
+      "sha256": "a359bfba6fc544f66a0da4ab75ed4970bf53dc73fd4089d252dddb67d1ef286a"
     },
     "LICENSE.txt": {
-      "bytes": 582,
-      "sha256": "825a210111e87deeec175a2f6bf3071b7c020b8914741db82944fd51df36f4ef"
+      "bytes": 630,
+      "sha256": "cb6be3a4bbb1e3e7c55c5948a238bc51fd07b6909d54adb4cd3b2bfd09e439ab"
     }
   }
 }

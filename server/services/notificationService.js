@@ -7,7 +7,7 @@
 const store = require('../db/notifications');
 const repository = require('../repositories/notificationServiceRepository.js');
 
-const CATEGORIES = ['all', 'feedback', 'system', 'comment', 'article'];
+const CATEGORIES = ['all', 'feedback', 'system', 'comment', 'article', 'security_event'];
 const PAGE_LIMIT_DEFAULT = 20;
 const PAGE_LIMIT_MAX = 50;
 // 反馈完成通知的唯一收件槽位：作者删号也保留一行，不能改投同名新账号
@@ -77,6 +77,15 @@ function buildTarget(row) {
       articleId: row.targetId,
       notificationId: row.notificationId,
       path: '/?main=knowledge&article=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
+  if (row.targetKind === 'security' && row.targetId) {
+    return {
+      kind: 'security',
+      code: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=stock-analysis&code=' + encodeURIComponent(row.targetId)
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }

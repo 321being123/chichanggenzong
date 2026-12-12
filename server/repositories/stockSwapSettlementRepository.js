@@ -111,6 +111,22 @@ async function selectSourceHoldings(sourceInstrumentId, code, client = pool) {
   return rows;
 }
 
+// 与账户改名共用同一锁序：先锁 accounts 行并按不可变 account_id 重定位当前账户名，再锁 account_data。
+async function lockAccountForSwap({ username, accountName, accountId }, client) {
+  if (accountId) {
+    const { rows } = await client.query(
+      'SELECT id, username, account_name FROM accounts WHERE username=$1 AND id=$2 FOR UPDATE',
+      [username, accountId]
+    );
+    return rows[0] || null;
+  }
+  const { rows } = await client.query(
+    'SELECT id, username, account_name FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE',
+    [username, accountName]
+  );
+  return rows[0] || null;
+}
+
 // 与账本及快照导入共享账户版本行锁，读持仓之前取得，缺失时失败关闭。
 async function lockAccountVersion(username, accountName, client) {
   const { rows } = await client.query(
@@ -186,6 +202,24 @@ async function selectSettlementByScope(caseId, username, accountName, sourceInst
   return rows[0] || null;
 }
 
+// 按账户不可变 ID（优先）或唯一名称定位并加行锁读取既有结算单（用于改名并发与幂等去重）。
+async function selectSettlementByAccountIdentity(caseId, username, accountId, accountName, sourceInstrumentId, client = pool) {
+  const { rows } = await client.query(
+    `SELECT * FROM event.stock_swap_settlements
+      WHERE case_id=$1 AND username=$2 AND source_instrument_id=$5
+        AND (
+          ($3::text IS NOT NULL AND account_id = $3)
+          OR (account_id IS NULL AND account_name = $4)
+          OR account_name = $4
+        )
+      ORDER BY CASE WHEN ($3::text IS NOT NULL AND account_id = $3) THEN 0 ELSE 1 END, settlement_id ASC
+      LIMIT 1
+      FOR UPDATE`,
+    [caseId, username, accountId || null, accountName, sourceInstrumentId]
+  );
+  return rows[0] || null;
+}
+
 // 更新结算状态与执行结果。
 async function updateSettlementStatus(settlementId, status, patch = {}, client = pool) {
   await client.query(
@@ -242,11 +276,13 @@ module.exports = {
   selectSwapPairs,
   selectSourceHoldings,
   selectCurrentSourceQuantity,
+  lockAccountForSwap,
   lockAccountVersion,
   selectAccountSourceHolding,
   selectExistingTargetHolding,
   insertSettlement,
   selectSettlementByScope,
+  selectSettlementByAccountIdentity,
   updateSettlementStatus,
   selectLatestHomepageBasis,
   updateHomepageBasis,

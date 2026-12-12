@@ -23,11 +23,132 @@ const { projectionReadEnabled } = require('../domain/pbProjectionConfig');
 // 来源指纹按市场隔离：CN 的全量重建只更新 CN 水位，不能用 CN 指纹掩盖 HK 的来源变更。
 const SOURCE_FINGERPRINT_SCOPE_PREFIX = 'pb_projection:source_fingerprint';
 const RECONCILE_SCOPE = 'pb_projection:reconcile';
+const RECONCILE_ROTATION_SCOPE_PREFIX = 'pb_projection:reconcile_rotation:';
+const RECONCILE_ALGORITHM_VERSION = 'v1';
 const RECONCILE_INTERVAL_DAYS = 7;
 const PENDING_SCOPE_PREFIX = 'pb_projection:pending_full_rebuild:';
 // 单次对账自动修复的安全上限：凌晨清理任务内逐月短事务，超过此数量只标记待全量重建。
 const MAX_RECONCILE_REPAIR_MONTHS = 6;
 const RECONCILE_REPAIR_SLEEP_MS = 60;
+
+const crypto = require('crypto');
+
+function weekStartMonday(dateText) {
+  const clean = String(dateText || todayShanghai()).slice(0, 10);
+  const d = new Date(`${clean}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return clean;
+  const dow = d.getUTCDay(); // 0=Sun..6=Sat
+  const offset = dow === 0 ? -6 : 1 - dow;
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+
+// Item 14：分层确定性抽样算法（纯函数，便于单测验证）
+// 默认每市场 20 样本：固定基准 4 + 修订/异常 4 + 特殊生命周期 2 + 轮换 10（去重后由轮换池补足）。
+function selectStratifiedReconcileSamples({
+  candidates = [],
+  sampleSize = 20,
+  lastCursorId = 0,
+  annualCoveredIds = [],
+} = {}) {
+  const limit = Math.max(Number(sampleSize) || 20, 1);
+  const sorted = [...candidates]
+    .filter(c => c && Number.isFinite(Number(c.instrumentId)))
+    .sort((a, b) => a.instrumentId - b.instrumentId);
+
+  const candidateDigest = crypto
+    .createHash('sha256')
+    .update(sorted.map(c => c.instrumentId).join(','))
+    .digest('hex')
+    .slice(0, 16);
+
+  if (!sorted.length) {
+    return {
+      samples: [],
+      candidateCount: 0,
+      candidateDigest,
+      nextCursorId: lastCursorId || 0,
+      insufficientCandidates: true,
+    };
+  }
+
+  if (sorted.length <= limit) {
+    const samples = sorted.map((c, idx) => ({
+      instrumentId: c.instrumentId,
+      reason: 'insufficient_candidates',
+      ordinal: idx + 1,
+    }));
+    return {
+      samples,
+      candidateCount: sorted.length,
+      candidateDigest,
+      nextCursorId: sorted[sorted.length - 1].instrumentId,
+      insufficientCandidates: sorted.length < limit,
+    };
+  }
+
+  const fixedQuota = Math.min(4, limit);
+  const revisedQuota = Math.min(4, Math.max(0, limit - fixedQuota));
+  const lifecycleQuota = Math.min(2, Math.max(0, limit - fixedQuota - revisedQuota));
+
+  const picked = [];
+  const pickedSet = new Set();
+  const add = (id, reason) => {
+    if (picked.length >= limit || pickedSet.has(id)) return false;
+    pickedSet.add(id);
+    picked.push({ instrumentId: id, reason, ordinal: picked.length + 1 });
+    return true;
+  };
+
+  // 1) 固定基准 4：均匀分布锚点（首、1/3、2/3、尾）
+  if (fixedQuota > 0) {
+    const anchorIndices = fixedQuota === 1
+      ? [0]
+      : Array.from({ length: fixedQuota }, (_, i) => Math.round((i * (sorted.length - 1)) / (fixedQuota - 1)));
+    for (const idx of anchorIndices) add(sorted[idx].instrumentId, 'fixed');
+  }
+
+  // 2) 修订或异常 4
+  let revAdded = 0;
+  for (const c of sorted) {
+    if (revAdded >= revisedQuota) break;
+    if (c.isRevisedOrAbnormal && add(c.instrumentId, 'revised_or_abnormal')) revAdded += 1;
+  }
+
+  // 3) 特殊生命周期 2（退市、窗口内新上市、仅投影侧残留）
+  let lifeAdded = 0;
+  for (const c of sorted) {
+    if (lifeAdded >= lifecycleQuota) break;
+    if (c.isSpecialLifecycle && add(c.instrumentId, 'lifecycle')) lifeAdded += 1;
+  }
+
+  // 4) 稳定轮换（游标后升序 + 尾部回绕；优先年度尚未覆盖对象）
+  const coveredSet = new Set((annualCoveredIds || []).map(Number));
+  const cursorNum = Number(lastCursorId) || 0;
+  const afterCursor = sorted.filter(c => c.instrumentId > cursorNum);
+  const wrapBefore = sorted.filter(c => c.instrumentId <= cursorNum);
+  const rotationOrder = afterCursor.concat(wrapBefore);
+
+  const uncoveredFirst = rotationOrder.filter(c => !coveredSet.has(c.instrumentId));
+  const coveredFallback = rotationOrder.filter(c => coveredSet.has(c.instrumentId));
+  const rotationQueue = uncoveredFirst.concat(coveredFallback);
+
+  let nextCursorId = cursorNum;
+  for (const c of rotationQueue) {
+    if (picked.length >= limit) break;
+    if (add(c.instrumentId, 'rotating')) {
+      nextCursorId = c.instrumentId;
+    }
+  }
+
+  return {
+    samples: picked,
+    candidateCount: sorted.length,
+    candidateDigest,
+    nextCursorId,
+    insufficientCandidates: false,
+  };
+}
 
 function todayShanghai() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
@@ -497,7 +618,7 @@ async function repairDirtyMonths({ market, monthKeys, sleepMs = RECONCILE_REPAIR
  * instrumentIds/latestMonth/monthList 仅用于隔离库确定性回归（把抽样、最新月与月份范围
  * 收窄到夹具），生产周任务不传这些参数，仍按市场全量抽样。
  */
-async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize = 20, years = 10, force = false, enabled = null, instrumentIds = null, latestMonth = null, monthList = null } = {}) {
+async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize = 20, years = 10, force = false, enabled = null, instrumentIds = null, latestMonth = null, monthList = null, weekStart = null, runId = null } = {}) {
   // 调用方可显式传 enabled（storageRetention 按运行环境决定）；直接调用时仍保留
   // force 或 PB_PROJECTION_RECONCILE_ENABLED=1 的显式入口，避免在开发/测试环境误扫全库。
   const active = Boolean(force) || enabled === true
@@ -515,7 +636,10 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
     }
   }
 
-  const report = { ok: true, at: todayShanghai(), markets: {}, diffCount: 0, repairedMonths: 0 };
+  const today = todayShanghai();
+  const roundWeekStart = weekStart ? String(weekStart).slice(0, 10) : weekStartMonday(today);
+  const currentYear = Number(roundWeekStart.slice(0, 4));
+  const report = { ok: true, at: today, weekStart: roundWeekStart, markets: {}, diffCount: 0, repairedMonths: 0 };
   for (const market of markets) {
     // 未完成首次回填时绝不自动触发全库 120 个月重建：凌晨对账只负责发现漂移，
     // 不能把"投影还没回填"误判成"整库都脏"。
@@ -527,20 +651,101 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       };
       continue;
     }
-    const sampleIds = scopedIds || await repository.sampleInstrumentIds({ market, limit: sampleSize, years });
-    if (!sampleIds.length) {
-      report.markets[market] = { checked: 0, diffCount: 0, skipped: 'no_sample' };
-      continue;
-    }
     const latest = latestMonth || await repository.latestCompleteMonth({ market });
     if (!latest) {
       report.markets[market] = { checked: 0, diffCount: 0, skipped: 'no_complete_month' };
       continue;
     }
     const latestEnd = monthRange(latest.year, latest.month).end;
+    const cutoffMonth = `${latest.year}-${String(latest.month).padStart(2, '0')}`;
     const months = Array.isArray(monthList) && monthList.length
       ? monthList
       : monthsEndingAt(latestEnd, Math.max(Number(years) || 10, 1) * 12);
+    const windowFrom = months.length ? monthRange(months[0].year, months[0].month).start : latestEnd;
+    const windowTo = months.length ? monthRange(months[months.length - 1].year, months[months.length - 1].month).end : latestEnd;
+
+    let sampleIds = scopedIds;
+    let samplingMeta = null;
+    const rotationScopeKey = `${RECONCILE_ROTATION_SCOPE_PREFIX}${String(market).toUpperCase()}`;
+    if (!sampleIds) {
+      const existingFrozen = await repository.readFrozenReconcileSamples({
+        market, weekStart: roundWeekStart, algorithmVersion: RECONCILE_ALGORITHM_VERSION, cutoffMonth,
+      });
+      const rotationCursorRow = await repository.readLatestCursorValue({ scopeKey: rotationScopeKey });
+      const startCursorId = rotationCursorRow && Number.isFinite(Number(rotationCursorRow.dataset_code))
+        ? Number(rotationCursorRow.dataset_code) : 0;
+      const candidates = await repository.listReconcileCandidates({ market, fromDate: windowFrom, toDate: windowTo });
+      if (existingFrozen.length) {
+        sampleIds = existingFrozen.map(item => item.instrumentId);
+        const rotatingItems = existingFrozen.filter(item => item.reason === 'rotating');
+        const endCursorId = rotatingItems.length
+          ? rotatingItems[rotatingItems.length - 1].instrumentId
+          : (sampleIds[sampleIds.length - 1] || startCursorId);
+        const annualCovered = await repository.listAnnualCoveredInstrumentIds({ market, year: currentYear });
+        samplingMeta = {
+          reusedFrozenRound: true,
+          algorithmVersion: RECONCILE_ALGORITHM_VERSION,
+          cutoffMonth,
+          eligibleCandidateCount: candidates.length,
+          selectedCount: sampleIds.length,
+          annualUniqueCoveredCount: annualCovered.length,
+          rotationStartCursor: startCursorId,
+          rotationEndCursor: endCursorId,
+          reasons: existingFrozen.map(item => ({ instrumentId: item.instrumentId, reason: item.reason })),
+        };
+      } else {
+        const annualCoveredBefore = await repository.listAnnualCoveredInstrumentIds({ market, year: currentYear });
+        const selection = selectStratifiedReconcileSamples({
+          candidates,
+          sampleSize,
+          lastCursorId: startCursorId,
+          annualCoveredIds: annualCoveredBefore,
+        });
+        if (selection.samples.length) {
+          const saved = await repository.saveFrozenReconcileSamples({
+            market,
+            weekStart: roundWeekStart,
+            algorithmVersion: RECONCILE_ALGORITHM_VERSION,
+            cutoffMonth,
+            runId,
+            candidateDigest: selection.candidateDigest,
+            samples: selection.samples,
+          });
+          sampleIds = saved.map(item => item.instrumentId);
+          const annualCoveredAfter = await repository.listAnnualCoveredInstrumentIds({ market, year: currentYear });
+          samplingMeta = {
+            reusedFrozenRound: false,
+            algorithmVersion: RECONCILE_ALGORITHM_VERSION,
+            cutoffMonth,
+            candidateDigest: selection.candidateDigest,
+            eligibleCandidateCount: selection.candidateCount,
+            selectedCount: sampleIds.length,
+            insufficientCandidates: selection.insufficientCandidates,
+            annualUniqueCoveredCount: annualCoveredAfter.length,
+            rotationStartCursor: startCursorId,
+            rotationEndCursor: selection.nextCursorId,
+            reasons: saved.map(item => ({ instrumentId: item.instrumentId, reason: item.reason })),
+          };
+        } else {
+          sampleIds = [];
+          samplingMeta = {
+            reusedFrozenRound: false,
+            algorithmVersion: RECONCILE_ALGORITHM_VERSION,
+            cutoffMonth,
+            eligibleCandidateCount: 0,
+            selectedCount: 0,
+            annualUniqueCoveredCount: annualCoveredBefore.length,
+            rotationStartCursor: startCursorId,
+            rotationEndCursor: startCursorId,
+            reasons: [],
+          };
+        }
+      }
+    }
+    if (!sampleIds.length) {
+      report.markets[market] = { checked: 0, diffCount: 0, skipped: 'no_sample', sampling: samplingMeta };
+      continue;
+    }
     const [rawRows, projectedRows] = await Promise.all([
       repository.loadRawMonthlyAggregates({ market, months, instrumentIds: sampleIds }),
       repository.loadProjectedMonthlyRows({ market, months, instrumentIds: sampleIds }),
@@ -707,6 +912,12 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
           console.warn('[pbProjection] 对账自愈分区发布失败：', error.message);
         }
       }
+      if (!unresolved && samplingMeta && samplingMeta.rotationEndCursor != null) {
+        await repository.upsertCursorValue({
+          scopeKey: rotationScopeKey,
+          datasetCode: String(samplingMeta.rotationEndCursor),
+        });
+      }
       report.markets[market] = {
         checked: keys.size,
         latestChecked: rawLatestMap.size,
@@ -718,9 +929,16 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
         dirtyMonths: dirtyMonths.length,
         pendingFullRebuild,
         unresolved,
+        sampling: samplingMeta,
         samples: diffs.slice(0, 20),
       };
       continue;
+    }
+    if (samplingMeta && samplingMeta.rotationEndCursor != null) {
+      await repository.upsertCursorValue({
+        scopeKey: rotationScopeKey,
+        datasetCode: String(samplingMeta.rotationEndCursor),
+      });
     }
     try {
       await publishDatasetPartition('pb_projection', market, {
@@ -768,16 +986,19 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       postRepairDiffCount: 0,
       repairedMonths: 0,
       unresolved: false,
+      sampling: samplingMeta,
       samples: diffs.slice(0, 20),
     };
   }
-  // 有市场尚未回填时不推进对账水位：回填完成后应能立即重新对账，
-  // 不能被一次"跳过"再压 7 天。
+  // 有市场尚未回填或存在未收口差异时不推进对账成功水位：失败/部分成功不得写成功证据。
   const uninitialized = Object.values(report.markets)
     .some(item => item && item.skipped === 'projection_not_initialized');
-  if (uninitialized) {
+  const hasUnresolved = Object.values(report.markets)
+    .some(item => item && item.unresolved === true);
+  if (uninitialized || hasUnresolved) {
     report.lastSuccessCursorSkipped = true;
-    report.reason = 'projection_not_initialized';
+    report.reason = uninitialized ? 'projection_not_initialized' : 'unresolved_diffs';
+    if (hasUnresolved) report.ok = false;
     if (markets.every(market => report.markets[market] && report.markets[market].skipped === 'projection_not_initialized')) {
       report.skipped = 'projection_not_initialized';
     }
@@ -793,6 +1014,8 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
 module.exports = {
   projectionReadEnabled,
   todayShanghai,
+  weekStartMonday,
+  selectStratifiedReconcileSamples,
   monthRange,
   monthsEndingAt,
   syncValuations,
@@ -815,6 +1038,8 @@ module.exports = {
   SOURCE_FINGERPRINT_SCOPE: SOURCE_FINGERPRINT_SCOPE_PREFIX,
   SOURCE_FINGERPRINT_SCOPE_PREFIX,
   RECONCILE_SCOPE,
+  RECONCILE_ROTATION_SCOPE_PREFIX,
+  RECONCILE_ALGORITHM_VERSION,
   MAX_RECONCILE_REPAIR_MONTHS,
   PENDING_SCOPE_PREFIX,
 };

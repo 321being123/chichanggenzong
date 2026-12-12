@@ -8,6 +8,7 @@ const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const { requireLogin, requirePermission } = require('../middleware/auth');
 const service = require('../services/stockSelectionService');
+const changesService = require('../application/stockSelection/changesService');
 const readinessService = require('../services/stockSelectionReadiness');
 const backtestService = require('../services/stockSelectionBacktest');
 const { auditEvent, getUserAuth } = require('../db');
@@ -229,6 +230,21 @@ router.get('/screen/stocks/:code', requireLogin, asyncHandler(async (req, res) =
     });
     if (!detail) return res.status(404).json({ error: '该股票不在目标日筛选范围内' });
     res.json(detail);
+  } catch (error) {
+    res.status(error.status || 500).json(errorPayload(error));
+  }
+}));
+
+// Item 23：选股结果跨期变化（只读快照，不触发实时重算；个人批次按主体归属判权）
+router.get('/changes', requireLogin, asyncHandler(async (req, res) => {
+  try {
+    const result = await changesService.getRunChanges({
+      currentRunId: req.query.currentRunId,
+      baseRunId: req.query.baseRunId,
+      username: req.session.user,
+      subjectId: sessionSubjectOf(req) || null,
+    });
+    res.json(result);
   } catch (error) {
     res.status(error.status || 500).json(errorPayload(error));
   }

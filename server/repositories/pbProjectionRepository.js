@@ -967,18 +967,165 @@ async function getInstrumentValuationBounds({ market, instrumentIds = null }, tx
   return rows[0] || { min_date: null, max_date: null, min_list_date: null };
 }
 
-async function sampleInstrumentIds({ market, limit = 20, years = 10 }, tx) {
+async function sampleInstrumentIds({ market, limit = 20, years = 10, fromDate = null, toDate = null }, tx) {
+  const config = marketConfig(market);
   const exec = executorOf(tx);
   const { rows } = await exec(`
     SELECT i.instrument_id
       FROM core.instruments i
      WHERE i.market = $1 AND i.asset_class = 'stock'
        AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
-       AND EXISTS (SELECT 1 FROM market.daily_valuations v WHERE v.instrument_id = i.instrument_id)
-       AND EXISTS (SELECT 1 FROM market.trade_calendar c
-                    WHERE c.trade_date >= (CURRENT_DATE - ($3::int * INTERVAL '1 year'))::date)
+       AND (
+         EXISTS (
+           SELECT 1 FROM market.daily_valuations v
+            WHERE v.instrument_id = i.instrument_id
+              AND ($4::date IS NULL OR v.trade_date >= $4::date)
+              AND ($5::date IS NULL OR v.trade_date <= $5::date)
+         )
+         OR EXISTS (
+           SELECT 1 FROM analytics.instrument_pb_monthly_summary s
+            WHERE s.instrument_id = i.instrument_id
+              AND s.market = $1
+         )
+       )
+       AND EXISTS (
+         SELECT 1 FROM market.trade_calendar c
+          WHERE c.exchange = ANY($6::text[])
+            AND COALESCE(c.is_open, true) = true
+            AND c.trade_date >= COALESCE($4::date, (CURRENT_DATE - ($3::int * INTERVAL '1 year'))::date)
+       )
      ORDER BY i.instrument_id
-     LIMIT $2`, [market, Math.max(Number(limit) || 20, 1), Math.max(Number(years) || 10, 1)]);
+     LIMIT $2`,
+  [market, Math.max(Number(limit) || 20, 1), Math.max(Number(years) || 10, 1), fromDate, toDate, config.calendarExchanges]);
+  return rows.map(row => Number(row.instrument_id));
+}
+
+/**
+ * Item 14：历史 PB 抽样候选集合（按市场、窗口与证券生命周期筛选）。
+ * 纳入窗口内有估值事实的在市/已退市证券，以及仅投影侧残留的证券，排除身份占位记录。
+ */
+async function listReconcileCandidates({ market, fromDate, toDate }, tx) {
+  const config = marketConfig(market);
+  const exec = executorOf(tx);
+  const fromYear = Number(String(fromDate || '2000-01-01').slice(0, 4));
+  const fromMonth = Number(String(fromDate || '2000-01-01').slice(5, 7));
+  const toYear = Number(String(toDate || '2099-12-31').slice(0, 4));
+  const toMonth = Number(String(toDate || '2099-12-31').slice(5, 7));
+  const { rows } = await exec(`
+    WITH cal_check AS (
+      SELECT EXISTS (
+        SELECT 1 FROM market.trade_calendar c
+         WHERE c.exchange = ANY($4::text[])
+           AND COALESCE(c.is_open, true) = true
+           AND c.trade_date >= $2::date
+           AND c.trade_date <= $3::date
+      ) AS has_calendar
+    ),
+    raw_in_window AS (
+      SELECT DISTINCT v.instrument_id
+        FROM market.daily_valuations v
+        JOIN core.instruments i ON i.instrument_id = v.instrument_id
+       WHERE i.market = $1
+         AND i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND v.trade_date >= $2::date
+         AND v.trade_date <= $3::date
+    ),
+    proj_in_window AS (
+      SELECT s.instrument_id,
+             BOOL_OR(s.picked_version > 1 OR s.invalid_days > 0) AS is_revised_or_abnormal,
+             MAX(s.updated_at) AS last_updated_at
+        FROM analytics.instrument_pb_monthly_summary s
+       WHERE s.market = $1
+         AND (s.cal_year * 100 + s.cal_month) BETWEEN ($5::int * 100 + $6::int) AND ($7::int * 100 + $8::int)
+       GROUP BY s.instrument_id
+    ),
+    union_ids AS (
+      SELECT instrument_id FROM raw_in_window
+      UNION
+      SELECT instrument_id FROM proj_in_window
+    )
+    SELECT u.instrument_id,
+           i.status,
+           i.list_date::text AS list_date,
+           i.delist_date::text AS delist_date,
+           (r.instrument_id IS NOT NULL) AS in_raw,
+           (p.instrument_id IS NOT NULL) AS in_projection,
+           COALESCE(p.is_revised_or_abnormal, false) AS is_revised_or_abnormal,
+           (
+             i.status = 'delisted'
+             OR i.delist_date IS NOT NULL
+             OR (i.list_date IS NOT NULL AND i.list_date >= $2::date)
+             OR (r.instrument_id IS NULL AND p.instrument_id IS NOT NULL)
+           ) AS is_special_lifecycle
+      FROM union_ids u
+      JOIN core.instruments i ON i.instrument_id = u.instrument_id
+      CROSS JOIN cal_check cc
+      LEFT JOIN raw_in_window r ON r.instrument_id = u.instrument_id
+      LEFT JOIN proj_in_window p ON p.instrument_id = u.instrument_id
+     WHERE cc.has_calendar = true
+       AND i.market = $1
+       AND i.asset_class = 'stock'
+       AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+     ORDER BY u.instrument_id ASC`,
+  [market, fromDate, toDate, config.calendarExchanges, fromYear, fromMonth, toYear, toMonth]);
+  return rows.map(row => ({
+    instrumentId: Number(row.instrument_id),
+    status: row.status || null,
+    listDate: row.list_date || null,
+    delistDate: row.delist_date || null,
+    inRaw: row.in_raw === true,
+    inProjection: row.in_projection === true,
+    isRevisedOrAbnormal: row.is_revised_or_abnormal === true,
+    isSpecialLifecycle: row.is_special_lifecycle === true,
+  }));
+}
+
+async function readFrozenReconcileSamples({ market, weekStart, algorithmVersion = 'v1', cutoffMonth }, tx) {
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT instrument_id, reason, ordinal, run_id, candidate_digest
+      FROM ops.pb_reconcile_samples
+     WHERE market = $1
+       AND week_start = $2::date
+       AND algorithm_version = $3
+       AND cutoff_month = $4
+     ORDER BY ordinal ASC`,
+  [market, weekStart, algorithmVersion, cutoffMonth]);
+  return rows.map(row => ({
+    instrumentId: Number(row.instrument_id),
+    reason: row.reason,
+    ordinal: Number(row.ordinal),
+    runId: row.run_id || null,
+    candidateDigest: row.candidate_digest || null,
+  }));
+}
+
+async function saveFrozenReconcileSamples({ market, weekStart, algorithmVersion = 'v1', cutoffMonth, runId = null, candidateDigest = null, samples }, tx) {
+  const exec = executorOf(tx);
+  if (!Array.isArray(samples) || !samples.length) return [];
+  const ids = samples.map(s => Number(s.instrumentId));
+  const reasons = samples.map(s => String(s.reason || 'rotating'));
+  const ordinals = samples.map((s, idx) => Number(s.ordinal || idx + 1));
+  await exec(`
+    INSERT INTO ops.pb_reconcile_samples
+      (market, week_start, algorithm_version, cutoff_month, instrument_id, reason, ordinal, run_id, candidate_digest)
+    SELECT $1, $2::date, $3, $4, t.instrument_id, t.reason, t.ordinal, $5, $6
+      FROM unnest($7::bigint[], $8::text[], $9::int[]) AS t(instrument_id, reason, ordinal)
+    ON CONFLICT (market, week_start, algorithm_version, cutoff_month, instrument_id) DO NOTHING`,
+  [market, weekStart, algorithmVersion, cutoffMonth, runId, candidateDigest, ids, reasons, ordinals]);
+  return readFrozenReconcileSamples({ market, weekStart, algorithmVersion, cutoffMonth }, tx);
+}
+
+async function listAnnualCoveredInstrumentIds({ market, year }, tx) {
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT DISTINCT instrument_id
+      FROM ops.pb_reconcile_samples
+     WHERE market = $1
+       AND EXTRACT(YEAR FROM week_start)::int = $2::int
+     ORDER BY instrument_id ASC`,
+  [market, Number(year)]);
   return rows.map(row => Number(row.instrument_id));
 }
 
@@ -1320,6 +1467,10 @@ module.exports = {
   getMarketValuationBounds,
   getInstrumentValuationBounds,
   sampleInstrumentIds,
+  listReconcileCandidates,
+  readFrozenReconcileSamples,
+  saveFrozenReconcileSamples,
+  listAnnualCoveredInstrumentIds,
   latestCompleteMonth,
   loadRawMonthlyAggregates,
   loadProjectedMonthlyRows,

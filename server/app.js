@@ -44,6 +44,7 @@ const membershipRouter = require('./routes/membership');
 const holdingsReviewRouter = require('./routes/holdingsReview');
 const coursesRouter = require('./routes/courses');
 const adminCoursesRouter = require('./routes/adminCourses');
+const researchEntriesRouter = require('./routes/researchEntries');
 const telemetryRouter = require('./routes/telemetry');
 // 单一后台任务注册清单（Web 兼容模式与独立 Worker 共用）：见 server/scheduler.js
 const { startScheduler } = require('./scheduler');
@@ -197,6 +198,7 @@ async function start() {
   app.use('/api/membership', membershipRouter); // 付费社群会员：专属链接摘要/手机一步注册登记/续期提交
   app.use('/api/holdings-review', holdingsReviewRouter); // 社群会员持仓分析：权益概览/持仓预览/提交/撤回/补说明/报告查阅
   app.use('/api/courses', coursesRouter); // 在线课程与作业批改：课程大厅/学习/进度/历史作业/完结互看/受控附件
+  app.use('/api/research', researchEntriesRouter); // 私人研究记录与投资复盘（Item 25）：仅本人主体读写
   app.use('/', shareRouter);      // 通用分享：公开证券分析页 /s/security/:kind/:code、二维码与微信签名配置
 
   // 健康检查（无需登录）：liveness 与 readiness 供反向代理/编排探测

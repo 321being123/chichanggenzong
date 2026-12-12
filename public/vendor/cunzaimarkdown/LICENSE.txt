@@ -1,4 +1,4 @@
-cunzaimarkdown v1.0.13 第三方开源许可声明（由 scripts/build.mjs 生成）
+cunzaimarkdown v1.0.18 第三方开源许可声明（由 scripts/build.mjs 生成）
 
 1. Tiptap (@tiptap/core, @tiptap/pm, @tiptap/starter-kit, @tiptap/extension-table,
    @tiptap/extension-image, @tiptap/extension-highlight, @tiptap/extension-list)
@@ -12,3 +12,4 @@ cunzaimarkdown v1.0.13 第三方开源许可声明（由 scripts/build.mjs 生�
 
 4. marked — License: MIT License
 5. DOMPurify — License: Apache-2.0 / MPL-2.0
+6. cunzai-table-layout — License: MIT License

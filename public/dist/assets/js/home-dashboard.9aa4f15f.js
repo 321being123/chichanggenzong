@@ -37,7 +37,8 @@ function renderHomeHoldings() {
   var partialTotal = typeof data.totalAssetPartial === 'number' && Number.isFinite(data.totalAssetPartial) ? Number(data.totalAssetPartial) : null;
   var displayTotal = completeTotal != null ? completeTotal : (partialTotal != null ? partialTotal : summary.total);
   var valuationMissing = data.valuation && Number(data.valuation.missingCount) > 0 ? Number(data.valuation.missingCount) : 0;
-  homeSetText('home-total-asset', (valuationIncomplete && completeTotal == null ? '≈ ' : '') + fmt(displayTotal));
+  var hidden = typeof statsHidden === 'function' && statsHidden();
+  homeSetText('home-total-asset', hidden ? '****' : ((valuationIncomplete && completeTotal == null ? '≈ ' : '') + fmt(displayTotal)));
   var closeUpdateOnly = valuationIncomplete && typeof valuationOnlyCloseUpdates === 'function' && valuationOnlyCloseUpdates(data.valuation);
   var homePosEl = document.getElementById('home-position-count');
   if (closeUpdateOnly && homePosEl && typeof valuationCloseNoteIconHtml === 'function') {
@@ -48,7 +49,7 @@ function renderHomeHoldings() {
         ? valuationIncompleteText(data.valuation)
         : '估值不完整' + (valuationMissing > 0 ? '（' + valuationMissing + ' 只缺价或未确认）' : '')) : ''));
   }
-  homeSetText('home-cash-value', '现金 ' + fmt(summary.cash));
+  homeSetText('home-cash-value', hidden ? '现金 ****' : ('现金 ' + fmt(summary.cash)));
 }
 
 function renderHomeIpo(calendar) {
@@ -314,9 +315,13 @@ function homePaintArticles(list) {
   }).join('');
 }
 
-function homePaintArticlesError(e) {
+function homePaintArticlesError(e, model) {
   var heroBox = document.getElementById('home-hero-articles');
-  homeCardError(heroBox, '最新文章加载失败：' + (e.message || String(e)), renderHomeArticles);
+  var msg = (model && model.errorMessage) || (e && e.message) || String(e || '加载失败');
+  homeCardError(heroBox, '最新文章加载失败：' + msg, function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('articles');
+    else renderHomeArticles();
+  });
 }
 
 function homeApplyDashboardOrder() {
@@ -324,22 +329,152 @@ function homeApplyDashboardOrder() {
   applyHomeOrder(document, !!username);
 }
 
+function homeStaleBannerHtml(model, cardKey) {
+  if (!model || model.state !== 'stale') return '';
+  var dateText = model.asOfDate ? ('（快照日 ' + escapeHtml(String(model.asOfDate).slice(0, 10)) + '）') : '';
+  var reasonText = model.errorMessage ? (' · ' + escapeHtml(model.errorMessage)) : '';
+  return '<div class="home-stale-banner" data-state="stale">当前展示旧快照' + dateText + reasonText +
+    ' <button type="button" class="btn btn-outline btn-xs" data-act="retryHomeCard" data-arg="' + escapeHtml(cardKey) + '">刷新</button></div>';
+}
+
+function homePaintIpo(model) {
+  var el = document.getElementById('home-ipo-list');
+  if (!el) return;
+  if (!model || model.state === 'unavailable') {
+    homeCardError(el, '近期打新安排暂不可用：' + ((model && model.errorMessage) || '数据异常'), function () {
+      if (typeof window.retryHomeCard === 'function') window.retryHomeCard('ipo');
+    });
+    return;
+  }
+  renderHomeIpo((model.value && model.value.calendar) || []);
+  if (model.state === 'stale') {
+    el.insertAdjacentHTML('afterbegin', homeStaleBannerHtml(model, 'ipo'));
+  }
+}
+
+function homePaintBondRisk(model) {
+  var el = document.getElementById('home-bond-distribution');
+  if (!el) return;
+  if (!model || model.state === 'unavailable') {
+    var msg = (model && model.reasonCode === 'NO_SNAPSHOT')
+      ? '暂无可用快照'
+      : ('可转债风险分布暂不可用：' + ((model && model.errorMessage) || '数据异常'));
+    homeCardError(el, msg, function () {
+      if (typeof window.retryHomeCard === 'function') window.retryHomeCard('bondRisk');
+    });
+    return;
+  }
+  renderHomeBonds(model.value);
+  if (model.state === 'stale') {
+    el.insertAdjacentHTML('afterbegin', homeStaleBannerHtml(model, 'bondRisk'));
+  }
+}
+
+function homePaintBondCycle(model) {
+  var el = document.getElementById('home-bond-cycle-chart');
+  if (!el) return;
+  if (!model || model.state === 'unavailable') {
+    homeSetText('home-bond-cycle-summary', '数据暂不可用');
+    homeCardError(el, '可转债周期加载失败：' + ((model && model.errorMessage) || ''), function () {
+      if (typeof window.retryHomeCard === 'function') window.retryHomeCard('bondCycle');
+    });
+    return;
+  }
+  renderHomeBondCycle(model.value);
+}
+
+function homePaintMarketCycle(model) {
+  var el = document.getElementById('home-market-chart');
+  if (!el) return;
+  if (!model || model.state === 'unavailable') {
+    homeSetText('home-market-summary', '数据暂不可用');
+    homeCardError(el, '市场周期加载失败：' + ((model && model.errorMessage) || ''), function () {
+      if (typeof window.retryHomeCard === 'function') window.retryHomeCard('marketCycle');
+    });
+    return;
+  }
+  renderHomeMarketCycle(model.value);
+}
+
+function homePaintWorkbenchVisibility(visible) {
+  var wb = document.getElementById('home-workbench-strip');
+  if (wb) wb.hidden = !visible;
+}
+
+function homePaintWorkbenchFocus(res) {
+  var el = document.getElementById('home-focus-summary');
+  if (!el) return;
+  if (!res || !res.ok) {
+    el.textContent = '站内提醒暂不可用';
+    return;
+  }
+  var total = Number((res.data && res.data.total) || 0);
+  el.textContent = total > 0 ? ('未读提醒 ' + total + ' 条') : '暂无新的未读提醒';
+}
+
+function homePaintWorkbenchResearch(res) {
+  var el = document.getElementById('home-research-due');
+  if (!el) return;
+  if (!res || !res.ok) {
+    el.textContent = '研究记录暂不可用';
+    return;
+  }
+  var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
+  var pending = items.filter(function (it) { return it && it.state === 'pending_review'; });
+  el.textContent = pending.length ? ('待复盘记录 ' + pending.length + ' 条') : '暂无待复盘研究记录';
+}
+
+function homePaintWorkbenchCourses(res) {
+  var card = document.getElementById('home-wb-courses-card');
+  var el = document.getElementById('home-courses-due');
+  if (!el) return;
+  if (res && res.skipped) {
+    if (card) card.hidden = true;
+    return;
+  }
+  if (card) card.hidden = false;
+  if (!res || !res.ok) {
+    el.textContent = '课程作业暂不可用';
+    return;
+  }
+  var list = Array.isArray(res.data) ? res.data : ((res.data && Array.isArray(res.data.items)) ? res.data.items : []);
+  el.textContent = list.length ? ('已参与作业 ' + list.length + ' 项') : '暂无待处理课程作业';
+}
+
+// 兼容既有成组绘制包装入口
 function homePaintDashboardResults(results) {
   if (results[0].ok) renderHomeIpo(results[0].data.calendar || []);
-  else homeCardError(document.getElementById('home-ipo-list'), '近期打新安排加载失败：' + (results[0].error.message || ''), loadHomeDashboard);
+  else homeCardError(document.getElementById('home-ipo-list'), '近期打新安排加载失败：' + (results[0].error.message || ''), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('ipo');
+    else loadHomeDashboard();
+  });
   if (results[1].ok) renderHomeBonds(results[1].data);
-  else homeCardError(document.getElementById('home-bond-distribution'), '可转债风险分布加载失败：' + (results[1].error.message || ''), loadHomeDashboard);
+  else homeCardError(document.getElementById('home-bond-distribution'), '可转债风险分布加载失败：' + (results[1].error.message || ''), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('bondRisk');
+    else loadHomeDashboard();
+  });
 }
 
 function homePaintMarketCycles(responses) {
   if (responses[0].ok) renderHomeBondCycle(responses[0].data);
-  else homeCardError(document.getElementById('home-bond-cycle-chart'), '可转债周期加载失败：' + (responses[0].error.message || ''), loadHomeMarketCycles);
+  else homeCardError(document.getElementById('home-bond-cycle-chart'), '可转债周期加载失败：' + (responses[0].error.message || ''), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('bondCycle');
+    else loadHomeMarketCycles();
+  });
   if (responses[1].ok) renderHomeMarketCycle(responses[1].data);
-  else homeCardError(document.getElementById('home-market-chart'), '市场周期加载失败：' + (responses[1].error.message || ''), loadHomeMarketCycles);
+  else homeCardError(document.getElementById('home-market-chart'), '市场周期加载失败：' + (responses[1].error.message || ''), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('marketCycle');
+    else loadHomeMarketCycles();
+  });
 }
 
 function homePaintMarketCyclesError(error) {
-  ['home-bond-cycle-chart','home-market-chart'].forEach(function(id) {
-    homeCardError(document.getElementById(id), '数据加载失败：' + (error.message || String(error)), loadHomeMarketCycles);
+  homeCardError(document.getElementById('home-bond-cycle-chart'), '数据加载失败：' + (error.message || String(error)), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('bondCycle');
+    else loadHomeMarketCycles();
+  });
+  homeCardError(document.getElementById('home-market-chart'), '数据加载失败：' + (error.message || String(error)), function () {
+    if (typeof window.retryHomeCard === 'function') window.retryHomeCard('marketCycle');
+    else loadHomeMarketCycles();
   });
 }

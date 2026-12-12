@@ -48,6 +48,8 @@ router.get('/bonds', asyncHandler(async (req, res) => {
   if (!snapshot) {
     return res.json({
       configured: isConfigured(),
+      snapshot_available: false,
+      status_reason: 'NO_SNAPSHOT',
       updated_at: null,
       source_updated_at: null,
       count: 0,
@@ -60,7 +62,15 @@ router.get('/bonds', asyncHandler(async (req, res) => {
       stale_reason: partition.stale_reason,
     });
   }
-  const allData = Array.isArray(snapshot.data) ? snapshot.data : [];
+  if (!Array.isArray(snapshot.data)) {
+    return res.status(500).json({
+      error: '可转债安全性快照数据损坏，请等待后台重算或稍后重试',
+      code: 'BOND_SAFETY_SNAPSHOT_CORRUPTED',
+      snapshot_available: false,
+      snapshot_corrupted: true,
+    });
+  }
+  const allData = snapshot.data;
   if (summaryView) {
     const filtered = requestedRating ? allData.filter(row => row.safety === requestedRating) : allData;
     // 分类加总必须等于当前范围总数；未评级/未知归入“未评级”，不静默丢弃（2026-10-21 审查 P-8）
@@ -71,6 +81,7 @@ router.get('/bonds', asyncHandler(async (req, res) => {
     });
     return res.json({
       configured: isConfigured(),
+      snapshot_available: true,
       updated_at: snapshot.refreshed_at,
       source_updated_at: snapshot.source_updated_at,
       count: filtered.length,

@@ -2792,5 +2792,27 @@ input[type="search"] {
 
 .pc-empty-cell { text-align: center; padding: 20px; }
 
+/* Items 06/11/21：首页工作台条、旧快照提示与统一数据状态组件（复用设计令牌，适配 760px 手机端） */
+button.home-capability-card { text-align: left; width: 100%; cursor: pointer; font: inherit; background: var(--bg-surface); border: 1px solid var(--border-default); }
+.home-workbench-strip { margin: var(--section-gap, 20px) auto 0; max-width: 1200px; padding: 0 16px; }
+.home-wb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.home-wb-card { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px 16px; border-radius: var(--r-lg, 10px); border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-primary); cursor: pointer; min-height: 44px; font: inherit; }
+.home-wb-card:hover { border-color: var(--primary); }
+.home-wb-label { font-size: 12px; color: var(--text-muted); }
+.home-wb-card strong { font-size: 18px; color: var(--text-primary); }
+.home-wb-card small, .home-wb-card em { font-size: 12px; color: var(--text-secondary); font-style: normal; }
+.home-stale-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; margin-bottom: 8px; border-radius: var(--r-md); background: var(--bg-subtle); color: var(--warning); font-size: 12px; }
+.data-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 6px 10px; border-radius: var(--r-md); background: var(--bg-subtle); }
+.data-status-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 600; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-default); }
+.data-status-stale .data-status-badge, .data-status-partial .data-status-badge { color: var(--warning); }
+.data-status-unavailable .data-status-badge { color: var(--up); }
+.data-status-details { margin-left: auto; }
+.data-status-details summary { cursor: pointer; color: var(--primary); min-height: 24px; }
+.data-status-meta { margin-top: 6px; padding: 8px; border-radius: var(--r-md); background: var(--bg-surface); border: 1px solid var(--border-default); line-height: 1.5; }
+@media (max-width: 760px) {
+  .home-wb-grid { grid-template-columns: minmax(0, 1fr); }
+  .home-wb-card { min-height: 48px; }
+}
+
 /* 置于共享样式末尾：兼顾真实浏览器 !important 与 JSDOM cssstyle 源码顺序覆盖规则 */
 :root [hidden], [hidden] { display: none !important; }

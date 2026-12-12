@@ -1209,87 +1209,236 @@ async function getAccountMeta(username, accountName) {
 // 删除/重命名抽成 db 层函数（路由与测试共用真实事务，覆盖业务表 + 兼容 JSON + users.accounts 列表同步）。
 // 之前删除只改列表、重命名靠"读旧存新"，均非原子且留孤立业务数据（重名账户复活）。
 
-// 删除账户：单事务删除该账户全部业务数据 + 账户元数据 + 兼容 JSON + users.accounts 列表项
+// 删除账户：单事务删除该账户允许删除的业务数据 + 账户元数据 + users.accounts 列表项。
+// 遵循 Item 01/15：
+// - 只删 operation='delete' 允许删除的表，不静默级联清除 event.stock_swap_settlements 等审计留存表；
+// - 存在 pending 或无 account_id 的换股结算时拒绝删除（409），防止新同名账户继承旧记录；
+// - 事务内通过同一 client 读写 users.accounts，禁止从池另取连接。
 async function deleteAccountData(username, accountName) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    // 账户级业务表由 information_schema 动态发现：新增表自动覆盖，不再依赖手写清单（漏表会留孤儿数据）。
-    const tables = await listAccountScopedTables(client);
-    for (const { table } of tables) {
-      await client.query(`DELETE FROM ${table} WHERE username=$1 AND account_name=$2`, [username, accountName]);
+    const acctRes = await client.query(
+      'SELECT id FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, accountName]
+    );
+    const accountId = acctRes.rows[0] ? acctRes.rows[0].id : null;
+    await client.query(
+      'SELECT version FROM account_data WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, accountName]
+    );
+
+    // 核对留存表的删除策略：存在未完成或缺少不可变 account_id 的换股结算时，阻止删除避免孤儿继承。
+    const swapConflict = await client.query(
+      `SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
+              count(*) FILTER (WHERE account_id IS NULL)::int AS null_id_count
+         FROM event.stock_swap_settlements
+        WHERE username = $1
+          AND ((account_id IS NOT NULL AND account_id = $3) OR (account_id IS NULL AND account_name = $2))`,
+      [username, accountName, accountId]
+    );
+    const pendingCount = Number(swapConflict.rows[0] && swapConflict.rows[0].pending_count) || 0;
+    const nullIdCount = Number(swapConflict.rows[0] && swapConflict.rows[0].null_id_count) || 0;
+    if (pendingCount > 0 || nullIdCount > 0) {
+      await client.query('ROLLBACK');
+      const err = new Error(
+        pendingCount > 0
+          ? '该账户存在进行中的换股结算记录，请完成核对后再删除'
+          : '该账户存在缺少不可变账户标识的历史换股结算记录，暂不支持直接删除'
+      );
+      err.status = 409;
+      err.conflict = err.message;
+      throw err;
+    }
+
+    const tables = await listAccountScopedTables(client, { operation: 'delete' });
+    for (const { table, hasAccountId } of tables) {
+      if (hasAccountId && accountId) {
+        await client.query(
+          `DELETE FROM ${table}
+            WHERE username=$1
+              AND ((account_id IS NOT NULL AND account_id=$3) OR (account_id IS NULL AND account_name=$2))`,
+          [username, accountName, accountId]
+        );
+      } else {
+        await client.query(`DELETE FROM ${table} WHERE username=$1 AND account_name=$2`, [username, accountName]);
+      }
     }
     await client.query(`DELETE FROM ${ACCOUNT_METADATA_TABLE} WHERE username=$1 AND account_name=$2`, [username, accountName]);
-    // 同步 users.accounts 列表（移除被删账户名）
-    const u = await loadUsers();
-    if (u[username] && Array.isArray(u[username].accounts)) {
-      const rest = u[username].accounts.filter(function (a) { return a !== accountName; });
-      await client.query('UPDATE users SET accounts=$2 WHERE username=$1', [username, JSON.stringify(rest)]);
+    // 事务内同步 users.accounts 列表（移除被删账户名），禁止事务内再从池取连接。
+    const userRow = await client.query('SELECT accounts FROM users WHERE username=$1 FOR UPDATE', [username]);
+    if (userRow.rows[0]) {
+      let acctList = [];
+      try {
+        const raw = userRow.rows[0].accounts;
+        acctList = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+      } catch (e) { acctList = []; }
+      if (Array.isArray(acctList)) {
+        const rest = acctList.filter(function (a) { return a !== accountName; });
+        await client.query('UPDATE users SET accounts=$2 WHERE username=$1', [username, JSON.stringify(rest)]);
+      }
     }
     await client.query('COMMIT');
     return { ok: true };
   } catch (e) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     throw e;
   } finally { client.release(); }
 }
 
-// 重命名账户：单事务内把所有业务表 + 账户元数据 + 兼容 JSON + users.accounts 列表改为新名
-// （只改 account_name，不搬运/复制任何数据；失败整体回滚）。
-// account_id 是不可变账户主键，重命名不能修改 accounts.id 或子表 account_id。
+// 重命名账户：单事务内把所有允许改名的业务表（含 event.stock_swap_settlements）+ 账户元数据 + users.accounts 列表改为新名
+// 锁序与 settleOne 保持一致：accounts -> account_data -> event.stock_swap_settlements -> users。
+// 只改 account_name，不改动不可变 account_id，不重算交易或结算日期；失败整体回滚。
 // ⚠️ 运行期只允许 DML：生产运行账号 portfolio_user 不是表 owner，任何 ALTER TABLE 都会报
-//    "must be owner of table trades"（2026-10-26 线上实测）。金额一致性由迁移 174 的触发器
-//    承担（只在新增和金额相关列变化时校验），只改 account_name 的改名不会被历史期初导入交易拦住。
+//    "must be owner of table trades"（2026-10-26 线上实测）。
 async function renameAccountData(username, oldName, newName) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const dup = await client.query('SELECT 1 FROM accounts WHERE username=$1 AND account_name=$2', [username, newName]);
-    if (dup.rowCount > 0) {
-      await client.query('ROLLBACK');
-      return { ok: false, conflict: '该名称已被使用' };
-    }
+    // 1. 统一锁序：先锁原账户行，再锁目标名占位/版本行及相关结算行。
     const oldAccount = await client.query(
-      'SELECT id FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE', [username, oldName]
+      'SELECT id, account_name FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, oldName]
     );
     if (oldAccount.rowCount === 0) {
       await client.query('ROLLBACK');
-      return { ok: false, conflict: '原账户不存在' };
+      return { ok: false, status: 409, conflict: '原账户不存在' };
     }
-    // 账户级业务表由 information_schema 动态发现，且优先按不可变 account_id 定位：
-    // 新增表自动覆盖（不会再出现"清单漏一张表"），account_id 命中还能顺带修正历史脏账户名的行。
     const accountId = oldAccount.rows[0].id;
-    const tables = await listAccountScopedTables(client);
+
+    const dup = await client.query(
+      'SELECT id FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, newName]
+    );
+    if (dup.rowCount > 0) {
+      await client.query('ROLLBACK');
+      return { ok: false, status: 409, conflict: '该名称已被使用' };
+    }
+
+    // 锁 account_data 版本行（与换股结算/账本共用锁序）
+    await client.query(
+      'SELECT version FROM account_data WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, oldName]
+    );
+
+    // 2. 锁并核对本账户的换股结算记录与目标唯一键冲突（Item 01 步骤 2-4）
+    const beforeSwaps = (await client.query(
+      `SELECT settlement_id, case_id, source_instrument_id, status, applied_trade_ids, account_id
+         FROM event.stock_swap_settlements
+        WHERE username = $1
+          AND ((account_id IS NOT NULL AND account_id = $3) OR (account_id IS NULL AND account_name = $2))
+        ORDER BY settlement_id
+        FOR UPDATE`,
+      [username, oldName, accountId]
+    )).rows;
+
+    if (beforeSwaps.length > 0) {
+      const caseIds = beforeSwaps.map(r => r.case_id);
+      const sourceIds = beforeSwaps.map(r => r.source_instrument_id);
+      const swapCollisions = await client.query(
+        `SELECT settlement_id, case_id, source_instrument_id
+           FROM event.stock_swap_settlements
+          WHERE username = $1
+            AND account_name = $2
+            AND (case_id, source_instrument_id) IN (
+              SELECT * FROM UNNEST($3::bigint[], $4::bigint[])
+            )
+            AND NOT ((account_id IS NOT NULL AND account_id = $5) OR (account_id IS NULL AND account_name = $6))`,
+        [username, newName, caseIds, sourceIds, accountId, oldName]
+      );
+      if (swapCollisions.rowCount > 0) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          status: 409,
+          conflict: '目标账户名已存在冲突的换股结算记录，已回滚',
+        };
+      }
+    }
+
+    // 3. 按操作语义发现允许改名的全部表（包含 event.stock_swap_settlements），
+    //    严格按 (username + account_id) 定位，仅对 account_id IS NULL 的历史行兼容名称，
+    //    绝不覆盖 account_id 非空且不一致的其他账户行。
+    const tables = await listAccountScopedTables(client, { operation: 'rename' });
     for (const { table, hasAccountId } of tables) {
-      // 有不可变主键时按 id 定位（还能顺带修正历史脏账户名的行）；迁移未跑的表降级为按账户名定位。
       const where = hasAccountId
-        ? 'WHERE (account_id IS NOT NULL AND account_id=$4) OR (username=$1 AND account_name=$2)'
+        ? 'WHERE username=$1 AND ((account_id IS NOT NULL AND account_id=$4) OR (account_id IS NULL AND account_name=$2))'
         : 'WHERE username=$1 AND account_name=$2';
       const params = hasAccountId ? [username, oldName, newName, accountId] : [username, oldName, newName];
       await client.query(`UPDATE ${table} SET account_name=$3 ${where}`, params);
     }
-    await client.query('UPDATE accounts SET account_name=$3, updated_at=to_char(now(),\'YYYY-MM-DD HH24:MI:SS\') WHERE username=$1 AND account_name=$2', [username, oldName, newName]);
-    // 运行期自检（2026-10-26 事故补强）：改完逐表核对旧账户名残留，任何一张不为 0 就整体回滚。
-    // 不能把"改名成功"当成默认结论——上次就是改了 7 张表算成功，剩下 5 张静默割裂了净值链。
-    const leftovers = await findAccountNameLeftovers(client, username, oldName);
+
+    await client.query(
+      'UPDATE accounts SET account_name=$3, updated_at=to_char(now(),\'YYYY-MM-DD HH24:MI:SS\') WHERE username=$1 AND id=$4 AND account_name=$2',
+      [username, oldName, newName, accountId]
+    );
+
+    // 4. 运行期自检：核对本账户在所有审计表中的旧名残留
+    const leftovers = await findAccountNameLeftovers(client, username, oldName, { accountId });
     if (leftovers.length) {
       await client.query('ROLLBACK');
       return {
         ok: false,
+        status: 409,
         conflict: `改名未完成，已回滚：${leftovers.map(item => `${item.table}(${item.count})`).join('、')} 仍存在旧账户名数据`,
       };
     }
-    // 同步 users.accounts 列表
-    const u = await loadUsers();
-    if (u[username] && Array.isArray(u[username].accounts)) {
-      const mapped = u[username].accounts.map(function (a) { return a === oldName ? newName : a; });
-      await client.query('UPDATE users SET accounts=$2 WHERE username=$1', [username, JSON.stringify(mapped)]);
+
+    // 5. 换股结算专项后置核验：结算 ID 集、状态、已应用交易引用在新账户名下必须完整可解析
+    if (beforeSwaps.length > 0) {
+      const afterSwaps = (await client.query(
+        `SELECT settlement_id, status, applied_trade_ids
+           FROM event.stock_swap_settlements
+          WHERE username = $1 AND account_name = $2
+            AND ((account_id IS NOT NULL AND account_id = $3) OR account_id IS NULL)
+          ORDER BY settlement_id`,
+        [username, newName, accountId]
+      )).rows;
+      const beforeIds = beforeSwaps.map(r => `${r.settlement_id}:${r.status}`).join(',');
+      const afterIds = afterSwaps.map(r => `${r.settlement_id}:${r.status}`).join(',');
+      if (beforeIds !== afterIds) {
+        await client.query('ROLLBACK');
+        return { ok: false, status: 409, conflict: '换股结算记录核验不一致，已回滚' };
+      }
+      const expectedTradeIds = [];
+      for (const s of afterSwaps) {
+        if (s.status === 'applied' && Array.isArray(s.applied_trade_ids)) {
+          for (const tid of s.applied_trade_ids) {
+            if (tid) expectedTradeIds.push(String(tid));
+          }
+        }
+      }
+      if (expectedTradeIds.length > 0) {
+        const uniqueTradeIds = [...new Set(expectedTradeIds)];
+        const { rows: matchedTrades } = await client.query(
+          `SELECT id FROM trades WHERE username=$1 AND account_name=$2 AND id = ANY($3::text[])`,
+          [username, newName, uniqueTradeIds]
+        );
+        if (matchedTrades.length !== uniqueTradeIds.length) {
+          await client.query('ROLLBACK');
+          return { ok: false, status: 409, conflict: '换股结算关联交易引用在新账户下缺失，已回滚' };
+        }
+      }
+    }
+
+    // 6. 同事务同步 users.accounts 列表（透传同一 client，不另取连接）
+    const userRow = await client.query('SELECT accounts FROM users WHERE username=$1 FOR UPDATE', [username]);
+    if (userRow.rows[0]) {
+      let acctList = [];
+      try {
+        const raw = userRow.rows[0].accounts;
+        acctList = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+      } catch (e) { acctList = []; }
+      if (Array.isArray(acctList)) {
+        const mapped = acctList.map(function (a) { return a === oldName ? newName : a; });
+        await client.query('UPDATE users SET accounts=$2 WHERE username=$1', [username, JSON.stringify(mapped)]);
+      }
     }
     await client.query('COMMIT');
-    return { ok: true };
+    return { ok: true, accountId };
   } catch (e) {
-    await client.query('ROLLBACK');
-    if (e && e.code === '23505') return { ok: false, conflict: '该名称已被使用' };
+    await client.query('ROLLBACK').catch(() => {});
+    if (e && e.code === '23505') return { ok: false, status: 409, conflict: '该名称已被使用或存在唯一键冲突' };
     throw e;
   } finally { client.release(); }
 }

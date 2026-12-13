@@ -442,6 +442,17 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
     submittedAt: draft ? draft.submitted_at : null,
     answer,
   };
+  if (Array.isArray(exercise.securityLinks) && exercise.securityLinks.length) {
+    const safeLinks = [];
+    for (const item of exercise.securityLinks.slice(0, 8)) {
+      if (!item || typeof item !== 'object') continue;
+      const code = String(item.code || '').trim().toUpperCase();
+      if (!/^[0-9A-Z._-]{2,20}$/.test(code)) continue;
+      const label = String(item.label || code).trim().slice(0, 40);
+      safeLinks.push({ code, label });
+    }
+    if (safeLinks.length) base.securityLinks = safeLinks;
+  }
   if (exercise.type === 'checklist') {
     base.options = Array.isArray(exercise.options) ? exercise.options.map((x) => String(x)) : [];
     base.allowOther = Boolean(exercise.allowOther);

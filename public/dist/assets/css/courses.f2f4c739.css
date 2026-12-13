@@ -1914,6 +1914,27 @@
   align-items: center;
 }
 
+.crs-ex-sec-links-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default, #e2e8f0);
+  background: var(--bg-subtle, #f8fafc);
+}
+
+.crs-ex-sec-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.crs-ex-sec-links-box .crs-ex-sec-links {
+  margin-top: 0;
+}
+
 @media (max-width: 760px) {
   .crs-ex-check-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

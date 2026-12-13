@@ -350,7 +350,15 @@
     list.forEach(function (ex, idx) {
       html += '<div class="crs-ex-row' + (ex.submitted ? ' is-done' : '') + '">';
       html += '<div><strong>' + (idx + 1) + '. ' + esc(ex.title) + '</strong> '
-        + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span></div>';
+        + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span>';
+      if (Array.isArray(ex.securityLinks) && ex.securityLinks.length) {
+        html += '<div class="crs-ex-sec-links">';
+        ex.securityLinks.forEach(function (lk) {
+          html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=stock-analysis&code=' + encodeURIComponent(lk.code) + '" target="_blank" rel="noopener noreferrer">📈 ' + esc(lk.label) + '（' + esc(lk.code) + '）↗</a>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
       html += '<div class="crs-actions-row">'
         + '<button type="button" class="crs-pill-btn crs-btn-sm crs-pill-btn--primary" data-crs-act="open-inline-ex" data-ex-id="' + esc(ex.id) + '">' + (ex.submitted ? '修改 / 看解析' : '立即作答') + '</button>'
         + '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-seek" data-sec="' + esc(Math.max(0, Number(ex.triggerSec || 0) - 5)) + '">跳到讲解处</button>'
@@ -939,6 +947,28 @@
     var promptP = document.createElement('p');
     promptP.textContent = ex.prompt || '';
     wrap.appendChild(promptP);
+
+    if (Array.isArray(ex.securityLinks) && ex.securityLinks.length) {
+      var linksBox = document.createElement('div');
+      linksBox.className = 'crs-ex-sec-links-box';
+      var linksHint = document.createElement('div');
+      linksHint.className = 'crs-lesson-meta';
+      linksHint.textContent = '📊 直接在本站查看个股证券分析与三大报表（新标签打开，不中断听课）：';
+      linksBox.appendChild(linksHint);
+      var linksRow = document.createElement('div');
+      linksRow.className = 'crs-ex-sec-links';
+      ex.securityLinks.forEach(function (lk) {
+        var a = document.createElement('a');
+        a.className = 'crs-pill-btn crs-btn-sm';
+        a.href = '/?main=stock-analysis&code=' + encodeURIComponent(lk.code);
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = '📈 ' + lk.label + '（' + lk.code + '）↗';
+        linksRow.appendChild(a);
+      });
+      linksBox.appendChild(linksRow);
+      wrap.appendChild(linksBox);
+    }
 
     var ans = ex.answer || {};
     var getAnswerFn = function () { return {}; };

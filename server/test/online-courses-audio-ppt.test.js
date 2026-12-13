@@ -591,6 +591,26 @@ async function main() {
       const bodyText = win.document.body.textContent || '';
       assert.ok(!bodyText.includes('[object '), '弹窗渲染不得出现 [object ...] 非法文本');
       assert.ok(bodyText.includes('掷骰子游戏'), '真实 projectModal 应渲染随堂题标题');
+
+      // 验证通用 single_choice + securityLinks（直达本站证券分析页）过滤非法代码与安全投影
+      const rulesMod = require('../domain/courseRules');
+      const scProj = rulesMod.projectExerciseForStudent({
+        id: 'pe_ex_1_oil',
+        type: 'single_choice',
+        title: '练习一：三桶油选哪家',
+        choices: ['中国海油', '中国石油', '中国石化'],
+        securityLinks: [
+          { code: '600938.SH', label: '中国海油' },
+          { code: 'javascript:alert(1)', label: '恶意链接' },
+        ],
+      }, '', null);
+      assert.strictEqual(scProj.securityLinks.length, 1, '非法证券代码应被过滤，仅保留合法代码');
+      assert.strictEqual(scProj.securityLinks[0].code, '600938.SH');
+      const scMd = rulesMod.formatInlineExercisesToHomeworkMarkdown(
+        [{ id: 'pe_ex_1_oil', type: 'single_choice', title: '三桶油选哪家' }],
+        new Map([['pe_ex_1_oil', { submitted_at: new Date().toISOString(), answer_json: { choice: '中国海油', reason: '市盈率最低' } }]])
+      );
+      assert.ok(scMd.includes('中国海油') && scMd.includes('市盈率最低'), '单选+理由应正确汇总到作业草稿');
       assertSettledUI({ window: win, document: win.document, errors }, {});
     });
 

@@ -270,4 +270,21 @@ async function readIndexValuationWatermark(indexCode, sourceCode = 'lixinger_off
     [indexCode, sourceCode]);
 }
 
-module.exports = { saveChinaYield, saveHsiMarketValuation, saveHsiIndexHistory, readCsiWatermark, saveCsiValuations, readUsYieldWatermark, saveUsYieldBatch, readMoneyWatermark, saveMoneySupply, readCsi300Watermark, saveCsi300Valuations, readM2Inputs, calculateM2MarketCap, listMarketCapDates, saveMarketCap, readSubdatasetFreshness, listOpenTradingDays, countChinaYield, countMarketCap, saveIndexValuationHistoryRows, readIndexValuationWatermark };
+async function readLatestChinaTenYearYield(client) {
+  const db = client || pool;
+  const { rows } = await db.query(
+    `SELECT trade_date::text AS trade_date,
+            yield_pct::double precision AS yield_pct,
+            source_code
+       FROM market.sovereign_yield_daily
+      WHERE market_code = 'CN'
+        AND tenor_years = 10
+        AND source_code IN ('lixinger_official', 'chinabond')
+        AND yield_pct IS NOT NULL
+      ORDER BY trade_date DESC, CASE WHEN source_code = 'lixinger_official' THEN 0 ELSE 1 END
+      LIMIT 1`
+  );
+  return rows[0] || null;
+}
+
+module.exports = { saveChinaYield, saveHsiMarketValuation, saveHsiIndexHistory, readCsiWatermark, saveCsiValuations, readUsYieldWatermark, saveUsYieldBatch, readMoneyWatermark, saveMoneySupply, readCsi300Watermark, saveCsi300Valuations, readM2Inputs, calculateM2MarketCap, listMarketCapDates, saveMarketCap, readSubdatasetFreshness, listOpenTradingDays, countChinaYield, countMarketCap, saveIndexValuationHistoryRows, readIndexValuationWatermark, readLatestChinaTenYearYield };

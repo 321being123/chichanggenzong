@@ -442,6 +442,35 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
     submittedAt: draft ? draft.submitted_at : null,
     answer,
   };
+  if (Array.isArray(exercise.securityLinks) && exercise.securityLinks.length) {
+    const safeLinks = [];
+    for (const item of exercise.securityLinks.slice(0, 8)) {
+      if (!item || typeof item !== 'object') continue;
+      const code = String(item.code || '').trim().toUpperCase();
+      if (!/^[0-9A-Z._-]{2,20}$/.test(code)) continue;
+      const label = String(item.label || code).trim().slice(0, 40);
+      safeLinks.push({ code, label });
+    }
+    if (safeLinks.length) base.securityLinks = safeLinks;
+  }
+  const ALLOWED_SITE_PAGES = new Set(['market-volatility', 'stock-selection', 'bond-safety']);
+  if (Array.isArray(exercise.siteLinks) && exercise.siteLinks.length) {
+    const safeSiteLinks = [];
+    for (const item of exercise.siteLinks.slice(0, 4)) {
+      if (!item || typeof item !== 'object') continue;
+      const page = String(item.page || '').trim();
+      if (!ALLOWED_SITE_PAGES.has(page)) continue;
+      const label = String(item.label || page).trim().slice(0, 50);
+      safeSiteLinks.push({ page, label });
+    }
+    if (safeSiteLinks.length) base.siteLinks = safeSiteLinks;
+  }
+  if (Array.isArray(exercise.liveMetrics) && exercise.liveMetrics.length) {
+    const safeMetrics = exercise.liveMetrics
+      .map((m) => String(m || '').trim())
+      .filter((m) => m === 'cn10y_bond_yield');
+    if (safeMetrics.length) base.liveMetrics = safeMetrics;
+  }
   if (exercise.type === 'checklist') {
     base.options = Array.isArray(exercise.options) ? exercise.options.map((x) => String(x)) : [];
     base.allowOther = Boolean(exercise.allowOther);
@@ -464,15 +493,30 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
     base.reasonPlaceholder = String(exercise.reasonPlaceholder || '');
   } else if (exercise.type === 'classify_from_ex1') {
     base.notePlaceholder = String(exercise.notePlaceholder || '');
+  } else if (exercise.type === 'single_choice') {
+    base.choices = Array.isArray(exercise.choices) ? exercise.choices.map((x) => String(x)) : [];
+    base.reasonPlaceholder = String(exercise.reasonPlaceholder || exercise.placeholder || '写下你的判断依据或算账过程…');
+  } else {
+    base.placeholder = String(exercise.placeholder || exercise.reasonPlaceholder || '写下你的作答内容…');
   }
   return base;
+}
+
+function appendRichAnswerBlock(blocks, label, rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return;
+  if (txt.includes('\n') || /^([#>*\-|`]|!\[)/m.test(txt)) {
+    blocks.push(`**${label}**：\n\n${txt}`);
+  } else {
+    blocks.push(`- ${label}：${txt}`);
+  }
 }
 
 function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) {
   const list = Array.isArray(exercises) ? exercises : [];
   if (!list.length) return '';
   const map = draftsByExerciseId instanceof Map ? draftsByExerciseId : new Map();
-  const blocks = ['## 随堂弹点练习汇总'];
+  const blocks = ['## 课中作业汇总'];
   for (let i = 0; i < list.length; i++) {
     const ex = list[i];
     if (!ex || !ex.id) continue;
@@ -494,19 +538,22 @@ function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) 
       const vLabel = vObj && vObj.label ? vObj.label : (vKey ? `${vKey}卷` : '随机卷');
       blocks.push(`- 分配题目：${vLabel}`);
       blocks.push(`- 选择：${ans.choice || '未选择'}`);
-      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '理由', ans.reason);
     } else if (ex.type === 'return_survey') {
       blocks.push(`- 适当年化收益率预期：${ans.rate || '未填写'}`);
-      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '理由', ans.reason);
     } else if (ex.type === 'classify_from_ex1') {
       const cls = (ans.classification && typeof ans.classification === 'object') ? ans.classification : {};
       const inv = Object.keys(cls).filter((k) => cls[k] === 'investment');
       const spec = Object.keys(cls).filter((k) => cls[k] === 'speculation');
       blocks.push(`- 归类为「投资」：${inv.length ? inv.join('、') : '无'}`);
       blocks.push(`- 归类为「投机」：${spec.length ? spec.join('、') : '无'}`);
-      if (ans.note) blocks.push(`- 复盘说明：${String(ans.note).trim()}`);
-    } else if (ans.text) {
-      blocks.push(`- 作答：${String(ans.text).trim()}`);
+      appendRichAnswerBlock(blocks, '复盘说明', ans.note);
+    } else if (ex.type === 'single_choice') {
+      blocks.push(`- 选择：${ans.choice || '未选择'}`);
+      appendRichAnswerBlock(blocks, '依据与说明', ans.reason);
+    } else if (ans.text || ans.reason) {
+      appendRichAnswerBlock(blocks, '作答', ans.text || ans.reason);
     }
   }
   return blocks.join('\n').trim();

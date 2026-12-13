@@ -583,14 +583,78 @@ async function main() {
       assert.strictEqual(root.querySelectorAll('[style]').length, 0, '必须严格遵守零内联 style 属性约束');
       assert.strictEqual(errors.length, 0, '前端运行零未捕获异常: ' + errors.join('; '));
 
-      // 点击随堂练习按钮，真实调用 dialog.js 的 projectModal 且无 [object ...] 污染
+      // 校验右侧悬浮「课中作业」抽屉入口（与左侧意见反馈镜像对称）
+      const exFab = win.document.getElementById('crs-ex-fab');
+      assert.ok(exFab && exFab.textContent.includes('课中作业'), '有课中作业时应挂载右侧悬浮竖排抽屉入口');
+
+      // 点击随堂练习按钮，拉出右侧抽屉并挂载富文本编辑器（支持加粗/表格/粘贴截图）
+      let mountedDraft = '';
+      win.CourseEditor.mount = async (hostEl, opts) => {
+        mountedDraft = (opts && opts.initialMarkdown) || '';
+        const ta = win.document.createElement('textarea');
+        ta.value = mountedDraft;
+        hostEl.appendChild(ta);
+        return {
+          getValue: () => ta.value,
+          setValue: (v) => { ta.value = v; },
+          destroy: () => { hostEl.innerHTML = ''; },
+        };
+      };
       const exBtnNow = root.querySelector('[data-crs-act="open-inline-ex"][data-ex-id="ex_2_dice"]');
       assert.ok(exBtnNow, '播放器栏应展示随堂练习快捷按钮');
       exBtnNow.click();
       await new Promise((r) => setTimeout(r, 60));
-      const bodyText = win.document.body.textContent || '';
-      assert.ok(!bodyText.includes('[object '), '弹窗渲染不得出现 [object ...] 非法文本');
-      assert.ok(bodyText.includes('掷骰子游戏'), '真实 projectModal 应渲染随堂题标题');
+      const drawer = win.document.getElementById('crs-ex-drawer');
+      assert.ok(drawer && drawer.hidden === false, '点击课中作业应拉出右侧抽屉');
+      assert.ok(drawer.querySelector('.crs-ex-editor-host'), '抽屉内应挂载富文本编辑器宿主');
+      assert.strictEqual(drawer.querySelectorAll('[style]').length, 0, '右侧抽屉同样必须零内联 style 属性');
+      const bodyText = drawer.textContent || '';
+      assert.ok(!bodyText.includes('[object '), '抽屉渲染不得出现 [object ...] 非法文本');
+      assert.ok(bodyText.includes('掷骰子游戏'), '右侧抽屉应渲染随堂题标题');
+
+      // 输入未保存草稿后收起抽屉再重新展开，草稿必须完整保留
+      const drawerTa = drawer.querySelector('.crs-ex-editor-host textarea');
+      assert.ok(drawerTa, '富文本编辑器容器应成功挂载');
+      drawerTa.value = '**未保存的表格分析草稿**';
+      drawer.querySelector('[data-crs-drawer-act="collapse"]').click();
+      assert.strictEqual(drawer.hidden, true, '点击「收起 ▸」应立即收起抽屉且不遮挡 PPT');
+      exFab.click();
+      await new Promise((r) => setTimeout(r, 60));
+      assert.strictEqual(drawer.hidden, false, '点击右侧悬浮入口应重新拉出抽屉');
+      assert.strictEqual(drawer.querySelector('.crs-ex-editor-host textarea').value, '**未保存的表格分析草稿**', '收起再打开应保留未保存富文本草稿');
+
+      // 验证通用 single_choice + securityLinks（直达本站证券分析页）过滤非法代码与安全投影
+      const rulesMod = require('../domain/courseRules');
+      const scProj = rulesMod.projectExerciseForStudent({
+        id: 'pe_ex_1_oil',
+        type: 'single_choice',
+        title: '练习一：三桶油选哪家',
+        choices: ['中国海油', '中国石油', '中国石化'],
+        securityLinks: [
+          { code: '600938.SH', label: '中国海油' },
+          { code: 'javascript:alert(1)', label: '恶意链接' },
+        ],
+      }, '', null);
+      assert.strictEqual(scProj.securityLinks.length, 1, '非法证券代码应被过滤，仅保留合法代码');
+      assert.strictEqual(scProj.securityLinks[0].code, '600938.SH');
+      const siteProj = rulesMod.projectExerciseForStudent({
+        id: 'pe_ex_2_house_bond',
+        type: 'short_answer',
+        title: '练习二：十年期国债 vs 房子收益率',
+        liveMetrics: ['cn10y_bond_yield', 'bogus_metric'],
+        siteLinks: [
+          { page: 'market-volatility', label: '市场周期与10年期国债收益率' },
+          { page: 'https://evil.example', label: '非法外链' },
+        ],
+      }, '', null);
+      assert.deepStrictEqual(siteProj.liveMetrics, ['cn10y_bond_yield'], '仅允许白名单实时指标键');
+      assert.strictEqual(siteProj.siteLinks.length, 1, '仅允许白名单站内页面链接');
+      assert.strictEqual(siteProj.siteLinks[0].page, 'market-volatility');
+      const scMd = rulesMod.formatInlineExercisesToHomeworkMarkdown(
+        [{ id: 'pe_ex_1_oil', type: 'single_choice', title: '三桶油选哪家' }],
+        new Map([['pe_ex_1_oil', { submitted_at: new Date().toISOString(), answer_json: { choice: '中国海油', reason: '市盈率最低' } }]])
+      );
+      assert.ok(scMd.includes('中国海油') && scMd.includes('市盈率最低'), '单选+理由应正确汇总到作业草稿');
       assertSettledUI({ window: win, document: win.document, errors }, {});
     });
 

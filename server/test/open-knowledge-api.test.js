@@ -151,28 +151,34 @@ async function loginAs(baseUrl, user) {
   return Array.isArray(setCookie) ? setCookie[0].split(';')[0] : String(setCookie || '').split(';')[0];
 }
 
-async function ensureInstrument({ canonicalCode, market, exchange, localCode, name, currency, companyName }) {
+async function ensureInstrument({ canonicalCode, market, exchange, name, currency, companyName }, createdTrackers) {
   const existing = await pool.query(
     `SELECT instrument_id::text AS instrument_id FROM core.instruments WHERE upper(canonical_code) = upper($1) LIMIT 1`,
     [canonicalCode],
   );
   if (existing.rows[0]) return existing.rows[0].instrument_id;
 
+  const countryCode = String(market || '').toUpperCase() === 'HK' ? 'HK' : 'CN';
   const comp = await pool.query(
-    `INSERT INTO core.companies (legal_name, short_name) VALUES ($1, $2) RETURNING company_id::text AS company_id`,
-    [companyName || name, name],
+    `INSERT INTO core.companies (legal_name, short_name, country_code)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (country_code, legal_name) DO UPDATE SET short_name = EXCLUDED.short_name
+     RETURNING company_id::text AS company_id, (xmax = 0) AS inserted`,
+    [companyName || name, name, countryCode],
   );
   const companyId = comp.rows[0].company_id;
+  if (comp.rows[0].inserted && createdTrackers) createdTrackers.companyIds.push(companyId);
   const ins = await pool.query(
-    `INSERT INTO core.instruments (canonical_code, exchange_code, local_code, market, asset_class, name, currency_code, status)
-     VALUES ($1, $2, $3, $4, 'stock', $5, $6, 'listed')
+    `INSERT INTO core.instruments (canonical_code, exchange_code, market, asset_class, name, currency_code, status)
+     VALUES ($1, $2, $3, 'stock', $4, $5, 'listed')
      RETURNING instrument_id::text AS instrument_id`,
-    [canonicalCode, exchange, localCode, market, name, currency],
+    [canonicalCode, exchange, market, name, currency],
   );
   const instrumentId = ins.rows[0].instrument_id;
+  if (createdTrackers) createdTrackers.instrumentIds.push(instrumentId);
   await pool.query(
     `INSERT INTO core.company_instruments (company_id, instrument_id, relation_type)
-     VALUES ($1::bigint, $2::bigint, 'issuer')
+     VALUES ($1::bigint, $2::bigint, 'issued_by')
      ON CONFLICT DO NOTHING`,
     [companyId, instrumentId],
   );
@@ -191,6 +197,7 @@ async function main() {
   const watcherName = 'open_watcher_' + suffix;
   const createdCategoryIds = [];
   const createdArticleIds = [];
+  const createdTrackers = { instrumentIds: [], companyIds: [] };
 
   const app = buildTestApp();
   const server = http.createServer(app);
@@ -224,17 +231,17 @@ async function main() {
 
     // 准备股票主档（易鑫集团 02858.HK + 同形代码 00700.HK / 000700.SZ）
     const yixinId = await ensureInstrument({
-      canonicalCode: '02858.HK', market: 'HK', exchange: 'HKEX', localCode: '02858',
+      canonicalCode: '02858.HK', market: 'HK', exchange: 'HKEX',
       name: '易鑫集团', currency: 'HKD', companyName: '易鑫集团有限公司',
-    });
+    }, createdTrackers);
     await ensureInstrument({
-      canonicalCode: TOXIC_FIXTURES.HOMOMORPHIC_CODES.hkStock, market: 'HK', exchange: 'HKEX', localCode: '00700',
+      canonicalCode: TOXIC_FIXTURES.HOMOMORPHIC_CODES.hkStock, market: 'HK', exchange: 'HKEX',
       name: '腾讯控股', currency: 'HKD', companyName: '腾讯控股有限公司',
-    });
+    }, createdTrackers);
     await ensureInstrument({
-      canonicalCode: TOXIC_FIXTURES.HOMOMORPHIC_CODES.cnStock, market: 'CN', exchange: 'SZSE', localCode: '000700',
+      canonicalCode: TOXIC_FIXTURES.HOMOMORPHIC_CODES.cnStock, market: 'CN', exchange: 'SZSE',
       name: '模塑科技', currency: 'CNY', companyName: '江南模塑科技股份有限公司',
-    });
+    }, createdTrackers);
 
     // 让 watcher 关注易鑫集团，验证首次发布通知且更新不重复通知
     await pool.query(
@@ -536,6 +543,13 @@ async function main() {
     }
     if (createdCategoryIds.length) {
       await pool.query(`DELETE FROM public.article_categories WHERE id = ANY($1::int[])`, [createdCategoryIds]).catch(() => {});
+    }
+    if (createdTrackers.instrumentIds.length) {
+      await pool.query(`DELETE FROM core.company_instruments WHERE instrument_id = ANY($1::bigint[])`, [createdTrackers.instrumentIds]).catch(() => {});
+      await pool.query(`DELETE FROM core.instruments WHERE instrument_id = ANY($1::bigint[])`, [createdTrackers.instrumentIds]).catch(() => {});
+    }
+    if (createdTrackers.companyIds.length) {
+      await pool.query(`DELETE FROM core.companies WHERE company_id = ANY($1::bigint[])`, [createdTrackers.companyIds]).catch(() => {});
     }
     await pool.query(`DELETE FROM public.stock_watchlist WHERE username = $1`, [watcherName]).catch(() => {});
     await pool.query(

@@ -606,6 +606,19 @@ async function main() {
       }, '', null);
       assert.strictEqual(scProj.securityLinks.length, 1, '非法证券代码应被过滤，仅保留合法代码');
       assert.strictEqual(scProj.securityLinks[0].code, '600938.SH');
+      const siteProj = rulesMod.projectExerciseForStudent({
+        id: 'pe_ex_2_house_bond',
+        type: 'short_answer',
+        title: '练习二：十年期国债 vs 房子收益率',
+        liveMetrics: ['cn10y_bond_yield', 'bogus_metric'],
+        siteLinks: [
+          { page: 'market-volatility', label: '市场周期与10年期国债收益率' },
+          { page: 'https://evil.example', label: '非法外链' },
+        ],
+      }, '', null);
+      assert.deepStrictEqual(siteProj.liveMetrics, ['cn10y_bond_yield'], '仅允许白名单实时指标键');
+      assert.strictEqual(siteProj.siteLinks.length, 1, '仅允许白名单站内页面链接');
+      assert.strictEqual(siteProj.siteLinks[0].page, 'market-volatility');
       const scMd = rulesMod.formatInlineExercisesToHomeworkMarkdown(
         [{ id: 'pe_ex_1_oil', type: 'single_choice', title: '三桶油选哪家' }],
         new Map([['pe_ex_1_oil', { submitted_at: new Date().toISOString(), answer_json: { choice: '中国海油', reason: '市盈率最低' } }]])

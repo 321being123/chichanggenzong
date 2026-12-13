@@ -351,11 +351,26 @@
       html += '<div class="crs-ex-row' + (ex.submitted ? ' is-done' : '') + '">';
       html += '<div><strong>' + (idx + 1) + '. ' + esc(ex.title) + '</strong> '
         + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span>';
-      if (Array.isArray(ex.securityLinks) && ex.securityLinks.length) {
-        html += '<div class="crs-ex-sec-links">';
-        ex.securityLinks.forEach(function (lk) {
-          html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=stock-analysis&code=' + encodeURIComponent(lk.code) + '" target="_blank" rel="noopener noreferrer">📈 ' + esc(lk.label) + '（' + esc(lk.code) + '）↗</a>';
+      if (Array.isArray(ex.liveData) && ex.liveData.length) {
+        ex.liveData.forEach(function (ld) {
+          html += '<div class="crs-lesson-meta">🏦 ' + esc(ld.label) + '：<strong>' + esc(ld.value) + '</strong>'
+            + (ld.subtext ? ('（' + esc(ld.subtext) + '）') : '') + '</div>';
         });
+      }
+      var hasSecLinks = Array.isArray(ex.securityLinks) && ex.securityLinks.length;
+      var hasSiteLinks = Array.isArray(ex.siteLinks) && ex.siteLinks.length;
+      if (hasSecLinks || hasSiteLinks) {
+        html += '<div class="crs-ex-sec-links">';
+        if (hasSecLinks) {
+          ex.securityLinks.forEach(function (lk) {
+            html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=stock-analysis&code=' + encodeURIComponent(lk.code) + '" target="_blank" rel="noopener noreferrer">📈 ' + esc(lk.label) + '（' + esc(lk.code) + '）↗</a>';
+          });
+        }
+        if (hasSiteLinks) {
+          ex.siteLinks.forEach(function (sl) {
+            html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=' + encodeURIComponent(sl.page) + '" target="_blank" rel="noopener noreferrer">📊 ' + esc(sl.label) + ' ↗</a>';
+          });
+        }
         html += '</div>';
       }
       html += '</div>';
@@ -948,24 +963,50 @@
     promptP.textContent = ex.prompt || '';
     wrap.appendChild(promptP);
 
-    if (Array.isArray(ex.securityLinks) && ex.securityLinks.length) {
+    if (Array.isArray(ex.liveData) && ex.liveData.length) {
+      ex.liveData.forEach(function (ld) {
+        var ldBanner = document.createElement('div');
+        ldBanner.className = 'crs-notice-banner crs-notice-banner--ok';
+        ldBanner.textContent = '🏦 ' + ld.label + '：' + ld.value + (ld.subtext ? ('（' + ld.subtext + '）') : '');
+        wrap.appendChild(ldBanner);
+      });
+    }
+
+    var hasModalSecLinks = Array.isArray(ex.securityLinks) && ex.securityLinks.length;
+    var hasModalSiteLinks = Array.isArray(ex.siteLinks) && ex.siteLinks.length;
+    if (hasModalSecLinks || hasModalSiteLinks) {
       var linksBox = document.createElement('div');
       linksBox.className = 'crs-ex-sec-links-box';
       var linksHint = document.createElement('div');
       linksHint.className = 'crs-lesson-meta';
-      linksHint.textContent = '📊 直接在本站查看个股证券分析与三大报表（新标签打开，不中断听课）：';
+      linksHint.textContent = hasModalSecLinks
+        ? '📊 直接在本站查看个股证券分析与三大报表（新标签打开，不中断听课）：'
+        : '📊 直接在本站查看实时市场数据（新标签打开，不中断听课）：';
       linksBox.appendChild(linksHint);
       var linksRow = document.createElement('div');
       linksRow.className = 'crs-ex-sec-links';
-      ex.securityLinks.forEach(function (lk) {
-        var a = document.createElement('a');
-        a.className = 'crs-pill-btn crs-btn-sm';
-        a.href = '/?main=stock-analysis&code=' + encodeURIComponent(lk.code);
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.textContent = '📈 ' + lk.label + '（' + lk.code + '）↗';
-        linksRow.appendChild(a);
-      });
+      if (hasModalSecLinks) {
+        ex.securityLinks.forEach(function (lk) {
+          var a = document.createElement('a');
+          a.className = 'crs-pill-btn crs-btn-sm';
+          a.href = '/?main=stock-analysis&code=' + encodeURIComponent(lk.code);
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = '📈 ' + lk.label + '（' + lk.code + '）↗';
+          linksRow.appendChild(a);
+        });
+      }
+      if (hasModalSiteLinks) {
+        ex.siteLinks.forEach(function (sl) {
+          var sa = document.createElement('a');
+          sa.className = 'crs-pill-btn crs-btn-sm';
+          sa.href = '/?main=' + encodeURIComponent(sl.page);
+          sa.target = '_blank';
+          sa.rel = 'noopener noreferrer';
+          sa.textContent = '📊 ' + sl.label + ' ↗';
+          linksRow.appendChild(sa);
+        });
+      }
       linksBox.appendChild(linksRow);
       wrap.appendChild(linksBox);
     }

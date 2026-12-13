@@ -9,6 +9,7 @@ const { pool } = require('../db');
 const txControl = require('../repositories/transactionControl');
 const courseRepo = require('../repositories/courseRepository');
 const qaRepo = require('../repositories/courseQaRepository');
+const marketYieldRepo = require('../repositories/marketYieldRepository');
 const notificationService = require('../services/notificationService');
 const rules = require('../domain/courseRules');
 
@@ -59,6 +60,37 @@ async function requireWatchableLesson(actor, rawCourseId, rawLessonId, client) {
   return { courseId, lessonId, course, lesson, ctx, canManage, canGrade };
 }
 
+async function resolveExerciseLiveData(exercises, client) {
+  const needCn10y = (exercises || []).some(
+    (ex) => ex && Array.isArray(ex.liveMetrics) && ex.liveMetrics.includes('cn10y_bond_yield')
+  );
+  if (!needCn10y) return {};
+  try {
+    const row = await marketYieldRepo.readLatestChinaTenYearYield(client);
+    if (!row || !Number.isFinite(Number(row.yield_pct)) || Number(row.yield_pct) <= 0) return {};
+    const pct = Number(row.yield_pct);
+    const impliedPe = (100 / pct).toFixed(1);
+    const day = String(row.trade_date || '').slice(0, 10);
+    return {
+      cn10y_bond_yield: {
+        key: 'cn10y_bond_yield',
+        label: '本站最新中国 10 年期国债收益率',
+        value: `${pct.toFixed(3)}%`,
+        subtext: `折合市盈率约 ${impliedPe} 倍${day ? ` · 截至 ${day}` : ''}`,
+      },
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+function attachLiveData(item, liveMap) {
+  if (!item || !Array.isArray(item.liveMetrics) || !item.liveMetrics.length) return item;
+  const list = item.liveMetrics.map((k) => liveMap[k]).filter(Boolean);
+  if (list.length) item.liveData = list;
+  return item;
+}
+
 // ---------- 1. 随堂弹点作业（含盲盒卷防剧透 + 汇总入主作业单） ----------
 
 async function getLessonExercises(actor, rawCourseId, rawLessonId) {
@@ -72,6 +104,7 @@ async function getLessonExercises(actor, rawCourseId, rawLessonId) {
   const existingDrafts = sub ? await qaRepo.listExerciseDrafts(lessonId, sub) : [];
   const draftById = new Map(existingDrafts.map((d) => [d.exercise_id, d]));
 
+  const liveMap = await resolveExerciseLiveData(rawList);
   const projected = [];
   for (let i = 0; i < rawList.length; i++) {
     const ex = rawList[i];
@@ -89,7 +122,7 @@ async function getLessonExercises(actor, rawCourseId, rawLessonId) {
         }
       }
     }
-    const item = rules.projectExerciseForStudent(ex, assignedKey, draft);
+    const item = attachLiveData(rules.projectExerciseForStudent(ex, assignedKey, draft), liveMap);
     if (item) projected.push(item);
   }
 
@@ -161,7 +194,8 @@ async function saveLessonExerciseAnswer(actor, rawCourseId, rawLessonId, rawExer
       }
     }
 
-    const projected = rules.projectExerciseForStudent(ex, saved.assigned_variant_key || assignedKey, saved);
+    const liveMap = await resolveExerciseLiveData([ex], client);
+    const projected = attachLiveData(rules.projectExerciseForStudent(ex, saved.assigned_variant_key || assignedKey, saved), liveMap);
     return {
       exercise: projected,
       compiledHomeworkMarkdown: rules.formatInlineExercisesToHomeworkMarkdown(rawList, draftMap),

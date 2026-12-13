@@ -453,6 +453,24 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
     }
     if (safeLinks.length) base.securityLinks = safeLinks;
   }
+  const ALLOWED_SITE_PAGES = new Set(['market-volatility', 'stock-selection', 'bond-safety']);
+  if (Array.isArray(exercise.siteLinks) && exercise.siteLinks.length) {
+    const safeSiteLinks = [];
+    for (const item of exercise.siteLinks.slice(0, 4)) {
+      if (!item || typeof item !== 'object') continue;
+      const page = String(item.page || '').trim();
+      if (!ALLOWED_SITE_PAGES.has(page)) continue;
+      const label = String(item.label || page).trim().slice(0, 50);
+      safeSiteLinks.push({ page, label });
+    }
+    if (safeSiteLinks.length) base.siteLinks = safeSiteLinks;
+  }
+  if (Array.isArray(exercise.liveMetrics) && exercise.liveMetrics.length) {
+    const safeMetrics = exercise.liveMetrics
+      .map((m) => String(m || '').trim())
+      .filter((m) => m === 'cn10y_bond_yield');
+    if (safeMetrics.length) base.liveMetrics = safeMetrics;
+  }
   if (exercise.type === 'checklist') {
     base.options = Array.isArray(exercise.options) ? exercise.options.map((x) => String(x)) : [];
     base.allowOther = Boolean(exercise.allowOther);

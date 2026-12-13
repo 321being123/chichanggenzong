@@ -24,6 +24,65 @@
     modalOpen: false,
   };
 
+  var exDrawer = {
+    open: false,
+    activeExId: null,
+    wasPlaying: false,
+    editor: null,
+    editorSeq: 0,
+    draftCache: {},
+    fabEl: null,
+    drawerEl: null,
+    keyBound: false,
+    getAnswerFn: null,
+  };
+
+  function destroyDrawerEditor() {
+    exDrawer.editorSeq++;
+    if (exDrawer.editor) {
+      try { exDrawer.editor.destroy(); } catch (_) {}
+      exDrawer.editor = null;
+    }
+  }
+
+  function cacheActiveDrawerDraft() {
+    if (exDrawer.activeExId && typeof exDrawer.getAnswerFn === 'function') {
+      try {
+        exDrawer.draftCache[exDrawer.activeExId] = exDrawer.getAnswerFn();
+      } catch (_) {}
+    }
+  }
+
+  function closeExerciseDrawer(resumeIfAuto) {
+    cacheActiveDrawerDraft();
+    exDrawer.open = false;
+    apRuntime.modalOpen = false;
+    if (exDrawer.drawerEl) exDrawer.drawerEl.hidden = true;
+    if (exDrawer.fabEl) exDrawer.fabEl.setAttribute('aria-expanded', 'false');
+    if (resumeIfAuto && exDrawer.wasPlaying && apRuntime.audioEl) {
+      exDrawer.wasPlaying = false;
+      apRuntime.audioEl.play().catch(function () {});
+    }
+  }
+
+  function destroyExerciseDrawer() {
+    destroyDrawerEditor();
+    exDrawer.open = false;
+    exDrawer.activeExId = null;
+    exDrawer.wasPlaying = false;
+    exDrawer.draftCache = {};
+    exDrawer.getAnswerFn = null;
+    apRuntime.modalOpen = false;
+    if (exDrawer.drawerEl) {
+      try { exDrawer.drawerEl.remove(); } catch (_) {}
+      exDrawer.drawerEl = null;
+    }
+    if (exDrawer.fabEl) {
+      try { exDrawer.fabEl.remove(); } catch (_) {}
+      exDrawer.fabEl = null;
+    }
+  }
+
   function fmtSec(sec) {
     var s = Math.max(0, Math.floor(Number(sec) || 0));
     var m = Math.floor(s / 60);
@@ -55,6 +114,7 @@
     apRuntime.autoSync = true;
     apRuntime.triggeredExIds = new Set();
     apRuntime.modalOpen = false;
+    destroyExerciseDrawer();
   }
 
   function esc(v) {
@@ -350,7 +410,30 @@
     list.forEach(function (ex, idx) {
       html += '<div class="crs-ex-row' + (ex.submitted ? ' is-done' : '') + '">';
       html += '<div><strong>' + (idx + 1) + '. ' + esc(ex.title) + '</strong> '
-        + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span></div>';
+        + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span>';
+      if (Array.isArray(ex.liveData) && ex.liveData.length) {
+        ex.liveData.forEach(function (ld) {
+          html += '<div class="crs-lesson-meta">🏦 ' + esc(ld.label) + '：<strong>' + esc(ld.value) + '</strong>'
+            + (ld.subtext ? ('（' + esc(ld.subtext) + '）') : '') + '</div>';
+        });
+      }
+      var hasSecLinks = Array.isArray(ex.securityLinks) && ex.securityLinks.length;
+      var hasSiteLinks = Array.isArray(ex.siteLinks) && ex.siteLinks.length;
+      if (hasSecLinks || hasSiteLinks) {
+        html += '<div class="crs-ex-sec-links">';
+        if (hasSecLinks) {
+          ex.securityLinks.forEach(function (lk) {
+            html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=stock-analysis&code=' + encodeURIComponent(lk.code) + '" target="_blank" rel="noopener noreferrer">📈 ' + esc(lk.label) + '（' + esc(lk.code) + '）↗</a>';
+          });
+        }
+        if (hasSiteLinks) {
+          ex.siteLinks.forEach(function (sl) {
+            html += '<a class="crs-pill-btn crs-btn-sm" href="/?main=' + encodeURIComponent(sl.page) + '" target="_blank" rel="noopener noreferrer">📊 ' + esc(sl.label) + ' ↗</a>';
+          });
+        }
+        html += '</div>';
+      }
+      html += '</div>';
       html += '<div class="crs-actions-row">'
         + '<button type="button" class="crs-pill-btn crs-btn-sm crs-pill-btn--primary" data-crs-act="open-inline-ex" data-ex-id="' + esc(ex.id) + '">' + (ex.submitted ? '修改 / 看解析' : '立即作答') + '</button>'
         + '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-seek" data-sec="' + esc(Math.max(0, Number(ex.triggerSec || 0) - 5)) + '">跳到讲解处</button>'
@@ -928,19 +1011,262 @@
     if (autoPlay) apRuntime.audioEl.play().catch(function () {});
   }
 
-  function openInlineExerciseModal(ex, state, fromAuto) {
-    if (!ex || typeof global.projectModal !== 'function') return;
-    apRuntime.modalOpen = true;
-    var wasPlaying = !!(apRuntime.audioEl && !apRuntime.audioEl.paused) || !!fromAuto;
-    if (apRuntime.audioEl) apRuntime.audioEl.pause();
+  function syncExerciseDrawerUi(state) {
+    var hasEx = state && state.view === 'study'
+      && state.lessonDetail && state.lessonDetail.lesson
+      && state.lessonDetail.lesson.deliveryMode === 'audio_ppt'
+      && Array.isArray(state.exercises) && state.exercises.length > 0;
+    if (!hasEx) {
+      if (exDrawer.fabEl || exDrawer.drawerEl) destroyExerciseDrawer();
+      return;
+    }
+    var done = state.exercises.filter(function (x) { return x && x.submitted; }).length;
+    var total = state.exercises.length;
+    if (!exDrawer.fabEl && typeof document !== 'undefined' && document.body) {
+      var fab = document.createElement('button');
+      fab.type = 'button';
+      fab.id = 'crs-ex-fab';
+      fab.className = 'crs-ex-fab';
+      fab.setAttribute('aria-controls', 'crs-ex-drawer');
+      fab.setAttribute('aria-expanded', 'false');
+      fab.addEventListener('click', function () {
+        var curState = global.CoursesPresenter && global.CoursesPresenter.state;
+        if (!curState || !Array.isArray(curState.exercises) || !curState.exercises.length) return;
+        if (exDrawer.open) {
+          closeExerciseDrawer(false);
+          return;
+        }
+        var target = curState.exercises.find(function (x) { return x.id === exDrawer.activeExId; })
+          || curState.exercises.find(function (x) { return !x.submitted; })
+          || curState.exercises[0];
+        if (target) openInlineExerciseModal(target, curState, false);
+      });
+      document.body.appendChild(fab);
+      exDrawer.fabEl = fab;
+    }
+    if (exDrawer.fabEl) {
+      exDrawer.fabEl.textContent = '课中作业 ' + done + '/' + total;
+      exDrawer.fabEl.setAttribute('aria-expanded', exDrawer.open ? 'true' : 'false');
+    }
+    if (exDrawer.open && exDrawer.drawerEl) {
+      var pills = exDrawer.drawerEl.querySelectorAll('.crs-ex-drawer-tab');
+      pills.forEach(function (pill) {
+        var pid = pill.getAttribute('data-ex-id');
+        var exItem = state.exercises.find(function (x) { return x.id === pid; });
+        if (!exItem) return;
+        pill.classList.toggle('is-done', !!exItem.submitted);
+        pill.classList.toggle('active', pid === exDrawer.activeExId);
+      });
+    }
+  }
 
+  function ensureExerciseDrawerShell() {
+    if (exDrawer.drawerEl) return exDrawer.drawerEl;
     var wrap = document.createElement('div');
-    wrap.className = 'crs-ex-modal-body';
-    var promptP = document.createElement('p');
-    promptP.textContent = ex.prompt || '';
-    wrap.appendChild(promptP);
+    wrap.id = 'crs-ex-drawer';
+    wrap.className = 'crs-ex-drawer';
+    wrap.hidden = true;
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'false');
+    wrap.setAttribute('aria-label', '课中作业抽屉');
+    var panel = document.createElement('aside');
+    panel.className = 'crs-ex-drawer-panel';
+    wrap.appendChild(panel);
+    document.body.appendChild(wrap);
+    exDrawer.drawerEl = wrap;
 
-    var ans = ex.answer || {};
+    if (!exDrawer.keyBound) {
+      exDrawer.keyBound = true;
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && exDrawer.open) {
+          closeExerciseDrawer(false);
+        }
+      });
+    }
+    return wrap;
+  }
+
+  function mountDrawerRichEditor(container, initialMd, placeholderText, onValChange) {
+    var host = document.createElement('div');
+    host.className = 'crs-ex-editor-host';
+    container.appendChild(host);
+    var holder = { value: String(initialMd || '') };
+    var seq = ++exDrawer.editorSeq;
+    if (global.CourseEditor && typeof global.CourseEditor.mount === 'function') {
+      global.CourseEditor.mount(host, {
+        initialMarkdown: holder.value,
+        placeholder: placeholderText || '支持加粗、列表、表格与直接粘贴截图…',
+        onChange: function (val) {
+          holder.value = String(val == null ? '' : val);
+          if (typeof onValChange === 'function') onValChange(holder.value);
+        },
+      }).then(function (inst) {
+        if (exDrawer.editorSeq === seq && exDrawer.open) {
+          exDrawer.editor = inst;
+        } else if (inst && typeof inst.destroy === 'function') {
+          inst.destroy();
+        }
+      }).catch(function () {});
+    } else {
+      var ta = document.createElement('textarea');
+      ta.className = 'crs-textarea';
+      ta.rows = 5;
+      ta.value = holder.value;
+      ta.placeholder = placeholderText || '写下你的作答内容…';
+      ta.addEventListener('input', function () {
+        holder.value = ta.value;
+        if (typeof onValChange === 'function') onValChange(holder.value);
+      });
+      host.appendChild(ta);
+    }
+    return function () {
+      if (exDrawer.editor && typeof exDrawer.editor.getValue === 'function') {
+        holder.value = String(exDrawer.editor.getValue() || '');
+      }
+      return holder.value.trim();
+    };
+  }
+
+  function openInlineExerciseModal(ex, state, fromAuto) {
+    if (!ex || typeof document === 'undefined' || !document.body) return;
+    if (exDrawer.open && exDrawer.activeExId && exDrawer.activeExId !== ex.id) {
+      cacheActiveDrawerDraft();
+    }
+    destroyDrawerEditor();
+
+    exDrawer.open = true;
+    exDrawer.activeExId = ex.id;
+    apRuntime.modalOpen = true;
+    if (fromAuto) {
+      exDrawer.wasPlaying = !!(apRuntime.audioEl && !apRuntime.audioEl.paused) || true;
+      if (apRuntime.audioEl) apRuntime.audioEl.pause();
+    } else {
+      exDrawer.wasPlaying = false;
+    }
+
+    var shell = ensureExerciseDrawerShell();
+    shell.hidden = false;
+    if (exDrawer.fabEl) exDrawer.fabEl.setAttribute('aria-expanded', 'true');
+    var panel = shell.querySelector('.crs-ex-drawer-panel');
+    panel.innerHTML = '';
+
+    // 顶栏：标题 + 跳到讲解处 + 收起抽屉
+    var head = document.createElement('div');
+    head.className = 'crs-ex-drawer-head';
+    var titleWrap = document.createElement('div');
+    titleWrap.className = 'crs-ex-drawer-title-wrap';
+    var h3 = document.createElement('h3');
+    h3.className = 'crs-ex-drawer-title';
+    h3.textContent = (ex.badge ? ex.badge + ' · ' : '') + ex.title;
+    titleWrap.appendChild(h3);
+    var headHint = document.createElement('div');
+    headHint.className = 'crs-lesson-meta';
+    headHint.textContent = '右侧抽屉不遮挡 PPT；可随时收起查看课件，草稿自动保留，支持加粗/表格/粘贴截图';
+    titleWrap.appendChild(headHint);
+    head.appendChild(titleWrap);
+
+    var headBtns = document.createElement('div');
+    headBtns.className = 'crs-actions-row';
+    var jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'crs-pill-btn crs-btn-sm';
+    jumpBtn.textContent = '跳到讲解处';
+    jumpBtn.addEventListener('click', function () {
+      var pageRoot = document.getElementById('courses-page-body');
+      var curState = global.CoursesPresenter && global.CoursesPresenter.state;
+      if (pageRoot && curState) apSeekTo(pageRoot, curState, Math.max(0, Number(ex.triggerSec || 0) - 5), true);
+    });
+    headBtns.appendChild(jumpBtn);
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'crs-pill-btn crs-btn-sm';
+    closeBtn.setAttribute('data-crs-drawer-act', 'collapse');
+    closeBtn.textContent = '收起 ▸';
+    closeBtn.addEventListener('click', function () { closeExerciseDrawer(false); });
+    headBtns.appendChild(closeBtn);
+    head.appendChild(headBtns);
+    panel.appendChild(head);
+
+    // 题目切换条（1..N）
+    var allEx = (state && Array.isArray(state.exercises)) ? state.exercises : [ex];
+    if (allEx.length > 1) {
+      var tabsBar = document.createElement('div');
+      tabsBar.className = 'crs-ex-drawer-tabs';
+      allEx.forEach(function (item, idx) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'crs-ex-drawer-tab' + (item.id === ex.id ? ' active' : '') + (item.submitted ? ' is-done' : '');
+        b.setAttribute('data-ex-id', item.id);
+        b.textContent = (item.submitted ? '✓ ' : '') + '第' + (idx + 1) + '题';
+        b.addEventListener('click', function () {
+          var curState = global.CoursesPresenter && global.CoursesPresenter.state;
+          var nextEx = (curState && curState.exercises || allEx).find(function (x) { return x.id === item.id; }) || item;
+          openInlineExerciseModal(nextEx, curState || state, false);
+        });
+        tabsBar.appendChild(b);
+      });
+      panel.appendChild(tabsBar);
+    }
+
+    // 主体滚动区
+    var body = document.createElement('div');
+    body.className = 'crs-ex-drawer-body crs-ex-modal-body';
+
+    var promptP = document.createElement('p');
+    promptP.className = 'crs-ex-prompt';
+    promptP.textContent = ex.prompt || '';
+    body.appendChild(promptP);
+
+    if (Array.isArray(ex.liveData) && ex.liveData.length) {
+      ex.liveData.forEach(function (ld) {
+        var ldBanner = document.createElement('div');
+        ldBanner.className = 'crs-notice-banner crs-notice-banner--ok';
+        ldBanner.textContent = '🏦 ' + ld.label + '：' + ld.value + (ld.subtext ? ('（' + ld.subtext + '）') : '');
+        body.appendChild(ldBanner);
+      });
+    }
+
+    var hasModalSecLinks = Array.isArray(ex.securityLinks) && ex.securityLinks.length;
+    var hasModalSiteLinks = Array.isArray(ex.siteLinks) && ex.siteLinks.length;
+    if (hasModalSecLinks || hasModalSiteLinks) {
+      var linksBox = document.createElement('div');
+      linksBox.className = 'crs-ex-sec-links-box';
+      var linksHint = document.createElement('div');
+      linksHint.className = 'crs-lesson-meta';
+      linksHint.textContent = hasModalSecLinks
+        ? '📊 直接在本站查看个股证券分析与三大报表（新标签打开，不中断听课）：'
+        : '📊 直接在本站查看实时市场数据（新标签打开，不中断听课）：';
+      linksBox.appendChild(linksHint);
+      var linksRow = document.createElement('div');
+      linksRow.className = 'crs-ex-sec-links';
+      if (hasModalSecLinks) {
+        ex.securityLinks.forEach(function (lk) {
+          var a = document.createElement('a');
+          a.className = 'crs-pill-btn crs-btn-sm';
+          a.href = '/?main=stock-analysis&code=' + encodeURIComponent(lk.code);
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = '📈 ' + lk.label + '（' + lk.code + '）↗';
+          linksRow.appendChild(a);
+        });
+      }
+      if (hasModalSiteLinks) {
+        ex.siteLinks.forEach(function (sl) {
+          var sa = document.createElement('a');
+          sa.className = 'crs-pill-btn crs-btn-sm';
+          sa.href = '/?main=' + encodeURIComponent(sl.page);
+          sa.target = '_blank';
+          sa.rel = 'noopener noreferrer';
+          sa.textContent = '📊 ' + sl.label + ' ↗';
+          linksRow.appendChild(sa);
+        });
+      }
+      linksBox.appendChild(linksRow);
+      body.appendChild(linksBox);
+    }
+
+    var ans = exDrawer.draftCache[ex.id] || ex.answer || {};
     var getAnswerFn = function () { return {}; };
 
     if (ex.type === 'checklist') {
@@ -958,12 +1284,12 @@
         lbl.appendChild(document.createTextNode(' ' + opt));
         grid.appendChild(lbl);
       });
-      wrap.appendChild(grid);
+      body.appendChild(grid);
       var otherInp = document.createElement('input');
       otherInp.className = 'crs-input';
       otherInp.value = ans.other || '';
       otherInp.placeholder = ex.otherPlaceholder || '其他补充…';
-      wrap.appendChild(otherInp);
+      body.appendChild(otherInp);
       getAnswerFn = function () {
         var picked = [];
         grid.querySelectorAll('input:checked').forEach(function (c) { picked.push(c.value); });
@@ -974,7 +1300,7 @@
       var box = document.createElement('div');
       box.className = 'crs-notice-banner';
       box.textContent = '🎲 ' + (v.desc || '');
-      wrap.appendChild(box);
+      body.appendChild(box);
       var choiceWrap = document.createElement('div');
       choiceWrap.className = 'crs-ex-choices';
       (ex.choices || ['玩', '不玩']).forEach(function (ch) {
@@ -989,36 +1315,26 @@
         lbl.appendChild(document.createTextNode(' ' + ch));
         choiceWrap.appendChild(lbl);
       });
-      wrap.appendChild(choiceWrap);
-      var reasonTa = document.createElement('textarea');
-      reasonTa.className = 'crs-textarea';
-      reasonTa.rows = 3;
-      reasonTa.value = ans.reason || '';
-      reasonTa.placeholder = ex.reasonPlaceholder || '写下你的判断理由…';
-      wrap.appendChild(reasonTa);
+      body.appendChild(choiceWrap);
+      var getDiceMd = mountDrawerRichEditor(body, ans.reason || '', ex.reasonPlaceholder || '写下你的判断理由（支持排版与粘贴截图）…');
       if (ex.submitted && v.expected) {
         var rev = document.createElement('div');
         rev.className = 'crs-notice-banner crs-notice-banner--ok';
         rev.textContent = v.expected;
-        wrap.appendChild(rev);
+        body.appendChild(rev);
       }
       getAnswerFn = function () {
         var sel = choiceWrap.querySelector('input:checked');
-        return { variantKey: v.key || '', choice: sel ? sel.value : '', reason: reasonTa.value.trim() };
+        return { variantKey: v.key || '', choice: sel ? sel.value : '', reason: getDiceMd() };
       };
     } else if (ex.type === 'return_survey') {
       var rateInp = document.createElement('input');
       rateInp.className = 'crs-input';
       rateInp.value = ans.rate || '';
       rateInp.placeholder = '输入你认为适当的年化收益率，例如：8% 或 10%';
-      wrap.appendChild(rateInp);
-      var rTa = document.createElement('textarea');
-      rTa.className = 'crs-textarea';
-      rTa.rows = 3;
-      rTa.value = ans.reason || '';
-      rTa.placeholder = ex.reasonPlaceholder || '写下你的理由…';
-      wrap.appendChild(rTa);
-      getAnswerFn = function () { return { rate: rateInp.value.trim(), reason: rTa.value.trim() }; };
+      body.appendChild(rateInp);
+      var getSurveyMd = mountDrawerRichEditor(body, ans.reason || '', ex.reasonPlaceholder || '写下你的理由（支持排版与粘贴截图）…');
+      getAnswerFn = function () { return { rate: rateInp.value.trim(), reason: getSurveyMd() }; };
     } else if (ex.type === 'classify_from_ex1') {
       var ex1 = (state.exercises || []).find(function (x) { return x.type === 'checklist'; });
       var items = (ex1 && ex1.answer && Array.isArray(ex1.answer.selected)) ? ex1.answer.selected.slice() : [];
@@ -1047,41 +1363,92 @@
         row.appendChild(sel);
         rowsDiv.appendChild(row);
       });
-      wrap.appendChild(rowsDiv);
-      var noteTa = document.createElement('textarea');
-      noteTa.className = 'crs-textarea';
-      noteTa.rows = 3;
-      noteTa.value = ans.note || '';
-      noteTa.placeholder = ex.notePlaceholder || '写下复盘体会…';
-      wrap.appendChild(noteTa);
+      body.appendChild(rowsDiv);
+      var getClsMd = mountDrawerRichEditor(body, ans.note || '', ex.notePlaceholder || '写下复盘体会（支持排版与粘贴截图）…');
       getAnswerFn = function () {
         var cls = {};
         rowsDiv.querySelectorAll('select[data-cls-item]').forEach(function (s) {
           if (s.value) cls[s.getAttribute('data-cls-item')] = s.value;
         });
-        return { classification: cls, note: noteTa.value.trim() };
+        return { classification: cls, note: getClsMd() };
+      };
+    } else if (ex.type === 'single_choice') {
+      var scWrap = document.createElement('div');
+      scWrap.className = 'crs-ex-choices';
+      (ex.choices || []).forEach(function (ch) {
+        var lbl = document.createElement('label');
+        lbl.className = 'crs-ex-chip';
+        var rad = document.createElement('input');
+        rad.type = 'radio';
+        rad.name = 'crs-single-choice';
+        rad.value = ch;
+        rad.checked = ans.choice === ch;
+        lbl.appendChild(rad);
+        lbl.appendChild(document.createTextNode(' ' + ch));
+        scWrap.appendChild(lbl);
+      });
+      body.appendChild(scWrap);
+      var getScMd = mountDrawerRichEditor(body, ans.reason || '', ex.reasonPlaceholder || '写下你的判断依据或算账过程（支持加粗、列表、表格与粘贴截图）…');
+      getAnswerFn = function () {
+        var sel = scWrap.querySelector('input:checked');
+        return { choice: sel ? sel.value : '', reason: getScMd() };
+      };
+    } else {
+      var getFreeMd = mountDrawerRichEditor(body, ans.text || ans.reason || '', ex.placeholder || ex.reasonPlaceholder || '写下你的作答内容（支持加粗、列表、表格与粘贴截图）…');
+      getAnswerFn = function () {
+        return { text: getFreeMd() };
       };
     }
 
-    Promise.resolve(global.projectModal({
-      title: (ex.badge ? ex.badge + ' · ' : '') + ex.title,
-      wide: true,
-      buildContent: function (bodyEl) { bodyEl.appendChild(wrap); },
-      confirmText: '保存并继续播放',
-      cancelText: '稍后再做',
-      onConfirm: function () {
-        apRuntime.modalOpen = false;
-        apRuntime.triggeredExIds.add(ex.id);
-        global.CoursesPresenter.saveExerciseAnswer(ex.id, getAnswerFn(), true).then(function () {
-          if (wasPlaying && apRuntime.audioEl) apRuntime.audioEl.play().catch(function () {});
-        });
-      },
-    })).then(function (confirmed) {
-      apRuntime.modalOpen = false;
-      if (!confirmed && wasPlaying && apRuntime.audioEl) apRuntime.audioEl.play().catch(function () {});
-    }).catch(function () {
-      apRuntime.modalOpen = false;
+    exDrawer.getAnswerFn = getAnswerFn;
+    panel.appendChild(body);
+
+    // 底部操作栏
+    var foot = document.createElement('div');
+    foot.className = 'crs-ex-drawer-foot';
+    var keepBtn = document.createElement('button');
+    keepBtn.type = 'button';
+    keepBtn.className = 'crs-pill-btn';
+    keepBtn.textContent = '收起继续看课';
+    keepBtn.addEventListener('click', function () { closeExerciseDrawer(true); });
+    foot.appendChild(keepBtn);
+
+    var saveCluster = document.createElement('div');
+    saveCluster.className = 'crs-actions-row';
+
+    var saveOnlyBtn = document.createElement('button');
+    saveOnlyBtn.type = 'button';
+    saveOnlyBtn.className = 'crs-pill-btn';
+    saveOnlyBtn.textContent = '保存本题';
+    saveOnlyBtn.addEventListener('click', function () {
+      var payload = getAnswerFn();
+      apRuntime.triggeredExIds.add(ex.id);
+      delete exDrawer.draftCache[ex.id];
+      global.CoursesPresenter.saveExerciseAnswer(ex.id, payload, true).then(function (res) {
+        if (res && res.exercise && exDrawer.open && exDrawer.activeExId === ex.id) {
+          openInlineExerciseModal(res.exercise, global.CoursesPresenter.state, false);
+        }
+      });
     });
+    saveCluster.appendChild(saveOnlyBtn);
+
+    var savePlayBtn = document.createElement('button');
+    savePlayBtn.type = 'button';
+    savePlayBtn.className = 'crs-pill-btn crs-pill-btn--primary';
+    savePlayBtn.textContent = '保存并继续播放 ▶';
+    savePlayBtn.addEventListener('click', function () {
+      var payload = getAnswerFn();
+      apRuntime.triggeredExIds.add(ex.id);
+      delete exDrawer.draftCache[ex.id];
+      global.CoursesPresenter.saveExerciseAnswer(ex.id, payload, true).then(function () {
+        closeExerciseDrawer(false);
+        if (apRuntime.audioEl) apRuntime.audioEl.play().catch(function () {});
+      });
+    });
+    saveCluster.appendChild(savePlayBtn);
+
+    foot.appendChild(saveCluster);
+    panel.appendChild(foot);
   }
 
   function hydrateAudioPptPlayer(root, state) {
@@ -1209,6 +1576,7 @@
     root.innerHTML = html;
     hydrateAudioPptPlayer(root, state);
     hydrateMarkdownAndEditor(root, state);
+    syncExerciseDrawerUi(state);
   }
 
   function syncUrl(push) {

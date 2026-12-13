@@ -337,10 +337,13 @@ async function main() {
         assert.strictEqual(document.getElementById('mvi-status').hidden, true, '市场周期内联状态栏应保持 hidden');
         assert.strictEqual(document.getElementById('home-mvi-status').hidden, true, '首页内联状态栏应保持 hidden');
 
-        // 4) 首页点击某张指数卡片 -> 切到市场周期并加载该指数历史
+        // 4) 首页点击某张指数卡片 -> 切到市场周期并加载该指数历史（等待异步历史回调彻底完成再关闭 JSDOM）
         const firstCard = document.querySelector('#home-mvi-cards .mvi-card[data-mvi-index="000001.SH"]');
         userEvents.click(window, firstCard);
-        await new Promise((r) => setTimeout(r, 40));
+        for (let i = 0; i < 40 && (historyCalls.length === 0 || (window.mviState && window.mviState.loadingHistory)); i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 30));
         assert.strictEqual(switchedTo[0], 'market-volatility', '点击首页常见指数卡片应进入市场周期页');
         assert.strictEqual(window.mviState.selectedCode, '000001.SH');
         assert.strictEqual(historyCalls[0], '000001.SH');

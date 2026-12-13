@@ -56,7 +56,7 @@ check('导出 PDF 改走同源原生 @media print（零导出 iframe、零内联
   assert.ok(!/#vditorExportIframe/.test(css), '不再残留废弃的 #vditorExportIframe');
 });
 
-check('全站严格 CSP 不放宽内联策略，且仅开放四大视频白名单 frame-src（不放宽 media-src）', () => {
+check('全站严格 CSP 不放宽内联策略，仅开放四大视频白名单 frame-src 与同源 blob media-src', () => {
   const security = read('server/middleware/security.js');
   assert.ok(/script-src-attr 'none'/.test(security) && /style-src-attr 'none'/.test(security),
     '内联脚本与内联样式策略不得放开');
@@ -65,7 +65,8 @@ check('全站严格 CSP 不放宽内联策略，且仅开放四大视频白名�
     'script-src 仍只允许同源外部脚本与 HTML 内联哈希');
   assert.ok(/frame-src 'self' https:\/\/player\.bilibili\.com https:\/\/v\.qq\.com https:\/\/player\.youku\.com https:\/\/www\.youtube-nocookie\.com/.test(security),
     'frame-src 必须精确限定四大视频白名单');
-  assert.ok(!/['"]media-src\b/.test(security), '已确认本站不托管音视频，不得放宽 media-src');
+  assert.ok(/"media-src 'self' blob:"/.test(security),
+    'media-src 仅允许同源与本机课程音频 blob:，严禁放开第三方音视频源');
 });
 
 const failed = tests.filter(t => t[0] === 'FAIL');

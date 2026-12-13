@@ -574,7 +574,7 @@ function buildJsdomReaderEnv() {
       assert.ok(csp.includes("style-src-attr 'none'"));
       assert.ok(!csp.includes("'unsafe-inline'"));
       assert.ok(csp.includes("frame-src 'self' https://player.bilibili.com https://v.qq.com https://player.youku.com https://www.youtube-nocookie.com"));
-      assert.ok(!csp.includes('media-src'));
+      assert.ok(csp.includes("media-src 'self' blob:") && !/media-src[^;]*(?:\*|https?:)/.test(csp));
 
       // AC-11: my-drafts 与失权后 my-readonly-drafts
       const draftArt = await httpRequest(baseUrl, 'POST', '/api/knowledge/articles', {

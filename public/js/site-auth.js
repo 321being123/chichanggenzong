@@ -17,6 +17,7 @@
     permissions: [],
     actions: {},
     capabilities: {},
+    siteFeatures: { coursesPublic: false },
     profile: null,
     loaded: false,
     sessionEpoch: 0,
@@ -25,7 +26,17 @@
 
   var inFlightRefresh = null;
 
-  function normalizeProfile(raw) {
+  function normalizeSiteFeatures(raw, fallback) {
+    var base = (fallback && typeof fallback === 'object') ? fallback : { coursesPublic: false };
+    var src = raw && raw.siteFeatures && typeof raw.siteFeatures === 'object' ? raw.siteFeatures : null;
+    if (!src) return { coursesPublic: Boolean(base.coursesPublic) };
+    return {
+      coursesPublic: Boolean(src.coursesPublic),
+    };
+  }
+
+  function normalizeProfile(raw, prevSiteFeatures) {
+    var siteFeatures = normalizeSiteFeatures(raw, prevSiteFeatures);
     if (!raw || !raw.username) {
       return {
         username: null,
@@ -35,6 +46,7 @@
         permissions: [],
         actions: {},
         capabilities: {},
+        siteFeatures: siteFeatures,
         profile: null,
       };
     }
@@ -52,6 +64,7 @@
       permissions: perms,
       actions: actions,
       capabilities: (raw.capabilities && typeof raw.capabilities === 'object') ? Object.assign({}, raw.capabilities) : {},
+      siteFeatures: siteFeatures,
       profile: raw,
     };
   }
@@ -68,11 +81,13 @@
   }
 
   function setProfile(raw, meta) {
-    var next = normalizeProfile(raw);
+    var next = normalizeProfile(raw, state.siteFeatures);
     var prevUser = state.username;
     var prevIdentity = state.accountIdentity;
     var prevPermsKey = state.permissions.slice().sort().join(',');
     var nextPermsKey = next.permissions.slice().sort().join(',');
+    var prevFeaturesKey = JSON.stringify(state.siteFeatures || {});
+    var nextFeaturesKey = JSON.stringify(next.siteFeatures || {});
     var accountChanged = (prevUser !== next.username) || (prevIdentity !== next.accountIdentity);
     if (accountChanged) state.sessionEpoch += 1;
 
@@ -83,6 +98,7 @@
     state.permissions = next.permissions;
     state.actions = next.actions;
     state.capabilities = next.capabilities;
+    state.siteFeatures = next.siteFeatures;
     state.profile = next.profile;
     state.loaded = true;
     state.lastRefreshedAt = Date.now();
@@ -93,16 +109,18 @@
         previousIdentity: prevIdentity,
         username: state.username,
         accountIdentity: state.accountIdentity,
+        siteFeatures: Object.assign({}, state.siteFeatures),
         sessionEpoch: state.sessionEpoch,
         reason: (meta && meta.reason) || 'sync',
       });
     }
-    if (prevPermsKey !== nextPermsKey || (meta && meta.forceNotify)) {
+    if (prevPermsKey !== nextPermsKey || prevFeaturesKey !== nextFeaturesKey || (meta && meta.forceNotify)) {
       dispatch('site:permissions-updated', {
         username: state.username,
         accountIdentity: state.accountIdentity,
         permissions: state.permissions.slice(),
         actions: Object.assign({}, state.actions),
+        siteFeatures: Object.assign({}, state.siteFeatures),
         staff: state.staff,
         reason: (meta && meta.reason) || 'sync',
       });
@@ -125,6 +143,11 @@
   function hasAnyAction(codes) {
     if (!Array.isArray(codes) || !codes.length) return false;
     return codes.some(function (c) { return hasAction(c); });
+  }
+
+  function hasSiteFeature(key) {
+    if (!key) return false;
+    return Boolean(state.siteFeatures && state.siteFeatures[String(key)]);
   }
 
   async function refreshProfile(opts) {
@@ -178,6 +201,8 @@
   global.SiteAuth = {
     hasAction: hasAction,
     hasAnyAction: hasAnyAction,
+    hasSiteFeature: hasSiteFeature,
+    getSiteFeatures: function () { return Object.assign({}, state.siteFeatures); },
     isLoggedIn: function () { return Boolean(state.username); },
     isStaff: function () { return Boolean(state.username && state.staff); },
     getUsername: function () { return state.username; },

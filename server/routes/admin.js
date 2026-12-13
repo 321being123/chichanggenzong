@@ -848,6 +848,7 @@ const SETTINGS_KEY_PERMISSIONS = {
   register_open: 'settings.write',
   register_code: 'settings.write',
   require_email: 'settings.write',
+  courses_public: 'settings.write',
   external_api: 'integrations.write',
 };
 
@@ -856,14 +857,16 @@ router.get('/settings', asyncHandler(async (req, res) => {
   const canReadIntegrations = accessControl.hasPermission(req.authUser, 'integrations.read');
   const out = {};
   if (canReadSettings) {
-    const [regOpen, regCode, email] = await Promise.all([
+    const [regOpen, regCode, email, coursesPublic] = await Promise.all([
       getConfig('register_open', '1'),
       getConfig('register_code', REGISTER_CODE || ''),
       getConfig('require_email', '0'),
+      getConfig('courses_public', '0'),
     ]);
     out.register_open = regOpen;
     out.register_code = regCode;
     out.require_email = email;
+    out.courses_public = coursesPublic;
   }
   if (canReadIntegrations) {
     out.external_apis = await getExternalApiSettings();
@@ -917,6 +920,9 @@ router.put('/settings', asyncHandler(async (req, res) => {
   }
   if (Object.prototype.hasOwnProperty.call(b, 'require_email')) {
     configWrites.push({ key: 'require_email', value: (b.require_email === true || b.require_email === '1') ? '1' : '0' });
+  }
+  if (Object.prototype.hasOwnProperty.call(b, 'courses_public')) {
+    configWrites.push({ key: 'courses_public', value: (b.courses_public === true || b.courses_public === '1') ? '1' : '0' });
   }
 
   // 4) 站点配置与审计同一事务提交；外部 API 凭据沿用既有加密保存链路并严格审计

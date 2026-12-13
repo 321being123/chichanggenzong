@@ -47,8 +47,9 @@ async function checkAuth() {
     const d = await r.json();
     if (!d.username) {
       username = null; myProfile = null; accountIdentity = '';
-      if (window.SiteAuth) window.SiteAuth.clear('guest');
-      invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache(); window.renderTopUser(null); return false;
+      invalidateIfChanged(); window.stopNotificationPolling(); window.clearNotificationCache();
+      if (window.SiteAuth) window.SiteAuth.setProfile(d, { reason: 'guest' });
+      window.renderTopUser(null); return false;
     }
     username = d.username;
     myProfile = d;

@@ -8,7 +8,7 @@ const fs = require('fs');
 const multer = require('multer');
 const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
-const { requireLogin, requireAnyPermission, setPrivateNoStore } = require('../middleware/auth');
+const { requireLogin, optionalLogin, requireAnyPermission, setPrivateNoStore } = require('../middleware/auth');
 const courseService = require('../application/courseService');
 const attachmentService = require('../application/courseAttachmentService');
 const mediaService = require('../application/courseMediaService');
@@ -16,10 +16,43 @@ const qaService = require('../application/courseQaService');
 
 const router = express.Router();
 
-// 在线课程当前处于灰度测试期：前台全部接口统一要求登录并持有 course.access（或全局 course.admin_all）；
-// 附件读写另放行 course.grade 以便后台纯批改助教查看学生作业图与上传批注图（服务层仍严格按六项裁决函数逐课隔离）。
-const requireCourseFrontendAccess = requireAnyPermission(['course.access', 'course.admin_all']);
-const requireCourseAttachmentAccess = requireAnyPermission(['course.access', 'course.admin_all', 'course.grade']);
+// 在线课程门禁受系统设置 courses_public 控制（默认 '0' 灰度期）：
+// - courses_public = '0'（默认灰度期）：前台全部接口要求登录并持有 course.access / course.admin_all（附件另放行 course.grade）。
+// - courses_public = '1'（全站展示开启）：公开读路由允许游客可选登录，登录写/本人路由仅需登录；
+//   所有课程级门槛（public / login / paid_member / enrolled_only / 免费试看 / 作业与互看）仍由服务层六项统一裁决函数严格把关。
+function makeCourseReadGuard(perms) {
+  const permGuard = requireAnyPermission(perms);
+  return [
+    asyncHandler(async (req, res, next) => {
+      req._coursesPublicEnabled = await courseService.isCoursesPublicEnabled();
+      next();
+    }),
+    (req, res, next) => {
+      if (req._coursesPublicEnabled) return optionalLogin(req, res, next);
+      return requireLogin(req, res, next);
+    },
+    (req, res, next) => {
+      if (req._coursesPublicEnabled) return next();
+      return permGuard(req, res, next);
+    },
+  ];
+}
+
+function makeCourseLoginGuard(perms) {
+  const permGuard = requireAnyPermission(perms);
+  return [
+    requireLogin,
+    asyncHandler(async (req, res, next) => {
+      if (await courseService.isCoursesPublicEnabled()) return next();
+      return permGuard(req, res, next);
+    }),
+  ];
+}
+
+const requireCourseReadAccess = makeCourseReadGuard(['course.access', 'course.admin_all']);
+const requireCourseAttachmentReadAccess = makeCourseReadGuard(['course.access', 'course.admin_all', 'course.grade']);
+const requireCourseLoginAccess = makeCourseLoginGuard(['course.access', 'course.admin_all']);
+const requireCourseAttachmentWriteAccess = makeCourseLoginGuard(['course.access', 'course.admin_all', 'course.grade']);
 
 const uploadRateLimit = rateLimit({
   prefix: 'course-attachment-upload',
@@ -93,18 +126,18 @@ function etagMatches(ifNoneMatchHeader, etag) {
 
 // ---------- 固定路径优先注册 ----------
 
-// 1. 课程大厅列表（灰度期须登录并具备 course.access / course.admin_all）
-router.get('/', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+// 1. 课程大厅列表（灰度期须登录并具备 course.access / course.admin_all；全站展示开启后允许游客浏览公开课列表）
+router.get('/', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await courseService.listCourses(req.authUser));
+    res.json(await courseService.listCourses(req.authUser || null));
   } catch (err) {
     sendError(res, err);
   }
 }));
 
-// 2. 独立本人历史作业列表与详情（不受课程/课时归档或会员到期影响）
-router.get('/my-homeworks', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+// 2. 独立本人历史作业列表与详情（不受课程/课时归档或会员到期影响；必须登录）
+router.get('/my-homeworks', ...requireCourseLoginAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.listMyHomeworks(req.authUser));
@@ -113,7 +146,7 @@ router.get('/my-homeworks', requireLogin, requireCourseFrontendAccess, asyncHand
   }
 }));
 
-router.get('/my-homeworks/:homeworkId', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/my-homeworks/:homeworkId', ...requireCourseLoginAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.getMyHomeworkDetail(req.authUser, req.params.homeworkId));
@@ -122,11 +155,10 @@ router.get('/my-homeworks/:homeworkId', requireLogin, requireCourseFrontendAcces
   }
 }));
 
-// 3. 受控图片上传（严格顺序：requireLogin -> requireCourseAttachmentAccess -> uploadRateLimit -> admissionGuard -> multer -> service）
+// 3. 受控图片上传（严格顺序：requireCourseAttachmentWriteAccess -> uploadRateLimit -> admissionGuard -> multer -> service）
 router.post(
   '/attachments',
-  requireLogin,
-  requireCourseAttachmentAccess,
+  ...requireCourseAttachmentWriteAccess,
   uploadRateLimit,
   (req, res, next) => attachmentService.defaultAdmissionController.middleware(req, res, next),
   handleMulterSingle('file'),
@@ -148,7 +180,7 @@ router.post(
 );
 
 // 4. 受控图片读取（严格先实时鉴权，后比对私有 ETag 返回 304）
-router.get('/attachments/:id', requireLogin, requireCourseAttachmentAccess, asyncHandler(async (req, res) => {
+router.get('/attachments/:id', ...requireCourseAttachmentReadAccess, asyncHandler(async (req, res) => {
   try {
     const fileInfo = await attachmentService.readAttachmentForRequest({
       actor: req.authUser || null,
@@ -179,27 +211,27 @@ router.get('/attachments/:id', requireLogin, requireCourseAttachmentAccess, asyn
   }
 }));
 
-// ---------- 动态课程与课时路由（灰度期统一校验 course.access / course.admin_all） ----------
+// ---------- 动态课程与课时路由 ----------
 
-router.get('/:courseId', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await courseService.getCourseDetail(req.authUser, req.params.courseId));
+    res.json(await courseService.getCourseDetail(req.authUser || null, req.params.courseId));
   } catch (err) {
     sendError(res, err);
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await courseService.getLessonDetail(req.authUser, req.params.courseId, req.params.lessonId));
+    res.json(await courseService.getLessonDetail(req.authUser || null, req.params.courseId, req.params.lessonId));
   } catch (err) {
     sendError(res, err);
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/view', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/view', ...requireCourseLoginAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.markLessonViewed(req.authUser, req.params.courseId, req.params.lessonId));
@@ -208,7 +240,7 @@ router.post('/:courseId/lessons/:lessonId/view', requireLogin, requireCourseFron
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/complete', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/complete', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.toggleLessonComplete(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
@@ -217,7 +249,7 @@ router.post('/:courseId/lessons/:lessonId/complete', requireLogin, requireCourse
   }
 }));
 
-router.put('/:courseId/lessons/:lessonId/homework/draft', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.put('/:courseId/lessons/:lessonId/homework/draft', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.saveHomeworkDraft(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
@@ -226,7 +258,7 @@ router.put('/:courseId/lessons/:lessonId/homework/draft', requireLogin, requireC
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/homework/submit', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/homework/submit', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.submitHomework(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
@@ -235,7 +267,7 @@ router.post('/:courseId/lessons/:lessonId/homework/submit', requireLogin, requir
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/homework/withdraw', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/homework/withdraw', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.withdrawHomework(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
@@ -244,7 +276,7 @@ router.post('/:courseId/lessons/:lessonId/homework/withdraw', requireLogin, requ
   }
 }));
 
-router.patch('/:courseId/lessons/:lessonId/homework/peer-opt-out', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.patch('/:courseId/lessons/:lessonId/homework/peer-opt-out', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.updatePeerOptOut(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
@@ -253,7 +285,7 @@ router.patch('/:courseId/lessons/:lessonId/homework/peer-opt-out', requireLogin,
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/peer-homeworks', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/peer-homeworks', ...requireCourseLoginAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.listPeerHomeworks(req.authUser, req.params.courseId, req.params.lessonId, req.query || {}));
@@ -262,7 +294,7 @@ router.get('/:courseId/lessons/:lessonId/peer-homeworks', requireLogin, requireC
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/peer-homeworks/:homeworkId', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/peer-homeworks/:homeworkId', ...requireCourseLoginAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await courseService.getPeerHomeworkDetail(
@@ -304,9 +336,9 @@ function sendControlledMediaFile(req, res, fileInfo) {
   stream.pipe(res);
 }
 
-router.get('/:courseId/lessons/:lessonId/media/init', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/init', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   try {
-    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'init');
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser || null, req.params.courseId, req.params.lessonId, 'init');
     sendControlledMediaFile(req, res, fileInfo);
   } catch (err) {
     setPrivateNoStore(res);
@@ -314,9 +346,9 @@ router.get('/:courseId/lessons/:lessonId/media/init', requireLogin, requireCours
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/media/seg/:segIndex', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/seg/:segIndex', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   try {
-    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'seg', req.params.segIndex);
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser || null, req.params.courseId, req.params.lessonId, 'seg', req.params.segIndex);
     sendControlledMediaFile(req, res, fileInfo);
   } catch (err) {
     setPrivateNoStore(res);
@@ -324,10 +356,10 @@ router.get('/:courseId/lessons/:lessonId/media/seg/:segIndex', requireLogin, req
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/media/playlist.m3u8', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/playlist.m3u8', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    const m3u8 = await mediaService.buildHlsPlaylistForLesson(req.authUser, req.params.courseId, req.params.lessonId);
+    const m3u8 = await mediaService.buildHlsPlaylistForLesson(req.authUser || null, req.params.courseId, req.params.lessonId);
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.status(200).send(m3u8);
@@ -336,9 +368,9 @@ router.get('/:courseId/lessons/:lessonId/media/playlist.m3u8', requireLogin, req
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/media/slide/:index', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/slide/:index', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   try {
-    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'slide', req.params.index);
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser || null, req.params.courseId, req.params.lessonId, 'slide', req.params.index);
     sendControlledMediaFile(req, res, fileInfo);
   } catch (err) {
     setPrivateNoStore(res);
@@ -346,9 +378,9 @@ router.get('/:courseId/lessons/:lessonId/media/slide/:index', requireLogin, requ
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/media/thumb/:index', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/thumb/:index', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   try {
-    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'thumb', req.params.index);
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser || null, req.params.courseId, req.params.lessonId, 'thumb', req.params.index);
     sendControlledMediaFile(req, res, fileInfo);
   } catch (err) {
     setPrivateNoStore(res);
@@ -356,9 +388,9 @@ router.get('/:courseId/lessons/:lessonId/media/thumb/:index', requireLogin, requ
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/media/asset/:filename', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/media/asset/:filename', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   try {
-    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'asset', req.params.filename);
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser || null, req.params.courseId, req.params.lessonId, 'asset', req.params.filename);
     sendControlledMediaFile(req, res, fileInfo);
   } catch (err) {
     setPrivateNoStore(res);
@@ -368,16 +400,16 @@ router.get('/:courseId/lessons/:lessonId/media/asset/:filename', requireLogin, r
 
 // ---------- 第三阶段：课中随堂弹点作业与课后问答 ----------
 
-router.get('/:courseId/lessons/:lessonId/exercises', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/exercises', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await qaService.getLessonExercises(req.authUser, req.params.courseId, req.params.lessonId));
+    res.json(await qaService.getLessonExercises(req.authUser || null, req.params.courseId, req.params.lessonId));
   } catch (err) {
     sendError(res, err);
   }
 }));
 
-router.put('/:courseId/lessons/:lessonId/exercises/:exerciseId', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.put('/:courseId/lessons/:lessonId/exercises/:exerciseId', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     res.json(await qaService.saveLessonExerciseAnswer(
@@ -388,16 +420,16 @@ router.put('/:courseId/lessons/:lessonId/exercises/:exerciseId', requireLogin, r
   }
 }));
 
-router.get('/:courseId/lessons/:lessonId/questions', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+router.get('/:courseId/lessons/:lessonId/questions', ...requireCourseReadAccess, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await qaService.listLessonQuestions(req.authUser, req.params.courseId, req.params.lessonId, req.query || {}));
+    res.json(await qaService.listLessonQuestions(req.authUser || null, req.params.courseId, req.params.lessonId, req.query || {}));
   } catch (err) {
     sendError(res, err);
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/questions', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/questions', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     const created = await qaService.createLessonQuestion(req.authUser, req.params.courseId, req.params.lessonId, req.body || {});
@@ -407,7 +439,7 @@ router.post('/:courseId/lessons/:lessonId/questions', requireLogin, requireCours
   }
 }));
 
-router.post('/:courseId/lessons/:lessonId/questions/:questionId/replies', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+router.post('/:courseId/lessons/:lessonId/questions/:questionId/replies', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
     const created = await qaService.replyLessonQuestion(

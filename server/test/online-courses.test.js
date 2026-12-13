@@ -119,6 +119,7 @@ async function main() {
     const coursesRouter = require('../routes/courses');
     const adminCoursesRouter = require('../routes/adminCourses');
     const notificationsRouter = require('../routes/notifications');
+    let lazyAdminRouter = null;
 
     await accessControl.syncBuiltinRoles();
 
@@ -169,6 +170,7 @@ async function main() {
     app.use(securityHeaders);
     app.use('/api', authRouter);
     app.use('/api/admin/courses', adminCoursesRouter);
+    app.use('/api/admin', (req, res, next) => (lazyAdminRouter ? lazyAdminRouter(req, res, next) : next()));
     app.use('/api/courses', coursesRouter);
     app.use('/api/notifications', notificationsRouter);
     app.use(errorHandler);
@@ -1114,6 +1116,115 @@ async function main() {
       const wildcard = await teacher1.cli.get('/api/admin/courses/users?q=%25%25%25');
       assert.strictEqual(wildcard.status, 200);
       assert.strictEqual(wildcard.data.items.length, 0, 'LIKE 通配符 % 必须转义，不得当作通配符扫全表');
+    });
+
+    // =========================================================================
+    // 系统设置「全站展示在线课程（courses_public）」开关全链路与灰度回退回归
+    // =========================================================================
+    await check('系统设置 courses_public 开关：权限校验、/api/me 与 /api/config 同源下发、游客/普通用户放行与单课门槛保底、关闭回退灰度', async () => {
+      lazyAdminRouter = require('../routes/admin');
+      // 准备一节免费试看课与一节非试看付费课（均挂在已发布的付费会员课 course1Id 下）
+      const previewLessonRes = await teacher1.cli.post(`/api/admin/courses/${course1Id}/lessons`, {
+        chapterId: chapter1Id,
+        title: '全站展示试看导学',
+        status: 'published',
+        isFreePreview: true,
+        assignmentMode: 'none',
+        lectureMarkdown: '试看公开讲义正文',
+      });
+      assert.strictEqual(previewLessonRes.status, 201);
+      const previewLessonId = previewLessonRes.data.lesson.id;
+
+      const paidOnlyLessonRes = await teacher1.cli.post(`/api/admin/courses/${course1Id}/lessons`, {
+        chapterId: chapter1Id,
+        title: '付费会员专属深研',
+        status: 'published',
+        isFreePreview: false,
+        assignmentMode: 'optional',
+        lectureMarkdown: '付费专享私密讲义',
+      });
+      assert.strictEqual(paidOnlyLessonRes.status, 201);
+      const paidOnlyLessonId = paidOnlyLessonRes.data.lesson.id;
+
+      // 1) 默认关闭态：settings / me / config 全部返回关闭，游客 401、无灰度权限用户 403
+      const initSettings = await owner.cli.get('/api/admin/settings');
+      assert.strictEqual(initSettings.status, 200);
+      assert.strictEqual(initSettings.data.courses_public, '0', '默认 courses_public 应为 0');
+      const initGuestMe = await guestCli.get('/api/me');
+      assert.strictEqual(initGuestMe.status, 200);
+      assert.strictEqual(initGuestMe.data.username, null);
+      assert.strictEqual(initGuestMe.data.siteFeatures && initGuestMe.data.siteFeatures.coursesPublic, false);
+      const initCfg = await guestCli.get('/api/config');
+      assert.strictEqual(initCfg.status, 200);
+      assert.strictEqual(initCfg.data.coursesPublic, false);
+
+      // 2) 无 settings.write 权限（讲师）修改 courses_public -> 403 且零写入
+      const deniedPut = await teacher1.cli.put('/api/admin/settings', { courses_public: true });
+      assert.strictEqual(deniedPut.status, 403, '无 settings.write 权限不得修改 courses_public');
+      assert.strictEqual((await owner.cli.get('/api/admin/settings')).data.courses_public, '0');
+
+      // 3) 管理员开启 courses_public = true -> 同事务落库并记录审计，/api/me 与 /api/config 实时生效
+      const openPut = await owner.cli.put('/api/admin/settings', { courses_public: true });
+      assert.strictEqual(openPut.status, 200);
+      assert.strictEqual((await owner.cli.get('/api/admin/settings')).data.courses_public, '1');
+
+      const auditRows = await pool.query(
+        `SELECT action, detail FROM public.admin_audit_log WHERE action = 'settings_update' ORDER BY id DESC LIMIT 1`
+      );
+      assert.ok(auditRows.rows.length === 1 && auditRows.rows[0].detail.includes('courses_public'), '修改 courses_public 必须写入审计日志');
+
+      const openGuestMe = await guestCli.get('/api/me');
+      assert.strictEqual(openGuestMe.data.username, null);
+      assert.strictEqual(openGuestMe.data.siteFeatures && openGuestMe.data.siteFeatures.coursesPublic, true);
+      const openUserMe = await nonGrayUser.cli.get('/api/me');
+      assert.strictEqual(openUserMe.data.siteFeatures && openUserMe.data.siteFeatures.coursesPublic, true);
+      const openCfg = await guestCli.get('/api/config');
+      assert.strictEqual(openCfg.data.coursesPublic, true);
+
+      // 4) 开启全站展示后：游客可浏览课程大厅、目录与免费试看节，但非试看付费节仍 403，需登录路由仍 401
+      const gList = await guestCli.get('/api/courses');
+      assert.strictEqual(gList.status, 200, '全站展示开启后游客应可浏览课程大厅');
+      assert.ok(Array.isArray(gList.data.items) && gList.data.items.some((c) => String(c.id) === String(course1Id)));
+
+      const gCourse = await guestCli.get(`/api/courses/${course1Id}`);
+      assert.strictEqual(gCourse.status, 200, '全站展示开启后游客应可浏览已发布课程目录');
+
+      const gPreview = await guestCli.get(`/api/courses/${course1Id}/lessons/${previewLessonId}`);
+      assert.strictEqual(gPreview.status, 200, '全站展示开启后游客应可看免费试看课时');
+      assert.ok(gPreview.data.lesson.lectureMarkdown.includes('试看公开讲义正文'));
+
+      const gPaidOnly = await guestCli.get(`/api/courses/${course1Id}/lessons/${paidOnlyLessonId}`);
+      assert.strictEqual(gPaidOnly.status, 403, '全站展示开启后游客访问非试看付费课时仍必须 403');
+      assert.strictEqual(gPaidOnly.data.code, 'lesson_access_denied');
+
+      assert.strictEqual((await guestCli.get('/api/courses/my-homeworks')).status, 401, '游客访问我的作业仍须 401');
+      assert.strictEqual(
+        (await guestCli.post(`/api/courses/${course1Id}/lessons/${paidOnlyLessonId}/homework/submit`, {
+          clientRequestId: 'guest-public-try',
+          expectedStudentRevision: 0,
+          contentMarkdown: '游客越权提交',
+        })).status,
+        401,
+        '游客提交作业仍须 401'
+      );
+
+      // 5) 开启全站展示后：无 course.access 普通登录用户可浏览大厅/我的作业/试看节，但单课付费门槛仍严格生效
+      assert.strictEqual((await nonGrayUser.cli.get('/api/courses')).status, 200);
+      assert.strictEqual((await nonGrayUser.cli.get('/api/courses/my-homeworks')).status, 200);
+      assert.strictEqual((await nonGrayUser.cli.get(`/api/courses/${course1Id}/lessons/${previewLessonId}`)).status, 200);
+      const nonGrayPaid = await nonGrayUser.cli.get(`/api/courses/${course1Id}/lessons/${paidOnlyLessonId}`);
+      assert.strictEqual(nonGrayPaid.status, 403, '普通登录用户无会员资格看非试看付费课仍必须 403');
+      assert.strictEqual(nonGrayPaid.data.code, 'lesson_access_denied');
+
+      // 6) 管理员关闭 courses_public = false -> 立即回退灰度门禁
+      const closePut = await owner.cli.put('/api/admin/settings', { courses_public: false });
+      assert.strictEqual(closePut.status, 200);
+      assert.strictEqual((await owner.cli.get('/api/admin/settings')).data.courses_public, '0');
+      assert.strictEqual((await guestCli.get('/api/me')).data.siteFeatures.coursesPublic, false);
+      assert.strictEqual((await guestCli.get('/api/courses')).status, 401, '关闭后游客应立即恢复 401');
+      const backGray = await nonGrayUser.cli.get('/api/courses');
+      assert.strictEqual(backGray.status, 403, '关闭后无灰度权限用户应立即恢复 403');
+      assert.strictEqual(backGray.data.denied, 'permission');
     });
 
     const failed = results.filter((r) => !r.ok);

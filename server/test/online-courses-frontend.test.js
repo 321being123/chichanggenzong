@@ -806,6 +806,228 @@ async function main() {
     });
   });
 
+  await check('系统设置「全站展示在线课程」开关：后台保存 -> /api/me 下发 -> 游客与普通用户前台顶栏/分组/进页实时联动与关闭回退', async () => {
+    const store = {
+      register_open: '1',
+      register_code: '',
+      require_email: '0',
+      courses_public: '0',
+    };
+    const putCalls = [];
+    let currentMeMode = 'guest'; // 'guest' | 'plain_user'
+
+    await withExpressBridge((app) => {
+      app.get('/api/admin/settings', (req, res) => {
+        res.json({
+          register_open: store.register_open,
+          register_code: store.register_code,
+          require_email: store.require_email,
+          courses_public: store.courses_public,
+          external_apis: { tushare: { mode: 'auto', primary: {}, backup: {}, test_results: {} } },
+        });
+      });
+      app.put('/api/admin/settings', (req, res) => {
+        const b = req.body || {};
+        putCalls.push(Object.assign({}, b));
+        if (Object.prototype.hasOwnProperty.call(b, 'register_open')) {
+          store.register_open = (b.register_open === false || b.register_open === '0') ? '0' : '1';
+        }
+        if (Object.prototype.hasOwnProperty.call(b, 'register_code')) {
+          store.register_code = String(b.register_code || '');
+        }
+        if (Object.prototype.hasOwnProperty.call(b, 'require_email')) {
+          store.require_email = (b.require_email === true || b.require_email === '1') ? '1' : '0';
+        }
+        if (Object.prototype.hasOwnProperty.call(b, 'courses_public')) {
+          store.courses_public = (b.courses_public === true || b.courses_public === '1') ? '1' : '0';
+        }
+        res.json({ ok: true });
+      });
+      app.get('/api/me', (req, res) => {
+        const siteFeatures = { coursesPublic: store.courses_public === '1' };
+        if (req.headers['x-test-client'] === 'admin') {
+          return res.json({
+            username: 'site_owner',
+            nickname: '站长',
+            role: 'admin',
+            status: 'active',
+            accountIdentity: 'owner-id-01',
+            staff: true,
+            permissions: ['settings.read', 'settings.write'],
+            roles: [{ code: 'role.site_owner', name: '站点所有者' }],
+            actions: { 'settings.read': true, 'settings.write': true },
+            capabilities: {},
+            siteFeatures,
+          });
+        }
+        if (currentMeMode === 'guest') {
+          return res.json({ username: null, siteFeatures });
+        }
+        return res.json({
+          username: 'plain_member',
+          nickname: '普通会员',
+          role: 'user',
+          status: 'active',
+          accountIdentity: TOXIC_FIXTURES.HEX64_ACCOUNT_ID,
+          staff: false,
+          permissions: [],
+          roles: [{ code: 'role.user', name: '普通用户' }],
+          actions: { 'course.access': false, 'course.admin_all': false },
+          capabilities: {},
+          siteFeatures,
+        });
+      });
+    }, async (bridge) => {
+      const adminFetch = (input, init) => {
+        const opts = Object.assign({}, init);
+        opts.headers = Object.assign({}, opts.headers || {}, { 'x-test-client': 'admin' });
+        return bridge.fetch(input, opts);
+      };
+      // A) 后台「系统设置」真实 client.js + admin-presenter.js + admin.js
+      const adminEnv = bootFrontendEnv({
+        rootDir: ROOT_DIR,
+        url: 'http://localhost:3000/admin.html?view=settings',
+        html: '<!DOCTYPE html><html lang="zh-CN"><head><meta name="base-url" content=""></head><body>'
+          + '<div id="view-settings"></div>'
+          + '<div id="toast"></div>'
+          + '</body></html>',
+        styles: ['shared/style.css'],
+        scripts: [
+          'js/utils.js',
+          'js/api/client.js',
+          'js/site-auth.js',
+          'js/presenters/admin-presenter.js',
+          'js/admin.js',
+        ],
+        fetch: adminFetch,
+      });
+      // B) 前台真实 client.js + site-auth.js + session.js + session-presenter.js + access-policy.js + navigation.js
+      const siteEnv = bootFrontendEnv({
+        rootDir: ROOT_DIR,
+        url: 'http://localhost:3000/',
+        html: '<!DOCTYPE html><html lang="zh-CN"><head><meta name="base-url" content=""></head><body>'
+          + '<nav class="main-nav">'
+          + '<button class="main-tab" data-main="home">首页</button>'
+          + '<button class="main-tab" data-main="knowledge">投资笔记</button>'
+          + '<button class="main-tab" data-main="courses" hidden>在线课程</button>'
+          + '</nav>'
+          + '<div id="top-user"></div>'
+          + '<div class="main-page" id="main-home"></div>'
+          + '<div class="main-page" id="main-courses"><div id="courses-page-body"></div></div>'
+          + '</body></html>',
+        styles: ['shared/style.css'],
+        scripts: [
+          'js/utils.js',
+          'js/api/client.js',
+          'js/site-auth.js',
+          'js/access-policy.js',
+          'js/session.js',
+          'js/presenters/session-presenter.js',
+          'js/navigation.js',
+        ],
+        fetch: bridge.fetch,
+      });
+
+      try {
+        const adminToasts = [];
+        adminEnv.window.showToast = (msg) => { adminToasts.push(String(msg || '')); };
+        adminEnv.window.adminLoadOverviewBadges = () => Promise.resolve();
+        await adminEnv.window.checkAuth();
+
+        let loadCoursesCalls = 0;
+        let mobileSyncCalls = 0;
+        siteEnv.window.loadHomeDashboard = () => {};
+        siteEnv.window.loadCoursesPage = () => { loadCoursesCalls += 1; };
+        siteEnv.window.renderAuthUser = () => {};
+        siteEnv.window.startNotificationPolling = () => {};
+        siteEnv.window.MobileUI = {
+          closeMenus: () => {},
+          syncNavigation: () => { mobileSyncCalls += 1; },
+        };
+        siteEnv.window.setupMainNav();
+
+        // 1) 初始关闭态：后台渲染未勾选；前台游客与普通用户均隐藏在线课程
+        adminEnv.window.renderSettings();
+        await waitFor(() => Boolean(adminEnv.document.getElementById('set-courses-public')), 2500, '系统设置渲染完成');
+        const toggleEl = adminEnv.document.getElementById('set-courses-public');
+        assert.strictEqual(toggleEl.checked, false, '默认 courses_public=0 时勾选框必须未勾选');
+
+        currentMeMode = 'guest';
+        await siteEnv.window.checkAuth();
+        const coursesTab = siteEnv.document.querySelector('.main-tab[data-main="courses"]');
+        assert.strictEqual(coursesTab.hidden, true, '开关关闭时游客顶栏必须隐藏在线课程');
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.isPublic('courses'), false);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.requiresLogin('courses'), true);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.hasRequiredAction('courses'), false);
+        assert.strictEqual(
+          siteEnv.window.getVisibleNavGroups().some((g) => g.pages.includes('courses')),
+          false,
+          '开关关闭时移动/分组导航不得包含 courses'
+        );
+
+        currentMeMode = 'plain_user';
+        await siteEnv.window.checkAuth();
+        assert.strictEqual(coursesTab.hidden, true, '开关关闭时无 course.access 普通用户仍须隐藏在线课程');
+        await siteEnv.window.switchMain('courses', true);
+        assert.strictEqual(loadCoursesCalls, 0, '开关关闭且无权限直达 courses 不得发起课程加载');
+        assert.ok(siteEnv.document.getElementById('courses-page-body').textContent.includes('未开通'));
+
+        // 2) 管理员在后台勾选「全站展示在线课程」并点击保存（真实 PUT /api/admin/settings）
+        userEvents.click(adminEnv.window, toggleEl);
+        assert.strictEqual(toggleEl.checked, true, '点击勾选框后应变为勾选态');
+        await adminEnv.window.submitSettings();
+        await waitFor(() => putCalls.length === 1 && store.courses_public === '1', 2500, '保存全站展示开关生效');
+        assert.strictEqual(putCalls[0].courses_public, true, 'PUT /api/admin/settings 必须提交 courses_public: true');
+        assert.ok(adminToasts.some((t) => t.includes('已保存')), '保存成功应提示用户');
+
+        // 3) 游客刷新会话 -> 顶栏与分组导航立即可见，且可免登录直接进入在线课程页
+        const prevMobileSync = mobileSyncCalls;
+        currentMeMode = 'guest';
+        await siteEnv.window.checkAuth();
+        assert.strictEqual(siteEnv.window.SiteAuth.isLoggedIn(), false, '游客仍保持未登录状态');
+        assert.strictEqual(siteEnv.window.SiteAuth.hasSiteFeature('coursesPublic'), true);
+        assert.strictEqual(coursesTab.hidden, false, '开启全站展示后，游客顶栏必须立即显示在线课程');
+        assert.ok(mobileSyncCalls > prevMobileSync, '开关变化必须通知移动端抽屉同步刷新');
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.isPublic('courses'), true);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.requiresLogin('courses'), false);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.hasRequiredAction('courses'), true);
+        assert.strictEqual(
+          siteEnv.window.getVisibleNavGroups().some((g) => g.pages.includes('courses')),
+          true,
+          '开启全站展示后，分组导航必须包含 courses'
+        );
+        await siteEnv.window.switchMain('courses', true);
+        assert.strictEqual(loadCoursesCalls, 1, '开启全站展示后，游客进入在线课程必须直接调用 loadCoursesPage');
+
+        // 4) 普通登录用户（无 course.access）同样立即显示并可正常进入
+        currentMeMode = 'plain_user';
+        await siteEnv.window.checkAuth();
+        assert.strictEqual(coursesTab.hidden, false, '开启全站展示后，普通登录用户顶栏也必须显示在线课程');
+        await siteEnv.window.switchMain('courses', true);
+        assert.strictEqual(loadCoursesCalls, 2, '开启全站展示后，普通登录用户可正常加载在线课程');
+
+        // 5) 管理员取消勾选并保存 -> 前台立即回退隐藏（负向收口）
+        userEvents.click(adminEnv.window, toggleEl);
+        assert.strictEqual(toggleEl.checked, false);
+        await adminEnv.window.submitSettings();
+        await waitFor(() => putCalls.length === 2 && store.courses_public === '0', 2500, '关闭全站展示开关生效');
+        assert.strictEqual(putCalls[1].courses_public, false);
+
+        await siteEnv.window.checkAuth();
+        assert.strictEqual(coursesTab.hidden, true, '关闭全站展示后，普通用户顶栏必须重新隐藏');
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.isPublic('courses'), false);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.requiresLogin('courses'), true);
+        assert.strictEqual(siteEnv.window.ACCESS_POLICY.hasRequiredAction('courses'), false);
+
+        assertSettledUI(adminEnv, { rootSelector: '#view-settings' });
+        assertSettledUI(siteEnv, { rootSelector: '#main-courses' });
+      } finally {
+        adminEnv.close();
+        siteEnv.close();
+      }
+    });
+  });
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\n在线课程前端接缝回归完成：${results.length - failed.length} 通过 / ${failed.length} 失败`);
   if (failed.length) process.exitCode = 1;

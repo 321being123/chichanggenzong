@@ -176,14 +176,16 @@ router.post('/logout', (req, res) => {
 router.get('/me', asyncHandler(async (req, res) => {
   // 2026-11-30 权限二期 §9.3.1：/api/me 响应统一禁止缓存并按 Cookie 区分变体
   setPrivateNoStore(res);
-  if (!req.session.user) return res.json({ username: null });
+  const coursesPublic = (await getConfig('courses_public', '0')) === '1';
+  const siteFeatures = { coursesPublic };
+  if (!req.session.user) return res.json({ username: null, siteFeatures });
   // AUTH-01：会话失效（账号删除/禁用/版本不一致）时不再返回旧身份，按游客处理
   const a = await getUserAuth(req.session.user);
-  if (!a || a.status !== 'active') return res.json({ username: null });
+  if (!a || a.status !== 'active') return res.json({ username: null, siteFeatures });
   // 会话必须属于同一个不可复用主体（F04）：删号后同名重建、旧会话缺主体身份都按游客处理。
   const expectedSubject = String(a.subject_identity || '');
-  if (!expectedSubject || String(req.session.subjectId || '') !== expectedSubject) return res.json({ username: null });
-  if (a.auth_version !== req.session.authVersion) return res.json({ username: null });
+  if (!expectedSubject || String(req.session.subjectId || '') !== expectedSubject) return res.json({ username: null, siteFeatures });
+  if (a.auth_version !== req.session.authVersion) return res.json({ username: null, siteFeatures });
   const p = await getUserProfile(req.session.user);
   const role = isAdminIdentity(p.username, p.role) ? 'admin' : (p.role || 'user');
   // PERM-01：能力经白名单过滤后返回布尔值，绝不直接回传数据库任意 JSON
@@ -205,14 +207,21 @@ router.get('/me', asyncHandler(async (req, res) => {
     knowledgeEnabled: p.knowledgeEnabled || false, capabilities, accountIdentity: String(a.account_identity || ''),
     // staff 决定是否显示后台入口；permissions 是当前账号的有效动作权限，前端据此控制菜单与按钮。
     staff: accessControl.isStaffActor(actor), permissions: granted, roles: access.roles,
-    roleExpirations: access.roleExpirations || {}, actions,
+    roleExpirations: access.roleExpirations || {}, actions, siteFeatures,
   });
 }));
 router.get('/config', asyncHandler(async (req, res) => {
-  const registerOpen = (await getConfig('register_open', '1')) === '1';
-  const needRegisterCode = !!(await getConfig('register_code', REGISTER_CODE || ''));
-  const requireEmail = (await getConfig('require_email', '0')) === '1';
-  res.json({ registerOpen, needRegisterCode, requireEmail, emailServiceAvailable: !!mailer });
+  const [registerOpenRaw, regCodeRaw, requireEmailRaw, coursesPublicRaw] = await Promise.all([
+    getConfig('register_open', '1'),
+    getConfig('register_code', REGISTER_CODE || ''),
+    getConfig('require_email', '0'),
+    getConfig('courses_public', '0'),
+  ]);
+  const registerOpen = registerOpenRaw === '1';
+  const needRegisterCode = !!regCodeRaw;
+  const requireEmail = requireEmailRaw === '1';
+  const coursesPublic = coursesPublicRaw === '1';
+  res.json({ registerOpen, needRegisterCode, requireEmail, coursesPublic, emailServiceAvailable: !!mailer });
 }));
 
 // 发送邮箱验证码（IP+邮箱 联合限流，复用现有内存/Redis 限流中间件）

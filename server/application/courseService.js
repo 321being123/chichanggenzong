@@ -5,7 +5,13 @@
 // 以及完结同学互看（摘要分流 + 按需详情 + 看答案留痕）。
 'use strict';
 
-const { pool } = require('../db');
+const db = require('../db');
+const { pool } = db;
+const COURSES_PUBLIC_CONFIG_KEY = 'courses_public';
+
+async function isCoursesPublicEnabled() {
+  return (await db.getConfig(COURSES_PUBLIC_CONFIG_KEY, '0')) === '1';
+}
 const txControl = require('../repositories/transactionControl');
 const courseRepo = require('../repositories/courseRepository');
 const caseLinkRepo = require('../repositories/courseLessonCaseRepository');
@@ -980,6 +986,8 @@ async function getPeerHomeworkDetail(actor, rawCourseId, rawLessonId, rawHomewor
 }
 
 module.exports = {
+  COURSES_PUBLIC_CONFIG_KEY,
+  isCoursesPublicEnabled,
   listCourses,
   getCourseDetail,
   getLessonDetail,

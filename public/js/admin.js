@@ -1899,6 +1899,7 @@ function adminPaintSettingsError() {
 
 function renderSettingsTabs(el, s) {
   const o = s.register_open === '1' ? 'checked' : '', e = s.require_email === '1' ? 'checked' : '';
+  const coursesPublic = s.courses_public === '1' ? 'checked' : '';
   const apiSettings = s.external_apis && s.external_apis.tushare || {};
   const apiPrimary = apiSettings.primary || {}, apiBackup = apiSettings.backup || {};
   const apiTests = apiSettings.test_results || {};
@@ -1913,10 +1914,13 @@ function renderSettingsTabs(el, s) {
     '<button type="button" class="admin-seg-btn settings-tab" data-tab="external-api" data-act="switchSettingsTab" data-arg1="external-api">外部数据源凭据</button>' +
     '<button type="button" class="admin-seg-btn settings-tab" data-tab="brokers" data-act="switchSettingsTab" data-arg1="brokers">券商管理</button>' +
     '<button type="button" class="admin-seg-btn settings-tab" data-tab="holidays" data-act="switchSettingsTab" data-arg1="holidays">休市日历</button></div>' +
-    '<div class="settings-panel" data-panel="site"><div class="u-note u-mb-10">控制用户注册与邮箱验证；保存后即时生效。</div><div class="admin-settings-card">' +
+    '<div class="settings-panel" data-panel="site"><div class="u-note u-mb-10">控制用户注册、邮箱验证与前台栏目展示；保存后即时生效。</div><div class="admin-settings-card">' +
     '<div class="u-flex-center u-mb-12"><input type="checkbox" id="set-register-open" ' + o + '><label for="set-register-open">开放新用户注册</label></div>' +
     '<div class="u-mb-12"><div class="u-note55 u-mb-6">注册邀请码</div><input id="set-register-code" value="' + escapeHtml(s.register_code || '') + '" placeholder="留空则无需邀请码" class="u-input-lg"></div>' +
-    '<div class="u-flex-center u-mb-16"><input type="checkbox" id="set-require-email" ' + e + '><label for="set-require-email">注册时强制邮箱验证码校验</label></div><button class="btn btn-primary btn-sm" data-act="submitSettings">保存站点参数</button></div></div>' +
+    '<div class="u-flex-center u-mb-12"><input type="checkbox" id="set-require-email" ' + e + '><label for="set-require-email">注册时强制邮箱验证码校验</label></div>' +
+    '<div class="u-flex-center u-mb-6"><input type="checkbox" id="set-courses-public" ' + coursesPublic + '><label for="set-courses-public">全站展示在线课程</label></div>' +
+    '<div class="u-fs-12 u-c-muted u-mb-16">开启后，所有访客与注册用户均可在前台导航看到并浏览「在线课程」（单门课程的公开免费、登录免费、社群会员与白名单门槛仍照常生效）；关闭时仅对已授予在线课程权限的角色展示。</div>' +
+    '<button class="btn btn-primary btn-sm" data-act="submitSettings">保存站点参数</button></div></div>' +
     '<div class="settings-panel" data-panel="market" hidden><div class="u-note u-mb-10">港股格雷厄姆指数采用美国十年期国债收益率作为无风险利率基准，由外部数据源每日自动同步。</div><div class="admin-settings-card">市场周期同步任务会在每个交易日自动拉取并更新该指标，无需手工导入文件。</div></div>' +
     '<div class="settings-panel" data-panel="models" hidden><div id="settings-models"></div></div>' +
     '<div class="settings-panel" data-panel="external-api" hidden><div class="u-note u-mb-10">统一管理外部行情与财务数据源的主备接口密钥。密钥加密保存在服务端，页面只显示掩码；留空表示保留原密钥。</div>' +
@@ -2089,7 +2093,13 @@ async function testExternalApiAvailability(provider, role) {
 }
 
 async function submitSettings() {
-  const body = { register_open: document.getElementById('set-register-open').checked, register_code: document.getElementById('set-register-code').value || '', require_email: document.getElementById('set-require-email').checked };
+  const coursesPublicEl = document.getElementById('set-courses-public');
+  const body = {
+    register_open: document.getElementById('set-register-open').checked,
+    register_code: document.getElementById('set-register-code').value || '',
+    require_email: document.getElementById('set-require-email').checked,
+    courses_public: Boolean(coursesPublicEl && coursesPublicEl.checked),
+  };
   return window.adminSubmitSettings(body);
 }
 

@@ -35,11 +35,18 @@
   // 所有可作为 ?main= 的页面（公开 + 受限的并集）
   var allowedPages = publicPages.concat(protectedPages);
 
+  function isCoursesPublic() {
+    return !!(typeof window !== 'undefined' && window.SiteAuth
+      && typeof window.SiteAuth.hasSiteFeature === 'function'
+      && window.SiteAuth.hasSiteFeature('coursesPublic'));
+  }
+
   function requiredAction(page) {
     return Object.prototype.hasOwnProperty.call(pagePermissions, page) ? pagePermissions[page] : null;
   }
 
   function hasRequiredAction(page) {
+    if (page === 'courses' && isCoursesPublic()) return true;
     var action = requiredAction(page);
     if (!action) return true;
     if (typeof window !== 'undefined' && window.SiteAuth) {
@@ -58,8 +65,8 @@
     protectedPages: protectedPages,
     pagePermissions: pagePermissions,
     allowedPages: allowedPages,
-    isPublic: function (page) { return publicPages.indexOf(page) >= 0; },
-    requiresLogin: function (page) { return protectedPages.indexOf(page) >= 0; },
+    isPublic: function (page) { return (page === 'courses' && isCoursesPublic()) || publicPages.indexOf(page) >= 0; },
+    requiresLogin: function (page) { return (page === 'courses' && isCoursesPublic()) ? false : protectedPages.indexOf(page) >= 0; },
     requiredAction: requiredAction,
     hasRequiredAction: hasRequiredAction,
     isAllowed: function (page) { return allowedPages.indexOf(page) >= 0; }

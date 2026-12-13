@@ -464,6 +464,11 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
     base.reasonPlaceholder = String(exercise.reasonPlaceholder || '');
   } else if (exercise.type === 'classify_from_ex1') {
     base.notePlaceholder = String(exercise.notePlaceholder || '');
+  } else if (exercise.type === 'single_choice') {
+    base.choices = Array.isArray(exercise.choices) ? exercise.choices.map((x) => String(x)) : [];
+    base.reasonPlaceholder = String(exercise.reasonPlaceholder || exercise.placeholder || '写下你的判断依据或算账过程…');
+  } else {
+    base.placeholder = String(exercise.placeholder || exercise.reasonPlaceholder || '写下你的作答内容…');
   }
   return base;
 }
@@ -505,8 +510,11 @@ function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) 
       blocks.push(`- 归类为「投资」：${inv.length ? inv.join('、') : '无'}`);
       blocks.push(`- 归类为「投机」：${spec.length ? spec.join('、') : '无'}`);
       if (ans.note) blocks.push(`- 复盘说明：${String(ans.note).trim()}`);
-    } else if (ans.text) {
-      blocks.push(`- 作答：${String(ans.text).trim()}`);
+    } else if (ex.type === 'single_choice') {
+      blocks.push(`- 选择：${ans.choice || '未选择'}`);
+      if (ans.reason) blocks.push(`- 依据：${String(ans.reason).trim()}`);
+    } else if (ans.text || ans.reason) {
+      blocks.push(`- 作答：${String(ans.text || ans.reason).trim()}`);
     }
   }
   return blocks.join('\n').trim();

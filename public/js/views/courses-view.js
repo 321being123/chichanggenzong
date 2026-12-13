@@ -1061,6 +1061,42 @@
         });
         return { classification: cls, note: noteTa.value.trim() };
       };
+    } else if (ex.type === 'single_choice') {
+      var scWrap = document.createElement('div');
+      scWrap.className = 'crs-ex-choices';
+      (ex.choices || []).forEach(function (ch) {
+        var lbl = document.createElement('label');
+        lbl.className = 'crs-ex-chip';
+        var rad = document.createElement('input');
+        rad.type = 'radio';
+        rad.name = 'crs-single-choice';
+        rad.value = ch;
+        rad.checked = ans.choice === ch;
+        lbl.appendChild(rad);
+        lbl.appendChild(document.createTextNode(' ' + ch));
+        scWrap.appendChild(lbl);
+      });
+      wrap.appendChild(scWrap);
+      var scReason = document.createElement('textarea');
+      scReason.className = 'crs-textarea';
+      scReason.rows = 4;
+      scReason.value = ans.reason || '';
+      scReason.placeholder = ex.reasonPlaceholder || '写下你的判断依据或算账过程…';
+      wrap.appendChild(scReason);
+      getAnswerFn = function () {
+        var sel = scWrap.querySelector('input:checked');
+        return { choice: sel ? sel.value : '', reason: scReason.value.trim() };
+      };
+    } else {
+      var freeTa = document.createElement('textarea');
+      freeTa.className = 'crs-textarea';
+      freeTa.rows = 5;
+      freeTa.value = ans.text || ans.reason || '';
+      freeTa.placeholder = ex.placeholder || ex.reasonPlaceholder || '写下你的作答内容…';
+      wrap.appendChild(freeTa);
+      getAnswerFn = function () {
+        return { text: freeTa.value.trim() };
+      };
     }
 
     Promise.resolve(global.projectModal({

@@ -502,11 +502,21 @@ function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
   return base;
 }
 
+function appendRichAnswerBlock(blocks, label, rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return;
+  if (txt.includes('\n') || /^([#>*\-|`]|!\[)/m.test(txt)) {
+    blocks.push(`**${label}**：\n\n${txt}`);
+  } else {
+    blocks.push(`- ${label}：${txt}`);
+  }
+}
+
 function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) {
   const list = Array.isArray(exercises) ? exercises : [];
   if (!list.length) return '';
   const map = draftsByExerciseId instanceof Map ? draftsByExerciseId : new Map();
-  const blocks = ['## 随堂弹点练习汇总'];
+  const blocks = ['## 课中作业汇总'];
   for (let i = 0; i < list.length; i++) {
     const ex = list[i];
     if (!ex || !ex.id) continue;
@@ -528,22 +538,22 @@ function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) 
       const vLabel = vObj && vObj.label ? vObj.label : (vKey ? `${vKey}卷` : '随机卷');
       blocks.push(`- 分配题目：${vLabel}`);
       blocks.push(`- 选择：${ans.choice || '未选择'}`);
-      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '理由', ans.reason);
     } else if (ex.type === 'return_survey') {
       blocks.push(`- 适当年化收益率预期：${ans.rate || '未填写'}`);
-      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '理由', ans.reason);
     } else if (ex.type === 'classify_from_ex1') {
       const cls = (ans.classification && typeof ans.classification === 'object') ? ans.classification : {};
       const inv = Object.keys(cls).filter((k) => cls[k] === 'investment');
       const spec = Object.keys(cls).filter((k) => cls[k] === 'speculation');
       blocks.push(`- 归类为「投资」：${inv.length ? inv.join('、') : '无'}`);
       blocks.push(`- 归类为「投机」：${spec.length ? spec.join('、') : '无'}`);
-      if (ans.note) blocks.push(`- 复盘说明：${String(ans.note).trim()}`);
+      appendRichAnswerBlock(blocks, '复盘说明', ans.note);
     } else if (ex.type === 'single_choice') {
       blocks.push(`- 选择：${ans.choice || '未选择'}`);
-      if (ans.reason) blocks.push(`- 依据：${String(ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '依据与说明', ans.reason);
     } else if (ans.text || ans.reason) {
-      blocks.push(`- 作答：${String(ans.text || ans.reason).trim()}`);
+      appendRichAnswerBlock(blocks, '作答', ans.text || ans.reason);
     }
   }
   return blocks.join('\n').trim();

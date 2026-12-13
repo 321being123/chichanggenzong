@@ -10,6 +10,7 @@ const txControl = require('../repositories/transactionControl');
 const courseRepo = require('../repositories/courseRepository');
 const qaRepo = require('../repositories/courseQaRepository');
 const marketYieldRepo = require('../repositories/marketYieldRepository');
+const attachmentService = require('./courseAttachmentService');
 const notificationService = require('../services/notificationService');
 const rules = require('../domain/courseRules');
 
@@ -191,9 +192,19 @@ async function saveLessonExerciseAnswer(actor, rawCourseId, rawLessonId, rawExer
             studentOptOutPeerShare: false,
           }, client);
         }
+        if (syncedHomework) {
+          await attachmentService.syncMutableMarkdownRefs(client, {
+            actor,
+            markdown: compiledMd,
+            refKind: 'student_draft',
+            refId: syncedHomework.id,
+            courseId,
+            lessonId,
+            homeworkId: syncedHomework.id,
+          });
+        }
       }
     }
-
     const liveMap = await resolveExerciseLiveData([ex], client);
     const projected = attachLiveData(rules.projectExerciseForStudent(ex, saved.assigned_variant_key || assignedKey, saved), liveMap);
     return {

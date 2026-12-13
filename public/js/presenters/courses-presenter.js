@@ -14,7 +14,7 @@
     lessonError: null,
     activeCourseId: null,
     activeLessonId: null,
-    activeTab: 'lecture',   // 'lecture' | 'homework' | 'peers'
+    activeTab: 'lecture',   // 'lecture' | 'transcript' | 'exercises' | 'homework' | 'peers' | 'qa' | 'calibrate'
     highlightAttemptNo: null,
     pendingNotificationId: null,
     myHomeworks: [],
@@ -192,13 +192,16 @@
   }
 
   function switchTab(tab) {
-    if (['lecture', 'transcript', 'homework', 'peers', 'qa', 'calibrate'].indexOf(tab) < 0) return;
+    if (['lecture', 'transcript', 'exercises', 'homework', 'peers', 'qa', 'calibrate'].indexOf(tab) < 0) return;
     state.activeTab = tab;
     state.peerDetail = null;
     syncUrl(true);
     render();
     if (tab === 'peers' && state.lessonDetail && state.lessonDetail.permissions && state.lessonDetail.permissions.canReadPeerHomeworks) {
       loadPeerList();
+    }
+    if (tab === 'exercises' && state.activeCourseId && state.activeLessonId && !state.exercises.length && !state.exercisesLoading) {
+      loadLessonExercises(state.activeCourseId, state.activeLessonId);
     }
     if (tab === 'qa' && state.activeCourseId && state.activeLessonId) {
       loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);
@@ -246,15 +249,28 @@
         }
       }
       state.saving = false;
-      toast('随堂练习已保存' + (res && res.syncedHomeworkId ? '，已同步至本节作业草稿' : ''));
+      toast('课中作业已保存' + (res && res.syncedHomeworkId ? '，已同步至「课后作业」草稿' : ''));
       render();
       return res;
     } catch (err) {
       state.saving = false;
-      toast(err.message || '保存随堂练习失败');
+      toast(err.message || '保存课中作业失败');
       render();
       return null;
     }
+  }
+
+  async function syncExercisesToHomework() {
+    if (!state.activeCourseId || !state.activeLessonId) return null;
+    var doneList = (state.exercises || []).filter(function (it) { return it && it.submitted; });
+    if (!doneList.length) {
+      toast('请先至少完成 1 道课中作业，再同步至「课后作业」');
+      return null;
+    }
+    var last = doneList[doneList.length - 1];
+    var res = await saveExerciseAnswer(last.id, last.answer || {}, true);
+    if (res) switchTab('homework');
+    return res;
   }
 
   async function loadLessonQuestions(courseId, lessonId, filter, parentSeq) {
@@ -616,6 +632,7 @@
     confirmNotificationRendered: confirmNotificationRendered,
     loadLessonExercises: loadLessonExercises,
     saveExerciseAnswer: saveExerciseAnswer,
+    syncExercisesToHomework: syncExercisesToHomework,
     loadLessonQuestions: loadLessonQuestions,
     submitQuestion: submitQuestion,
     replyQuestion: replyQuestion,

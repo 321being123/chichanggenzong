@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.39",
+  "version": "0.9.6.40",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -76,7 +76,7 @@
     "/js/presenters/bond-safety-presenter.js": "/dist/assets/js/presenters/bond-safety-presenter.bd5d41a9.js",
     "/js/presenters/bond-valuation-presenter.js": "/dist/assets/js/presenters/bond-valuation-presenter.0b509320.js",
     "/js/presenters/classroom-presenter.js": "/dist/assets/js/presenters/classroom-presenter.78bb6b63.js",
-    "/js/presenters/courses-presenter.js": "/dist/assets/js/presenters/courses-presenter.2d185209.js",
+    "/js/presenters/courses-presenter.js": "/dist/assets/js/presenters/courses-presenter.bffea711.js",
     "/js/presenters/feedback-presenter.js": "/dist/assets/js/presenters/feedback-presenter.d1d96e7e.js",
     "/js/presenters/home-dashboard-presenter.js": "/dist/assets/js/presenters/home-dashboard-presenter.37326f63.js",
     "/js/presenters/ipo-presenter.js": "/dist/assets/js/presenters/ipo-presenter.8c670814.js",
@@ -103,7 +103,7 @@
     "/js/stock-selection.js": "/dist/assets/js/stock-selection.f9349a6f.js",
     "/js/utils.js": "/dist/assets/js/utils.e41e8e94.js",
     "/js/views/admin-courses-view.js": "/dist/assets/js/views/admin-courses-view.0517e796.js",
-    "/js/views/courses-view.js": "/dist/assets/js/views/courses-view.bc530901.js",
+    "/js/views/courses-view.js": "/dist/assets/js/views/courses-view.1b4b50e3.js",
     "/shared/autofill-guard.js": "/dist/assets/shared/autofill-guard.ef04a03a.js",
     "/shared/bond-list-contract.js": "/dist/assets/shared/bond-list-contract.2df1e570.js",
     "/shared/bond-marks.js": "/dist/assets/shared/bond-marks.9ca469df.js",

@@ -329,35 +329,60 @@
     return html;
   }
 
+  function exercisesTabHtml(state) {
+    var data = state.lessonDetail;
+    var lesson = data && data.lesson;
+    var list = state.exercises || [];
+    if (state.exercisesLoading && !list.length) {
+      return '<div class="crs-empty">正在加载课中作业…</div>';
+    }
+    if (!list.length) {
+      return '<div class="crs-empty">本课时未设置课中作业。</div>';
+    }
+    var doneEx = list.filter(function (e) { return e.submitted; }).length;
+    var hasAfterHw = !!(lesson && lesson.assignmentMode !== 'none');
+    var html = '<div class="crs-card crs-ex-summary-box">';
+    html += '<div class="crs-actions-row"><strong>⚡ 课中作业（已完成 ' + doneEx + ' / ' + list.length + ' 题）</strong>'
+      + '<span class="crs-lesson-meta">'
+      + (hasAfterHw ? '听课弹点作答会自动保存，也可一键同步汇总至「课后作业」交由老师批改' : '听课弹点作答结果已保存在你的个人学习记录中，随时可回顾修改')
+      + '</span></div>';
+    html += '<div class="crs-ex-list">';
+    list.forEach(function (ex, idx) {
+      html += '<div class="crs-ex-row' + (ex.submitted ? ' is-done' : '') + '">';
+      html += '<div><strong>' + (idx + 1) + '. ' + esc(ex.title) + '</strong> '
+        + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span></div>';
+      html += '<div class="crs-actions-row">'
+        + '<button type="button" class="crs-pill-btn crs-btn-sm crs-pill-btn--primary" data-crs-act="open-inline-ex" data-ex-id="' + esc(ex.id) + '">' + (ex.submitted ? '修改 / 看解析' : '立即作答') + '</button>'
+        + '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-seek" data-sec="' + esc(Math.max(0, Number(ex.triggerSec || 0) - 5)) + '">跳到讲解处</button>'
+        + '</div></div>';
+    });
+    html += '</div>';
+    if (hasAfterHw) {
+      html += '<div class="crs-actions-row crs-mt-sm">'
+        + '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-crs-act="sync-ex-to-hw"' + (state.saving ? ' disabled' : '') + '>一键同步课中作答至「课后作业」→</button>'
+        + '<button type="button" class="crs-pill-btn" data-crs-act="tab" data-tab="homework">前往「课后作业」</button>'
+        + '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function homeworkTabHtml(state) {
     var data = state.lessonDetail;
     var lesson = data.lesson;
     var perms = data.permissions;
     var hw = data.myHomework;
 
-    if (lesson.assignmentMode === 'none' && !(state.exercises && state.exercises.length)) {
+    if (lesson.assignmentMode === 'none') {
       return '<div class="crs-empty">本课时未设置课后作业。</div>';
     }
 
     var html = '';
     if (state.exercises && state.exercises.length) {
       var doneEx = state.exercises.filter(function (e) { return e.submitted; }).length;
-      html += '<div class="crs-card crs-ex-summary-box">';
-      html += '<div class="crs-actions-row"><strong>⚡ 课中随堂弹点练习（已完成 ' + doneEx + ' / ' + state.exercises.length + ' 题）</strong>'
-        + '<span class="crs-lesson-meta">提交随堂题后将自动汇总写入下方作业草稿</span></div>';
-      html += '<div class="crs-ex-list">';
-      state.exercises.forEach(function (ex, idx) {
-        html += '<div class="crs-ex-row' + (ex.submitted ? ' is-done' : '') + '">';
-        html += '<div><strong>' + (idx + 1) + '. ' + esc(ex.title) + '</strong> '
-          + '<span class="crs-badge' + (ex.submitted ? ' crs-badge--pass' : '') + '">' + (ex.submitted ? '✓ 已作答' : fmtSec(ex.triggerSec) + ' 弹点') + '</span></div>';
-        html += '<div class="crs-actions-row">'
-          + '<button type="button" class="crs-pill-btn crs-btn-sm crs-pill-btn--primary" data-crs-act="open-inline-ex" data-ex-id="' + esc(ex.id) + '">' + (ex.submitted ? '修改 / 看解析' : '立即作答') + '</button>'
-          + '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-seek" data-sec="' + esc(Math.max(0, Number(ex.triggerSec || 0) - 5)) + '">跳到讲解处</button>'
-          + '</div></div>';
-      });
-      html += '</div></div>';
+      html += '<div class="crs-notice-banner">本节另含 ' + state.exercises.length + ' 道课中作业（已完成 ' + doneEx + ' / ' + state.exercises.length + ' 题），作答后可一键同步汇总到下方课后作业草稿。'
+        + ' <button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="tab" data-tab="exercises">查看「课中作业」</button></div>';
     }
-    if (lesson.assignmentMode === 'none') return html;
     html += '<div class="crs-card">';
     html += '<h4>课后作业题目（' + (lesson.assignmentMode === 'required' ? '必做，通过后自动完课' : '选做') + '）</h4>';
     html += '<div class="crs-markdown-body" id="crs-lesson-prompt-md"></div>';
@@ -613,7 +638,10 @@
       var data = state.lessonDetail;
       var lesson = data.lesson;
       var hasAudioPpt = lesson.deliveryMode === 'audio_ppt' && !!lesson.audioPpt;
-      var hasHomework = lesson.assignmentMode !== 'none' || (state.exercises && state.exercises.length > 0);
+      var exTotal = (state.exercises && state.exercises.length) || (hasAudioPpt && Number(lesson.audioPpt.exerciseCount || 0)) || 0;
+      var exDone = (state.exercises || []).filter(function (e) { return e && e.submitted; }).length;
+      var hasExercises = hasAudioPpt && exTotal > 0;
+      var hasHomework = lesson.assignmentMode !== 'none';
       var qaCount = (state.questionCounts && state.questionCounts.total) || 0;
 
       html += '<div class="crs-study-lesson-head">';
@@ -637,6 +665,9 @@
       if (hasAudioPpt && lesson.audioPpt.transcript && lesson.audioPpt.transcript.length) {
         html += '<button type="button" class="crs-tab-btn' + (state.activeTab === 'transcript' ? ' active' : '') + '" data-crs-act="tab" data-tab="transcript">同步逐字稿</button>';
       }
+      if (hasExercises) {
+        html += '<button type="button" class="crs-tab-btn' + (state.activeTab === 'exercises' ? ' active' : '') + '" data-crs-act="tab" data-tab="exercises">课中作业 (' + exDone + '/' + exTotal + ')</button>';
+      }
       if (hasHomework) {
         html += '<button type="button" class="crs-tab-btn' + (state.activeTab === 'homework' ? ' active' : '') + '" data-crs-act="tab" data-tab="homework">课后作业</button>';
       }
@@ -654,6 +685,8 @@
         html += caseLinksHtml(data.caseLinks);
       } else if (state.activeTab === 'transcript') {
         html += transcriptTabHtml(state);
+      } else if (state.activeTab === 'exercises') {
+        html += exercisesTabHtml(state);
       } else if (state.activeTab === 'homework') {
         html += homeworkTabHtml(state);
       } else if (state.activeTab === 'peers') {
@@ -1327,6 +1360,10 @@
         var exId = btn.getAttribute('data-ex-id');
         var foundEx = (state.exercises || []).find(function (x) { return x.id === exId; });
         if (foundEx) openInlineExerciseModal(foundEx, state, false);
+        return;
+      }
+      if (act === 'sync-ex-to-hw') {
+        P.syncExercisesToHomework();
         return;
       }
       if (act === 'qa-filter') {

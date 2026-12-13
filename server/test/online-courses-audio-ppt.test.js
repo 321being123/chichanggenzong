@@ -565,12 +565,28 @@ async function main() {
       assert.ok(root.querySelector('#crs-ap-wrap'), '应渲染音频+2K PPT 同步课播放器');
       assert.ok(root.querySelector('#crs-ap-range'), '应渲染原生 range 进度条');
       assert.strictEqual(root.querySelector('[data-tab="calibrate"]'), null, '普通学员绝不可见「校准时间轴」页签');
+      const exTabBtn = root.querySelector('[data-tab="exercises"]');
+      const hwTabBtn = root.querySelector('[data-tab="homework"]');
+      assert.ok(exTabBtn && exTabBtn.textContent.includes('课中作业'), '应独立展示「课中作业」页签');
+      assert.ok(hwTabBtn && hwTabBtn.textContent.includes('课后作业'), '应独立保留「课后作业」页签');
+
+      // 切换到「课中作业」页签：展示弹点列表与一键同步至课后作业按钮
+      exTabBtn.click();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(root.querySelector('.crs-ex-summary-box'), '「课中作业」页签应展示课中随堂弹点列表');
+      assert.ok(root.querySelector('[data-crs-act="sync-ex-to-hw"]'), '「课中作业」页签应提供一键同步到课后作业按钮');
+
+      // 切换到「课后作业」页签：不应重复塞入整块课中作业卡片
+      root.querySelector('[data-tab="homework"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.strictEqual(root.querySelector('.crs-ex-summary-box'), null, '「课后作业」页签不得重复展示整块课中作业卡片');
       assert.strictEqual(root.querySelectorAll('[style]').length, 0, '必须严格遵守零内联 style 属性约束');
       assert.strictEqual(errors.length, 0, '前端运行零未捕获异常: ' + errors.join('; '));
 
       // 点击随堂练习按钮，真实调用 dialog.js 的 projectModal 且无 [object ...] 污染
-      assert.ok(exBtn, '播放器栏应展示随堂练习快捷按钮');
-      exBtn.click();
+      const exBtnNow = root.querySelector('[data-crs-act="open-inline-ex"][data-ex-id="ex_2_dice"]');
+      assert.ok(exBtnNow, '播放器栏应展示随堂练习快捷按钮');
+      exBtnNow.click();
       await new Promise((r) => setTimeout(r, 60));
       const bodyText = win.document.body.textContent || '';
       assert.ok(!bodyText.includes('[object '), '弹窗渲染不得出现 [object ...] 非法文本');

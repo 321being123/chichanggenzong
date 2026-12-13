@@ -258,6 +258,9 @@
       durationAutoFilled: !isEdit || !(lesson && lesson.videoDurationLabel),
       videoMetaStatus: '',
       videoMetaMessage: '',
+      deliveryMode: isEdit ? (lesson.deliveryMode || 'bilibili') : 'bilibili',
+      hasMediaPack: isEdit ? Boolean(lesson.hasMediaPack) : false,
+      mediaUpdatedAt: isEdit ? (lesson.mediaUpdatedAt || null) : null,
       assignmentMode: isEdit ? (lesson.assignmentMode || 'none') : 'none',
       lectureMarkdown: isEdit ? (lesson.lectureMarkdown || '') : '',
       assignmentPromptMd: isEdit ? (lesson.assignmentPromptMd || '') : '',
@@ -278,6 +281,37 @@
 
   async function resolveVideoMeta(payload) {
     return global.CoursesApi.adminResolveVideoMeta(payload);
+  }
+
+  async function uploadMediaPack(courseId, lessonId, file, replaceLectureMarkdown) {
+    if (!courseId || !lessonId || !file) return null;
+    state.saving = true;
+    render();
+    try {
+      var res = await global.CoursesApi.adminUploadMediaPack(courseId, lessonId, file, replaceLectureMarkdown);
+      toast('课程包已上传：' + (res.slideCount || 0) + ' 页 2K PPT · ' + (res.segmentCount || 0) + ' 段 10s 音频' + (res.exerciseCount ? (' · ' + res.exerciseCount + ' 道随堂题') : ''));
+      await refreshCourses();
+      await selectCourse(courseId);
+      // 刷新当前打开的课时编辑器状态
+      if (state.lessonEditor && String(state.lessonEditor.lessonId) === String(lessonId) && state.courseDetail) {
+        var updatedLesson = null;
+        (state.courseDetail.chapters || []).forEach(function (ch) {
+          (ch.lessons || []).forEach(function (l) {
+            if (String(l.id) === String(lessonId)) updatedLesson = l;
+          });
+        });
+        if (updatedLesson) {
+          openLessonEditor(courseId, updatedLesson.chapterId, updatedLesson);
+        }
+      }
+      return res;
+    } catch (err) {
+      toast(err.message || '上传课程包失败');
+      return null;
+    } finally {
+      state.saving = false;
+      render();
+    }
   }
 
   async function saveLesson(courseId, lessonId, payload) {
@@ -555,6 +589,7 @@
     closeLessonEditor: closeLessonEditor,
     searchUsers: searchUsers,
     resolveVideoMeta: resolveVideoMeta,
+    uploadMediaPack: uploadMediaPack,
     saveLesson: saveLesson,
     deleteLesson: deleteLesson,
     setSubmissionState: setSubmissionState,

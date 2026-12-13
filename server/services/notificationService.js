@@ -140,6 +140,36 @@ function buildTarget(row) {
         + '&notification=' + encodeURIComponent(row.notificationId),
     };
   }
+  if (row.targetKind === 'course_lesson_question' && row.targetId) {
+    const courseId = row.targetCourseId || '';
+    const lessonId = row.targetLessonId || '';
+    return {
+      kind: 'course_lesson_question',
+      courseId: courseId,
+      lessonId: lessonId,
+      questionId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=courses&course=' + encodeURIComponent(courseId)
+        + '&lesson=' + encodeURIComponent(lessonId)
+        + '&question=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
+  if (row.targetKind === 'course_lesson_question_reply' && row.targetId) {
+    const courseId = row.targetCourseId || '';
+    const lessonId = row.targetLessonId || '';
+    return {
+      kind: 'course_lesson_question_reply',
+      courseId: courseId,
+      lessonId: lessonId,
+      questionId: row.targetId,
+      notificationId: row.notificationId,
+      path: '/?main=courses&course=' + encodeURIComponent(courseId)
+        + '&lesson=' + encodeURIComponent(lessonId)
+        + '&question=' + encodeURIComponent(row.targetId)
+        + '&notification=' + encodeURIComponent(row.notificationId),
+    };
+  }
   if (row.type === 'system') {
     return {
       kind: 'notification',
@@ -157,8 +187,11 @@ function projectInboxItem(row) {
   const isComment = row.targetKind === 'article_comment' || row.targetKind === 'article';
   const isHoldingsReview = row.targetKind === 'holdings_review_workbench' || row.targetKind === 'holdings_review_report';
   const isCourseHomework = row.targetKind === 'course_homework_review' || row.targetKind === 'course_homework_workbench';
-  const hideContent = invalidated && (isComment || isHoldingsReview || isCourseHomework);
-  const title = (invalidated && isCourseHomework) ? '课程作业动态已更新' : row.title;
+  const isCourseQuestion = row.targetKind === 'course_lesson_question' || row.targetKind === 'course_lesson_question_reply';
+  const hideContent = invalidated && (isComment || isHoldingsReview || isCourseHomework || isCourseQuestion);
+  const title = (invalidated && isCourseHomework)
+    ? '课程作业动态已更新'
+    : ((invalidated && isCourseQuestion) ? '课程问答动态已更新' : row.title);
   return {
     id: row.notificationId,
     recipientId: row.recipientId,
@@ -628,6 +661,107 @@ async function invalidateCourseWorkbenchForStaff(client, opts) {
   return store.invalidateCourseWorkbenchForStaff(client, opts);
 }
 
+async function createCourseQuestionNotices(client, ctx) {
+  const c = ctx || {};
+  const questionId = String(c.questionId || '');
+  const courseId = String(c.courseId || '');
+  const lessonId = String(c.lessonId || '');
+  if (!questionId || !courseId || !lessonId) return { notified: 0, notificationIds: [] };
+
+  const staffList = (c.recipients || []).filter((r) => r && r.subjectId && r.username
+    && (!c.authorSubjectId || String(r.subjectId).toLowerCase() !== String(c.authorSubjectId).toLowerCase()));
+  if (!staffList.length) return { notified: 0, notificationIds: [] };
+
+  const subjectIds = Array.from(new Set(staffList.map((r) => r.subjectId))).sort();
+  const prefs = await store.lockPreferences(client, subjectIds);
+  const prefBySub = new Map(prefs.map((p) => [p.subjectId, p]));
+
+  const courseTitle = cleanText(c.courseTitle, 50) || '在线课程';
+  const lessonTitle = cleanText(c.lessonTitle, 50) || '课时';
+  const studentLabel = cleanText(c.authorLabel, 30) || '学员';
+  const snippet = cleanText(c.questionText, 80);
+  const title = '收到新的课后提问待解答';
+  const body = `${studentLabel}在《${courseTitle}》-「${lessonTitle}」提问：${snippet}`;
+
+  const notificationIds = [];
+  for (let i = 0; i < staffList.length; i++) {
+    const rec = staffList[i];
+    const pref = prefBySub.get(rec.subjectId);
+    if (pref && pref.courseQuestionCreated === false) continue;
+
+    const notice = await store.insertNotification(client, {
+      type: 'system',
+      title,
+      body,
+      targetKind: 'course_lesson_question',
+      targetId: questionId,
+      dedupeKey: `course.q.new:${questionId}:${rec.subjectId}`,
+      payload: { courseId, lessonId, questionId },
+    });
+    if (!notice) continue;
+    await store.insertRecipient(client, {
+      notificationId: notice.id,
+      recipientSlotKey: COURSE_HOMEWORK_RECIPIENT_SLOT,
+      recipientUsername: rec.username,
+      recipientIdentity: rec.identity || '',
+      recipientSubjectId: rec.subjectId,
+      status: 'delivered',
+    });
+    notificationIds.push(notice.id);
+  }
+  return { notified: notificationIds.length, notificationIds };
+}
+
+async function createCourseQuestionReplyNotice(client, ctx) {
+  const c = ctx || {};
+  const questionId = String(c.questionId || '');
+  const replyId = String(c.replyId || '');
+  const courseId = String(c.courseId || '');
+  const lessonId = String(c.lessonId || '');
+  const student = c.studentAccount;
+  const studentSubId = student && (student.subjectId || student.subject_id);
+  if (!questionId || !replyId || !courseId || !lessonId || !student || !studentSubId || !student.username) {
+    return { notified: 0, notificationId: null };
+  }
+  if (student.status && student.status !== 'active') return { notified: 0, notificationId: null };
+  if (c.replierSubjectId && String(c.replierSubjectId).toLowerCase() === String(studentSubId).toLowerCase()) {
+    return { notified: 0, notificationId: null };
+  }
+  const prefs = await store.lockPreferences(client, [studentSubId]);
+  if (prefs[0] && prefs[0].courseQuestionReplied === false) {
+    return { notified: 0, notificationId: null, preferenceDisabled: true };
+  }
+  const courseTitle = cleanText(c.courseTitle, 50) || '在线课程';
+  const lessonTitle = cleanText(c.lessonTitle, 50) || '课时';
+  const snippet = cleanText(c.replyText, 80);
+  const title = c.isTeacher ? '讲师回复了你的课后提问' : '你的课后提问收到新回复';
+  const body = `《${courseTitle}》-「${lessonTitle}」：${snippet}`;
+
+  const notice = await store.insertNotification(client, {
+    type: 'system',
+    title,
+    body,
+    targetKind: 'course_lesson_question_reply',
+    targetId: questionId,
+    dedupeKey: `course.q.reply:${questionId}:${replyId}`,
+    payload: { courseId, lessonId, questionId, replyId },
+  });
+  if (!notice) return { notified: 0, notificationId: null };
+  await store.insertRecipient(client, {
+    notificationId: notice.id,
+    recipientSlotKey: COURSE_HOMEWORK_RECIPIENT_SLOT,
+    recipientUsername: student.username,
+    recipientIdentity: student.identity || '',
+    recipientSubjectId: studentSubId,
+    status: 'delivered',
+  });
+  return { notified: 1, notificationId: notice.id };
+}
+
+async function invalidateCourseQuestionNotifications(client, questionId, reason) {
+  return store.invalidateCourseQuestionNotifications(client, questionId, reason);
+}
+
 // 由 db 模块统一导出，避免服务层直接依赖连接细节
 function pool() {
   return require('../db').pool;
@@ -643,5 +777,6 @@ module.exports = {
   COURSE_HOMEWORK_RECIPIENT_SLOT, courseHomeworkSubmitDedupeKey, courseHomeworkReviewDedupeKey,
   createCourseHomeworkSubmitNotices, createCourseHomeworkReviewNotice,
   invalidateCourseWorkbenchByAttempt, invalidateCourseWorkbenchForStaff,
+  createCourseQuestionNotices, createCourseQuestionReplyNotice, invalidateCourseQuestionNotifications,
   listInbox, unreadCountSummary, detail, markRead, markAllRead,
 };

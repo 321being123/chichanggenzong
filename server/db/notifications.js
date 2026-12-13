@@ -15,6 +15,7 @@ const NOTIFICATION_COLUMNS = `
   n.payload->>'lessonId' AS "targetLessonId",
   n.payload->>'homeworkId' AS "targetHomeworkId",
   n.payload->>'attemptNo' AS "targetAttemptNo",
+  n.payload->>'questionId' AS "targetQuestionId",
   n.schema_version AS "schemaVersion",
   n.created_at AS "createdAt",
   (n.invalidated_at IS NOT NULL) AS invalidated,
@@ -739,6 +740,8 @@ const PREFERENCE_COLUMNS = `
   arbitrage_unread_badge AS "arbitrageUnreadBadge",
   course_homework_reviewed AS "courseHomeworkReviewed",
   course_homework_submitted AS "courseHomeworkSubmitted",
+  course_question_created AS "courseQuestionCreated",
+  course_question_replied AS "courseQuestionReplied",
   version::text AS version,
   updated_at AS "updatedAt"`;
 
@@ -781,6 +784,8 @@ async function updatePreferences(db, subjectId, values, expectedVersion) {
             arbitrage_unread_badge = COALESCE($8::boolean, arbitrage_unread_badge),
             course_homework_reviewed = COALESCE($9::boolean, course_homework_reviewed),
             course_homework_submitted = COALESCE($10::boolean, course_homework_submitted),
+            course_question_created = COALESCE($11::boolean, course_question_created),
+            course_question_replied = COALESCE($12::boolean, course_question_replied),
             version = version + 1, updated_at = now()
       WHERE subject_id = $1 AND version = $6
       RETURNING ${PREFERENCE_COLUMNS}`,
@@ -789,7 +794,9 @@ async function updatePreferences(db, subjectId, values, expectedVersion) {
       typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
       typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null,
       typeof values.courseHomeworkReviewed === 'boolean' ? values.courseHomeworkReviewed : null,
-      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null]
+      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null,
+      typeof values.courseQuestionCreated === 'boolean' ? values.courseQuestionCreated : null,
+      typeof values.courseQuestionReplied === 'boolean' ? values.courseQuestionReplied : null]
   );
   return rows[0] || null;
 }
@@ -799,9 +806,11 @@ async function insertPreferences(db, subjectId, values) {
     `INSERT INTO public.notification_preferences
        (subject_id, article_comment, comment_reply, comment_mention, feedback_implemented,
         watched_security_article, arbitrage_unread_badge,
-        course_homework_reviewed, course_homework_submitted)
+        course_homework_reviewed, course_homework_submitted,
+        course_question_created, course_question_replied)
      VALUES ($1,$2,$3,$4,$5,COALESCE($6::boolean, TRUE),COALESCE($7::boolean, FALSE),
-             COALESCE($8::boolean, TRUE),COALESCE($9::boolean, TRUE))
+             COALESCE($8::boolean, TRUE),COALESCE($9::boolean, TRUE),
+             COALESCE($10::boolean, TRUE),COALESCE($11::boolean, TRUE))
      ON CONFLICT (subject_id) DO NOTHING
      RETURNING ${PREFERENCE_COLUMNS}`,
     [subjectId, values.articleComment, values.commentReply, values.commentMention,
@@ -809,7 +818,9 @@ async function insertPreferences(db, subjectId, values) {
       typeof values.watchedSecurityArticle === 'boolean' ? values.watchedSecurityArticle : null,
       typeof values.arbitrageUnreadBadge === 'boolean' ? values.arbitrageUnreadBadge : null,
       typeof values.courseHomeworkReviewed === 'boolean' ? values.courseHomeworkReviewed : null,
-      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null]
+      typeof values.courseHomeworkSubmitted === 'boolean' ? values.courseHomeworkSubmitted : null,
+      typeof values.courseQuestionCreated === 'boolean' ? values.courseQuestionCreated : null,
+      typeof values.courseQuestionReplied === 'boolean' ? values.courseQuestionReplied : null]
   );
   return rows[0] || null;
 }
@@ -949,6 +960,21 @@ async function listMentionCandidates(db, pattern, limit) {
   return rows;
 }
 
+async function invalidateCourseQuestionNotifications(db, questionId, reason) {
+  if (!questionId) return 0;
+  const { rows } = await db.query(
+    `UPDATE public.notifications
+        SET invalidated_at = COALESCE(invalidated_at, now()),
+            invalidation_reason = $2
+      WHERE target_kind IN ('course_lesson_question', 'course_lesson_question_reply')
+        AND target_id = $1
+        AND invalidated_at IS NULL
+      RETURNING id`,
+    [String(questionId), String(reason || 'question_hidden').slice(0, 200)]
+  );
+  return rows.length;
+}
+
 module.exports = {
   insertNotification, getNotification, invalidateNotification, findActiveFeedbackNotification,
   insertRecipient, resetRecipientScanRound, deliverRecipient, skipRecipient, failRecipient,
@@ -961,6 +987,7 @@ module.exports = {
   invalidateArticleNotifications, listArticleWatchRecipients, insertArticleNotificationBatch, readArbitrageBadgePreference,
   readPreferences, lockPreferences, updatePreferences, insertPreferences,
   invalidateCourseWorkbenchByAttempt, invalidateCourseWorkbenchForStaff, invalidateCourseNotificationsByLesson,
+  invalidateCourseQuestionNotifications,
   findCommentRequest, insertCommentRequest,
   listAccountsByUsernames, listAccountsBySubjects, readAccountByUsername, listMentionCandidates,
 };

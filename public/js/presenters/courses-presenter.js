@@ -29,6 +29,15 @@
     saving: false,
     viewedLessonKey: '',
     syllabusMobileOpen: false,
+    exercises: [],
+    exercisesLoading: false,
+    questions: [],
+    questionCounts: { total: 0, pending: 0, answered: 0 },
+    questionFilter: 'all',
+    questionsLoading: false,
+    canAnswerQuestions: false,
+    canModerateQuestions: false,
+    highlightQuestionId: null,
   };
 
   function render() {
@@ -79,6 +88,7 @@
     state.activeLessonId = lessonId ? String(lessonId) : null;
     state.activeTab = o.tab || 'lecture';
     state.highlightAttemptNo = o.attemptNo ? Number(o.attemptNo) : null;
+    state.highlightQuestionId = o.questionId ? String(o.questionId) : null;
     state.pendingNotificationId = o.notificationId ? String(o.notificationId) : null;
     state.loading = true;
     state.error = '';
@@ -135,6 +145,10 @@
     state.peerDetail = null;
     state.peerList = [];
     state.peerListLoadedForLesson = null;
+    state.exercises = [];
+    state.questions = [];
+    state.questionCounts = { total: 0, pending: 0, answered: 0 };
+    state.questionFilter = 'all';
     state.loading = true;
     render();
 
@@ -160,6 +174,10 @@
       if (state.activeTab === 'peers' && data.permissions && data.permissions.canReadPeerHomeworks) {
         loadPeerList();
       }
+      if (data.lesson && data.lesson.deliveryMode === 'audio_ppt' && data.lesson.audioPpt && data.lesson.audioPpt.exerciseCount > 0) {
+        loadLessonExercises(courseId, lessonId, seq);
+      }
+      loadLessonQuestions(courseId, lessonId, state.questionFilter, seq);
     } catch (err) {
       if (seq !== state.seq) return;
       state.loading = false;
@@ -174,13 +192,170 @@
   }
 
   function switchTab(tab) {
-    if (['lecture', 'homework', 'peers'].indexOf(tab) < 0) return;
+    if (['lecture', 'transcript', 'homework', 'peers', 'qa', 'calibrate'].indexOf(tab) < 0) return;
     state.activeTab = tab;
     state.peerDetail = null;
     syncUrl(true);
     render();
     if (tab === 'peers' && state.lessonDetail && state.lessonDetail.permissions && state.lessonDetail.permissions.canReadPeerHomeworks) {
       loadPeerList();
+    }
+    if (tab === 'qa' && state.activeCourseId && state.activeLessonId) {
+      loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);
+    }
+  }
+
+  async function loadLessonExercises(courseId, lessonId, parentSeq) {
+    var cId = courseId || state.activeCourseId;
+    var lId = lessonId || state.activeLessonId;
+    if (!cId || !lId) return;
+    state.exercisesLoading = true;
+    try {
+      var res = await global.CoursesApi.getLessonExercises(cId, lId);
+      if (parentSeq && parentSeq !== state.seq) return;
+      state.exercises = (res && Array.isArray(res.items)) ? res.items : [];
+      state.exercisesLoading = false;
+      render();
+    } catch (_) {
+      state.exercisesLoading = false;
+    }
+  }
+
+  async function saveExerciseAnswer(exerciseId, answer, syncToHomeworkDraft) {
+    if (!state.activeCourseId || !state.activeLessonId) return null;
+    state.saving = true;
+    try {
+      var res = await global.CoursesApi.saveLessonExercise(state.activeCourseId, state.activeLessonId, exerciseId, {
+        answer: answer,
+        submitted: true,
+        syncToHomeworkDraft: syncToHomeworkDraft !== false,
+      });
+      if (res && res.exercise) {
+        var replaced = false;
+        state.exercises = state.exercises.map(function (it) {
+          if (it.id === res.exercise.id) { replaced = true; return res.exercise; }
+          return it;
+        });
+        if (!replaced) state.exercises.push(res.exercise);
+      }
+      if (res && res.syncedHomeworkId && res.compiledHomeworkMarkdown) {
+        state.draftText = res.compiledHomeworkMarkdown;
+        if (state.lessonDetail && state.lessonDetail.myHomework) {
+          state.lessonDetail.myHomework.draftMarkdown = res.compiledHomeworkMarkdown;
+          if (res.syncedStudentRevision) state.lessonDetail.myHomework.studentRevision = res.syncedStudentRevision;
+        }
+      }
+      state.saving = false;
+      toast('随堂练习已保存' + (res && res.syncedHomeworkId ? '，已同步至本节作业草稿' : ''));
+      render();
+      return res;
+    } catch (err) {
+      state.saving = false;
+      toast(err.message || '保存随堂练习失败');
+      render();
+      return null;
+    }
+  }
+
+  async function loadLessonQuestions(courseId, lessonId, filter, parentSeq) {
+    var cId = courseId || state.activeCourseId;
+    var lId = lessonId || state.activeLessonId;
+    if (!cId || !lId) return;
+    state.questionFilter = filter || state.questionFilter || 'all';
+    state.questionsLoading = true;
+    try {
+      var res = await global.CoursesApi.listLessonQuestions(cId, lId, { filter: state.questionFilter });
+      if (parentSeq && parentSeq !== state.seq) return;
+      state.questions = (res && Array.isArray(res.items)) ? res.items : [];
+      state.questionCounts = (res && res.counts) || { total: 0, pending: 0, answered: 0 };
+      state.canAnswerQuestions = !!(res && res.canAnswerAsTeacher);
+      state.canModerateQuestions = !!(res && res.canModerate);
+      state.questionsLoading = false;
+      render();
+    } catch (_) {
+      state.questionsLoading = false;
+    }
+  }
+
+  async function submitQuestion(bodyText, anchorSec, anchorSlideIndex) {
+    if (!state.activeCourseId || !state.activeLessonId) return false;
+    var text = String(bodyText || '').trim();
+    if (!text) { toast('请先输入提问内容'); return false; }
+    state.saving = true;
+    try {
+      await global.CoursesApi.createLessonQuestion(state.activeCourseId, state.activeLessonId, {
+        bodyText: text,
+        anchorSec: anchorSec,
+        anchorSlideIndex: anchorSlideIndex,
+      });
+      state.saving = false;
+      toast('提问已发布');
+      await loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);
+      return true;
+    } catch (err) {
+      state.saving = false;
+      toast(err.message || '提交提问失败');
+      render();
+      return false;
+    }
+  }
+
+  async function replyQuestion(questionId, bodyText) {
+    if (!state.activeCourseId || !state.activeLessonId) return false;
+    var text = String(bodyText || '').trim();
+    if (!text) { toast('请先输入回复内容'); return false; }
+    state.saving = true;
+    try {
+      await global.CoursesApi.replyLessonQuestion(state.activeCourseId, state.activeLessonId, questionId, { bodyText: text });
+      state.saving = false;
+      toast('回复已发布');
+      await loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);
+      return true;
+    } catch (err) {
+      state.saving = false;
+      toast(err.message || '回复失败');
+      render();
+      return false;
+    }
+  }
+
+  async function moderateQuestion(questionId, patch) {
+    if (!state.activeCourseId || !state.activeLessonId) return;
+    try {
+      await global.CoursesApi.adminModerateQuestion(state.activeCourseId, state.activeLessonId, questionId, patch);
+      toast('问答状态已更新');
+      await loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);
+    } catch (err) {
+      toast(err.message || '更新问答失败');
+    }
+  }
+
+  async function saveTimelineCalibration(payload) {
+    if (!state.activeCourseId || !state.activeLessonId) return false;
+    state.saving = true;
+    try {
+      var res = await global.CoursesApi.adminUpdateLessonTimeline(state.activeCourseId, state.activeLessonId, payload);
+      if (state.lessonDetail && state.lessonDetail.lesson && state.lessonDetail.lesson.audioPpt) {
+        if (Array.isArray(res.slides)) {
+          var prevSlides = state.lessonDetail.lesson.audioPpt.slides || [];
+          var urlByIdx = new Map(prevSlides.map(function (s) { return [Number(s.index), s]; }));
+          state.lessonDetail.lesson.audioPpt.slides = res.slides.map(function (s) {
+            var old = urlByIdx.get(Number(s.index)) || {};
+            return Object.assign({}, old, { index: Number(s.index), startSec: Number(s.startSec), endSec: Number(s.endSec), title: s.title });
+          });
+        }
+        if (Array.isArray(res.handoutAnchors)) state.lessonDetail.lesson.audioPpt.handoutAnchors = res.handoutAnchors;
+      }
+      state.saving = false;
+      toast('时间轴校准已保存');
+      await loadLessonExercises(state.activeCourseId, state.activeLessonId);
+      render();
+      return true;
+    } catch (err) {
+      state.saving = false;
+      toast(err.message || '保存时间轴失败');
+      render();
+      return false;
     }
   }
 
@@ -399,7 +574,9 @@
     var homeworkId = params.get('homework');
     var tab = params.get('tab') || 'lecture';
     var attemptNo = params.get('attempt');
+    var questionId = params.get('question');
     var notificationId = params.get('notification');
+    if (questionId && !params.get('tab')) tab = 'qa';
 
     if (sub === 'my-homeworks') {
       if (homeworkId) {
@@ -411,6 +588,7 @@
       return openCourse(courseId, lessonId, {
         tab: tab,
         attemptNo: attemptNo,
+        questionId: questionId,
         notificationId: notificationId,
         homeworkId: homeworkId,
         pushUrl: false,
@@ -436,5 +614,12 @@
     loadMyHomeworks: loadMyHomeworks,
     openMyHomeworkDetail: openMyHomeworkDetail,
     confirmNotificationRendered: confirmNotificationRendered,
+    loadLessonExercises: loadLessonExercises,
+    saveExerciseAnswer: saveExerciseAnswer,
+    loadLessonQuestions: loadLessonQuestions,
+    submitQuestion: submitQuestion,
+    replyQuestion: replyQuestion,
+    moderateQuestion: moderateQuestion,
+    saveTimelineCalibration: saveTimelineCalibration,
   };
 })(window);

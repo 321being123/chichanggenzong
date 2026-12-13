@@ -121,7 +121,9 @@ async function getCourseDetail(actor, rawCourseId) {
       title: l.title,
       status: l.status,
       isFreePreview: l.is_free_preview,
-      hasVideo: !!l.video_bvid,
+      hasVideo: !!l.video_bvid || (l.delivery_mode === 'audio_ppt' && !!l.media_pack_key),
+      deliveryMode: l.delivery_mode || 'bilibili',
+      hasMediaPack: l.delivery_mode === 'audio_ppt' && !!l.media_pack_key,
       videoPage: l.video_page,
       videoDurationLabel: l.video_duration_label || '',
       assignmentMode: l.assignment_mode,
@@ -256,6 +258,45 @@ async function getLessonDetail(actor, rawCourseId, rawLessonId) {
       }
     : null;
 
+  const canManage = rules.canManageCourse(actor, course, ctx.staffRole);
+  const canGrade = rules.canGradeCourse(actor, course, ctx.staffRole);
+  let audioPptPack = null;
+  if (lesson.delivery_mode === 'audio_ppt' && lesson.media_pack_key) {
+    const manifest = lesson.media_manifest_json || {};
+    const audio = manifest.audio || {};
+    const baseMedia = `/api/courses/${encodeURIComponent(courseId)}/lessons/${encodeURIComponent(lessonId)}/media`;
+    const segs = Array.isArray(audio.segments) ? audio.segments : [];
+    const slides = Array.isArray(manifest.slides) ? manifest.slides : [];
+    const rawExs = Array.isArray(lesson.inline_exercises_json) ? lesson.inline_exercises_json : [];
+    audioPptPack = {
+      durationSec: Number(audio.durationSec || 0),
+      durationLabel: lesson.video_duration_label || rules.formatVideoDuration(audio.durationSec || 0),
+      codec: audio.codec || 'audio/mp4; codecs="mp4a.40.2"',
+      initUrl: `${baseMedia}/init`,
+      playlistUrl: `${baseMedia}/playlist.m3u8`,
+      segmentCount: segs.length,
+      segments: segs.map((s, idx) => ({
+        index: idx,
+        url: `${baseMedia}/seg/${idx}`,
+        startSec: Number(s.startSec || 0),
+        endSec: Number(s.endSec || 0),
+        durationSec: Number(s.durationSec || 10),
+        bytes: Number(s.bytes || 0),
+      })),
+      slides: slides.map((s) => ({
+        index: Number(s.index),
+        startSec: Number(s.startSec || 0),
+        endSec: Number(s.endSec || 0),
+        title: String(s.title || ''),
+        imageUrl: `${baseMedia}/slide/${encodeURIComponent(s.index)}`,
+        thumbUrl: `${baseMedia}/thumb/${encodeURIComponent(s.index)}`,
+      })),
+      transcript: Array.isArray(manifest.transcript) ? manifest.transcript : [],
+      handoutAnchors: Array.isArray(manifest.handoutAnchors) ? manifest.handoutAnchors : [],
+      exerciseCount: rawExs.length,
+    };
+  }
+
   return {
     course: {
       id: course.id,
@@ -271,7 +312,9 @@ async function getLessonDetail(actor, rawCourseId, rawLessonId) {
       title: lesson.title,
       status: lesson.status,
       isFreePreview: lesson.is_free_preview,
+      deliveryMode: lesson.delivery_mode || 'bilibili',
       video: videoObj,
+      audioPpt: audioPptPack,
       lectureMarkdown: lesson.lecture_markdown || '',
       assignmentMode: lesson.assignment_mode,
       assignmentPromptMd: lesson.assignment_prompt_md || '',
@@ -284,6 +327,8 @@ async function getLessonDetail(actor, rawCourseId, rawLessonId) {
       canWatch: true,
       canSubmitHomework: canSubmit,
       canReadPeerHomeworks: canReadPeers,
+      canManageCourse: canManage,
+      canAnswerQuestions: canManage || canGrade,
       hasViewedPeers: ctx.hasViewedPeers === true,
       canManualComplete: lesson.assignment_mode !== 'required',
     },

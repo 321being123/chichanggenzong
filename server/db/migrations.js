@@ -296,6 +296,7 @@ const MIGRATIONS = [
   { version: '252_research_entries', up: () => require('./migrations/era26SiteRemediation').migration252ResearchEntries(pool) },
   { version: '253_course_lesson_case_links', up: () => require('./migrations/era26SiteRemediation').migration253CourseLessonCaseLinks(pool) },
   { version: '254_display_preferences_revision', up: () => require('./migrations/era26SiteRemediation').migration254DisplayPreferencesRevision(pool) },
+  { version: '255_course_audio_ppt_and_qa', up: () => require('./migrations/era27CourseAudioPptAndQa').migration255CourseAudioPptAndQa(pool) },
 ];
 
 async function ensureMigrationsTable() {

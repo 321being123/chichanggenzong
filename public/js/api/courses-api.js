@@ -78,6 +78,27 @@
     markNotificationRead: function (notificationId) {
       return unwrap(apiClient().post('/api/notifications/' + encodeURIComponent(notificationId) + '/read', {}));
     },
+    // 第三阶段：随堂弹点作业与课后问答
+    getLessonExercises: function (courseId, lessonId) {
+      return unwrap(apiClient().get('/api/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/exercises'));
+    },
+    saveLessonExercise: function (courseId, lessonId, exerciseId, body) {
+      return unwrap(apiClient().put('/api/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/exercises/' + encodeURIComponent(exerciseId), body));
+    },
+    listLessonQuestions: function (courseId, lessonId, query) {
+      return unwrap(apiClient().get('/api/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/questions' + qs(query)));
+    },
+    createLessonQuestion: function (courseId, lessonId, body) {
+      return unwrap(apiClient().post('/api/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/questions', body));
+    },
+    replyLessonQuestion: function (courseId, lessonId, questionId, body) {
+      return unwrap(apiClient().post('/api/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/questions/' + encodeURIComponent(questionId) + '/replies', body));
+    },
+    fetchMediaBuffer: async function (url) {
+      var res = await global.fetch(url, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.arrayBuffer();
+    },
 
     // 后台
     adminSearchUsers: function (query) { return unwrap(apiClient().get('/api/admin/courses/users' + qs(query))); },
@@ -111,5 +132,20 @@
     adminGradeHomework: function (homeworkId, body) { return unwrap(apiClient().post('/api/admin/courses/homeworks/' + encodeURIComponent(homeworkId) + '/grade', body)); },
     adminAppendErrata: function (homeworkId, body) { return unwrap(apiClient().post('/api/admin/courses/homeworks/' + encodeURIComponent(homeworkId) + '/errata', body)); },
     adminModerateHomework: function (homeworkId, body) { return unwrap(apiClient().patch('/api/admin/courses/homeworks/' + encodeURIComponent(homeworkId) + '/moderation', body)); },
+    adminUploadMediaPack: function (courseId, lessonId, file, replaceLectureMarkdown) {
+      var fd = new FormData();
+      fd.append('file', file, (file && file.name) || 'course_pack.zip');
+      if (replaceLectureMarkdown === false) fd.append('replaceLectureMarkdown', 'false');
+      return unwrap(apiClient().request('/api/admin/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/media-pack', {
+        method: 'POST',
+        body: fd,
+      }));
+    },
+    adminUpdateLessonTimeline: function (courseId, lessonId, body) {
+      return unwrap(apiClient().put('/api/admin/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/timeline', body));
+    },
+    adminModerateQuestion: function (courseId, lessonId, questionId, body) {
+      return unwrap(apiClient().patch('/api/admin/courses/' + encodeURIComponent(courseId) + '/lessons/' + encodeURIComponent(lessonId) + '/questions/' + encodeURIComponent(questionId), body));
+    },
   };
 })(window);

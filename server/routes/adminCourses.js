@@ -5,10 +5,31 @@
 'use strict';
 
 const express = require('express');
+const multer = require('multer');
 const asyncHandler = require('../middleware/async');
 const { requireLogin, requireAnyPermission, requirePermission, setPrivateNoStore } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
 const adminCourseService = require('../application/adminCourseService');
+const mediaService = require('../application/courseMediaService');
+const qaService = require('../application/courseQaService');
+
+const uploadPackMemory = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: mediaService.MAX_PACK_ZIP_BYTES,
+    files: 1,
+  },
+});
+
+function handlePackUpload(req, res, next) {
+  uploadPackMemory.single('file')(req, res, function (err) {
+    if (!err) return next();
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ code: 'payload_too_large', error: '课程包不能超过 60MB' });
+    }
+    return res.status(400).json({ code: 'upload_invalid', error: '上传课程包格式无效：' + (err.message || '') });
+  });
+}
 
 const router = express.Router();
 
@@ -294,5 +315,59 @@ router.post('/:courseId/lessons/:lessonId/peer-share', requireCourseStaff, async
     sendError(res, err);
   }
 }));
+
+// ---------- 第三阶段：课程包上传（仅 canManageCourse）、时间轴校准与课后问答管理 ----------
+
+router.post(
+  '/:courseId/lessons/:lessonId/media-pack',
+  requireAnyPermission(['course.admin_all', 'course.manage']),
+  handlePackUpload,
+  asyncHandler(async (req, res) => {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ code: 'missing_file', error: '请上传课程包 .zip 文件（字段名 file）' });
+    }
+    try {
+      const replaceLectureMarkdown = req.body && req.body.replaceLectureMarkdown === 'false' ? false : true;
+      const result = await mediaService.uploadLessonMediaPack(
+        req.authUser,
+        req.params.courseId,
+        req.params.lessonId,
+        req.file.buffer,
+        { replaceLectureMarkdown }
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      sendError(res, err);
+    }
+  })
+);
+
+router.put(
+  '/:courseId/lessons/:lessonId/timeline',
+  requireAnyPermission(['course.admin_all', 'course.manage']),
+  asyncHandler(async (req, res) => {
+    try {
+      res.json(await mediaService.updateLessonTimeline(
+        req.authUser, req.params.courseId, req.params.lessonId, req.body || {}
+      ));
+    } catch (err) {
+      sendError(res, err);
+    }
+  })
+);
+
+router.patch(
+  '/:courseId/lessons/:lessonId/questions/:questionId',
+  requireCourseStaff,
+  asyncHandler(async (req, res) => {
+    try {
+      res.json(await qaService.moderateLessonQuestion(
+        req.authUser, req.params.courseId, req.params.lessonId, req.params.questionId, req.body || {}
+      ));
+    } catch (err) {
+      sendError(res, err);
+    }
+  })
+);
 
 module.exports = router;

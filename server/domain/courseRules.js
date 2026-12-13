@@ -398,12 +398,208 @@ function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value == null ? '' : value), 'utf8').digest('hex');
 }
 
+const DELIVERY_MODES = new Set(['bilibili', 'audio_ppt']);
+const MEDIA_PACK_KEY_RE = /^[a-z0-9_-]{8,64}$/;
+const COURSE_PACK_SCHEMA_VERSION = 'cunzai-course-pack/v1';
+
 function isNonEmptyTeacherDraft(homework, targetAttemptNo) {
   if (!homework) return false;
   if (Number(homework.teacher_draft_attempt_no) !== Number(targetAttemptNo)) return false;
   const hasMd = String(homework.teacher_draft_md || '').trim().length > 0;
   const hasRes = Boolean(homework.teacher_draft_result);
   return hasMd || hasRes;
+}
+
+// ---------- 5. 第三阶段：音频+PPT 课程包校验、盲盒卷分配与随堂题汇总（2026-12-13） ----------
+
+function assignDeterministicVariantKey(subjectId, lessonId, exerciseId, variants) {
+  if (!Array.isArray(variants) || !variants.length) return '';
+  const keys = variants.map((v) => String(v && v.key || '').trim()).filter(Boolean);
+  if (!keys.length) return '';
+  const digest = crypto.createHash('sha256')
+    .update(`${String(subjectId || '').toLowerCase()}:${String(lessonId || '')}:${String(exerciseId || '')}`)
+    .digest();
+  const idx = digest.readUInt32BE(0) % keys.length;
+  return keys[idx];
+}
+
+// 严禁向学员泄露未分配的盲盒变体（防止抓包/DevTools 剧透多套卷）；
+// 解析（expected）仅在学员提交本随堂题后下发。
+function projectExerciseForStudent(exercise, assignedVariantKey, draftRow) {
+  if (!exercise || typeof exercise !== 'object') return null;
+  const draft = draftRow || null;
+  const answer = (draft && draft.answer_json && typeof draft.answer_json === 'object') ? draft.answer_json : {};
+  const submitted = Boolean(draft && draft.submitted_at);
+  const base = {
+    id: String(exercise.id || ''),
+    triggerSec: Number(exercise.triggerSec) || 0,
+    slideIndex: Number(exercise.slideIndex) || 1,
+    badge: String(exercise.badge || ''),
+    title: String(exercise.title || ''),
+    type: String(exercise.type || ''),
+    prompt: String(exercise.prompt || ''),
+    submitted,
+    submittedAt: draft ? draft.submitted_at : null,
+    answer,
+  };
+  if (exercise.type === 'checklist') {
+    base.options = Array.isArray(exercise.options) ? exercise.options.map((x) => String(x)) : [];
+    base.allowOther = Boolean(exercise.allowOther);
+    base.otherPlaceholder = String(exercise.otherPlaceholder || '');
+    base.hint = String(exercise.hint || '');
+  } else if (exercise.type === 'dice_game') {
+    const variants = Array.isArray(exercise.variants) ? exercise.variants : [];
+    const chosen = variants.find((v) => String(v && v.key) === String(assignedVariantKey)) || variants[0] || null;
+    base.choices = Array.isArray(exercise.choices) ? exercise.choices.map((x) => String(x)) : ['玩', '不玩'];
+    base.reasonPlaceholder = String(exercise.reasonPlaceholder || '写下你的判断理由…');
+    if (chosen) {
+      base.assignedVariant = {
+        key: String(chosen.key || ''),
+        desc: String(chosen.desc || ''),
+        expected: submitted ? String(chosen.expected || '') : null,
+      };
+    }
+  } else if (exercise.type === 'return_survey') {
+    base.quickRates = Array.isArray(exercise.quickRates) ? exercise.quickRates.map((x) => String(x)) : [];
+    base.reasonPlaceholder = String(exercise.reasonPlaceholder || '');
+  } else if (exercise.type === 'classify_from_ex1') {
+    base.notePlaceholder = String(exercise.notePlaceholder || '');
+  }
+  return base;
+}
+
+function formatInlineExercisesToHomeworkMarkdown(exercises, draftsByExerciseId) {
+  const list = Array.isArray(exercises) ? exercises : [];
+  if (!list.length) return '';
+  const map = draftsByExerciseId instanceof Map ? draftsByExerciseId : new Map();
+  const blocks = ['## 随堂弹点练习汇总'];
+  for (let i = 0; i < list.length; i++) {
+    const ex = list[i];
+    if (!ex || !ex.id) continue;
+    const draft = map.get(ex.id) || null;
+    const ans = (draft && draft.answer_json && typeof draft.answer_json === 'object') ? draft.answer_json : {};
+    blocks.push(`\n### ${i + 1}. ${ex.title || ex.id}`);
+    if (!draft || !draft.submitted_at) {
+      blocks.push('- （尚未作答）');
+      continue;
+    }
+    if (ex.type === 'checklist') {
+      const sel = Array.isArray(ans.selected) ? ans.selected.filter(Boolean) : [];
+      const other = String(ans.other || '').trim();
+      if (other) sel.push(other);
+      blocks.push(`- 参与过的项目：${sel.length ? sel.join('、') : '无'}`);
+    } else if (ex.type === 'dice_game') {
+      const vKey = draft.assigned_variant_key || ans.variantKey || '';
+      const vObj = Array.isArray(ex.variants) ? ex.variants.find((v) => String(v.key) === String(vKey)) : null;
+      const vLabel = vObj && vObj.label ? vObj.label : (vKey ? `${vKey}卷` : '随机卷');
+      blocks.push(`- 分配题目：${vLabel}`);
+      blocks.push(`- 选择：${ans.choice || '未选择'}`);
+      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+    } else if (ex.type === 'return_survey') {
+      blocks.push(`- 适当年化收益率预期：${ans.rate || '未填写'}`);
+      if (ans.reason) blocks.push(`- 理由：${String(ans.reason).trim()}`);
+    } else if (ex.type === 'classify_from_ex1') {
+      const cls = (ans.classification && typeof ans.classification === 'object') ? ans.classification : {};
+      const inv = Object.keys(cls).filter((k) => cls[k] === 'investment');
+      const spec = Object.keys(cls).filter((k) => cls[k] === 'speculation');
+      blocks.push(`- 归类为「投资」：${inv.length ? inv.join('、') : '无'}`);
+      blocks.push(`- 归类为「投机」：${spec.length ? spec.join('、') : '无'}`);
+      if (ans.note) blocks.push(`- 复盘说明：${String(ans.note).trim()}`);
+    } else if (ans.text) {
+      blocks.push(`- 作答：${String(ans.text).trim()}`);
+    }
+  }
+  return blocks.join('\n').trim();
+}
+
+function validateCoursePackManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object') {
+    throw createRuleError(400, '课程包 manifest.json 格式无效', 'invalid_manifest');
+  }
+  if (manifest.schemaVersion !== COURSE_PACK_SCHEMA_VERSION) {
+    throw createRuleError(400, `不支持的课程包协议版本（需为 ${COURSE_PACK_SCHEMA_VERSION}）`, 'invalid_manifest_version');
+  }
+  const audio = manifest.audio;
+  if (!audio || typeof audio !== 'object' || !Array.isArray(audio.segments) || !audio.segments.length) {
+    throw createRuleError(400, '课程包缺少有效的音频分片清单', 'invalid_manifest_audio');
+  }
+  if (audio.segments.length > 1000) {
+    throw createRuleError(400, '单课时音频分片数量超过上限（最多 1000 片）', 'invalid_manifest_audio');
+  }
+  const slides = manifest.slides;
+  if (!Array.isArray(slides) || !slides.length || slides.length > 300) {
+    throw createRuleError(400, '课程包必须包含 1 到 300 页 PPT 配置', 'invalid_manifest_slides');
+  }
+  const durationSec = Number(audio.durationSec || (manifest.lesson && manifest.lesson.durationSec) || 0);
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 86400) {
+    throw createRuleError(400, '课程包音频总时长无效', 'invalid_manifest_duration');
+  }
+  return {
+    durationSec: Math.round(durationSec * 100) / 100,
+    segmentCount: audio.segments.length,
+    slideCount: slides.length,
+  };
+}
+
+function validateTimelineUpdate(body, existingManifest, existingExercises) {
+  const manifest = Object.assign({}, existingManifest || {});
+  const slides = Array.isArray(manifest.slides) ? manifest.slides.map((s) => Object.assign({}, s)) : [];
+  if (Array.isArray(body.slides)) {
+    const byIdx = new Map(body.slides.map((s) => [Number(s.index), s]));
+    for (let i = 0; i < slides.length; i++) {
+      const upd = byIdx.get(Number(slides[i].index));
+      if (!upd) continue;
+      const startSec = Number(upd.startSec);
+      if (!Number.isFinite(startSec) || startSec < 0 || startSec > 86400) {
+        throw createRuleError(400, `第 ${slides[i].index} 页 PPT 起始秒数无效`, 'invalid_timeline');
+      }
+      slides[i].startSec = Math.round(startSec * 10) / 10;
+      if (upd.title !== undefined) {
+        const t = String(upd.title || '').trim().slice(0, 120);
+        if (t) slides[i].title = t;
+      }
+    }
+    slides.sort((a, b) => Number(a.index) - Number(b.index));
+    const totalDur = Number((manifest.audio && manifest.audio.durationSec) || 0);
+    for (let i = 0; i < slides.length; i++) {
+      slides[i].endSec = i + 1 < slides.length ? slides[i + 1].startSec : totalDur;
+    }
+    manifest.slides = slides;
+  }
+
+  if (Array.isArray(body.handoutAnchors)) {
+    manifest.handoutAnchors = body.handoutAnchors.slice(0, 200).map((a) => {
+      const startSec = Number(a && a.startSec);
+      if (!Number.isFinite(startSec) || startSec < 0 || startSec > 86400) {
+        throw createRuleError(400, '讲义章节锚点秒数无效', 'invalid_timeline');
+      }
+      return {
+        heading: String((a && a.heading) || '').trim().slice(0, 160),
+        startSec: Math.round(startSec * 10) / 10,
+        slideIndex: Math.max(1, Math.floor(Number((a && a.slideIndex) || 1))),
+      };
+    }).filter((a) => a.heading);
+  }
+
+  let exercises = Array.isArray(existingExercises) ? existingExercises.map((e) => Object.assign({}, e)) : [];
+  if (Array.isArray(body.exercises)) {
+    const byId = new Map(body.exercises.map((e) => [String(e.id || ''), e]));
+    exercises = exercises.map((ex) => {
+      const upd = byId.get(String(ex.id || ''));
+      if (!upd) return ex;
+      const triggerSec = Number(upd.triggerSec);
+      if (!Number.isFinite(triggerSec) || triggerSec < 0 || triggerSec > 86400) {
+        throw createRuleError(400, `随堂练习 ${ex.id} 触发秒数无效`, 'invalid_timeline');
+      }
+      const next = Object.assign({}, ex, { triggerSec: Math.round(triggerSec * 10) / 10 });
+      if (upd.slideIndex !== undefined) {
+        next.slideIndex = Math.max(1, Math.floor(Number(upd.slideIndex) || 1));
+      }
+      return next;
+    });
+  }
+
+  return { mediaManifestJson: manifest, inlineExercisesJson: exercises };
 }
 
 module.exports = {
@@ -415,6 +611,9 @@ module.exports = {
   PEER_SHARE_STATES,
   REVIEW_RESULTS,
   STAFF_ROLES,
+  DELIVERY_MODES,
+  MEDIA_PACK_KEY_RE,
+  COURSE_PACK_SCHEMA_VERSION,
   createRuleError,
   actorSubjectId,
   actorHasPerm,
@@ -437,4 +636,9 @@ module.exports = {
   maskDisplayName,
   sha256Hex,
   isNonEmptyTeacherDraft,
+  assignDeterministicVariantKey,
+  projectExerciseForStudent,
+  formatInlineExercisesToHomeworkMarkdown,
+  validateCoursePackManifest,
+  validateTimelineUpdate,
 };

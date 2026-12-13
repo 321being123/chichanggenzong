@@ -390,6 +390,34 @@
     html += '</div>';
     html += '</div>';
 
+    // 区块 2.5：音频 + 2K 无损 PPT 课程包（本机零带宽卡顿模式，仅已保存课时可上传）
+    html += '<div class="crs-divider"></div>';
+    html += '<div class="crs-editor-section">';
+    html += '<h4 class="crs-section-heading">音频 + 2K 无损 PPT 同步课包（本机模式，选填）</h4>';
+    if (!ed.lessonId) {
+      html += '<p class="crs-field-hint crs-section-hint">请先点击「保存课时」创建课时，随后即可直接上传本地生成的标准课程包（.zip），启用 10s 分片语音、2K 无损 PPT、同步逐字稿与课中弹点作业。</p>';
+    } else {
+      html += '<div class="crs-notice-banner' + (ed.hasMediaPack ? ' crs-notice-banner--ok' : '') + '">';
+      if (ed.hasMediaPack) {
+        html += '当前课时已启用「音频 + 2K 无损 PPT」模式'
+          + (ed.mediaUpdatedAt ? ('（更新于 ' + esc(fmtTime(ed.mediaUpdatedAt)) + '）') : '')
+          + '。可重新上传 .zip 课程包覆盖更新，或前往前台「校准时间轴」页签微调翻页与作业弹点。';
+      } else {
+        html += '当前尚未上传课程包（仍为 B 站录播或纯图文模式）。上传由本地脚本打包的 .zip 课程包（上限 60MB）后将自动切换为「音频 + 2K PPT」同步课。';
+      }
+      html += '</div>';
+      html += '<div class="crs-actions-row crs-pack-upload-row">';
+      html += '<input type="file" class="crs-input crs-input--grow" id="acrs-media-pack-file" accept=".zip">';
+      html += '<button type="button" class="crs-pill-btn crs-pill-btn--primary" data-acrs-act="upload-media-pack"' + (state.saving ? ' disabled' : '') + '>'
+        + (state.saving ? '正在上传解包…' : '上传课程包 (.zip)') + '</button>';
+      if (ed.hasMediaPack) {
+        html += '<a class="crs-pill-btn" href="/?main=courses&course=' + encodeURIComponent(ed.courseId) + '&lesson=' + encodeURIComponent(ed.lessonId) + '&tab=calibrate" target="_blank" rel="noopener noreferrer">前台预览与校准时间轴 ↗</a>';
+      }
+      html += '</div>';
+      html += '<label class="crs-checkbox-label crs-mt-sm"><input type="checkbox" id="acrs-pack-replace-lecture" checked> 同步用课程包内的语雀精校文稿覆盖下方「配套图文讲义」</label>';
+    }
+    html += '</div>';
+
     // 区块 3：配套图文讲义（全宽独立编辑区）
     html += '<div class="crs-divider"></div>';
     html += '<div class="crs-editor-section">';
@@ -1247,6 +1275,18 @@
       }
       if (act === 'close-lesson-editor') {
         P.closeLessonEditor();
+        return;
+      }
+      if (act === 'upload-media-pack' && state.lessonEditor && state.lessonEditor.lessonId) {
+        var fileInp = root.querySelector('#acrs-media-pack-file');
+        var packFile = fileInp && fileInp.files && fileInp.files[0];
+        if (!packFile) {
+          toast('请先选择要上传的 .zip 课程包文件');
+          return;
+        }
+        var replaceChk = root.querySelector('#acrs-pack-replace-lecture');
+        var replaceLec = replaceChk ? !!replaceChk.checked : true;
+        P.uploadMediaPack(state.lessonEditor.courseId, state.lessonEditor.lessonId, packFile, replaceLec);
         return;
       }
       if (act === 'save-lesson-page' && state.lessonEditor) {

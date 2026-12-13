@@ -244,6 +244,7 @@ async function listLessonsByCourse(courseId, includeNonPublished, client) {
   const { rows } = await dbOf(client).query(
     `SELECT id::text AS id, course_id::text AS course_id, chapter_id::text AS chapter_id,
             title, status, is_free_preview,
+            delivery_mode, media_pack_key, media_updated_at,
             video_bvid, video_page, video_start_sec, video_duration_label,
             assignment_mode, submission_state, allow_revision_after_close, submission_closed_at,
             peer_share_state, peer_shared_at, peer_share_override_reason,
@@ -272,6 +273,7 @@ async function findLessonInCourse(courseId, lessonId, client) {
   const { rows } = await dbOf(client).query(
     `SELECT id::text AS id, course_id::text AS course_id, chapter_id::text AS chapter_id,
             title, status, is_free_preview,
+            delivery_mode, media_pack_key, media_manifest_json, inline_exercises_json, media_updated_at,
             video_bvid, video_page, video_start_sec, video_duration_label,
             lecture_markdown, assignment_mode, assignment_prompt_md,
             submission_state, allow_revision_after_close, submission_closed_at,

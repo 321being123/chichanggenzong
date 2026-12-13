@@ -11,6 +11,8 @@ const rateLimit = require('../middleware/rateLimit');
 const { requireLogin, requireAnyPermission, setPrivateNoStore } = require('../middleware/auth');
 const courseService = require('../application/courseService');
 const attachmentService = require('../application/courseAttachmentService');
+const mediaService = require('../application/courseMediaService');
+const qaService = require('../application/courseQaService');
 
 const router = express.Router();
 
@@ -269,6 +271,149 @@ router.get('/:courseId/lessons/:lessonId/peer-homeworks/:homeworkId', requireLog
       req.params.lessonId,
       req.params.homeworkId
     ));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+// ---------- 第三阶段：受控 10s 音频分片与 2K 无损 PPT 流（严格先 canWatchLesson 鉴权） ----------
+
+function sendControlledMediaFile(req, res, fileInfo) {
+  res.setHeader('Content-Type', fileInfo.contentType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Vary', 'Cookie');
+  res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+  res.setHeader('ETag', fileInfo.etag);
+
+  if (etagMatches(req.headers['if-none-match'], fileInfo.etag)) {
+    return res.status(304).end();
+  }
+  if (fileInfo.useAccel) {
+    res.setHeader('X-Accel-Redirect', fileInfo.accelPath);
+    return res.status(200).end();
+  }
+  res.setHeader('Content-Length', String(fileInfo.byteSize));
+  const stream = fs.createReadStream(fileInfo.filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      setPrivateNoStore(res);
+      res.status(404).json({ error: '媒体文件不可用' });
+    }
+  });
+  stream.pipe(res);
+}
+
+router.get('/:courseId/lessons/:lessonId/media/init', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  try {
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'init');
+    sendControlledMediaFile(req, res, fileInfo);
+  } catch (err) {
+    setPrivateNoStore(res);
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/media/seg/:segIndex', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  try {
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'seg', req.params.segIndex);
+    sendControlledMediaFile(req, res, fileInfo);
+  } catch (err) {
+    setPrivateNoStore(res);
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/media/playlist.m3u8', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const m3u8 = await mediaService.buildHlsPlaylistForLesson(req.authUser, req.params.courseId, req.params.lessonId);
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(m3u8);
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/media/slide/:index', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  try {
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'slide', req.params.index);
+    sendControlledMediaFile(req, res, fileInfo);
+  } catch (err) {
+    setPrivateNoStore(res);
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/media/thumb/:index', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  try {
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'thumb', req.params.index);
+    sendControlledMediaFile(req, res, fileInfo);
+  } catch (err) {
+    setPrivateNoStore(res);
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/media/asset/:filename', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  try {
+    const fileInfo = await mediaService.resolveMediaFileForRequest(req.authUser, req.params.courseId, req.params.lessonId, 'asset', req.params.filename);
+    sendControlledMediaFile(req, res, fileInfo);
+  } catch (err) {
+    setPrivateNoStore(res);
+    sendError(res, err);
+  }
+}));
+
+// ---------- 第三阶段：课中随堂弹点作业与课后问答 ----------
+
+router.get('/:courseId/lessons/:lessonId/exercises', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    res.json(await qaService.getLessonExercises(req.authUser, req.params.courseId, req.params.lessonId));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.put('/:courseId/lessons/:lessonId/exercises/:exerciseId', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    res.json(await qaService.saveLessonExerciseAnswer(
+      req.authUser, req.params.courseId, req.params.lessonId, req.params.exerciseId, req.body || {}
+    ));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.get('/:courseId/lessons/:lessonId/questions', requireLogin, requireCourseFrontendAccess, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    res.json(await qaService.listLessonQuestions(req.authUser, req.params.courseId, req.params.lessonId, req.query || {}));
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.post('/:courseId/lessons/:lessonId/questions', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const created = await qaService.createLessonQuestion(req.authUser, req.params.courseId, req.params.lessonId, req.body || {});
+    res.status(201).json(created);
+  } catch (err) {
+    sendError(res, err);
+  }
+}));
+
+router.post('/:courseId/lessons/:lessonId/questions/:questionId/replies', requireLogin, requireCourseFrontendAccess, writeRateLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const created = await qaService.replyLessonQuestion(
+      req.authUser, req.params.courseId, req.params.lessonId, req.params.questionId, req.body || {}
+    );
+    res.status(201).json(created);
   } catch (err) {
     sendError(res, err);
   }

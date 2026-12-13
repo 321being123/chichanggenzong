@@ -846,6 +846,7 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
       reportId: bal ? bal.reportId : null,
       periodEnd: bal ? bal.periodEnd : null,
       currentAssets: bal && !bal.currencyUnverified ? bal.currentAssets : null,
+      totalLiabilities: bal && !bal.currencyUnverified ? bal.totalLiabilities : null,
       currentLiabilities: bal && !bal.currencyUnverified ? bal.currentLiabilities : null,
       balanceCurrency: balCcy,
       valuationCurrency: valCcy,
@@ -4672,47 +4673,52 @@ async function prewarmRealtimeScreenOnce(options = {}) {
   screenPrewarmState.running = true;
   const results = [];
   try {
-    const strategyCode = normalizeStrategyCode(options.strategyCode || DEFAULT_STRATEGY_CODE);
-    const overview = await getMarkets({ strategyCode });
-    const markets = Array.isArray(overview && overview.markets) ? overview.markets : [];
-    for (const item of markets) {
+    const strategies = options.strategyCode
+      ? [normalizeStrategyCode(options.strategyCode)]
+      : Array.from(new Set([normalizeStrategyCode(DEFAULT_STRATEGY_CODE), GRAHAM_RULES.STRATEGY_CODE_GRAHAM]));
+    for (const strategyCode of strategies) {
       if (screenPrewarmState.stopped && !options.force) break;
-      const market = item && item.market;
-      const asOfDate = item && (item.latestValuationDate || item.asOfDate);
-      if (!market || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) continue;
-      // 线上用户正在计算时主动让路，低优先级预热不抢占并发槽。
-      if (screenComputeState.active > 0) {
-        results.push({ market, asOfDate, status: 'yielded_busy' });
-        continue;
-      }
-      const startedAt = Date.now();
-      try {
-        const load = await loadScreenDataset({
-          market,
-          asOfDate,
-          strategyCode,
-          waitMs: 1000,
-        });
-        if (load && load.cacheHit && load.cacheKey && load.entry) {
-          // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
-          writeScreenCache(load.cacheKey, load.entry);
+      const overview = await getMarkets({ strategyCode });
+      const markets = Array.isArray(overview && overview.markets) ? overview.markets : [];
+      for (const item of markets) {
+        if (screenPrewarmState.stopped && !options.force) break;
+        const market = item && item.market;
+        const asOfDate = item && (item.latestValuationDate || item.asOfDate);
+        if (!market || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) continue;
+        // 线上用户正在计算时主动让路，低优先级预热不抢占并发槽。
+        if (screenComputeState.active > 0) {
+          results.push({ market, asOfDate, strategyCode, status: 'yielded_busy' });
+          continue;
         }
-        results.push({
-          market,
-          asOfDate,
-          strategyCode,
-          status: load && load.cacheHit ? 'refreshed_ttl' : 'warmed',
-          elapsedMs: Date.now() - startedAt,
-        });
-      } catch (error) {
-        results.push({
-          market,
-          asOfDate,
-          strategyCode,
-          status: 'error',
-          error: error && error.message ? String(error.message).slice(0, 160) : 'unknown',
-          elapsedMs: Date.now() - startedAt,
-        });
+        const startedAt = Date.now();
+        try {
+          const load = await loadScreenDataset({
+            market,
+            asOfDate,
+            strategyCode,
+            waitMs: 1000,
+          });
+          if (load && load.cacheHit && load.cacheKey && load.entry) {
+            // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
+            writeScreenCache(load.cacheKey, load.entry);
+          }
+          results.push({
+            market,
+            asOfDate,
+            strategyCode,
+            status: load && load.cacheHit ? 'refreshed_ttl' : 'warmed',
+            elapsedMs: Date.now() - startedAt,
+          });
+        } catch (error) {
+          results.push({
+            market,
+            asOfDate,
+            strategyCode,
+            status: 'error',
+            error: error && error.message ? String(error.message).slice(0, 160) : 'unknown',
+            elapsedMs: Date.now() - startedAt,
+          });
+        }
       }
     }
     return { skipped: false, results };

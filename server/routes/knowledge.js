@@ -533,8 +533,12 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
       where += (where ? 'AND ' : 'WHERE ') + 'a.id = ANY($' + (params.length + 1) + '::int[]) ';
       params.push(hitIds);
     }
-    // 列表不返回 share_token（P0-2.5）
-    const rawRows = await knowledgeRepository.listArticles({ where, values: params });
+    // 列表不返回 share_token（P0-2.5）；#251：全部文章按最新时间倒序，选中具体分类按手动 sort_order 排序
+    const rawRows = await knowledgeRepository.listArticles({
+      where,
+      values: params,
+      orderBy: categoryId ? 'manual' : 'latest',
+    });
     res.setHeader('X-Order-Version', computeOrderVersion(rawRows));
     const linkRows = rawRows.length
       ? await knowledgeRepository.listEntityLinksForArticles({ articleIds: rawRows.map(a => a.id) })

@@ -91,13 +91,17 @@ function computePeriodMetric(closePoints, period) {
 
   if (period === '1d') {
     if (latestIdx < 1) {
-      return { pct: null, baseDate: null, baseClose: null, sparkline: downsampleSeries(closePoints, 40) };
+      return { pct: null, diff: null, diffBp: null, baseDate: null, baseClose: null, sparkline: downsampleSeries(closePoints, 40) };
     }
     const base = closePoints[latestIdx - 1];
     const pct = Number((((latest.close / base.close) - 1) * 100).toFixed(2));
+    const diff = Number((latest.close - base.close).toFixed(4));
+    const diffBp = Number(((latest.close - base.close) * 100).toFixed(1));
     const slice = closePoints.slice(Math.max(0, closePoints.length - 20));
     return {
       pct,
+      diff,
+      diffBp,
       baseDate: base.date,
       baseClose: base.close,
       sparkline: downsampleSeries(slice, 40),
@@ -108,7 +112,7 @@ function computePeriodMetric(closePoints, period) {
     const yearStart = `${latest.date.slice(0, 4)}-01-01`;
     const startIdx = closePoints.findIndex(p => p.date >= yearStart);
     if (startIdx < 0) {
-      return { pct: null, baseDate: null, baseClose: null, peakDate: null, troughDate: null, sparkline: [] };
+      return { pct: null, diff: null, diffBp: null, baseDate: null, baseClose: null, peakDate: null, troughDate: null, sparkline: [] };
     }
     const ytdSlice = closePoints.slice(startIdx);
     let peak = ytdSlice[0].close;
@@ -116,6 +120,8 @@ function computePeriodMetric(closePoints, period) {
     let maxMdd = 0;
     let bestPeakDate = ytdSlice[0].date;
     let bestTroughDate = ytdSlice[0].date;
+    let bestPeakClose = ytdSlice[0].close;
+    let bestTroughClose = ytdSlice[0].close;
     for (let i = 0; i < ytdSlice.length; i++) {
       const pt = ytdSlice[i];
       if (pt.close >= peak) {
@@ -127,10 +133,16 @@ function computePeriodMetric(closePoints, period) {
         maxMdd = dd;
         bestPeakDate = peakDate;
         bestTroughDate = pt.date;
+        bestPeakClose = peak;
+        bestTroughClose = pt.close;
       }
     }
+    const diff = Number((bestTroughClose - bestPeakClose).toFixed(4));
+    const diffBp = Number(((bestTroughClose - bestPeakClose) * 100).toFixed(1));
     return {
       pct: Number(maxMdd.toFixed(2)),
+      diff,
+      diffBp,
       baseDate: ytdSlice[0].date,
       baseClose: ytdSlice[0].close,
       peakDate: bestPeakDate,
@@ -143,12 +155,16 @@ function computePeriodMetric(closePoints, period) {
     const startDate = calendarPeriodStart(latest.date, period);
     const baseIdx = findLastIndexBefore(closePoints, startDate, false);
     if (baseIdx < 0) {
-      return { pct: null, baseDate: null, baseClose: null, sparkline: [] };
+      return { pct: null, diff: null, diffBp: null, baseDate: null, baseClose: null, sparkline: [] };
     }
     const base = closePoints[baseIdx];
     const pct = Number((((latest.close / base.close) - 1) * 100).toFixed(2));
+    const diff = Number((latest.close - base.close).toFixed(4));
+    const diffBp = Number(((latest.close - base.close) * 100).toFixed(1));
     return {
       pct,
+      diff,
+      diffBp,
       baseDate: base.date,
       baseClose: base.close,
       sparkline: downsampleSeries(closePoints.slice(baseIdx), 40),
@@ -158,17 +174,21 @@ function computePeriodMetric(closePoints, period) {
   const yearsMap = { '1y': 1, '3y': 3, '5y': 5, '10y': 10 };
   const years = yearsMap[period];
   if (!years) {
-    return { pct: null, baseDate: null, baseClose: null, sparkline: [] };
+    return { pct: null, diff: null, diffBp: null, baseDate: null, baseClose: null, sparkline: [] };
   }
   const targetDate = CoreDate.subtractYears(latest.date, years);
   const baseIdx = findLastIndexBefore(closePoints, targetDate, true);
   if (baseIdx < 0) {
-    return { pct: null, baseDate: null, baseClose: null, insufficientYears: years, sparkline: [] };
+    return { pct: null, diff: null, diffBp: null, baseDate: null, baseClose: null, insufficientYears: years, sparkline: [] };
   }
   const base = closePoints[baseIdx];
   const pct = Number((((latest.close / base.close) - 1) * 100).toFixed(2));
+  const diff = Number((latest.close - base.close).toFixed(4));
+  const diffBp = Number(((latest.close - base.close) * 100).toFixed(1));
   return {
     pct,
+    diff,
+    diffBp,
     baseDate: base.date,
     baseClose: base.close,
     sparkline: downsampleSeries(closePoints.slice(baseIdx), 40),
@@ -222,6 +242,7 @@ function buildIndexOverviewItem(meta, rows) {
   const cutoff10y = latestDate ? CoreDate.subtractYears(latestDate, 10) : null;
   const rows10y = cutoff10y ? sortedRows.filter(r => r.date >= cutoff10y) : sortedRows;
 
+  const isYield = meta.assetKind === 'sovereign_yield';
   return {
     order: meta.order,
     indexCode: meta.indexCode,
@@ -229,8 +250,11 @@ function buildIndexOverviewItem(meta, rows) {
     name: meta.name,
     market: meta.market,
     launchDate: meta.launchDate,
+    assetKind: meta.assetKind || 'index',
+    unit: meta.unit || '',
+    hasValuation: meta.hasValuation !== false,
     latestDate,
-    latestClose: latestClosePt ? Number(latestClosePt.close.toFixed(2)) : null,
+    latestClose: latestClosePt ? Number(latestClosePt.close.toFixed(isYield ? 4 : 2)) : null,
     latestPe: latestPeRow ? Number(Number(latestPeRow.pe).toFixed(2)) : null,
     latestPb: latestPbRow ? Number(Number(latestPbRow.pb).toFixed(2)) : null,
     peStatsAll: computeSeriesPercentileStats(sortedRows, 'pe'),

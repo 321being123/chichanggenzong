@@ -222,7 +222,6 @@
     if (curSlide) {
       html += '<img class="crs-ap-slide-img" id="crs-ap-slide-img" src="' + esc(curSlide.imageUrl) + '" alt="' + esc(curSlide.title) + '">';
     }
-    html += '<span class="crs-ap-zoom-hint">2K 无损高清 · 点击放大</span>';
     html += '</div>';
 
     html += '<div class="crs-ap-controls">';

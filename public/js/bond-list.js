@@ -323,14 +323,24 @@ function bondListHydrateSavedFilters(saved) {
     bondListState.committedFilters = bondListCountActiveFilters(hydrated) > 0 ? hydrated : null;
   }
 }
-function bondListApplyCommittedFilters() {
+function bondListApplyCommittedFilters(options) {
   var next = bondListReadDraftFilters();
   bondListState.committedFilters = bondListCountActiveFilters(next) > 0 ? next : null;
   bondListCloseFilterMenus();
   bondListApplyFilters();
-  if (typeof saveBondListFiltersPreference === 'function') {
+  if (!(options && options.skipPersist) && typeof saveBondListFiltersPreference === 'function') {
     saveBondListFiltersPreference(bondListState.committedFilters);
   }
+}
+// #255：点击导出 Excel 前同步当前界面全部筛选条件（含尚未点击蓝色「筛选」按钮的草稿条件），
+// 确保导出内容与用户当前筛选条件完全一致，绝不误导全量。
+function bondListSyncBeforeExport() {
+  var next = bondListReadDraftFilters();
+  var nextCommitted = bondListCountActiveFilters(next) > 0 ? next : null;
+  if (JSON.stringify(nextCommitted) !== JSON.stringify(bondListState.committedFilters || null)) {
+    bondListState.committedFilters = nextCommitted;
+  }
+  bondListApplyFilters();
 }
 function bondListResetFilters(options) {
   BOND_LIST_NUM_FIELDS.forEach(function(pair) {

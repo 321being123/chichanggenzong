@@ -46,6 +46,14 @@ async function migration256KnowledgeOpenApi(dbPool = defaultPool) {
   `);
 }
 
+async function migration257ApiTokenEncryptedCopy(dbPool = defaultPool) {
+  await dbPool.query(`
+    ALTER TABLE public.user_api_tokens
+      ADD COLUMN IF NOT EXISTS token_ciphertext TEXT NULL;
+  `);
+}
+
 module.exports = {
   migration256KnowledgeOpenApi,
+  migration257ApiTokenEncryptedCopy,
 };

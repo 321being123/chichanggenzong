@@ -61,21 +61,21 @@ async function insertReport(client, { companyId, sourceId, compType = '1', paylo
   )).rows[0].report_id;
 }
 
-async function insertCasWide(client, { reportId, companyId, sourceId, tca, tcl, currency }) {
+async function insertCasWide(client, { reportId, companyId, sourceId, tca, tcl, tl, currency }) {
   await client.query(
     `INSERT INTO fundamental.statement_balance_cas
-       (report_id,company_id,period_end,accounting_standard,source_id,source_version,currency_code,bs_tca,bs_tcl)
-     VALUES($1,$2,$3,'CAS',$4,$5,$6,$7,$8)`,
-    [reportId, companyId, PERIOD_END, sourceId, VERSION, currency, tca, tcl]
+       (report_id,company_id,period_end,accounting_standard,source_id,source_version,currency_code,bs_tca,bs_tcl,bs_tl)
+     VALUES($1,$2,$3,'CAS',$4,$5,$6,$7,$8,$9)`,
+    [reportId, companyId, PERIOD_END, sourceId, VERSION, currency, tca, tcl, tl !== undefined ? tl : tcl]
   );
 }
 
-async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl, currency }) {
+async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl, tl, currency }) {
   await client.query(
     `INSERT INTO fundamental.statement_balance_hkfrs
-       (report_id,company_id,period_end,accounting_standard,source_id,source_version,currency_code,bs_tca,bs_tcl)
-     VALUES($1,$2,$3,'HKFRS',$4,$5,$6,$7,$8)`,
-    [reportId, companyId, PERIOD_END, sourceId, VERSION, currency, tca, tcl]
+       (report_id,company_id,period_end,accounting_standard,source_id,source_version,currency_code,bs_tca,bs_tcl,bs_tl)
+     VALUES($1,$2,$3,'HKFRS',$4,$5,$6,$7,$8,$9)`,
+    [reportId, companyId, PERIOD_END, sourceId, VERSION, currency, tca, tcl, tl !== undefined ? tl : tcl]
   );
 }
 
@@ -101,7 +101,7 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     });
     await insertCasWide(client, {
       reportId: cnPlainReport, companyId: cnPlainId, sourceId: tushare,
-      tca: 10000000, tcl: 4000000, currency: 'CNY',
+      tca: 10000000, tcl: 4000000, tl: 5500000, currency: 'CNY',
     });
 
     // --- A股：银行（comp_type=2），宽表无流动科目 ---
@@ -180,7 +180,8 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     assert.ok(cn, 'A股必须取到资产负债表事实');
     assert.strictEqual(Number(cn.reportId), Number(cnPlainReport), 'A股必须命中同一 report_id');
     assert.strictEqual(Number(cn.currentAssets), 10000000, 'A股流动资产必须来自 statement_balance_cas');
-    assert.strictEqual(Number(cn.currentLiabilities), 4000000, 'A股流动负债必须来自 statement_balance_cas');
+    assert.strictEqual(Number(cn.totalLiabilities), 5500000, 'A股总负债必须来自 statement_balance_cas.bs_tl');
+    assert.strictEqual(Number(cn.currentLiabilities), 4000000, 'A股流动负债参考字段保留来自 statement_balance_cas');
     assert.strictEqual(cn.currency, 'CNY', '币种以宽表为准，不能取原件的 USD 声明');
     assert.strictEqual(cn.currencyUnverified, false, 'tushare 来源不参与港股币种屏蔽');
 
@@ -190,7 +191,7 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     const bankEval = GRAHAM.evaluateGrahamCandidate({
       market: 'CN', asOfDate: AS_OF, tsCode: cnBank.code,
       hasBalanceReport: true, reportId: bank.reportId,
-      currentAssets: bank.currentAssets, currentLiabilities: bank.currentLiabilities,
+      currentAssets: bank.currentAssets, totalLiabilities: bank.totalLiabilities,
       totalMarketCap: '1000000', balanceCurrency: bank.currency, valuationCurrency: 'CNY',
       fsTableType: bank.fsTableType,
     });
@@ -200,17 +201,17 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     // 3) 一般商业缺科目保持缺失，判 PENDING 而不是伪造 0，也不是不适用
     const gap = cnFacts.get(String(cnGapId));
     assert.strictEqual(gap.currentAssets, null, '缺科目必须保留 null');
-    assert.strictEqual(gap.currentLiabilities, null, '缺科目必须保留 null');
+    assert.strictEqual(gap.totalLiabilities, null, '缺科目必须保留 null');
     assert.strictEqual(gap.fsTableType, null, '一般商业不能带金融类型');
     const gapEval = GRAHAM.evaluateGrahamCandidate({
       market: 'CN', asOfDate: AS_OF, tsCode: cnGap.code,
       hasBalanceReport: true, reportId: gap.reportId,
-      currentAssets: gap.currentAssets, currentLiabilities: gap.currentLiabilities,
+      currentAssets: gap.currentAssets, totalLiabilities: gap.totalLiabilities,
       totalMarketCap: '1000000', balanceCurrency: gap.currency, valuationCurrency: 'CNY',
       fsTableType: gap.fsTableType,
     });
     assert.strictEqual(gapEval.status, STATUS.PENDING, '缺科目必须判待补');
-    assert.strictEqual(gapEval.reason, 'current_assets_or_liabilities_unavailable');
+    assert.strictEqual(gapEval.reason, 'current_assets_or_total_liabilities_unavailable');
 
     // 4) 港股同一 report_id 取数
     const hk = hkFacts.get(String(hkHkdId));

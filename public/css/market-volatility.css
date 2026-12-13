@@ -5,23 +5,23 @@
 .mvi-period-group{flex-wrap:wrap}
 .mvi-refresh-group{display:flex;align-items:center;gap:10px;margin-left:auto;flex-wrap:wrap}
 .mvi-last-time{font-size:12px;color:var(--text-muted);white-space:nowrap}
-.mvi-cards-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:0 0 16px}
-.mvi-card{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 16px;border-radius:var(--r-lg);border:1px solid var(--border-default);background:var(--bg-subtle);text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s;min-width:0}
+.mvi-cards-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:0 0 16px}
+.mvi-card{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:9px 11px;border-radius:var(--r-lg);border:1px solid var(--border-default);background:var(--bg-subtle);text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s;min-width:0}
 .mvi-card--up{background:var(--up-soft);border-color:rgba(220,38,38,.18)}
 .mvi-card--down{background:var(--down-soft);border-color:rgba(21,128,61,.18)}
 .mvi-card--flat{background:var(--bg-subtle);border-color:var(--border-default)}
 .mvi-card.is-selected{border-color:var(--primary);box-shadow:var(--focus-ring)}
-.mvi-card-main{min-width:0;flex:1}
-.mvi-card-head{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
-.mvi-card-name{font-size:13px;font-weight:600;color:var(--text-primary);white-space:nowrap}
-.mvi-card-code{font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
-.mvi-card-close{margin-top:4px;font-size:18px;font-weight:700;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.mvi-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0}
+.mvi-card-name{font-size:12.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mvi-card-sub{font-size:11px;font-weight:400;color:var(--text-muted);white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums}
+.mvi-card-body{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.mvi-card-metrics{min-width:0;flex:1}
+.mvi-card-close{font-size:16px;font-weight:700;line-height:1.2;color:var(--text-primary);font-variant-numeric:tabular-nums}
 .mvi-card--up .mvi-card-close,.mvi-card--up .mvi-card-pct{color:var(--up)}
 .mvi-card--down .mvi-card-close,.mvi-card--down .mvi-card-pct{color:var(--down)}
 .mvi-card--flat .mvi-card-pct{color:var(--text-secondary)}
-.mvi-card-pct{margin-top:2px;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
-.mvi-card-sub{font-size:11px;font-weight:400;color:var(--text-muted)}
-.mvi-sparkline{width:88px;height:36px;flex:0 0 88px}
+.mvi-card-pct{margin-top:2px;font-size:12px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
+.mvi-sparkline{width:64px;height:28px;flex:0 0 64px}
 .mvi-chart-section{padding:16px 18px}
 .mvi-chart-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .mvi-chart-toolbar strong{font-size:15px;color:var(--text-primary)}
@@ -45,6 +45,7 @@
 .mvi-chart-box text{fill:var(--chart-axis);font-size:11px}
 .home-indices-section .mvi-period-bar{margin-bottom:12px}
 .home-indices-section .mvi-cards-grid{margin-bottom:0}
+@media (max-width: 1280px) { .mvi-cards-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 1024px) { .mvi-cards-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mvi-summary-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media(max-width:760px){.mvi-cards-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.mvi-card{padding:10px 12px}.mvi-sparkline{width:64px;height:28px;flex:0 0 64px}.mvi-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.mvi-period-group button,.mvi-refresh-group button{min-height:44px}}
+@media(max-width:760px){.mvi-cards-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.mvi-card{padding:8px 10px}.mvi-sparkline{width:56px;height:26px;flex:0 0 56px}.mvi-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.mvi-period-group button,.mvi-refresh-group button{min-height:44px}}
 #mvi-status:empty,#mvi-status[hidden],#home-mvi-status:empty,#home-mvi-status[hidden],.mvc-boundary-controls[hidden]{display:none}

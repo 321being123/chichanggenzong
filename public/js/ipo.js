@@ -422,7 +422,7 @@ function ipoNormalizeDate(value) {
 }
 
 function ipoRenderAdviceStatus(title, message) {
-  return '<div class="table-wrap ipo-advice-status u-mt-18" >' +
+  return '<div class="table-wrap ipo-advice-status">' +
     '<div class="table-header"><h3>' + escapeHtml(title) + '</h3></div>' +
     '<div class="ipo-content" data-style="padding:14px 18px;color:#8a6d3b;background:#fffaf0;">' + escapeHtml(message) + '</div></div>';
 }
@@ -534,7 +534,7 @@ function ipoRenderAdvice(md, context) {
     }
     return ipoRenderAdviceStatus('打新建议', reportDate ? reportDate + ' 暂无申购或上市建议。' : '当前暂无申购或上市建议。');
   }
-  var html = '<div class="table-wrap u-mt-18" >';
+  var html = '<div class="table-wrap">';
   html += '<div class="table-header"><h3>打新建议</h3>' + (reportDate ? '<span class="u-fs-12 u-c-muted">建议日期：' + escapeHtml(reportDate) + '</span>' : '') + '</div>';
   html += '<div class="ipo-content" data-style="padding:14px 18px;">';
   groups.forEach(function (g) {

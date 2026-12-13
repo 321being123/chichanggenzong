@@ -282,15 +282,38 @@ async function main() {
       writerToken = created.json.token;
       writerTokenId = created.json.item.token_id;
 
-      // 核对库内不存明文，只存 64 位 SHA-256 哈希
+      // 核对库内不存明文，存 64 位 SHA-256 哈希与 AES-256-GCM 密文（#261）
       const dbRow = await pool.query(
-        `SELECT token_hash, token_prefix, subject_id::text AS subject_id FROM public.user_api_tokens WHERE token_id = $1::uuid`,
+        `SELECT token_hash, token_prefix, token_ciphertext, subject_id::text AS subject_id FROM public.user_api_tokens WHERE token_id = $1::uuid`,
         [writerTokenId],
       );
       assert.strictEqual(dbRow.rows.length, 1);
       assert.notStrictEqual(dbRow.rows[0].token_hash, writerToken);
       assert.strictEqual(dbRow.rows[0].token_hash, crypto.createHash('sha256').update(writerToken).digest('hex'));
       assert.strictEqual(dbRow.rows[0].subject_id, writer.subject_id);
+      assert.ok(String(dbRow.rows[0].token_ciphertext || '').startsWith('enc:v1:'), '新密钥必须落库 AES-256-GCM 密文');
+      assert.ok(!String(dbRow.rows[0].token_ciphertext).includes(writerToken), '密文字段严禁包含明文密钥');
+
+      // 列表仅暴露 can_copy=true，不透出明文与密文；所有者调用 reveal 可取回完整明文，他人 404
+      const writerList = await httpRequest(baseUrl, 'GET', '/api/profile/api-tokens', { cookie: writerCookie });
+      assert.strictEqual(writerList.status, 200);
+      const listedItem = (writerList.json.items || []).find(i => i.token_id === writerTokenId);
+      assert.ok(listedItem && listedItem.can_copy === true, '有效新密钥在列表中应标记 can_copy=true');
+      assert.strictEqual(listedItem.token, undefined, '列表接口严禁返回明文');
+      assert.strictEqual(listedItem.token_ciphertext, undefined, '列表接口严禁返回密文');
+
+      const revealOk = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${writerTokenId}/reveal`, {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+      });
+      assert.strictEqual(revealOk.status, 200, '所有者应可在有效期内复制明文密钥');
+      assert.strictEqual(revealOk.json.token, writerToken);
+
+      const revealOther = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${writerTokenId}/reveal`, {
+        cookie: otherCookie,
+        headers: { Origin: baseUrl },
+      });
+      assert.strictEqual(revealOther.status, 404, '非所有者不得复制他人密钥');
 
       const otherCreated = await httpRequest(baseUrl, 'POST', '/api/profile/api-tokens', {
         cookie: otherCookie,
@@ -533,6 +556,13 @@ async function main() {
       });
       assert.strictEqual(afterTokenRevoke.status, 401);
       assert.strictEqual(afterTokenRevoke.json.code, 'REVOKED_API_TOKEN');
+
+      const revealRevoked = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${writerTokenId}/reveal`, {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+      });
+      assert.strictEqual(revealRevoked.status, 400, '已吊销密钥不得再通过 reveal 复制');
+      assert.strictEqual(revealRevoked.json.code, 'REVOKED_API_TOKEN');
     });
   } finally {
     await new Promise(resolve => server.close(resolve));

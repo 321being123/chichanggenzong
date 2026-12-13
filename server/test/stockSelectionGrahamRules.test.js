@@ -10,7 +10,7 @@ const {
 
 assert.strictEqual(STRATEGY_CODE_GRAHAM, 'graham_net_net_v1');
 
-// 1. G01 精确 BigInt 计算：流动资产 - 流动负债 - 总市值 > 0
+// 1. G01 精确 BigInt 计算：流动资产 - 总负债 - 总市值 > 0（#250 对齐经典 NCAV 口径，扣除非流动负债）
 const passRes = evaluateGrahamCandidate({
   market: 'CN',
   asOfDate: '2026-11-20',
@@ -19,15 +19,33 @@ const passRes = evaluateGrahamCandidate({
   reportId: 101,
   periodEnd: '2026-09-30',
   currentAssets: '5000000000.00',
-  currentLiabilities: '2000000000.00',
+  totalLiabilities: '2000000000.00',
+  currentLiabilities: '1200000000.00',
   totalMarketCap: '2000000000.00',
   balanceCurrency: 'CNY',
   valuationCurrency: 'CNY',
 });
 assert.strictEqual(passRes.status, STATUS.PASS);
 assert.strictEqual(passRes.metrics.ncav, 3000000000);
+assert.strictEqual(passRes.metrics.totalLiabilities, 2000000000);
 assert.strictEqual(passRes.metrics.netNetSurplus, 1000000000);
 assert.strictEqual(passRes.rankingScore, 0.5);
+
+// 1b. 高长期负债反例（#250 房企案例）：流动资产 - 流动负债 > 总市值，但 流动资产 - 总负债 < 总市值 必须 FAIL
+const highLongTermDebt = evaluateGrahamCandidate({
+  market: 'CN',
+  asOfDate: '2026-12-11',
+  tsCode: '600376.SH',
+  hasBalanceReport: true,
+  currentAssets: '138345000000',
+  currentLiabilities: '60196000000',
+  totalLiabilities: '146710000000',
+  totalMarketCap: '6139000000',
+  balanceCurrency: 'CNY',
+  valuationCurrency: 'CNY',
+});
+assert.strictEqual(highLongTermDebt.status, STATUS.FAIL);
+assert.ok(highLongTermDebt.metrics.ncav < 0, '总负债高于流动资产时 NCAV 必须为负');
 
 // 2. 恰好等于 0 不通过（FAIL）
 const boundaryZero = evaluateGrahamCandidate({
@@ -36,7 +54,7 @@ const boundaryZero = evaluateGrahamCandidate({
   tsCode: '000002.SZ',
   hasBalanceReport: true,
   currentAssets: '3000000000',
-  currentLiabilities: '1000000000',
+  totalLiabilities: '1000000000',
   totalMarketCap: '2000000000',
   balanceCurrency: 'CNY',
   valuationCurrency: 'CNY',
@@ -53,14 +71,14 @@ for (const fsType of ['bank', 'insurance', 'security', 'other_financial']) {
     fsTableType: fsType,
     hasBalanceReport: true,
     currentAssets: null,
-    currentLiabilities: null,
+    totalLiabilities: null,
     totalMarketCap: '1000000000',
   });
   assert.strictEqual(finRes.status, STATUS.NOT_APPLICABLE);
   assert.strictEqual(finRes.g01.reason, 'financial_statement_no_current_classification');
 }
 
-// 4. 非金融类有财报但缺流动科目 -> PENDING
+// 4. 非金融类有财报但缺流动资产或总负债 -> PENDING
 const pendingRes = evaluateGrahamCandidate({
   market: 'CN',
   asOfDate: '2026-11-20',
@@ -68,11 +86,11 @@ const pendingRes = evaluateGrahamCandidate({
   fsTableType: 'non_financial',
   hasBalanceReport: true,
   currentAssets: null,
-  currentLiabilities: '1000000000',
+  totalLiabilities: '1000000000',
   totalMarketCap: '1000000000',
 });
 assert.strictEqual(pendingRes.status, STATUS.PENDING);
-assert.strictEqual(pendingRes.g01.reason, 'current_assets_or_liabilities_unavailable');
+assert.strictEqual(pendingRes.g01.reason, 'current_assets_or_total_liabilities_unavailable');
 
 // 5. 港股跨币种折算（CNY 财报 vs HKD 市值，按汇率 1.08 折算）
 const hkFxPass = evaluateGrahamCandidate({
@@ -81,7 +99,7 @@ const hkFxPass = evaluateGrahamCandidate({
   tsCode: '00700.HK',
   hasBalanceReport: true,
   currentAssets: '5000000000',
-  currentLiabilities: '2000000000',
+  totalLiabilities: '2000000000',
   totalMarketCap: '3000000000',
   balanceCurrency: 'CNY',
   valuationCurrency: 'HKD',
@@ -101,7 +119,7 @@ const hkFxMissing = evaluateGrahamCandidate({
   tsCode: '00700.HK',
   hasBalanceReport: true,
   currentAssets: '5000000000',
-  currentLiabilities: '2000000000',
+  totalLiabilities: '2000000000',
   totalMarketCap: '3000000000',
   balanceCurrency: 'CNY',
   valuationCurrency: 'HKD',

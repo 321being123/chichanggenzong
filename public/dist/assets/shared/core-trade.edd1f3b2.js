@@ -1063,7 +1063,10 @@ function renderSmartItems() {
       '（合并后条数不代表识别完整，请对照原图核对）</div>';
   }
   html += renderSmartFeeRates(window._smartFeeRates) +
-    '<div class="u-mb-8"><button class="btn btn-success btn-sm" id="smart-confirm-all-btn" data-act="confirmAllSmartItems">✅ 全部录入</button></div>' +
+    '<div class="u-mb-8 smart-toolbar-bar">' +
+      '<button class="btn btn-success btn-sm" id="smart-confirm-all-btn" data-act="confirmAllSmartItems">✅ 全部录入</button>' +
+      (blockedCount > 0 ? '<button type="button" class="btn btn-outline btn-sm" id="smart-remove-blocked-btn" data-act="removeBlockedSmartRows">删除未识别项 (' + blockedCount + ')</button>' : '') +
+    '</div>' +
     '<div class="biz-table-scroll"><table class="biz-table biz-table--preview"><thead><tr>' +
     '<th>类型</th><th>日期</th><th>代码</th><th>名称</th><th class="text-right">价格(成本/成交价)</th><th>成本来源</th><th class="text-right">市价</th>' +
     '<th class="text-right">数量</th><th>单位</th><th>币种</th><th>方向</th><th>品种</th><th>状态</th><th>确认</th>' +
@@ -1112,9 +1115,9 @@ function renderSmartItems() {
         '<option value="sell"' + (item.direction === 'sell' ? ' selected' : '') + '>卖出</option>' +
         '</select>' : '-') + '</td>' +
       '<td>' + getTypeTag(rec.type) + ' ' + (rec.market ? escapeHtml(rec.market) + ' · ' : '') + escapeHtml(rec.subtype || '') + '</td>' +
-      '<td id="s-status-' + rid + '" data-style="font-size:11px;max-width:150px;">' + renderSmartRowStatus(item) + '</td>' +
+      '<td id="s-status-' + rid + '" data-style="font-size:11px;white-space:nowrap;">' + renderSmartRowStatus(item) + '</td>' +
       '<td><button class="btn btn-success btn-sm smart-row-btn" data-act="confirmSmartItem" data-arg1="' + rid + '">确认' + (isTrade ? '录入' : '导入') + '</button>' +
-      '<button class="btn btn-outline btn-sm" data-act="excludeSmartRow" data-arg1="' + rid + '">移除</button></td>' +
+      '<button type="button" class="btn btn-outline btn-sm" data-act="excludeSmartRow" data-arg1="' + rid + '">删除</button></td>' +
       '</tr>';
   });
   html += '</tbody></table></div>';
@@ -1199,7 +1202,10 @@ function renderSmartRowStatus(item) {
   var mark = v.status === 'blocked' ? '⛔' : '⚠';
   var color = v.status === 'blocked' ? '#d93025' : '#b26a00';
   var first = v.issues[0] ? v.issues[0].message : '';
-  return '<span data-style="color:' + color + ';" title="' + escapeHtml(tip) + '">' + mark + ' ' + escapeHtml(first) + '</span>';
+  var delBtn = v.status === 'blocked' && item && item._rowId
+    ? '<button type="button" class="btn btn-outline btn-sm smart-status-del-btn" data-act="excludeSmartRow" data-arg1="' + escapeHtml(String(item._rowId)) + '" title="删除该未识别行">删除</button>'
+    : '';
+  return '<span class="smart-status-cell"><span data-style="color:' + color + ';" title="' + escapeHtml(tip) + '">' + mark + ' ' + escapeHtml(first) + '</span>' + delBtn + '</span>';
 }
 
 function buildSmartFeeRates(items) {
@@ -1578,7 +1584,8 @@ function clearCompletedVisionBatch() {
 function removeSmartRows(rowIds, saved) {
   var removing = {};
   (rowIds || []).forEach(function(id) { removing[id] = true; });
-  _smartParsed = (_smartParsed || []).filter(function(it) { return !removing[it._rowId]; });
+  _smartParsed = (window._smartParsed || _smartParsed || []).filter(function(it) { return !removing[it._rowId]; });
+  window._smartParsed = _smartParsed;
   if (!_smartParsed.length) window._smartBatchId = null; // 批次在预览清空后重建
   if (saved && !_smartParsed.length) _visionClearWhenComplete = true;
   clearCompletedVisionBatch();
@@ -1589,6 +1596,16 @@ function removeSmartRows(rowIds, saved) {
 function excludeSmartRow(rowId) {
   syncAllSmartRowsFromDom();
   removeSmartRows([rowId]);
+}
+
+function removeBlockedSmartRows() {
+  syncAllSmartRowsFromDom();
+  var blockedIds = (window._smartParsed || [])
+    .filter(function(it) { return it && it._v && it._v.status === 'blocked' && it._rowId; })
+    .map(function(it) { return it._rowId; });
+  if (!blockedIds.length) return;
+  removeSmartRows(blockedIds);
+  if (typeof showToast === 'function') showToast('已删除 ' + blockedIds.length + ' 条未识别记录');
 }
 
 // 导入保存成功后立即刷一次行情，持仓列表当场显示今日涨跌/今日盈亏（2026-10-27 反馈）；

@@ -730,34 +730,41 @@ async function loadMemberFundamentals({ companyIds, asOfDate, availableBefore, m
   const balancePredicate = market ? marketFinancialCandidatePredicate('r', market, 'balance') : 'TRUE';
   const balanceUnverified = market ? marketFinancialUnverifiedForMarket('r', market, 'balance') : 'FALSE';
   // 同 report_id 同时有资产合计与负债合计才算一份可用报表，避免拿两期数据拼比率。
+  // #250 性能优化：改用 CROSS JOIN LATERAL 只取每家公司最新 1 期（取代扫几十年全量历史再 GROUP BY），
+  // 并将利润表窗口收窄至近 30 个月（足以匹配最新期与上年同期），消除冷库数千行 raw_payload TOAST 磁盘随机读。
   const balance = await exec(`
-    SELECT DISTINCT ON (r.company_id)
-           r.company_id, r.report_id, r.period_end::text AS period_end,
+    SELECT r.company_id, r.report_id, r.period_end::text AS period_end,
            MAX(CASE WHEN f.metric_code='total_assets' THEN ${SAFE_FINANCIAL_FACT_SQL} END) AS total_assets,
            MAX(CASE WHEN f.metric_code='total_liabilities' THEN ${SAFE_FINANCIAL_FACT_SQL} END) AS total_liabilities,
            MAX(CASE WHEN f.metric_code='total_assets' THEN f.currency_code END) AS assets_currency,
            MAX(CASE WHEN f.metric_code='total_liabilities' THEN f.currency_code END) AS liabilities_currency,
            BOOL_OR((${UNVERIFIED_FINANCIAL_CURRENCY_SQL}) OR ${balanceUnverified}) AS currency_unverified
-      FROM fundamental.financial_reports r
+      FROM (SELECT DISTINCT company_id FROM unnest($1::bigint[]) AS cid(company_id)) c
+      CROSS JOIN LATERAL (
+        SELECT fr.*
+          FROM fundamental.financial_reports fr
+         WHERE fr.company_id = c.company_id
+           AND ${market ? marketFinancialCandidatePredicate('fr', market, 'balance') : 'TRUE'}
+           AND fr.report_kind = 'balance'
+           AND fr.statement_scope = 'consolidated'
+           AND fr.announced_at IS NOT NULL
+           AND fr.announced_at < $2::date
+           AND ($3::timestamptz IS NULL OR fr.available_at IS NULL OR fr.available_at < $3::timestamptz)
+           AND EXISTS (SELECT 1 FROM fundamental.financial_facts fa
+                        WHERE fa.report_id = fr.report_id AND fa.metric_code = 'total_assets')
+           AND EXISTS (SELECT 1 FROM fundamental.financial_facts fl
+                        WHERE fl.report_id = fr.report_id AND fl.metric_code = 'total_liabilities')
+         ORDER BY fr.period_end DESC, fr.announced_at DESC, fr.report_id DESC
+         LIMIT 1
+      ) r
       JOIN fundamental.financial_facts f ON f.report_id = r.report_id
        AND f.metric_code IN ('total_assets','total_liabilities')
-     WHERE r.company_id = ANY($1::bigint[])
-       AND ${balancePredicate}
-       AND r.report_kind = 'balance'
-       AND r.statement_scope = 'consolidated'
-       AND r.announced_at IS NOT NULL
-       AND ${stamp}
-       AND EXISTS (SELECT 1 FROM fundamental.financial_facts fa
-                    WHERE fa.report_id = r.report_id AND fa.metric_code = 'total_assets')
-       AND EXISTS (SELECT 1 FROM fundamental.financial_facts fl
-                    WHERE fl.report_id = r.report_id AND fl.metric_code = 'total_liabilities')
-     GROUP BY r.company_id, r.report_id, r.period_end, r.announced_at
-     ORDER BY r.company_id, r.period_end DESC, r.announced_at DESC, r.report_id DESC`,
+     GROUP BY r.company_id, r.report_id, r.period_end, r.announced_at`,
   [companyIds, asOfDate, availableBefore || null]);
 
   const incomePredicate = market ? marketFinancialCandidatePredicate('r', market, 'income') : 'TRUE';
   const incomeUnverified = market ? marketFinancialUnverifiedForMarket('r', market, 'income') : 'FALSE';
-  // 一季报/半年报/三季报/年报都参与同比；上年同期按同一 period_type 与同月日匹配。
+  // 一季报/半年报/三季报/年报都参与同比；上年同期按同一 period_type 与同月日匹配，只读取近 30 个月报告期避免扫几十年历史 TOAST。
   const income = await exec(`
     SELECT r.company_id, r.report_id, r.period_end::text AS period_end, r.period_type,
            ${payloadReportPeriodLabelSql('r')} AS report_period_label,
@@ -775,6 +782,7 @@ async function loadMemberFundamentals({ companyIds, asOfDate, availableBefore, m
        -- unknown 也读出来，由 applyEffectivePeriodTypes 用官方标签/财年锚点识别，
        -- 避免已公告的中报因历史 period_type 未回补而被整条过滤（反馈 #102）。
        AND (r.period_type IN ('annual','semiannual','q1','q3') OR r.period_type = 'unknown' OR r.period_type IS NULL)
+       AND r.period_end >= ($2::date - INTERVAL '30 months')
        AND r.announced_at IS NOT NULL
        AND ${stamp}
      ORDER BY r.company_id, r.period_end DESC, r.announced_at DESC, r.report_id DESC`,
@@ -1393,12 +1401,12 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
   const lateralMarketPredicate = marketFinancialCandidatePredicate('fr', mkt, 'balance');
   const marketUnverified = marketFinancialUnverifiedForMarket('r', mkt, 'balance', 'raw_r');
   const tushareCaExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_assets', '')::numeric` : 'NULL::numeric';
-  const tushareClExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_liab', '')::numeric` : 'NULL::numeric';
+  const tushareTlExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_liab', '')::numeric` : 'NULL::numeric';
   // 币种口径与 stockStatementsRepository 一致：宽表 → facts → 原件声明，A 股再兜底 CNY。
   // financial_reports 没有 currency_code 列，宽表也没有 statement_coverage 列，两处都不能直接取。
   const grahamCurrencyExpr = `COALESCE(NULLIF(upper(trim(wide.currency_code)),''),
       NULLIF(upper(trim(f_ca.currency_code)),''),
-      NULLIF(upper(trim(f_cl.currency_code)),''),
+      NULLIF(upper(trim(f_tl.currency_code)),''),
       NULLIF(${payloadCurrencySql('r', 'raw_r')},''),
       ${mkt === 'CN' ? `'CNY'` : 'NULL'})`;
   // 金融企业判定：理杏仁口径的 fs_table_type 在库中不存在（实测 0 条），
@@ -1408,10 +1416,11 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
   const grahamFsTypeExpr = `COALESCE(
       ${payloadFsTableTypeSql('r', 'raw_r')},
       CASE trim(COALESCE(r.comp_type,'')) WHEN '2' THEN 'bank' WHEN '3' THEN 'insurance' WHEN '4' THEN 'security' ELSE NULL END)`;
-  // 避免在 LATERAL 投影里无条件携带 3.0 GB 的 raw_payload TOAST：只有元数据未同步的历史行，
-  // 或 A 股宽表与 facts 同时缺失流动科目时，才按主键回表读取原件 JSONB。
+  // 避免在 LATERAL 投影里无条件携带 3.0 GB 的 raw_payload TOAST：
+  // 金融企业本身无流动科目结构直接判 NOT_APPLICABLE，绝不再触发回表读 TOAST（#250 性能优化）。
+  const isKnownFinancialExpr = `(trim(COALESCE(r.comp_type,'')) IN ('2','3','4') OR lower(COALESCE(r.payload_fs_table_type,'')) IN ('bank','insurance','security','other_financial'))`;
   const rawPayloadJoinGuard = mkt === 'CN'
-    ? `(NOT r.payload_meta_synced OR (wide.bs_tca IS NULL AND f_ca.numeric_value IS NULL) OR (wide.bs_tcl IS NULL AND f_cl.numeric_value IS NULL))`
+    ? `(NOT r.payload_meta_synced OR (NOT ${isKnownFinancialExpr} AND ((wide.bs_tca IS NULL AND f_ca.numeric_value IS NULL) OR (wide.bs_tl IS NULL AND f_tl.numeric_value IS NULL))))`
     : `(NOT r.payload_meta_synced)`;
 
   const { rows } = await exec(`
@@ -1424,7 +1433,9 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
            CASE WHEN ${marketUnverified} THEN NULL
                 ELSE COALESCE(wide.bs_tca, f_ca.numeric_value, ${tushareCaExpr}) END AS current_assets,
            CASE WHEN ${marketUnverified} THEN NULL
-                ELSE COALESCE(wide.bs_tcl, f_cl.numeric_value, ${tushareClExpr}) END AS current_liabilities,
+                ELSE COALESCE(wide.bs_tl, f_tl.numeric_value, ${tushareTlExpr}) END AS total_liabilities,
+           CASE WHEN ${marketUnverified} THEN NULL
+                ELSE wide.bs_tcl END AS current_liabilities,
            ((${unverifiedFinancialCurrencySql(grahamCurrencyExpr, 'r', 'raw_r')}) OR ${marketUnverified}) AS currency_unverified
       FROM (SELECT DISTINCT company_id FROM unnest($1::bigint[]) AS cid(company_id)) c
       CROSS JOIN LATERAL (
@@ -1445,7 +1456,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
       ) r
       LEFT JOIN ${wideTable} wide ON wide.report_id = r.report_id
       LEFT JOIN fundamental.financial_facts f_ca ON f_ca.report_id = r.report_id AND f_ca.metric_code = 'total_current_assets'
-      LEFT JOIN fundamental.financial_facts f_cl ON f_cl.report_id = r.report_id AND f_cl.metric_code = 'total_current_liabilities'
+      LEFT JOIN fundamental.financial_facts f_tl ON f_tl.report_id = r.report_id AND f_tl.metric_code = 'total_liabilities'
       LEFT JOIN fundamental.financial_reports raw_r ON raw_r.report_id = r.report_id AND ${rawPayloadJoinGuard}
   `, [companyIds, asOfDate, availableBefore || null]);
 
@@ -1457,6 +1468,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
     currencyUnverified: row.currency_unverified === true,
     fsTableType: row.fs_table_type || null,
     currentAssets: row.current_assets === null || row.current_assets === undefined ? null : String(row.current_assets),
+    totalLiabilities: row.total_liabilities === null || row.total_liabilities === undefined ? null : String(row.total_liabilities),
     currentLiabilities: row.current_liabilities === null || row.current_liabilities === undefined ? null : String(row.current_liabilities),
   }]));
 }

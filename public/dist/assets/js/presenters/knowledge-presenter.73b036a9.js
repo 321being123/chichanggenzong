@@ -40,6 +40,7 @@ let ksState = {
   editingEntityLinks: [],
   entityFilter: '',
   returnTarget: null,
+  readReturnTarget: null,
   snapshotMarkdown: '',
   linkSearchSeq: 0,
 };
@@ -306,8 +307,13 @@ async function ksCardOp(act, id) {
 
 // ---------- 阅读视图 ----------
 // focusCommentId：评论通知深链带来的目标评论，加载完成后定位；缺失（已删除/无权）提示内容已不可用
-async function ksOpenArticle(id, focusCommentId) {
+async function ksOpenArticle(id, focusCommentId, options) {
   ksState.readingId = id;
+  if (options && Object.prototype.hasOwnProperty.call(options, 'returnTarget')) {
+    ksState.readReturnTarget = options.returnTarget || null;
+  } else {
+    ksState.readReturnTarget = null;
+  }
   // 每次打开都是一个新页面实例：A→B→再回 A 时编号虽相同，旧的评论请求/结果也不得作用在这里
   ksState.articleSeq++;
   const r = await window.siteApi.get('/api/knowledge/articles/' + id);

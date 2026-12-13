@@ -7,7 +7,8 @@ async function listTokensBySubject(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `SELECT token_id::text AS token_id, subject_id::text AS subject_id, username,
-            name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at
+            name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at,
+            (token_ciphertext IS NOT NULL AND token_ciphertext <> '') AS has_ciphertext
        FROM public.user_api_tokens
       WHERE subject_id = $1::uuid
       ORDER BY created_at DESC`,
@@ -33,10 +34,11 @@ async function insertToken(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `INSERT INTO public.user_api_tokens
-      (token_id, subject_id, username, name, token_prefix, token_hash, scopes, expires_at)
-     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::text[], $8)
+      (token_id, subject_id, username, name, token_prefix, token_hash, token_ciphertext, scopes, expires_at)
+     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::text[], $9)
      RETURNING token_id::text AS token_id, subject_id::text AS subject_id, username,
-               name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at`,
+               name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at,
+               (token_ciphertext IS NOT NULL AND token_ciphertext <> '') AS has_ciphertext`,
     [
       params.tokenId,
       params.subjectId,
@@ -44,11 +46,24 @@ async function insertToken(params, tx) {
       params.name,
       params.tokenPrefix,
       params.tokenHash,
+      params.tokenCiphertext || null,
       params.scopes,
       params.expiresAt || null,
     ],
   );
   return rows[0];
+}
+
+async function findTokenCipherByIdAndSubject(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT token_id::text AS token_id, subject_id::text AS subject_id, username,
+            name, token_prefix, token_hash, token_ciphertext, scopes, expires_at, revoked_at
+       FROM public.user_api_tokens
+      WHERE token_id = $1::uuid AND subject_id = $2::uuid`,
+    [params.tokenId, params.subjectId],
+  );
+  return rows[0] || null;
 }
 
 async function revokeTokenBySubject(params, tx) {
@@ -93,6 +108,7 @@ module.exports = {
   listTokensBySubject,
   countActiveTokensBySubject,
   insertToken,
+  findTokenCipherByIdAndSubject,
   revokeTokenBySubject,
   findTokenWithUserByHash,
   touchTokenLastUsed,

@@ -129,6 +129,9 @@ async function upsertExternalArticleLink(params, tx) {
 // where 由调用方按可见性规则拼好（只含 $n 占位），仓储不解读权限语义。
 async function listArticles(params, tx) {
   const runner = tx || pool;
+  const orderSql = params && params.orderBy === 'latest'
+    ? 'COALESCE(a.published_at, a.updated_at, a.created_at) DESC, a.id DESC'
+    : 'a.sort_order ASC, a.id ASC';
   const { rows } = await runner.query(
     `SELECT a.id, a.title, a.summary, a.category_id, c.name AS category_name,
             a.status, a.article_kind, a.view_count, a.author_username,
@@ -136,7 +139,7 @@ async function listArticles(params, tx) {
        FROM articles a
        LEFT JOIN article_categories c ON c.id = a.category_id
        ${params.where || ''}
-       ORDER BY a.sort_order ASC, a.id ASC
+       ORDER BY ${orderSql}
        LIMIT 200`,
     params.values || [],
   );

@@ -503,9 +503,18 @@
   }
 
   function securityHubOpenInKnowledge(articleId) {
+    var returnTarget = null;
+    var state = window.securityHubPresenter && window.securityHubPresenter.state
+      ? window.securityHubPresenter.state
+      : null;
+    if (state && state.arbCaseId && !state.context) {
+      returnTarget = { type: 'arbitrage', caseId: state.arbCaseId, label: '返回套利详情' };
+    } else if (state && state.context && state.context.security && state.context.security.canonical_code) {
+      returnTarget = { type: 'security', code: state.context.security.canonical_code, view: 'articles', label: '返回研究讨论' };
+    }
     if (typeof switchMain === 'function') {
       Promise.resolve(switchMain('knowledge')).then(function () {
-        if (typeof ksOpenArticle === 'function') ksOpenArticle(Number(articleId));
+        if (typeof ksOpenArticle === 'function') ksOpenArticle(Number(articleId), null, { returnTarget: returnTarget });
       });
     }
   }

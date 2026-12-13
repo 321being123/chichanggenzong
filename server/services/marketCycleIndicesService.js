@@ -1,6 +1,6 @@
 'use strict';
 
-const { MARKET_INDICES, findMarketIndex } = require('../domain/marketIndexCatalog');
+const { MARKET_INDICES, MARKET_OVERVIEW_ITEMS, findMarketIndex } = require('../domain/marketIndexCatalog');
 const { buildIndexOverviewItem } = require('../domain/marketCycleIndices');
 const marketStrategyRepository = require('../repositories/marketStrategyRepository');
 const marketDatasets = require('../dataAccess/marketDatasets');
@@ -98,11 +98,17 @@ function latestCachedQuoteText(quoteMap) {
 }
 
 async function getWatermarkVersion() {
-  const [wm, states] = await Promise.all([
+  const [wm, yieldWm, states] = await Promise.all([
     marketStrategyRepository.readIndicesWatermark(STORAGE_CODES),
+    typeof marketStrategyRepository.readChina10yYieldWatermark === 'function'
+      ? marketStrategyRepository.readChina10yYieldWatermark().catch(() => null)
+      : Promise.resolve(null),
     getSafeMarketStates(),
   ]);
-  const base = wm ? `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}` : 'empty';
+  const base = [
+    wm ? `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}` : 'empty',
+    yieldWm ? `y:${yieldWm.latest_date || 'none'}|${yieldWm.latest_ingested || 'none'}` : 'y:empty',
+  ].join('|');
   const cnOpen = isMarketOpenedToday(states.CN);
   const hkOpen = isMarketOpenedToday(states.HK);
   if (!cnOpen && !hkOpen) {
@@ -117,8 +123,11 @@ async function getWatermarkVersion() {
 
 async function getIndicesOverview(options = {}) {
   const forceRefresh = options.forceRefresh === true;
-  const [rows, states] = await Promise.all([
+  const [rows, yieldRows, states] = await Promise.all([
     marketStrategyRepository.readAllIndicesHistory(STORAGE_CODES),
+    typeof marketStrategyRepository.readChina10yYieldHistory === 'function'
+      ? marketStrategyRepository.readChina10yYieldHistory().catch(() => [])
+      : Promise.resolve([]),
     getSafeMarketStates(),
   ]);
   const byStorage = new Map();
@@ -131,17 +140,25 @@ async function getIndicesOverview(options = {}) {
       pb: row.pb,
     });
   }
-  const indices = MARKET_INDICES.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
+  if (Array.isArray(yieldRows) && yieldRows.length) {
+    byStorage.set('CN10Y', yieldRows.map(row => ({
+      date: row.date,
+      close: row.close,
+      pe: null,
+      pb: null,
+    })));
+  }
+  const indices = MARKET_OVERVIEW_ITEMS.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
 
   // 休市市场：历史库尚未落最近交易日收盘时（周末/凌晨日终任务前），用缓存中更晚的收盘报价补位，零外采。
   const closedMetaIdx = [];
-  for (let i = 0; i < MARKET_INDICES.length; i++) {
-    if (!isMarketOpenedToday(states[MARKET_INDICES[i].market]) && MARKET_INDICES[i].tencentCode) closedMetaIdx.push(i);
+  for (let i = 0; i < MARKET_OVERVIEW_ITEMS.length; i++) {
+    if (!isMarketOpenedToday(states[MARKET_OVERVIEW_ITEMS[i].market]) && MARKET_OVERVIEW_ITEMS[i].tencentCode) closedMetaIdx.push(i);
   }
   if (closedMetaIdx.length) {
-    const cached = await readCachedIndexQuotes(closedMetaIdx.map(i => MARKET_INDICES[i]));
+    const cached = await readCachedIndexQuotes(closedMetaIdx.map(i => MARKET_OVERVIEW_ITEMS[i]));
     for (const i of closedMetaIdx) {
-      const meta = MARKET_INDICES[i];
+      const meta = MARKET_OVERVIEW_ITEMS[i];
       const item = indices[i];
       const quote = pickQuoteForIndex(cached, meta);
       const qDate = quote ? quoteDateCN(quote.quote_time) : null;
@@ -156,10 +173,10 @@ async function getIndicesOverview(options = {}) {
     }
   }
 
-  // 仅对“当日已开盘且历史库尚未落当日收盘”的指数走 15 分钟共享实时缓存（未开盘/已落收盘零外采）
+  // 仅对“当日已开盘且历史库尚未落当日收盘”的指数走 15 分钟共享实时缓存（未开盘/已落收盘/无实时源的国债收益率零外采）
   const realtimeMetaList = [];
-  for (let i = 0; i < MARKET_INDICES.length; i++) {
-    const meta = MARKET_INDICES[i];
+  for (let i = 0; i < MARKET_OVERVIEW_ITEMS.length; i++) {
+    const meta = MARKET_OVERVIEW_ITEMS[i];
     const item = indices[i];
     const st = states[meta.market];
     if (!isMarketOpenedToday(st)) continue;
@@ -184,13 +201,13 @@ async function getIndicesOverview(options = {}) {
 
   let latestRealtimeTime = null;
   let hasRealtime = false;
-  for (let i = 0; i < MARKET_INDICES.length; i++) {
-    const meta = MARKET_INDICES[i];
+  for (let i = 0; i < MARKET_OVERVIEW_ITEMS.length; i++) {
+    const meta = MARKET_OVERVIEW_ITEMS[i];
     const item = indices[i];
     const st = states[meta.market];
     const marketOpen = isMarketOpenedToday(st);
     const bizDate = st && st.businessDate ? st.businessDate : null;
-    const quote = marketOpen ? pickQuoteForIndex(quoteMap, meta) : null;
+    const quote = marketOpen && meta.tencentCode ? pickQuoteForIndex(quoteMap, meta) : null;
     const qDate = quote ? quoteDateCN(quote.quote_time) : null;
     const validTodayQuote = !!(quote && (!bizDate || !qDate || qDate === bizDate));
 
@@ -299,7 +316,9 @@ function resetRefreshCooldownForTest() {
 async function getIndexHistory(code) {
   const meta = findMarketIndex(code);
   if (!meta) return null;
-  const rows = await marketStrategyRepository.readIndexFullHistory(meta.storageCode);
+  const rows = meta.assetKind === 'sovereign_yield'
+    ? await marketStrategyRepository.readChina10yYieldHistory()
+    : await marketStrategyRepository.readIndexFullHistory(meta.storageCode);
   return {
     index: {
       indexCode: meta.indexCode,
@@ -307,6 +326,9 @@ async function getIndexHistory(code) {
       name: meta.name,
       market: meta.market,
       launchDate: meta.launchDate,
+      assetKind: meta.assetKind || 'index',
+      unit: meta.unit || '',
+      hasValuation: meta.hasValuation !== false,
     },
     history: rows.map(r => ({
       date: r.date,

@@ -38,18 +38,18 @@ body > svg[version="1.1"] {
   width: 100%;
   max-width: 1240px;
   margin: 0 auto;
-  padding: 24px 20px 48px;
+  padding: var(--section-gap, 16px) var(--sp-5, 20px) 48px;
 }
 
-/* 模块页头（浅色现代卡片） */
+/* 模块页头（浅色紧凑卡片，#252 缩短高度并承接原列表标题与篇数） */
 .ks-hero {
   position: relative;
-  margin-bottom: 20px;
-  padding: 22px 26px;
+  margin-bottom: 14px;
+  padding: 13px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  gap: 16px;
   overflow: hidden;
   color: var(--ks-text);
   background: var(--ks-surface);
@@ -63,9 +63,32 @@ body > svg[version="1.1"] {
   z-index: 1;
 }
 
+.ks-hero-copy {
+  min-width: 0;
+}
+
+.ks-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.ks-hero-sep {
+  color: var(--text-muted, #94a3b8);
+  font-size: 14px;
+}
+
+.ks-hero-scope {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary, #475569);
+}
+
 .ks-eyebrow {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   color: var(--ks-primary);
   font-size: 11px;
   font-weight: 700;
@@ -73,19 +96,19 @@ body > svg[version="1.1"] {
 }
 
 .ks-hero h2 {
-  margin: 0 0 6px;
-  font-size: 24px;
+  margin: 0;
+  font-size: 20px;
   line-height: 1.25;
   letter-spacing: -.02em;
   color: var(--ks-text);
 }
 
 .ks-hero p {
-  max-width: 620px;
+  max-width: 680px;
   margin: 0;
   color: var(--text-secondary, #475569);
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .ks-primary-action {
@@ -596,12 +619,13 @@ body > svg[version="1.1"] {
 }
 
 .ks-list-count {
-  padding: 5px 10px;
+  padding: 2px 9px;
   border: 1px solid var(--ks-border);
   border-radius: 999px;
-  background: rgba(255,255,255,.72);
+  background: var(--bg-subtle, rgba(255,255,255,.72));
   color: var(--ks-muted);
   font-size: 12px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -712,20 +736,20 @@ body > svg[version="1.1"] {
 .ks-article-list {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 
 .ks-card {
   position: relative;
   min-width: 0;
-  padding: 18px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   background: var(--ks-surface);
   border: 1px solid var(--ks-border);
-  border-radius: 11px;
+  border-radius: 10px;
   cursor: pointer;
-  box-shadow: 0 3px 12px rgba(17,24,39,.035);
+  box-shadow: 0 2px 8px rgba(17,24,39,.035);
   transition: border-color .18s, box-shadow .18s, transform .18s;
 }
 
@@ -739,26 +763,30 @@ body > svg[version="1.1"] {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
 }
 
 .ks-card-head h3 {
   margin: 0;
   color: #111827;
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 650;
-  line-height: 1.45;
+  line-height: 1.4;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .ks-card-labels {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .ks-card-drag-handle {
-  margin: -18px -18px 9px;
-  padding: 18px 18px 9px;
+  margin: -12px -14px 6px;
+  padding: 12px 14px 4px;
 }
 
 .ks-card-drag-handle[draggable="true"] {
@@ -773,12 +801,12 @@ body > svg[version="1.1"] {
 }
 
 .ks-card-sum {
-  margin: 8px 0 12px;
+  margin: 6px 0 8px;
   display: -webkit-box;
   overflow: hidden;
   color: var(--ks-muted);
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -786,7 +814,7 @@ body > svg[version="1.1"] {
 .ks-card-meta {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   color: #9ca3af;
   font-size: 11px;
 }
@@ -846,9 +874,9 @@ body > svg[version="1.1"] {
 
 .ks-card-ops {
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 8px;
   display: flex;
-  gap: 7px;
+  gap: 6px;
   border-top: 1px solid #f1f2f5;
 }
 
@@ -1015,7 +1043,7 @@ body > svg[version="1.1"] {
 }
 
 .ks-article {
-  padding: 44px 52px 50px;
+  padding: 28px 40px 42px;
   background: var(--ks-surface);
   border: 1px solid var(--ks-border);
   border-radius: 14px;
@@ -1023,32 +1051,32 @@ body > svg[version="1.1"] {
 }
 
 .ks-article-header {
-  margin-bottom: 32px;
-  padding-bottom: 22px;
+  margin-bottom: 22px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border-default, #d8dde6);
 }
 
-/* 阅读视图标题吸顶（2026-10-31 反馈 #8；2026-12-04 反馈 #196）：
-   用独立浅底色块 + 清晰下边框与轻阴影区分标题元信息区与正文区，滚动时层次清晰不穿字。 */
+/* 阅读视图标题吸顶（#8 / #196 / #254）：减小标题字号与上下间距；滚动吸顶时仅留单行标题、收起元信息。 */
 .ks-page[data-view="read"] .ks-article-header {
   position: sticky;
   top: var(--site-nav-height);
   z-index: 90;
-  margin: -44px -52px 28px;
-  padding: 24px 52px 16px;
+  margin: -28px -40px 20px;
+  padding: 14px 40px 12px;
   background: var(--bg-subtle, #f4f6f9);
   border-bottom: 1px solid var(--border-default, #d8dde6);
   border-radius: 13px 13px 0 0;
   box-shadow: 0 2px 8px rgba(15, 23, 42, .05);
+  transition: padding .16s ease;
 }
 
 .ks-article h1 {
-  max-width: 780px;
-  margin: 0 0 16px;
+  max-width: 100%;
+  margin: 0 0 8px;
   color: var(--text-primary);
-  font-size: var(--fs-2xl);
+  font-size: 20px;
   line-height: 1.35;
-  letter-spacing: -.025em;
+  letter-spacing: -.02em;
 }
 
 .ks-meta {
@@ -1060,6 +1088,24 @@ body > svg[version="1.1"] {
   overflow: hidden;
   color: #8b93a3;
   font-size: 12px;
+}
+
+.ks-page[data-view="read"] .ks-article-header.is-stuck {
+  padding: 9px 40px;
+  border-radius: 0;
+}
+
+.ks-page[data-view="read"] .ks-article-header.is-stuck h1 {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ks-page[data-view="read"] .ks-article-header.is-stuck .ks-meta {
+  display: none;
 }
 
 .ks-meta > span {
@@ -2514,8 +2560,9 @@ body.is-editor-fullscreen .se-toolbar {
   #ks-read-outline.mobile-expanded { display: block; }
   .md-outline-btn { min-height: 44px; padding: 10px 8px; }
   .ks-article, .ks-comments { padding: 20px 16px; }
-  .ks-page[data-view="read"] .ks-article-header { margin:-20px -16px 18px; padding:14px 16px 12px; }
-  .ks-article h1 { font-size: var(--fs-xl); }
+  .ks-page[data-view="read"] .ks-article-header { margin:-20px -16px 16px; padding:12px 16px 10px; }
+  .ks-page[data-view="read"] .ks-article-header.is-stuck { padding:8px 16px; }
+  .ks-article h1 { font-size: 18px; }
   .ks-meta { gap: 8px; }
   .ks-meta span + span::before { margin-right: 8px; }
   .ks-content { font-size: 16px; line-height: 1.75; overflow-wrap: anywhere; }

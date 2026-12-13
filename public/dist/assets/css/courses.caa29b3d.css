@@ -4,6 +4,7 @@
 .crs-shell {
   max-width: 1240px;
   margin: 0 auto;
+  padding: var(--section-gap, 16px) var(--sp-5, 20px) var(--sp-6, 24px);
   display: flex;
   flex-direction: column;
   gap: var(--section-gap, 16px);
@@ -14,6 +15,7 @@
   max-width: none;
   width: 100%;
   margin: 0;
+  padding: 0;
   gap: 8px;
 }
 
@@ -227,6 +229,9 @@
     padding: 3px 8px;
     border-radius: var(--r-sm, 6px);
     font-size: 12px;
+  }
+  .crs-shell--admin .crs-select {
+    padding-right: 28px;
   }
   .crs-shell--admin .crs-actions-row {
     gap: 6px;
@@ -1065,8 +1070,13 @@
 
 .crs-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 14px;
+}
+
+.crs-admin-sidebar .crs-form-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .crs-form-grid--3 {
@@ -1115,6 +1125,10 @@
 .crs-input,
 .crs-select,
 .crs-textarea {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 8px 10px;
   border: 1px solid var(--border-strong, #cbd5e1);
   border-radius: 8px;
@@ -1390,6 +1404,10 @@
   .crs-admin-split,
   .crs-form-grid--3 {
     grid-template-columns: 1fr;
+  }
+
+  .crs-shell:not(.crs-shell--admin) {
+    padding: 14px 12px 24px;
   }
 
   .crs-mobile-syllabus-toggle {

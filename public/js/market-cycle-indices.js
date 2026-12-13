@@ -15,6 +15,23 @@
     return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
   }
 
+  function fmtBp(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    var rounded = Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+    return (n > 0 ? '+' : '') + rounded + 'bp';
+  }
+
+  function isSovereignYieldItem(item) {
+    return Boolean(item && (item.assetKind === 'sovereign_yield' || item.indexCode === 'CN10Y'));
+  }
+
+  function formatCompactDate(dateText) {
+    if (!dateText) return '';
+    var s = String(dateText);
+    return s.length >= 10 ? s.slice(5, 10) : s;
+  }
+
   // #246：指数分位点算法与股债分析（stock-analysis-valuation-chart.js）保持完全一致：
   // 1) PE 模式支持负值且按「正数升序在前、负数排后」排序；其余模式仅取正值升序；
   // 2) 分位值统一使用 Math.floor((n - 1) * ratio) 索引口径；
@@ -226,33 +243,52 @@
   function buildCardsHtml(indices, period, selectedCode, highlightSelected) {
     return indices.map(function (item) {
       var pm = (item.periods && item.periods[period]) || {};
+      var isYield = isSovereignYieldItem(item);
       var pct = pm.pct;
       var hasPct = pct !== null && pct !== undefined && Number.isFinite(Number(pct));
       var numPct = hasPct ? Number(pct) : null;
-      var tone = !hasPct || numPct === 0 ? 'flat' : (period === 'ytd_mdd' || numPct < 0 ? 'down' : 'up');
+      var hasDiffBp = pm.diffBp !== null && pm.diffBp !== undefined && Number.isFinite(Number(pm.diffBp));
+      var numDiffBp = hasDiffBp ? Number(pm.diffBp) : null;
+      var metricVal = isYield ? (hasDiffBp ? numDiffBp : numPct) : numPct;
+      var tone = metricVal == null || metricVal === 0 ? 'flat' : (period === 'ytd_mdd' || metricVal < 0 ? 'down' : 'up');
       var isSelected = highlightSelected && item.indexCode === selectedCode;
       var useRealtime = !!(period === '1d' && item.isRealtime && item.displayClose != null);
       var displayClose = useRealtime ? item.displayClose : item.latestClose;
+      var valueText = displayClose == null ? '--' : (fmtNum(displayClose, 2) + (isYield ? '%' : ''));
+      var changeText = isYield
+        ? (hasDiffBp ? fmtBp(numDiffBp) : (hasPct ? fmtPct(numPct) : '--'))
+        : (hasPct ? fmtPct(numPct) : '--');
       var subText = '';
       if (pm.insufficientYears) {
-        subText = '成立不足' + pm.insufficientYears + '年';
+        subText = '不足' + pm.insufficientYears + '年';
       } else if (period === 'ytd_mdd' && pm.peakDate && pm.troughDate) {
-        subText = pm.peakDate.slice(2) + ' → ' + pm.troughDate.slice(2);
+        subText = formatCompactDate(pm.peakDate) + '→' + formatCompactDate(pm.troughDate);
       } else if (useRealtime && item.displayTime) {
         subText = formatCompactQuoteTime(item.displayTime) + ' 实时';
       } else if (item.latestDate) {
-        subText = period === '1d' ? (item.latestDate + ' 收盘') : item.latestDate;
+        subText = period === '1d' ? (formatCompactDate(item.latestDate) + ' 收盘') : formatCompactDate(item.latestDate);
       }
-      var titleAttr = period === 'ytd_mdd' && pm.peakDate && pm.troughDate
-        ? ' title="回撤区间：' + esc(pm.peakDate) + ' 至 ' + esc(pm.troughDate) + '"'
-        : (useRealtime && item.displayTime ? ' title="实时报价时间：' + esc(item.displayTime) + '"' : '');
+      var titleParts = [item.name + '（' + item.indexCode + '）'];
+      if (period === 'ytd_mdd' && pm.peakDate && pm.troughDate) {
+        titleParts.push('回撤区间：' + pm.peakDate + ' 至 ' + pm.troughDate);
+      } else if (useRealtime && item.displayTime) {
+        titleParts.push('实时报价时间：' + item.displayTime);
+      } else if (item.latestDate) {
+        titleParts.push('数据日期：' + item.latestDate + (period === '1d' ? ' 收盘' : ''));
+      }
+      var titleAttr = ' title="' + esc(titleParts.join(' · ')) + '"';
       return '<button type="button" class="mvi-card mvi-card--' + tone + (isSelected ? ' is-selected' : '') + '" data-mvi-index="' + esc(item.indexCode) + '"' + titleAttr + '>' +
-        '<div class="mvi-card-main">' +
-          '<div class="mvi-card-head"><span class="mvi-card-name">' + esc(item.name) + '</span><span class="mvi-card-code">' + esc(item.indexCode) + '</span></div>' +
-          '<div class="mvi-card-close">' + fmtNum(displayClose, 2) + '</div>' +
-          '<div class="mvi-card-pct">' + (hasPct ? fmtPct(numPct) : '--') + '<span class="mvi-card-sub">' + esc(subText) + '</span></div>' +
+        '<div class="mvi-card-head">' +
+          '<span class="mvi-card-name">' + esc(item.name) + '</span>' +
+          (subText ? '<span class="mvi-card-sub">' + esc(subText) + '</span>' : '') +
         '</div>' +
-        buildSparklineSvg(pm.sparkline, pm.baseClose, tone) +
+        '<div class="mvi-card-body">' +
+          '<div class="mvi-card-metrics">' +
+            '<div class="mvi-card-close">' + valueText + '</div>' +
+            '<div class="mvi-card-pct">' + changeText + '</div>' +
+          '</div>' +
+          buildSparklineSvg(pm.sparkline, pm.baseClose, tone) +
+        '</div>' +
       '</button>';
     }).join('');
   }
@@ -289,22 +325,26 @@
   };
 
   window.mviRenderChartSection = function () {
-    var mode = (typeof mviState === 'object' && mviState.mode) || 'close';
     var selectedCode = (typeof mviState === 'object' && mviState.selectedCode) || '000300.SH';
-    document.querySelectorAll('[data-mvi-mode]').forEach(function (btn) {
-      btn.classList.toggle('active', btn.getAttribute('data-mvi-mode') === mode);
-    });
-
     var payload = mviState.historyCache && mviState.historyCache[selectedCode];
     var titleEl = document.getElementById('mvi-chart-title');
     var summaryEl = document.getElementById('mvi-summary');
     var rangeEl = document.getElementById('mvi-date-range');
     var chartBox = document.getElementById('mvi-chart-box');
+    var meta = ((mviState.overview && mviState.overview.indices) || []).find(function (x) { return x.indexCode === selectedCode; }) || (payload && payload.index);
+    var isYield = isSovereignYieldItem(meta) || selectedCode === 'CN10Y';
+    var hasValuation = meta ? (meta.hasValuation !== false && !isYield) : !isYield;
+    var mode = hasValuation ? ((typeof mviState === 'object' && mviState.mode) || 'close') : 'close';
+    document.querySelectorAll('[data-mvi-mode]').forEach(function (btn) {
+      var btnMode = btn.getAttribute('data-mvi-mode');
+      var hideBtn = !hasValuation && btnMode !== 'close';
+      btn.hidden = hideBtn;
+      btn.classList.toggle('active', !hideBtn && btnMode === mode);
+    });
     if (!chartBox) return;
 
-    var meta = ((mviState.overview && mviState.overview.indices) || []).find(function (x) { return x.indexCode === selectedCode; }) || (payload && payload.index);
     if (titleEl && meta) {
-      titleEl.textContent = meta.name + '（' + meta.indexCode + '）历史走势与估值分位';
+      titleEl.textContent = meta.name + '（' + meta.indexCode + '）' + (isYield ? '历史走势与分位' : '历史走势与估值分位');
     }
 
     if (mviState.historyLoading && !payload) {
@@ -367,16 +407,19 @@
     var p80 = stats.bands[2];
     var pctRank = stats.percentile == null ? null : stats.percentile * 100;
     var rangePct = firstVal > 0 && currentVal != null ? ((currentVal / firstVal) - 1) * 100 : null;
-    var unitLabel = mode === 'close' ? '点位' : (mode === 'pe' ? 'PE-TTM' : 'PB');
+    var rangeBp = firstVal != null && currentVal != null ? Number(((currentVal - firstVal) * 100).toFixed(1)) : null;
+    var unitLabel = isYield ? '收益率' : (mode === 'close' ? '点位' : (mode === 'pe' ? 'PE-TTM' : 'PB'));
+    var valSuffix = isYield ? '%' : '';
+    var fmtVal = function (v) { return v == null ? '--' : (fmtNum(v, 2) + valSuffix); };
 
     if (summaryEl) {
       summaryEl.innerHTML =
-        '<div><span>当前' + esc(unitLabel) + '</span><strong>' + fmtNum(currentVal, 2) + '</strong></div>' +
+        '<div><span>当前' + esc(unitLabel) + '</span><strong>' + fmtVal(currentVal) + '</strong></div>' +
         '<div><span>区间分位</span><strong>' + (pctRank == null ? '--' : (fmtNum(pctRank, 2) + '%')) + '</strong></div>' +
-        '<div><span>20%分位（机会区）</span><strong>' + fmtNum(p20, 2) + '</strong></div>' +
-        '<div><span>50%分位（中位数）</span><strong>' + fmtNum(p50, 2) + '</strong></div>' +
-        '<div><span>80%分位（危险区）</span><strong>' + fmtNum(p80, 2) + '</strong></div>' +
-        '<div><span>区间涨跌幅</span><strong>' + fmtPct(rangePct) + '</strong></div>' +
+        '<div><span>20%分位（机会区）</span><strong>' + fmtVal(p20) + '</strong></div>' +
+        '<div><span>50%分位（中位数）</span><strong>' + fmtVal(p50) + '</strong></div>' +
+        '<div><span>80%分位（危险区）</span><strong>' + fmtVal(p80) + '</strong></div>' +
+        '<div><span>' + (isYield ? '区间变动' : '区间涨跌幅') + '</span><strong>' + (isYield ? fmtBp(rangeBp) : fmtPct(rangePct)) + '</strong></div>' +
         '<div><span>有效样本数</span><strong>' + stats.positive.length + '</strong></div>';
     }
 
@@ -405,7 +448,7 @@
     var yLabels = [];
     var maxYLabelLen = 0;
     for (var yi = 0; yi < 5; yi++) {
-      var yLbl = fmtNum(max - yi * (max - min) / 4, 2);
+      var yLbl = fmtNum(max - yi * (max - min) / 4, 2) + valSuffix;
       yLabels.push(yLbl);
       if (yLbl.length > maxYLabelLen) maxYLabelLen = yLbl.length;
     }
@@ -434,7 +477,7 @@
       var latest = bandSeries.length ? Number(bandSeries[bandSeries.length - 1][band.i]) : null;
       if (Number.isFinite(latest)) {
         var labelY = Math.max(T + 12, Math.min(H - B - 4, y(latest) - 5));
-        svg.push('<text x="' + (W - R - 4) + '" y="' + labelY.toFixed(2) + '" text-anchor="end">' + band.pct + '% ' + fmtNum(latest, 2) + '</text>');
+        svg.push('<text x="' + (W - R - 4) + '" y="' + labelY.toFixed(2) + '" text-anchor="end">' + band.pct + '% ' + fmtVal(latest) + '</text>');
       }
     });
 
@@ -493,12 +536,15 @@
         var mark = v <= 0
           ? (mode === 'pe' ? '负PE，按负数从小到大参与分位' : '负值，不参与分位')
           : (v > max ? '异常高值，超出纵坐标范围' : '');
-        tip.innerHTML =
-          '<strong>' + esc(chartDate(r.date)) + '</strong>' +
-          '<span>收盘点位：' + fmtNum(r.close, 2) + '</span>' +
-          '<span>PE-TTM：' + fmtNum(r.pe, 2) + '</span>' +
-          '<span>PB：' + fmtNum(r.pb, 2) + '</span>' +
-          (mark ? '<span>' + esc(mark) + '</span>' : '');
+        tip.innerHTML = isYield
+          ? ('<strong>' + esc(chartDate(r.date)) + '</strong>' +
+            '<span>十年期国债收益率：' + fmtVal(r.close) + '</span>' +
+            (mark ? '<span>' + esc(mark) + '</span>' : ''))
+          : ('<strong>' + esc(chartDate(r.date)) + '</strong>' +
+            '<span>收盘点位：' + fmtNum(r.close, 2) + '</span>' +
+            '<span>PE-TTM：' + fmtNum(r.pe, 2) + '</span>' +
+            '<span>PB：' + fmtNum(r.pb, 2) + '</span>' +
+            (mark ? '<span>' + esc(mark) + '</span>' : ''));
         tip.style.display = 'block';
         tip.style.left = Math.max(8, Math.min(e.clientX - box.left + 12, box.width - tip.offsetWidth - 8)) + 'px';
         tip.style.top = '72px';

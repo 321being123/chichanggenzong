@@ -142,13 +142,13 @@ async function main() {
   await check('格雷厄姆按自身 G01 合同独立判定，不套用四项规则白名单', () => {
     const fail = GRAHAM.evaluateGrahamCandidate({
       fsTableType: 'non_financial', hasBalanceReport: true,
-      currentAssets: '100', currentLiabilities: '80', totalMarketCap: '50', balanceCurrency: 'CNY', valuationCurrency: 'CNY',
+      currentAssets: '100', totalLiabilities: '80', totalMarketCap: '50', balanceCurrency: 'CNY', valuationCurrency: 'CNY',
     });
     assert.strictEqual(fail.status, RULES.STATUS.FAIL);
     assert.strictEqual(SERVICE.isDeterministicallyEliminated({ rules: { G01: fail.g01 }, filterStatus: 'FAIL' }), true);
     const pending = GRAHAM.evaluateGrahamCandidate({
       fsTableType: 'non_financial', hasBalanceReport: true,
-      currentAssets: null, currentLiabilities: '80', totalMarketCap: '50',
+      currentAssets: null, totalLiabilities: '80', totalMarketCap: '50',
     });
     assert.strictEqual(pending.status, RULES.STATUS.PENDING);
     assert.strictEqual(SERVICE.isDeterministicallyEliminated({ rules: { G01: pending.g01 }, filterStatus: 'PENDING' }), false);

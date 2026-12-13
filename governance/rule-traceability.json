@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-08T12:30:00+08:00",
+  "lastReviewed": "2026-12-13T21:45:00+08:00",
   "rules": [
     {
       "id": "NAV-LEDGER-GENESIS-ANCHOR-001",
@@ -7991,6 +7991,38 @@
         }
       ],
       "owner": "任务与告警治理",
+      "status": "local_verified"
+    },
+    {
+      "id": "GRAHAM-NCAV-TOTAL-LIABILITIES-001",
+      "title": "格雷厄姆低估选股净流动资产采用总负债口径（流动资产合计 - 负债合计 > 总市值，formulaVersion=graham-net-net-formula-v2），缺失负债合计时判 PENDING 不静默回退流动负债，且 Web 实时预热涵盖 graham_net_net_v1",
+      "implementation": {
+        "file": "server/domain/stockSelectionGrahamRules.js",
+        "symbol": "evaluateGrahamCandidate"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-247-265.test.js",
+          "pattern": "3. #250 格雷厄姆选股改用负债合计 (CA - TL > MC)、前端展示负债合计且预热覆盖格雷厄姆"
+        }
+      ],
+      "owner": "投资策略选股",
+      "status": "local_verified"
+    },
+    {
+      "id": "API-TOKEN-ENCRYPTED-COPY-001",
+      "title": "个人中心外部发文密钥除 SHA-256 哈希外增量存储 AES-256-GCM 密文（迁移 257），列表仅暴露 can_copy 布尔标记不泄密，有效期内所有者可通过 POST /api/profile/api-tokens/:tokenId/reveal 校验哈希完整性后复制明文，越权/吊销/过期/历史无密文均严格拒绝",
+      "implementation": {
+        "file": "server/application/apiTokenService.js",
+        "symbol": "revealMyToken"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-247-265.test.js",
+          "pattern": "6. #261 外部发文密钥 AES-256-GCM 加密复制契约与去除「语雀」文案"
+        }
+      ],
+      "owner": "知识分享与开放发文",
       "status": "local_verified"
     }
   ]

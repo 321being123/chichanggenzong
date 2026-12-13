@@ -118,8 +118,30 @@ const MARKET_INDICES = Object.freeze([
   },
 ]);
 
-const BY_INDEX_CODE = new Map(MARKET_INDICES.map(item => [item.indexCode, item]));
-const BY_STORAGE_CODE = new Map(MARKET_INDICES.map(item => [item.storageCode, item]));
+const MARKET_MACRO_INDICATORS = Object.freeze([
+  {
+    order: 11,
+    indexCode: 'CN10Y',
+    storageCode: 'CN10Y',
+    lixingerCode: null,
+    tencentCode: null,
+    name: '十年期国债收益率',
+    market: 'CN',
+    calendar: 'SSE',
+    launchDate: '2006-03-01',
+    assetKind: 'sovereign_yield',
+    unit: '%',
+    hasValuation: false,
+  },
+]);
+
+const MARKET_OVERVIEW_ITEMS = Object.freeze([
+  ...MARKET_INDICES,
+  ...MARKET_MACRO_INDICATORS,
+]);
+
+const BY_INDEX_CODE = new Map(MARKET_OVERVIEW_ITEMS.map(item => [item.indexCode, item]));
+const BY_STORAGE_CODE = new Map(MARKET_OVERVIEW_ITEMS.map(item => [item.storageCode, item]));
 
 function findMarketIndex(code) {
   const key = String(code || '').trim();
@@ -128,5 +150,7 @@ function findMarketIndex(code) {
 
 module.exports = {
   MARKET_INDICES,
+  MARKET_MACRO_INDICATORS,
+  MARKET_OVERVIEW_ITEMS,
   findMarketIndex,
 };

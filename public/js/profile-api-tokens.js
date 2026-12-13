@@ -102,7 +102,7 @@
     if (!tokenState.items.length) {
       var empty = document.createElement('div');
       empty.className = 'acct-empty';
-      empty.textContent = '暂无外部发文密钥。点击右上角「生成新密钥」，复制到本地语雀项目的 .env 后即可一键推送个股分析文章。';
+      empty.textContent = '暂无外部发文密钥。点击右上角「生成新密钥」，复制到本地自动发文脚本的环境变量配置后即可一键推送文章。';
       list.appendChild(empty);
       return;
     }
@@ -166,6 +166,20 @@
       row.appendChild(main);
 
       if (item.status === 'active') {
+        var actionsWrap = document.createElement('div');
+        actionsWrap.className = 'profile-token-actions';
+
+        if (item.can_copy) {
+          var copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'btn btn-outline btn-sm profile-token-copy-btn';
+          copyBtn.textContent = '复制密钥';
+          copyBtn.addEventListener('click', function () {
+            copyExistingProfileApiToken(item.token_id, item.name, copyBtn);
+          });
+          actionsWrap.appendChild(copyBtn);
+        }
+
         var revokeBtn = document.createElement('button');
         revokeBtn.type = 'button';
         revokeBtn.className = 'btn btn-outline btn-sm profile-token-revoke-btn';
@@ -173,7 +187,8 @@
         revokeBtn.addEventListener('click', function () {
           revokeProfileApiToken(item.token_id, item.name);
         });
-        row.appendChild(revokeBtn);
+        actionsWrap.appendChild(revokeBtn);
+        row.appendChild(actionsWrap);
       }
 
       list.appendChild(row);
@@ -209,30 +224,33 @@
 
   function copyText(text, okMsg) {
     if (global.navigator && global.navigator.clipboard && typeof global.navigator.clipboard.writeText === 'function') {
-      global.navigator.clipboard.writeText(text).then(function () {
+      return global.navigator.clipboard.writeText(text).then(function () {
         toast(okMsg || '已复制到剪贴板');
+        return true;
       }).catch(function () {
         toast('复制失败，请手动选中复制');
+        return false;
       });
-      return;
     }
     toast('请手动选中文本框内容复制');
+    return Promise.resolve(false);
   }
 
-  function showCreatedTokenModal(rawToken, item) {
+  function showCreatedTokenModal(rawToken, item, options) {
     if (typeof global.projectModal !== 'function') return;
+    var isReveal = Boolean(options && options.isReveal);
     var origin = (global.location && global.location.origin) ? global.location.origin : 'https://cunzaitouzi.cn';
     var envSnippet = 'CUNZAI_SITE_URL=' + origin + '\nCUNZAI_SITE_TOKEN=' + rawToken;
 
     global.projectModal({
-      title: '外部发文密钥已生成（请立即保存）',
+      title: isReveal ? '外部发文密钥详情' : '外部发文密钥已生成',
       wide: true,
       hideCancel: true,
       confirmText: '我已复制，关闭',
       buildContent: function (body) {
         var warn = document.createElement('p');
         warn.className = 'profile-token-once-warn';
-        warn.textContent = '密钥明文仅显示这一次，关闭窗口后将无法再次查看。请立即复制到本地语雀项目的 .env 文件中。';
+        warn.textContent = '请妥善保管密钥，不要泄露给他人；如遗忘可随时在列表中重新复制，若怀疑泄露请立即吊销。';
         body.appendChild(warn);
 
         var field1 = document.createElement('div');
@@ -257,7 +275,7 @@
         var field2 = document.createElement('div');
         field2.className = 'project-modal-field';
         var label2 = document.createElement('label');
-        label2.textContent = '本地 D:\\Users\\yuque\\.env 配置片段';
+        label2.textContent = '环境变量（.env）配置片段';
         var envArea = document.createElement('textarea');
         envArea.readOnly = true;
         envArea.rows = 3;
@@ -274,6 +292,26 @@
         body.appendChild(field2);
       },
     });
+  }
+
+  async function copyExistingProfileApiToken(tokenId, tokenName, triggerBtn) {
+    if (!global.siteApi) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      var res = await global.siteApi.post('/api/profile/api-tokens/' + encodeURIComponent(tokenId) + '/reveal', {});
+      if (!res || !res.ok || !res.payload || !res.payload.token) {
+        toast((res && res.payload && res.payload.error) || '读取密钥失败，请稍后重试');
+        return;
+      }
+      var copied = await copyText(res.payload.token, '已复制密钥明文');
+      if (!copied) {
+        showCreatedTokenModal(res.payload.token, { name: res.payload.name || tokenName }, { isReveal: true });
+      }
+    } catch (_) {
+      toast('读取密钥失败，请稍后重试');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
   }
 
   async function openCreateApiTokenModal() {
@@ -296,8 +334,8 @@
         nameInput.id = 'api-token-name-input';
         nameInput.type = 'text';
         nameInput.maxLength = 80;
-        nameInput.placeholder = '例如：本地语雀个股发文脚本';
-        nameInput.value = '本地语雀发文脚本';
+        nameInput.placeholder = '例如：本地自动发文脚本';
+        nameInput.value = '本地发文脚本';
         nameField.appendChild(nameLabel);
         nameField.appendChild(nameInput);
         body.appendChild(nameField);
@@ -421,5 +459,6 @@
   global.loadProfileApiTokens = loadProfileApiTokens;
   global.clearProfileApiTokens = clearProfileApiTokens;
   global.openCreateApiTokenModal = openCreateApiTokenModal;
+  global.copyExistingProfileApiToken = copyExistingProfileApiToken;
   global.revokeProfileApiToken = revokeProfileApiToken;
 })(window);

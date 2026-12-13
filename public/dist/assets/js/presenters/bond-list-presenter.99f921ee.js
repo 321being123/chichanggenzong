@@ -214,6 +214,12 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
 }
 
 async function exportBondList() {
+  // #255：导出前同步当前搜索、状态下拉与筛选面板全部条件，保证只导出当前筛选出的转债。
+  if (typeof bondListSyncBeforeExport === 'function') {
+    bondListSyncBeforeExport();
+  } else if (typeof bondListApplyFilters === 'function') {
+    bondListApplyFilters();
+  }
   // 点击瞬间冻结当前展示顺序与日期；异步完成后不得再读状态决定文件名或内容。
   var tradeDate = bondListState.tradeDate ? String(bondListState.tradeDate).slice(0, 10) : null;
   var fallbackDate = window.CoreDate && window.CoreDate.todayInZone
@@ -221,6 +227,10 @@ async function exportBondList() {
     : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
   var filenameDate = tradeDate || fallbackDate;
   var rows = bondListState.filtered.map(bondListExportRow);
+  if (!rows.length) {
+    if (typeof showToast === 'function') showToast('当前筛选结果为空，暂无可导出数据');
+    return;
+  }
   var payload = { tradeDate: tradeDate, rows: rows };
   bondListSetExportButton(true, '导出中...');
   // 与列表取数分离的请求序号：旧导出响应直接丢弃，按钮复位由最后一次导出负责。

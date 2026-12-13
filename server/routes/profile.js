@@ -159,7 +159,13 @@ const apiTokenCreateLimit = rateLimit({
   message: '创建密钥过于频繁，请稍后再试'
 });
 
-// 外部发文 API 密钥管理（个人中心，仅对具备文章写作权限的账号开放，明文仅创建时返回一次）
+const apiTokenRevealLimit = rateLimit({
+  prefix: 'profile-api-token-reveal', windowMs: 15 * 60 * 1000, max: 30,
+  getKey: req => (req.authUser && req.authUser.subject_identity) || (req.session && req.session.user) || req.ip || '0.0.0.0',
+  message: '复制密钥过于频繁，请稍后再试'
+});
+
+// 外部发文 API 密钥管理（个人中心，仅对具备文章写作权限的账号开放）
 router.get('/profile/api-tokens', requireLogin, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   const data = await apiTokenService.listMyTokens(req.authUser);
@@ -171,6 +177,21 @@ router.post('/profile/api-tokens', requireLogin, apiTokenCreateLimit, asyncHandl
   try {
     const created = await apiTokenService.createMyToken(req.authUser, req.body);
     res.status(201).json({ ok: true, token: created.token, item: created.item });
+  } catch (err) {
+    if (err && err.status) {
+      const payload = { error: err.message };
+      if (err.code) payload.code = err.code;
+      return res.status(err.status).json(payload);
+    }
+    throw err;
+  }
+}));
+
+router.post('/profile/api-tokens/:tokenId/reveal', requireLogin, apiTokenRevealLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const revealed = await apiTokenService.revealMyToken(req.authUser, req.params.tokenId);
+    res.json(revealed);
   } catch (err) {
     if (err && err.status) {
       const payload = { error: err.message };

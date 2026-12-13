@@ -114,4 +114,46 @@ async function readIndicesWatermark(storageCodes) {
   return rows[0] || null;
 }
 
-module.exports = { metricRows, readSetting, readIndexPoint, writeSetting, readIndexFullHistory, readAllIndicesHistory, readIndicesWatermark };
+async function readChina10yYieldHistory() {
+  const { rows } = await pool.query(`
+    SELECT DISTINCT ON (trade_date)
+      trade_date::text AS date,
+      yield_pct::float8 AS close,
+      NULL::float8 AS pe,
+      NULL::float8 AS pb
+    FROM market.sovereign_yield_daily
+    WHERE market_code = 'CN'
+      AND tenor_years = 10
+      AND yield_pct IS NOT NULL
+    ORDER BY trade_date ASC,
+      CASE
+        WHEN source_code = 'lixinger_official' THEN 0
+        WHEN source_code = 'chinabond' THEN 1
+        ELSE 2
+      END
+  `);
+  return rows;
+}
+
+async function readChina10yYieldWatermark() {
+  const { rows } = await pool.query(`
+    SELECT max(trade_date)::text AS latest_date, max(ingested_at)::text AS latest_ingested
+    FROM market.sovereign_yield_daily
+    WHERE market_code = 'CN'
+      AND tenor_years = 10
+      AND yield_pct IS NOT NULL
+  `);
+  return rows[0] || null;
+}
+
+module.exports = {
+  metricRows,
+  readSetting,
+  readIndexPoint,
+  writeSetting,
+  readIndexFullHistory,
+  readAllIndicesHistory,
+  readIndicesWatermark,
+  readChina10yYieldHistory,
+  readChina10yYieldWatermark,
+};

@@ -298,6 +298,7 @@ const MIGRATIONS = [
   { version: '254_display_preferences_revision', up: () => require('./migrations/era26SiteRemediation').migration254DisplayPreferencesRevision(pool) },
   { version: '255_course_audio_ppt_and_qa', up: () => require('./migrations/era27CourseAudioPptAndQa').migration255CourseAudioPptAndQa(pool) },
   { version: '256_knowledge_open_api', up: () => require('./migrations/era28OpenKnowledgeApi').migration256KnowledgeOpenApi(pool) },
+  { version: '257_api_token_encrypted_copy', up: () => require('./migrations/era28OpenKnowledgeApi').migration257ApiTokenEncryptedCopy(pool) },
 ];
 
 async function ensureMigrationsTable() {

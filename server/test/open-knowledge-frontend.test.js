@@ -158,7 +158,7 @@ async function main() {
       });
       app.post('/api/profile/api-tokens', (req, res) => {
         const body = req.body || {};
-        assert.strictEqual(body.name, '语雀个股分析直推');
+        assert.strictEqual(body.name, '本地个股分析直推');
         assert.strictEqual(body.expiresInDays, 90);
         assert.ok(Array.isArray(body.scopes) && body.scopes.includes('knowledge.research.publish'));
         const item = {
@@ -168,6 +168,7 @@ async function main() {
           scopes: body.scopes,
           scope_labels: ['研究讨论草稿与编辑', '研究讨论发布与更新', '文章配图上传与转存'],
           status: 'active',
+          can_copy: true,
           expires_at: '2027-03-13T00:00:00.000Z',
           revoked_at: null,
           last_used_at: null,
@@ -176,10 +177,16 @@ async function main() {
         store.unshift(item);
         res.status(201).json({ ok: true, token: createdRawToken, item });
       });
+      app.post('/api/profile/api-tokens/:tokenId/reveal', (req, res) => {
+        const hit = store.find(t => t.token_id === req.params.tokenId);
+        assert.ok(hit && hit.status === 'active', '复制密钥必须仅允许有效密钥');
+        res.json({ ok: true, token: createdRawToken, item: hit });
+      });
       app.delete('/api/profile/api-tokens/:tokenId', (req, res) => {
         const hit = store.find(t => t.token_id === req.params.tokenId);
         assert.ok(hit, '吊销请求必须携带正确 tokenId');
         hit.status = 'revoked';
+        hit.can_copy = false;
         hit.revoked_at = new Date().toISOString();
         res.json({ ok: true, token_id: hit.token_id, revoked_at: hit.revoked_at });
       });
@@ -218,9 +225,10 @@ async function main() {
 
         const modal = env.document.getElementById('project-modal');
         assert.ok(modal && modal.classList.contains('show'), '点击「+ 生成新密钥」必须打开真实 projectModal');
+        assert.ok(!env.document.getElementById('project-modal-body').textContent.includes('语雀'), '新建密钥弹窗文案不应包含「语雀」字样');
         const nameInput = env.document.getElementById('api-token-name-input');
         const expSelect = env.document.getElementById('api-token-expires-select');
-        userEvents.typeInput(env.window, nameInput, '语雀个股分析直推');
+        userEvents.typeInput(env.window, nameInput, '本地个股分析直推');
         userEvents.selectOption(env.window, expSelect, '90');
 
         // 3. 点击确定提交真实 siteApi.post('/api/profile/api-tokens')
@@ -228,23 +236,38 @@ async function main() {
         userEvents.click(env.window, confirmBtn);
         await new Promise(r => setTimeout(r, 60));
 
-        // 4. 校验一次性明文展示弹窗与 .env 配置片段
+        // 4. 校验生成成功弹窗、加密留存复制提醒与 .env 配置片段（#261 去除「语雀」字样并支持后续继续复制）
         const bodyText = env.document.getElementById('project-modal-body').textContent;
-        assert.ok(bodyText.includes('仅显示这一次'), '必须展示明文仅显示一次提醒');
+        assert.ok(bodyText.includes('复制密钥'), '必须提示有效期内可在列表继续复制密钥');
+        assert.ok(!bodyText.includes('语雀'), '弹窗文案不应包含「语雀」字样');
         const copyInputs = env.document.querySelectorAll('.profile-token-copy-input');
         assert.strictEqual(copyInputs.length, 2, '应包含明文密钥输入框与 .env 片段文本框');
         assert.strictEqual(copyInputs[0].value, createdRawToken);
         assert.ok(copyInputs[1].value.includes('CUNZAI_SITE_TOKEN=' + createdRawToken));
 
-        // 关闭一次性明文弹窗
+        // 关闭生成成功弹窗
         userEvents.click(env.window, env.document.getElementById('project-modal-confirm'));
         await new Promise(r => setTimeout(r, 20));
 
-        // 5. 列表已渲染新密钥，且跨 UTC 日界时间戳按上海时区显示为 2026-12-05
+        // 5. 列表已渲染新密钥，且跨 UTC 日界时间戳按上海时区显示为 2026-12-05，且有效密钥支持再次「复制密钥」
         const listEl = env.document.getElementById('profile-api-tokens-list');
-        assert.ok(listEl.textContent.includes('语雀个股分析直推'));
+        assert.ok(listEl.textContent.includes('本地个股分析直推'));
         assert.ok(listEl.textContent.includes('cz_pat_fffffff…'));
         assert.ok(listEl.textContent.includes('2026-12-05'), '跨 UTC 日界创建时间必须按上海时区渲染为 2026-12-05');
+        const copyBtn = listEl.querySelector('.profile-token-copy-btn');
+        assert.ok(copyBtn, '有效且已加密留存的密钥必须显示「复制密钥」按钮');
+        userEvents.click(env.window, copyBtn);
+        await new Promise(r => setTimeout(r, 60));
+        assert.ok(
+          bridge.requests.some(r => r.method === 'POST' && r.url === '/api/profile/api-tokens/' + createdTokenId + '/reveal'),
+          '点击「复制密钥」必须经真实 siteApi 请求 reveal 接口'
+        );
+        // 若 JSDOM 无 clipboard API 会回退到查看弹窗，先关闭弹窗再继续吊销
+        const modalAfterCopy = env.document.getElementById('project-modal');
+        if (modalAfterCopy && modalAfterCopy.classList.contains('show')) {
+          userEvents.click(env.window, env.document.getElementById('project-modal-confirm'));
+          await new Promise(r => setTimeout(r, 20));
+        }
 
         // 6. 点击「吊销」→ 真实 projectConfirm 确认 → 真实 siteApi.del → 状态变为「已吊销」
         const revokeBtn = listEl.querySelector('.profile-token-revoke-btn');
@@ -257,6 +280,7 @@ async function main() {
         await new Promise(r => setTimeout(r, 60));
 
         assert.ok(listEl.textContent.includes('已吊销'), '吊销后列表状态必须更新为「已吊销」');
+        assert.strictEqual(listEl.querySelector('.profile-token-copy-btn'), null, '已吊销密钥不应再展示复制密钥按钮');
         assert.strictEqual(listEl.querySelector('.profile-token-revoke-btn'), null, '已吊销密钥不应再展示吊销按钮');
         assert.ok(toasts.some(t => t.includes('已吊销')));
         assertSettledUI(env, { statusSelectors: ['#profile-api-tokens-status'] });

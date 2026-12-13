@@ -1,38 +1,38 @@
 {
   "package": "cunzaimarkdown",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "upstreamRepo": "https://github.com/321being123/cunzai-kit",
   "monorepoPackage": "packages/markdown",
-  "gitCommit": "1c5ac68",
-  "syncedAt": "2026-12-12T13:53:46.036Z",
+  "gitCommit": "c8cbcef",
+  "syncedAt": "2026-12-13T13:11:05.121Z",
   "files": {
     "reader.iife.min.js": {
       "bytes": 135173,
-      "sha256": "8d796d7da16c8482f30937b1bf7aa11d6ea9706d30378319dc0235daf1abad12"
+      "sha256": "0e52b56112c76678d93052c059c9b24d6b1ebd5b12eb73940c41e21296e228aa"
     },
     "editor.iife.min.js": {
       "bytes": 753886,
-      "sha256": "7b570d6fb849c68baeb6d9321f3417e7e6430f63d692e9055d2e3e6322945082"
+      "sha256": "39338159c909cb368db51e542831ef5bd2424577c8ecb851d831b056c08984a0"
     },
     "katex-mathml.iife.min.js": {
       "bytes": 268541,
-      "sha256": "6646b69180558bfa0e9c009570a6a842d2cf2534ed81d94ec5d3264e0dc0651d"
+      "sha256": "31827efec46e0061a841577f44b5ebf657934322cc181e8df4ba59db5923e098"
     },
     "reader.css": {
-      "bytes": 29199,
-      "sha256": "214f2057dd557e1df7852860b214d4984fe41c120e43460b317d488e153d4679"
+      "bytes": 29619,
+      "sha256": "9e26723ea96df060f9c5d4bf2fb475c268a5601ac589dcacfdc3e611176da1f6"
     },
     "editor.css": {
-      "bytes": 49687,
-      "sha256": "afff29f6d5cab6a195cee0420ebc6f4b67535de72c0192386456a7db907c5eaa"
+      "bytes": 50169,
+      "sha256": "abef3455bccdbe02738acfd3c5cb41ff64339d1f293d0038d6d95238eaf481fe"
     },
     "core.cjs": {
       "bytes": 87196,
-      "sha256": "0ed9107f87295d8c2833fa9c8583ba9f4cb35f930da1c654a6b67dd1c5f7995d"
+      "sha256": "8f1fa47052fe3bcd154d712b6f8ba753baf05c1f62b9f08a703d04877467ac23"
     },
     "LICENSE.txt": {
       "bytes": 630,
-      "sha256": "daab451aa2ffac972a7508707f6882fbeac8041421fd6d31bc478074d85329f2"
+      "sha256": "5e9c30a17d4c04f8c83a64b1e4c56739ad6e93bcae6ceddc40132b7dec5a329a"
     }
   }
 }

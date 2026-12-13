@@ -328,7 +328,8 @@ function ksRenderList() {
 function ksCanSortArticles() {
   const search = ksEl('ks-search');
   const filter = ksEl('ks-filter');
-  return !!(ksState.canWrite && ksState.articles.length &&
+  // #251：仅在选中具体分类时按手动 sort_order 排序并允许拖动重排；「全部文章」视图按最新文章倒序。
+  return !!(ksState.canWrite && ksState.currentCategory && !ksState.draftOnly && ksState.articles.length &&
     (!search || !search.value.trim()) && (!filter || !filter.value) &&
     ksState.articles.every(function (article) { return article.can_edit; }));
 }
@@ -412,7 +413,64 @@ function ksSyncMetaCollapse(metaEl) {
   metaEl.dataset.ksMetaNeedsToggle = '1';
 }
 
+function ksSyncReadBackButton() {
+  var backBtn = ksEl('ks-back');
+  if (!backBtn) return;
+  var target = ksState.readReturnTarget;
+  backBtn.textContent = (target && target.label) ? ('← ' + target.label) : '← 返回文章列表';
+}
+
+function ksHandleReadBack() {
+  var target = ksState.readReturnTarget;
+  if (!target) {
+    ksShowView('list');
+    return;
+  }
+  ksState.readReturnTarget = null;
+  ksState.readingId = null;
+  if (target.type === 'security' && typeof openSecurityAnalysis === 'function') {
+    var code = target.code || '';
+    var targetView = target.view || 'articles';
+    Promise.resolve(openSecurityAnalysis(code)).then(function () {
+      if (targetView && typeof stockAnalysisSwitchView === 'function') {
+        stockAnalysisSwitchView(targetView);
+      }
+    });
+    return;
+  }
+  if (target.type === 'arbitrage' && typeof securityHubJumpArbitrage === 'function') {
+    securityHubJumpArbitrage(target.caseId, target.strategy || '');
+    return;
+  }
+  if (target.type === 'home' && typeof switchMain === 'function') {
+    switchMain('home');
+    return;
+  }
+  ksShowView('list');
+}
+
+function ksSyncReadStickyHeader() {
+  var page = document.querySelector('#main-knowledge .ks-page');
+  var header = document.querySelector('#ks-read-view .ks-article-header');
+  if (!header) return;
+  if (!page || page.dataset.view !== 'read') {
+    header.classList.remove('is-stuck');
+    return;
+  }
+  var navH = 56;
+  try {
+    var raw = getComputedStyle(document.documentElement).getPropertyValue('--site-nav-height');
+    var parsed = parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) navH = parsed;
+  } catch (_) {}
+  var rect = header.getBoundingClientRect ? header.getBoundingClientRect() : null;
+  var scrollY = typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0;
+  var stuck = Boolean(scrollY > 36 && rect && rect.top <= navH + 4);
+  header.classList.toggle('is-stuck', stuck);
+}
+
 function ksPaintArticle(a) {
+  ksSyncReadBackButton();
   ksEl('ks-read-title').textContent = a.title || '无标题';
   const date = (a.published_at || a.updated_at || '').toString().slice(0, 19).replace('T', ' ');
   let meta = '<span>' + escapeHtml(a.category_name || '未分类') + '</span>' +
@@ -1718,13 +1776,18 @@ function ksBindCategoryDrag(tree) {
 
 // ---------- 视图切换 ----------
 function ksShowView(view) {
-  if (view === 'list') ksState.readingId = null;
+  if (view === 'list') {
+    ksState.readingId = null;
+    ksState.readReturnTarget = null;
+  }
   const page = document.querySelector('#main-knowledge .ks-page');
   if (page) page.dataset.view = view;
   ['list', 'read', 'edit'].forEach(function (v) {
     const el = ksEl('ks-' + v + '-view');
     if (el) el.classList.toggle('hidden', v !== view);
   });
+  ksSyncReadBackButton();
+  ksSyncReadStickyHeader();
 }
 
 // 绑定知识分享模块内的事件（在 index.html 末尾一次性绑定）
@@ -1745,7 +1808,11 @@ function initKnowledgeEvents() {
     if (e.key === 'Enter') ksUpdateCategory();
     if (e.key === 'Escape') ksToggleCategoryEdit(false);
   });
-  bind('ks-back', 'click', function () { ksShowView('list'); });
+  bind('ks-back', 'click', ksHandleReadBack);
+  if (typeof window !== 'undefined' && !window.__ksStickyScrollBound) {
+    window.__ksStickyScrollBound = true;
+    window.addEventListener('scroll', ksSyncReadStickyHeader, { passive: true });
+  }
   bind('ks-save-draft', 'click', function () {
     ksSave(ksState.editingStatus === 'published' ? 'published' : 'draft', { leaveAfterSave: false });
   });

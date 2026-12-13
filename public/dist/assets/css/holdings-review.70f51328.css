@@ -1,5 +1,5 @@
 /* 社群会员持仓分析（会员端 + 后台工作台共用样式，适配桌面与窄屏） */
-.hr-page { max-width: 1120px; margin: 0 auto; padding: 12px 0 32px; }
+.hr-page { max-width: 1120px; margin: 0 auto; padding: var(--section-gap, 16px) var(--sp-5, 20px) 32px; }
 .admin-shell .hr-page { max-width: none; padding: 0 0 16px; }
 .admin-shell .hr-card { padding: 12px 14px; margin-bottom: 10px; }
 .admin-shell .hr-toolbar { margin-bottom: 10px; gap: 6px; }

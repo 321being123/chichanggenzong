@@ -454,9 +454,13 @@
 <div class="main-page" id="main-knowledge">
   <div class="ks-page">
     <header class="ks-hero">
-      <div>
-        <span class="ks-eyebrow">KNOWLEDGE BASE</span>
-        <h2>投资笔记</h2>
+      <div class="ks-hero-copy">
+        <div class="ks-hero-title-row">
+          <h2>投资笔记</h2>
+          <span class="ks-hero-sep" aria-hidden="true">·</span>
+          <span id="ks-list-title" class="ks-hero-scope">全部文章</span>
+          <span id="ks-list-count" class="ks-list-count">0 篇</span>
+        </div>
         <p>沉淀投资研究、市场观察与实践笔记，随时查找和继续完善。</p>
       </div>
       <button id="ks-new" class="ks-primary-action"><span aria-hidden="true">＋</span>写文章</button>
@@ -500,13 +504,6 @@
       <main class="ks-main">
         <!-- 列表视图 -->
         <div id="ks-list-view">
-          <div class="ks-list-head">
-            <div>
-              <h2 id="ks-list-title">全部文章</h2>
-              <p>浏览、搜索并管理知识内容</p>
-            </div>
-            <span id="ks-list-count" class="ks-list-count">0 篇</span>
-          </div>
           <div class="ks-toolbar">
             <label class="ks-search-wrap" for="ks-search">
               <span aria-hidden="true"></span>
@@ -1243,7 +1240,6 @@
             <div class="bond-filter-btn-group">
               <button class="btn btn-primary btn-sm" id="bond-list-filter-apply" type="button" data-act="bondListApplyCommittedFilters">筛选</button>
               <button class="btn btn-outline btn-sm" id="bond-list-filter-reset" type="button" data-act="bondListResetFilters">重置</button>
-              <button class="btn btn-outline btn-sm" id="bond-list-filter-refresh" type="button" data-act="bondListRefresh">刷新行情</button>
             </div>
             <span class="bond-filter-status-hint" id="bond-filter-status-hint">当前结果为最后的筛选条件执行结果；如需显示默认结果请点击“重置”按钮</span>
           </div>
@@ -1333,7 +1329,7 @@
         <h3>外部发文密钥（API Key）</h3>
         <button type="button" class="btn btn-outline btn-sm" id="profile-api-token-create-btn" data-act="openCreateApiTokenModal">+ 生成新密钥</button>
       </div>
-      <p class="u-fs-12 u-c-muted u-m-0">供本地语雀 / 大模型发布脚本一键推送个股分析文章至「证券分析」并绑定个股；仅含文章写作与配图权限，不能查看持仓或进入后台。</p>
+      <p class="u-fs-12 u-c-muted u-m-0">供本地或外部自动发文脚本一键推送文章至知识分享并绑定标的；仅含文章写作与配图权限，不能查看持仓或进入后台。</p>
       <div id="profile-api-tokens-status" class="u-fs-12 u-c-muted profile-token-status" hidden></div>
       <div id="profile-api-tokens-list" class="profile-token-list"></div>
     </div>

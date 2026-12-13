@@ -279,7 +279,7 @@ function ksRenderList() {
       : '<span class="ks-tag ks-tag-pub">已发布</span>';
     const date = (a.published_at || a.updated_at || '').toString().slice(0, 10);
     html += '<div class="ks-card" data-id="' + a.id + '" role="button" tabindex="0">' +
-      '<div class="ks-card-drag-handle" draggable="' + canSort + '" title="按住鼠标左键拖动排序">' +
+      '<div class="ks-card-drag-handle" draggable="' + canSort + '"' + (canSort ? ' title="按住鼠标左键拖动排序"' : '') + '>' +
         '<div class="ks-card-labels"><span class="ks-category-label">' + escapeHtml(a.category_name || '未分类') + '</span>' + statusTag + '</div>' +
       '</div>' +
       '<div class="ks-card-head"><h3>' + escapeHtml(a.title || '无标题') + '</h3></div>' +

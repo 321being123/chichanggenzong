@@ -330,6 +330,8 @@ async function main() {
         // #251 真实加载分类与全部文章：全部文章禁止手动排序，点击具体分类后允许手动排序
         await env.window.loadKnowledge(true);
         assert.strictEqual(env.window.ksCanSortArticles(), false, '#251 「全部文章」不得开启手动排序');
+        const dragHandle = env.document.querySelector('#ks-article-list .ks-card-drag-handle');
+        assert.ok(dragHandle && !dragHandle.hasAttribute('title'), '#251 「全部文章」不可排序时不得保留拖动提示 title');
         const catItem = env.document.querySelector('#ks-tree .ks-tree-item[data-cat="12"]');
         assert.ok(catItem, '分类树必须渲染出分类 12');
         userEvents.click(env.window, catItem);
@@ -761,6 +763,55 @@ async function main() {
       marketStrategyRepo.readIndexFullHistory = origFull;
       marketState.getCurrentMarketStates = origStates;
       marketDatasets.readRealtimeQuotes = origQuotes;
+    }
+  });
+
+  await run('10. 浏览器视觉走查修复回归：开始分析防事件串入、ssEsc(0)、空账户保护与表格零内联 style', async () => {
+    const resolvedQueries = [];
+    const env = bootFrontendEnv({
+      html: '<!DOCTYPE html><html><head></head><body>'
+        + '<input id="stock-analysis-code" value="000858">'
+        + '<div id="stats-container"></div>'
+        + '<div id="ss-run-header"></div>'
+        + '</body></html>',
+      scripts: ['js/utils.js', 'shared/core-tables.js', 'js/stock-selection.js', 'js/presenters/bond-analysis-presenter.js'],
+      globals: {
+        data: null,
+        securityAnalysisReadCodeValue: () => '000858',
+        securityAnalysisResolveName: (raw) => { resolvedQueries.push(raw); },
+        securityAnalysisState: { requestToken: 0, loading: false },
+        stockAnalysisState: { selected: '' },
+        securityAnalysisResetRefreshButtons: () => {},
+        securityAnalysisKind: () => 'stock',
+        securityAnalysisHideBondContent: () => {},
+        stockAnalysisSetMessage: () => {},
+        stockAnalysisSelect: (code) => { resolvedQueries.push('load:' + code); },
+      },
+    });
+    try {
+      // 1) 真实 escapeHtml(0)=='' 下，格雷厄姆实时汇总 0 只仍必须渲染数字 '0' 而非空白
+      env.window.StockSelectionView.renderRealtimeHeader({
+        scheme: 'graham_net_net',
+        asOfDate: '2026-12-11',
+        realtimeMeta: {
+          asOfDate: '2026-12-11',
+          summary: { universeCount: 100, passedCount: 0, selectedCount: 0 },
+        },
+        portfolio: { members: [] },
+      });
+      const headerText = env.document.getElementById('ss-run-header').textContent;
+      assert.ok(headerText.includes('符合要求 0 只') && headerText.includes('入选 0 只'), 'ssEsc(0) 必须渲染数字 0，实际：' + headerText);
+
+      // 2) data 为 null 时 calcSummary / renderStats 不得抛错
+      const emptySummary = env.window.calcSummary();
+      assert.strictEqual(emptySummary.total, 0, 'data 为 null 时 calcSummary 应返回零值摘要');
+      env.window.renderStats();
+
+      // 3) 点击「开始分析」传入 Event 对象时必须忽略事件对象并读取输入框代码，不得变成 [OBJECT EVENT]
+      await env.window.securityAnalysisSubmit(new env.window.Event('click'));
+      assert.strictEqual(resolvedQueries[0], 'load:000858', 'securityAnalysisSubmit 收到 Event 时必须读取输入框代码而非序列化 Event');
+    } finally {
+      env.close();
     }
   });
 

@@ -234,7 +234,7 @@ check('网络错误时提示并恢复按钮，不下载也不在异步后读取�
         requestRaw: async () => ({ ok: false, response: null, error: '请求超时，请稍后重试' }),
       },
     },
-    bondListState: { filtered: [], tradeDate: '2026-11-20', exportSeq: 0 },
+    bondListState: { filtered: [ROW_A], tradeDate: '2026-11-20', exportSeq: 0 },
     bondListExportRow: row => row,
     bondListSetExportButton: (busy, text) => events.push(['button', busy, text]),
     bondListDownload: () => events.push(['download']),
@@ -242,6 +242,8 @@ check('网络错误时提示并恢复按钮，不下载也不在异步后读取�
   };
   vm.createContext(context);
   vm.runInContext(read('public/js/presenters/bond-list-presenter.js'), context);
+  context.bondListState.filtered = [ROW_A];
+  context.bondListState.tradeDate = '2026-11-20';
   await context.exportBondList();
   assert.deepStrictEqual(events, [
     ['button', true, '导出中...'],

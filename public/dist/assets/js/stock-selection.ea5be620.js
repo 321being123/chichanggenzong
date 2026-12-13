@@ -2,8 +2,10 @@
 'use strict';
 
 function ssEsc(value) {
-  if (typeof escapeHtml === 'function') return escapeHtml(value === null || value === undefined ? '' : value);
-  return String(value === null || value === undefined ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (value === null || value === undefined) return '';
+  var text = String(value);
+  if (typeof escapeHtml === 'function') return escapeHtml(text);
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 function ssSetStatus(text) { var node = document.getElementById('ss-status'); if (node) node.textContent = text || ''; }
 function ssSetError(error) { var node = document.getElementById('ss-status'); if (node) node.textContent = '数据加载失败：' + ((error && error.message) || error); }

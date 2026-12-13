@@ -80,7 +80,8 @@ async function securityAnalysisResolveName(keyword, ctx) {
 }
 
 async function securityAnalysisSubmit(selectedCode, ctx) {
-  var raw=String(selectedCode||securityAnalysisReadCodeValue(ctx)||'').trim().toUpperCase();
+  var explicitCode = (typeof selectedCode === 'string' || typeof selectedCode === 'number') ? String(selectedCode) : '';
+  var raw=String(explicitCode||securityAnalysisReadCodeValue(ctx)||'').trim().toUpperCase();
   // 完整标准身份：港股 00700 / 700.HK / 00700.HK 统一为 NNNNN.HK；六位数字仍按内地代码处理。
   var hkMatch=raw.match(/^(\d{1,5})(?:\.HK)?$/);
   var cnMatch=raw.match(/^(\d{6})(?:\.(SH|SZ|BJ))?$/);

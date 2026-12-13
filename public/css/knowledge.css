@@ -2553,13 +2553,14 @@ body.is-editor-fullscreen .se-toolbar {
   .ks-card-drag-handle { margin: -14px -14px 9px; padding: 14px 14px 9px; }
   .ks-card-meta { gap: 8px; flex-wrap: wrap; }
   .ks-card-meta span + span::before { margin-right: 8px; }
-  .ks-read-layout { display: flex; flex-direction: column; }
+  .ks-read-layout { display: flex; flex-direction: column; align-items: stretch; }
+  .ks-read-main { width: 100%; max-width: 100%; min-width: 0; }
   .ks-read-outline-wrap:not(.hidden) { display: block !important; order: -1; position: static; width: 100%; max-height: none; margin-bottom: 12px; }
   .ks-read-outline-title { display: none; }
   #ks-read-outline { display: none; max-height: 40vh; overflow: auto; }
   #ks-read-outline.mobile-expanded { display: block; }
   .md-outline-btn { min-height: 44px; padding: 10px 8px; }
-  .ks-article, .ks-comments { padding: 20px 16px; }
+  .ks-article, .ks-comments { padding: 20px 16px; width: 100%; max-width: 100%; box-sizing: border-box; }
   .ks-page[data-view="read"] .ks-article-header { margin:-20px -16px 16px; padding:12px 16px 10px; }
   .ks-page[data-view="read"] .ks-article-header.is-stuck { padding:8px 16px; }
   .ks-article h1 { font-size: 18px; }
@@ -2623,6 +2624,8 @@ body.is-editor-fullscreen .se-toolbar {
 }
 
 @media (max-width:760px) {
+  .ks-page[data-view="read"] .ks-article-header { margin: -20px -16px 16px; padding: 12px 16px 10px; max-width: calc(100% + 32px); box-sizing: border-box; }
+  .ks-page[data-view="read"] .ks-article-header.is-stuck { padding: 8px 16px; }
   .share-wrap { padding: 16px 12px 40px; }
   .share-top a { display: inline-flex; align-items: center; min-height: 44px; }
 }

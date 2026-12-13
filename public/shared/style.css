@@ -2587,8 +2587,9 @@ input[type="search"] {
   .mobile-nav-panel .guest-avatar::after { content: '登录 / 注册'; margin-left: 8px; font-size: 14px; }
   .holdings-header, #main-market-volatility .mv-header, .bond-header { top: var(--site-nav-height); }
   .sub-nav { max-width: 100%; padding: 0 12px; }
-  .sub-nav-tabs, .bond-sub-nav { min-width: 0; overflow-x: auto; }
-  .sub-nav-tabs > button, .bond-sub-tab { flex-shrink: 0; }
+  .sub-nav-tabs, .bond-sub-nav, #main-market-volatility .mv-sub-nav { min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .sub-nav-tabs::-webkit-scrollbar, .bond-sub-nav::-webkit-scrollbar, #main-market-volatility .mv-sub-nav::-webkit-scrollbar { display: none; }
+  .sub-nav-tabs > button, .bond-sub-tab, #main-market-volatility .mv-sub-tab { flex-shrink: 0; white-space: nowrap; }
   .admin-main { margin-left: 0; min-width: 0; }
   .admin-topbar { position: sticky; top: 0; z-index: 100; height: auto; min-height: 56px; padding: calc(6px + env(safe-area-inset-top,0px)) 12px 6px; gap: 8px; }
   .admin-collapse-btn { display: none; }

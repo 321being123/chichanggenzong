@@ -177,12 +177,13 @@
       colgroup.className = 'biz-table-floating-colgroup';
       floating.insertBefore(colgroup, floating.firstChild);
     }
-    colgroup.innerHTML = widths.map(function (width) {
+    colgroup.textContent = '';
+    widths.forEach(function (width) {
       var col = document.createElement('col');
       col.style.width = Math.max(1, width) + 'px';
       col.style.minWidth = Math.max(1, width) + 'px';
-      return col;
-    }).map(function (col) { return col.outerHTML; }).join('');
+      colgroup.appendChild(col);
+    });
   }
 
   function rebuild(instance) {

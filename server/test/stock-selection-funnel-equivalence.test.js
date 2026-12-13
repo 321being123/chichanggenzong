@@ -51,7 +51,7 @@ const HK_SPECS = [
   { key: 'hk_fail_s2', code: '09823.HK', name: `${PREFIX}HK_FAIL_S2`, pb: '0.70', pe: '8.0', cap: '3500000000', price: 3.5, equity: 5e9, eqCcy: 'HKD', div: 0.2, histPb: 1.4, years: 11, fyEnd: '12-31' },
   { key: 'hk_fail_s3', code: '09824.HK', name: `${PREFIX}HK_FAIL_S3`, pb: '0.75', pe: '8.0', cap: '18750000000', price: 8, equity: 2.5e10, eqCcy: 'HKD', div: 0, oldDivYear: 2021, histPb: 1.5, years: 11, fyEnd: '12-31' },
   { key: 'hk_na_fx', code: '09825.HK', name: `${PREFIX}HK_NA_FX`, pb: '0.80', pe: '8.0', cap: '16000000000', price: 8, equity: 2e10, eqCcy: 'USD', div: 0.3, histPb: 1.5, years: 11, fyEnd: '12-31' },
-  { key: 'hk_graham_nullpb', code: '09826.HK', name: `${PREFIX}HK_GR_NULLPB`, pb: null, pe: '9.0', cap: '1000000000', price: 5, equity: 2e9, eqCcy: 'HKD', div: 0.2, histPb: 1.3, years: 11, fyEnd: '12-31', ca: 3e9, cl: 5e8 },
+  { key: 'hk_graham_nullpb', code: '09826.HK', name: `${PREFIX}HK_GR_NULLPB`, pb: null, pe: '9.0', cap: '1000000000', price: 5, equity: 2e9, eqCcy: 'HKD', div: 0.2, histPb: 1.3, years: 11, fyEnd: '12-31', ca: 3e9, cl: 5e8, tl: 5e8 },
 ];
 
 const ALL_CODES = [...CN_SPECS.map(s => s.code), ...HK_SPECS.map(s => s.code)];
@@ -228,7 +228,7 @@ async function seedMarketFixture(client, market, specs, sourceId, tushareSourceI
         // 用其中 1 只 CN 股票验证 Tushare raw_payload->>'total_cur_assets' 回退（宽表与 facts 均不写）。
         const useTushareFallback = !isHk && spec.key === 'pass_edge_pb' && y === reportEndYear;
         const balPayload = useTushareFallback
-          ? Object.assign({}, rawMeta, { total_cur_assets: '90000000000', total_cur_liab: '10000000000' })
+          ? Object.assign({}, rawMeta, { total_cur_assets: '90000000000', total_cur_liab: '10000000000', total_liab: '10000000000' })
           : rawMeta;
         const balId = (await client.query(`
           INSERT INTO fundamental.financial_reports
@@ -243,7 +243,7 @@ async function seedMarketFixture(client, market, specs, sourceId, tushareSourceI
           VALUES($1, 'balance', 'equity_parent', $2, $3::text, $3::text, 'eq', false),
                 ($1, 'balance', 'total_assets', $4, $3::text, $3::text, 'ta', false),
                 ($1, 'balance', 'total_liabilities', $5, $3::text, $3::text, 'tl', false)`,
-        [balId, spec.equity, eqCcy, spec.equity * 2, spec.equity]);
+        [balId, spec.equity, eqCcy, spec.equity * 2, spec.tl !== undefined ? spec.tl : spec.equity]);
         if (!useTushareFallback) {
           const ca = spec.ca !== undefined ? spec.ca : (spec.key === 'pass_pb' ? 8e10 : 1e10);
           const cl = spec.cl !== undefined ? spec.cl : 5e9;

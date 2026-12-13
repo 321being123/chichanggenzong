@@ -353,6 +353,9 @@ function applyAuthoritativeMarketDelta(previousSystemPositionValue) {
 }
 
 function calcSummary() {
+  if (!data || !Array.isArray(data.positions)) {
+    return { total: 0, equityVal: 0, debtVal: 0, cash: 0, equityPct: 0, debtPct: 0, cashPct: 0 };
+  }
   var equityVal = 0, debtVal = 0, cashPosVal = 0;
   data.positions.forEach(function(p) {
     var mv = getMarketValue(p);

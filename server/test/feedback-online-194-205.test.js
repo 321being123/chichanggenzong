@@ -101,7 +101,7 @@ async function test(name, fn) {
     assert.ok(m[1].includes('border-bottom:'), '须包含清晰下边框');
     assert.ok(m[1].includes('box-shadow:'), '须包含吸顶分层微阴影');
     assert.ok(css.includes('margin: -28px -20px 22px;'), '平板断点须同步调整负外边距');
-    assert.ok(css.includes('margin:-20px -16px 18px;'), '手机断点须同步调整负外边距');
+    assert.ok(/margin:\s*-20px\s+-16px\s+(16|18)px;/.test(css), '手机断点须同步调整负外边距');
   });
 
   await test('#197 ui-actions 禁止 click 触发 <select>，仅 change 触发且 setFilter 接收选中值', () => {

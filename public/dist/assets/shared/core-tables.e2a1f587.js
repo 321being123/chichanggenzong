@@ -436,12 +436,13 @@ function queryPnlRange() {
 }
 
 function renderStats() {
+  if (!data) return;
   var s = calcSummary();
   var container = document.getElementById('stats-container');
   if (!container) return;
   
   // 按服务端核验完整的当日归因显示真实涨跌，休市也保留汇率和现金影响。
-  var liveAttribution = data.navAttribution;
+  var liveAttribution = data && data.navAttribution;
   var changeAmt = 0, changePct = 0, hasChange = false;
   if (liveAttribution && liveAttribution.complete === true && liveAttribution.currentDate === todayCN() && liveAttribution.totalChange != null && Number.isFinite(Number(liveAttribution.totalChange))) {
     changeAmt = Number(liveAttribution.totalChange);

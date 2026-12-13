@@ -19,10 +19,17 @@ function isAllowedOrigin(origin) {
   return ALLOWED_HOSTS.some(a => a.host === u.hostname && (a.port === null || a.port === port));
 }
 
-// CSRF 防护：仅允许指定来源；同源 Referer 放行，否则写请求必须有白名单内的 Origin
+// CSRF 防护：仅允许指定来源；同源 Referer 放行，否则写请求必须有白名单内的 Origin。
+// 例外：/api/open/* 为独立 Bearer 密钥开放接口，禁止读取浏览器 Cookie 会话，
+// 仅当显式携带 Authorization: Bearer 头时放行（浏览器不会自动附带 Bearer，无 CSRF 攻击面）。
 function csrfMiddleware(req, res, next) {
   // 所有可能改变状态的 HTTP 方法都必须经过来源检查；PATCH 不能遗漏。
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    const reqPath = String(req.path || '');
+    const authHeader = String((req.headers && req.headers.authorization) || '').trim();
+    if (reqPath.startsWith('/api/open/') && /^Bearer\s+\S+/i.test(authHeader)) {
+      return next();
+    }
     const origin = req.headers['origin'];
     const referer = req.headers['referer'];
     // 同源（无 Origin 但 Referer 指向本机）放行；否则写请求必须有白名单内的 Origin

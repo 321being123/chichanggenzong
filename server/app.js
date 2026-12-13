@@ -31,6 +31,7 @@ const stockSelectionRouter = require('./routes/stockSelection');
 const bondAnalysisRouter = require('./routes/bondAnalysis');
 const securityHubRouter = require('./routes/securityHub');
 const knowledgeRouter = require('./routes/knowledge');
+const openKnowledgeRouter = require('./routes/openKnowledge');
 const marketVolatilityRouter = require('./routes/marketVolatility');
 const positionComparisonRouter = require('./routes/positionComparison');
 const arbitrageRouter = require('./routes/arbitrage');
@@ -73,6 +74,8 @@ app.use('/api/excel-history-parse', largeJsonParser);
 // 文章新建/更新兼容存量 Base64（精确匹配，避免大体积解析泄露到 /comments 与 /view 子路径）
 app.post('/api/knowledge/articles', largeJsonParser);
 app.put(/^\/api\/knowledge\/articles\/\d+$/, largeJsonParser);
+// 开放发文接口仅放行精确 Upsert 路径（6MB 对应 5MB Markdown + 元数据，不泄露到其他路径）
+app.post('/api/open/knowledge/articles/upsert', express.json({ limit: '6mb' }));
 app.use(/^\/api\/accounts\/[^/]+\/import-snapshot$/, largeJsonParser); // 整包恢复
 app.use(express.json({ limit: '1mb', verify: function (req, res, buffer) {
   if (req.method === 'POST' && req.path === '/api/telemetry/events' && buffer.length > 32 * 1024) {
@@ -189,6 +192,7 @@ async function start() {
   app.use('/api/bond-redemption', bondRedemptionRouter); // 可转债强赎监控：统一状态只读查询
   app.use('/api/bond-revision', bondRevisionRouter); // 可转债下修监控：统一状态只读查询
   app.use('/api/knowledge', knowledgeRouter);    // 知识分享：文章/分类/评论/公开分享
+  app.use('/api/open/knowledge', openKnowledgeRouter); // 知识分享开放接口：外部脚本 Bearer 密钥发文与转存配图
   app.use('/api/market-volatility', marketVolatilityRouter); // 股市波动：格雷厄姆指数与仓位纪律
   app.use('/api', positionComparisonRouter);     // 仓位对比：公开状态/标杆列表/对比/复制测算
   app.use('/api/arbitrage', arbitrageRouter);     // 套利机会：A 股套利/港股私有化/港股供股权

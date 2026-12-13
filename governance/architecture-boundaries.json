@@ -1619,6 +1619,13 @@
       "note": "页面视图：DOM/格式化/交互上报；取数与请求状态已迁对应 presenter"
     },
     {
+      "path": "public/js/profile-api-tokens.js",
+      "role": "view",
+      "batch": 4,
+      "status": "registered",
+      "note": "个人中心外部发文密钥卡片视图与弹框交互，经 siteApi 通信"
+    },
+    {
       "path": "public/js/share-page.js",
       "role": "view",
       "batch": 4,

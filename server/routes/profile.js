@@ -2,8 +2,9 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
-const { requireLogin } = require('../middleware/auth');
+const { requireLogin, setPrivateNoStore } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
+const apiTokenService = require('../application/apiTokenService');
 const {
   getUserProfile, getUserAuth, updateUserProfile, changePassword, hashPwd, verifyPwd,
   readDisplayPreferences, saveDisplayPreferences,
@@ -147,6 +148,49 @@ router.put('/profile/filter-preferences/:scope', requireLogin, filterPreferenceL
     }
     if (err && err.statusCode === 400) {
       return res.status(400).json({ error: err.message });
+    }
+    throw err;
+  }
+}));
+
+const apiTokenCreateLimit = rateLimit({
+  prefix: 'profile-api-token-create', windowMs: 15 * 60 * 1000, max: 10,
+  getKey: req => (req.authUser && req.authUser.subject_identity) || (req.session && req.session.user) || req.ip || '0.0.0.0',
+  message: '创建密钥过于频繁，请稍后再试'
+});
+
+// 外部发文 API 密钥管理（个人中心，仅对具备文章写作权限的账号开放，明文仅创建时返回一次）
+router.get('/profile/api-tokens', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  const data = await apiTokenService.listMyTokens(req.authUser);
+  res.json(data);
+}));
+
+router.post('/profile/api-tokens', requireLogin, apiTokenCreateLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const created = await apiTokenService.createMyToken(req.authUser, req.body);
+    res.status(201).json({ ok: true, token: created.token, item: created.item });
+  } catch (err) {
+    if (err && err.status) {
+      const payload = { error: err.message };
+      if (err.code) payload.code = err.code;
+      return res.status(err.status).json(payload);
+    }
+    throw err;
+  }
+}));
+
+router.delete('/profile/api-tokens/:tokenId', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const result = await apiTokenService.revokeMyToken(req.authUser, req.params.tokenId);
+    res.json(result);
+  } catch (err) {
+    if (err && err.status) {
+      const payload = { error: err.message };
+      if (err.code) payload.code = err.code;
+      return res.status(err.status).json(payload);
     }
     throw err;
   }

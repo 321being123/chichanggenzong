@@ -546,6 +546,188 @@ async function updateArticle(params) {
   }
 }
 
+// 开放接口幂等 Upsert：在单事务 + (source_system, external_id) 咨询锁内判断新建或原地更新，
+// 同步维护 article_entity_links、受控附件引用、article_external_links 与首次发布通知水位。
+async function upsertExternalArticle(params) {
+  const p = params || {};
+  const normalized = normalizeEntityLinks(p.entityLinks);
+  const sourceSystem = String(p.sourceSystem || '').trim();
+  const externalId = String(p.externalId || '').trim();
+  if (!sourceSystem || !externalId) {
+    throw createError(400, '缺少外部来源标识');
+  }
+
+  const client = await pool.connect();
+  try {
+    await txControl.begin(client);
+    const author = await store.readAccountByUsername(client, p.authorUsername);
+    if (!author || author.status !== 'active') {
+      throw createError(401, '账号状态异常或已失效');
+    }
+    const authorSubjectId = author.subjectId;
+    if (p.authorSubjectId && authorSubjectId.toLowerCase() !== String(p.authorSubjectId).trim().toLowerCase()) {
+      throw createError(401, '账号主体已变更，密钥失效');
+    }
+
+    await knowledgeRepository.lockExternalArticleLinkKey({ sourceSystem, externalId }, client);
+    const existing = await knowledgeRepository.findExternalArticleLink({ sourceSystem, externalId }, client);
+
+    if (!existing) {
+      const targetStatus = p.statusExplicit ? p.status : 'draft';
+      if (typeof p.assertCanCreate === 'function') {
+        p.assertCanCreate({ articleKind: p.articleKind, targetStatus });
+      }
+      const links = normalized ? await resolveLinks(client, normalized) : [];
+      const created = await knowledgeRepository.insertArticle({
+        title: p.title,
+        content: p.content,
+        htmlContent: null,
+        summary: p.summary,
+        categoryId: p.categoryId,
+        status: targetStatus,
+        shareToken: p.shareToken,
+        authorUsername: p.authorUsername,
+        authorSubjectId,
+        articleKind: p.articleKind,
+      }, client);
+
+      if (links.length) {
+        await knowledgeRepository.replaceArticleEntityLinks({ articleId: created.id, links }, client);
+      }
+
+      const attachmentIds = mdMedia.extractAttachmentIdsFromMarkdown(p.content || '');
+      if (attachmentIds.length) {
+        await knowledgeAttachmentRepository.syncArticleAttachments({
+          articleId: created.id,
+          actorSubjectId: authorSubjectId,
+          nextAttachmentIds: attachmentIds,
+        }, client);
+      }
+
+      await knowledgeRepository.upsertExternalArticleLink({
+        articleId: created.id,
+        ownerSubjectId: authorSubjectId,
+        sourceSystem,
+        externalId,
+        externalUrl: p.externalUrl || null,
+        contentSha256: p.contentSha256 || null,
+      }, client);
+
+      let notified = 0;
+      if (targetStatus === 'published') {
+        notified = (await notifyWatchersOnPublish(client, created.id)).notified;
+      }
+      const entityLinks = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [created.id] }, client);
+      await txControl.commit(client);
+      return {
+        action: 'created',
+        id: created.id,
+        shareToken: created.share_token || p.shareToken,
+        status: created.status || targetStatus,
+        articleKind: p.articleKind,
+        revision: Number(created.revision || 1),
+        updatedAt: created.updated_at || null,
+        notified,
+        entityLinks,
+      };
+    }
+
+    // 原地更新既有外部映射文章：严格校验不可复用主体归属
+    const ownerSubj = String(existing.owner_subject_id || '').trim().toLowerCase();
+    const articleSubj = String(existing.author_subject_id || '').trim().toLowerCase();
+    const curSubj = authorSubjectId.toLowerCase();
+    if (ownerSubj !== curSubj || (articleSubj && articleSubj !== curSubj) || existing.author_username !== p.authorUsername) {
+      throw createError(403, '无权更新该外部标识对应的文章（归属主体不匹配）', 'ARTICLE_OWNER_MISMATCH');
+    }
+
+    const locked = await knowledgeRepository.lockArticleForWrite({ id: existing.article_id }, client);
+    if (!locked) {
+      throw createError(404, '关联文章不存在');
+    }
+
+    const currentStatus = locked.status;
+    const nextStatus = p.statusExplicit ? p.status : currentStatus;
+    if (nextStatus === 'draft' && currentStatus === 'published') {
+      throw createError(403, '已发布文章不能通过更新接口退回草稿，请在站内使用撤回入口', 'CANNOT_DOWNGRADE_PUBLISHED');
+    }
+
+    const existingKind = existing.article_kind === 'research' ? 'research' : 'note';
+    if (typeof p.assertCanUpdate === 'function') {
+      p.assertCanUpdate({ articleKind: existingKind, currentStatus, nextStatus });
+    }
+
+    if (p.expectedRevision !== undefined && p.expectedRevision !== null) {
+      const expectedRev = Number(p.expectedRevision);
+      if (Number(locked.revision) !== expectedRev) {
+        throw createError(409, '该文章已在其他窗口更新，请核对最新版本后再同步', 'ARTICLE_REVISION_CONFLICT', {
+          extra: {
+            id: existing.article_id,
+            current_revision: Number(locked.revision),
+            server_updated_at: locked.updated_at || null,
+          },
+        });
+      }
+    }
+
+    if (normalized) {
+      const links = await resolveLinks(client, normalized);
+      await knowledgeRepository.replaceArticleEntityLinks({ articleId: existing.article_id, links }, client);
+    }
+
+    const setPublishedNow = nextStatus === 'published' && !existing.published_at;
+    const updated = await knowledgeRepository.updateArticle({
+      id: existing.article_id,
+      title: p.title,
+      content: p.content,
+      summary: p.summary,
+      hasCategoryId: p.hasCategoryId,
+      categoryId: p.categoryId,
+      status: nextStatus,
+      setPublishedNow,
+    }, client);
+
+    const nextAttachmentIds = mdMedia.extractAttachmentIdsFromMarkdown(p.content || '');
+    await knowledgeAttachmentRepository.syncArticleAttachments({
+      articleId: existing.article_id,
+      actorSubjectId: authorSubjectId,
+      nextAttachmentIds,
+    }, client);
+
+    await knowledgeRepository.upsertExternalArticleLink({
+      articleId: existing.article_id,
+      ownerSubjectId: authorSubjectId,
+      sourceSystem,
+      externalId,
+      externalUrl: p.externalUrl || null,
+      contentSha256: p.contentSha256 || null,
+    }, client);
+
+    let notified = 0;
+    if (nextStatus === 'published' && currentStatus !== 'published') {
+      notified = (await notifyWatchersOnPublish(client, existing.article_id)).notified;
+    }
+
+    const entityLinks = await knowledgeRepository.listEntityLinksForArticles({ articleIds: [existing.article_id] }, client);
+    await txControl.commit(client);
+    return {
+      action: 'updated',
+      id: existing.article_id,
+      shareToken: existing.share_token || null,
+      status: nextStatus,
+      articleKind: existingKind,
+      revision: updated ? Number(updated.revision) : (Number(locked.revision) + 1),
+      updatedAt: updated ? updated.updated_at : null,
+      notified,
+      entityLinks,
+    };
+  } catch (e) {
+    await txControl.rollback(client).catch(function () {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 // @ 候选：只返回 active 账号必要标识与显示名，限定数量，LIKE 通配符按字面转义
 async function listMentionCandidates(keyword) {
   const q = String(keyword || '').trim();
@@ -559,6 +741,6 @@ module.exports = {
   MAX_MENTIONS, MENTION_RESULT_LIMIT, INVALIDATED_REASON,
   createError, hashRequest, normalizeMentions,
   createComment, deleteComment, deleteArticle, unpublishArticle, updateArticle,
-  MAX_ENTITY_LINKS, normalizeEntityLinks, createArticle, publishArticle,
+  MAX_ENTITY_LINKS, normalizeEntityLinks, createArticle, publishArticle, upsertExternalArticle,
   listMentionCandidates,
 };

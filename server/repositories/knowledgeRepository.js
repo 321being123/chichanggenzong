@@ -59,6 +59,72 @@ async function readCategoryOwner(params, tx) {
   return rows[0] || null;
 }
 
+async function findCategoryById(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    'SELECT id, name, parent_id, owner_username FROM article_categories WHERE id=$1',
+    [params.id],
+  );
+  return rows[0] || null;
+}
+
+async function findCategoriesByName(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT id, name, parent_id, owner_username, sort_order
+       FROM article_categories
+      WHERE lower(btrim(name)) = lower(btrim($1))
+      ORDER BY (parent_id IS NULL) DESC, sort_order ASC, id ASC`,
+    [params.name],
+  );
+  return rows;
+}
+
+// ---------- 文章 ⇄ 外部来源幂等映射（迁移 256，2026-12-13） ----------
+async function lockExternalArticleLinkKey(params, tx) {
+  const runner = tx || pool;
+  const key = 'ext-art:' + String(params.sourceSystem || '') + ':' + String(params.externalId || '');
+  await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+}
+
+async function findExternalArticleLink(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `SELECT l.id, l.article_id, l.owner_subject_id::text AS owner_subject_id,
+            l.source_system, l.external_id, l.external_url, l.content_sha256, l.last_synced_at,
+            a.status, a.article_kind, a.revision, a.share_token, a.published_at, a.updated_at,
+            a.author_username, a.author_subject_id::text AS author_subject_id
+       FROM public.article_external_links l
+       JOIN public.articles a ON a.id = l.article_id
+      WHERE l.source_system = $1 AND l.external_id = $2`,
+    [params.sourceSystem, params.externalId],
+  );
+  return rows[0] || null;
+}
+
+async function upsertExternalArticleLink(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `INSERT INTO public.article_external_links
+      (article_id, owner_subject_id, source_system, external_id, external_url, content_sha256, last_synced_at)
+     VALUES ($1, $2::uuid, $3, $4, $5, $6, now())
+     ON CONFLICT (source_system, external_id) DO UPDATE SET
+       external_url = COALESCE(EXCLUDED.external_url, public.article_external_links.external_url),
+       content_sha256 = EXCLUDED.content_sha256,
+       last_synced_at = now()
+     RETURNING id, article_id, source_system, external_id, external_url, content_sha256, last_synced_at`,
+    [
+      params.articleId,
+      params.ownerSubjectId,
+      params.sourceSystem,
+      params.externalId,
+      params.externalUrl || null,
+      params.contentSha256 || null,
+    ],
+  );
+  return rows[0] || null;
+}
+
 // ---------- 文章 ----------
 // where 由调用方按可见性规则拼好（只含 $n 占位），仓储不解读权限语义。
 async function listArticles(params, tx) {
@@ -757,6 +823,11 @@ module.exports = {
   readArticleStatus,
   readArticleStatusAndPublished,
   readCategoryOwner,
+  findCategoryById,
+  findCategoriesByName,
+  lockExternalArticleLinkKey,
+  findExternalArticleLink,
+  upsertExternalArticleLink,
   readCommentAuthor,
   readCommentParent,
   readUserAccess,

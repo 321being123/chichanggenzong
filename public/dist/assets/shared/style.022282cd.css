@@ -2156,6 +2156,32 @@ input[type="search"] {
 
 /* 修改密码独立卡片 */
 .profile-card-pwd { border: 1px solid var(--border-default); }
+/* 外部发文 API 密钥卡片（仅对有写作权限账号展示） */
+.profile-token-status { margin-top: 10px; }
+.profile-token-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.profile-token-item {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 12px; background: var(--bg-subtle); border: 1px solid var(--border-default); border-radius: var(--r-md);
+}
+.profile-token-item.is-inactive { opacity: 0.72; }
+.profile-token-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.profile-token-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.profile-token-name { font-size: 13px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.profile-token-badge {
+  font-size: 11px; line-height: 1.4; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-muted);
+}
+.profile-token-badge.is-active { color: var(--primary); border-color: var(--primary); }
+.profile-token-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.profile-token-prefix { font-size: 12px; padding: 1px 6px; border-radius: var(--r-sm); background: var(--bg-surface); border: 1px solid var(--border-default); color: var(--text-primary); }
+.profile-token-scopes { display: flex; flex-wrap: wrap; gap: 6px; }
+.profile-token-scope-tag { font-size: 11px; padding: 2px 7px; border-radius: var(--r-sm); background: var(--bg-surface); border: 1px solid var(--border-default); color: var(--text-secondary, var(--text-muted)); }
+.profile-token-once-warn { font-size: 13px; color: var(--danger); margin: 0 0 12px; line-height: 1.5; }
+.profile-token-copy-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-bottom: 8px; }
+.profile-token-scope-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.profile-token-scope-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-primary); cursor: pointer; min-height: 28px; }
+.profile-token-scope-check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; }
+.profile-token-form-error { font-size: 12px; color: var(--danger); margin-top: 8px; }
 /* 金额显示设置（线上反馈 #130）：千分位/万分位二选一 */
 .display-choice { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .display-choice label { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-primary); cursor: pointer; min-height: 32px; }
@@ -2684,6 +2710,9 @@ input[type="search"] {
   .toast { width: max-content; max-width: calc(100vw - 24px); bottom: calc(16px + env(safe-area-inset-bottom,0px)); white-space: normal; overflow-wrap: anywhere; }
   .profile-card { padding: 16px; }
   .profile-head, .profile-card-head, .info-row, .acct-add { flex-wrap: wrap; gap: 8px; }
+  .profile-token-item { flex-direction: column; align-items: stretch; }
+  .profile-token-revoke-btn, #profile-api-token-create-btn { min-height: 44px; }
+  .profile-token-scope-check { min-height: 44px; }
   .info-row > * { min-width: 0; overflow-wrap: anywhere; }
   .ops-grid { grid-template-columns: minmax(0,1fr); }
   .admin-view input, .admin-view select { min-width: 0 !important; }

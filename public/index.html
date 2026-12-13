@@ -1328,6 +1328,16 @@
       </div>
     </div>
 
+    <div class="profile-card" id="profile-api-tokens-card" hidden>
+      <div class="profile-card-head">
+        <h3>外部发文密钥（API Key）</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="profile-api-token-create-btn" data-act="openCreateApiTokenModal">+ 生成新密钥</button>
+      </div>
+      <p class="u-fs-12 u-c-muted u-m-0">供本地语雀 / 大模型发布脚本一键推送个股分析文章至「证券分析」并绑定个股；仅含文章写作与配图权限，不能查看持仓或进入后台。</p>
+      <div id="profile-api-tokens-status" class="u-fs-12 u-c-muted profile-token-status" hidden></div>
+      <div id="profile-api-tokens-list" class="profile-token-list"></div>
+    </div>
+
     <div class="profile-card">
       <h3>账号信息</h3>
       <div class="info-row"><span>登录账号</span><span id="info-username"></span></div>
@@ -1644,6 +1654,7 @@
 <script type="text/lazy" data-lazy-section="feedback" src="js/feedback.js?v=__APP_VERSION__"></script>
 <script src="js/access-policy.js?v=__APP_VERSION__" defer></script>
 <script src="js/session.js?v=__APP_VERSION__" defer></script>
+<script src="js/profile-api-tokens.js?v=__APP_VERSION__" defer></script>
 <script src="js/presenters/session-presenter.js?v=__APP_VERSION__" defer></script>
 <script src="js/presenters/notifications-presenter.js?v=__APP_VERSION__" defer></script>
 <script src="js/notifications.js?v=__APP_VERSION__" defer></script>
@@ -1761,6 +1772,7 @@ async function loadProfile() {
         : '<div class="acct-empty">暂无账户</div>';
     }
     loadAmountGroupPreference();
+    if (typeof loadProfileApiTokens === 'function') loadProfileApiTokens();
   } catch (e) {}
 }
 

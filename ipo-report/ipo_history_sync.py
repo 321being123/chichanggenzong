@@ -172,13 +172,35 @@ def _detail_field_state(value, diagnostic=None, fallback_status="retryable", ret
     return state
 
 
+# 暂停北交所新股。混合响应先排除，历史行保留但不再进入补全、重试或发布分母。
+BSE_PREFIXES = ("92", "82", "83", "87", "43")
+
+
+def paused_ipo(ts_code):
+    text = str(ts_code or "").strip().upper()
+    return text.endswith(".BJ") or text.startswith(BSE_PREFIXES)
+
+
+def _active_ipo_sql(prefix):
+    return (f"{prefix}market_code='CN' AND COALESCE({prefix}market_type,'') <> '北交所' "
+            f"AND {prefix}security_code !~ '^({'|'.join(BSE_PREFIXES)})'")
+
+
+ACTIVE_IPO_SQL = _active_ipo_sql("")
+ACTIVE_IPO_H_SQL = _active_ipo_sql("h.")
+
+
+def active_new_shares(rows):
+    return [row for row in rows if not paused_ipo(row.get("ts_code"))]
+
+
 def _market_fields(ts_code):
     code = str(ts_code or "").split(".")[0]
     if code.startswith("688"):
         return "科创板", "科创板"
     if code.startswith(("300", "301")):
         return "创业板", "创业板"
-    if str(ts_code or "").endswith(".BJ") or code.startswith(("92", "82", "83", "87", "43")):
+    if paused_ipo(ts_code):
         return "北交所", "北交所"
     if str(ts_code or "").endswith(".SH"):
         return "沪市主板", "沪市主板"
@@ -552,7 +574,7 @@ def backfill_first_day(cur, now, raise_on_guard=False, business_date=None, only_
             AND d.close>0 AND s.source_code IN ('tushare','tencent')
           ORDER BY CASE s.source_code WHEN 'tushare' THEN 0 ELSE 1 END,d.ingested_at DESC LIMIT 1
         ) b ON true
-       WHERE h.market_code='CN' AND h.listing_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
+       WHERE """ + ACTIVE_IPO_H_SQL + """ AND h.listing_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
          AND h.listing_date <= %s AND h.ld_close_change IS NULL
     """ + scope_sql + " ORDER BY h.listing_date DESC,h.security_code", tuple(params))
     updated = attempted = local_updated = 0
@@ -656,7 +678,7 @@ def normalize_stored_details(cur, today, target_date=None):
     from ipo_lib_sector import analyze_business_exposure
 
     clauses = [
-        "market_code='CN'",
+        ACTIVE_IPO_SQL,
         "(NULLIF(main_business,'') IS NOT NULL OR NULLIF(industry,'') IS NOT NULL)",
         f"(main_business LIKE '%%所属行业%%' OR NULLIF(industry,'') IS NULL OR {BUSINESS_EXPOSURE_MISSING_SQL})",
     ]
@@ -707,7 +729,7 @@ def target_enrichment_codes(cur, target_date):
         f"""
         SELECT security_code
           FROM ipo_history
-         WHERE market_code='CN'
+         WHERE {ACTIVE_IPO_SQL}
            AND (((ipo_date=%s OR listing_date=%s)
            AND ({INDUSTRY_MISSING_SQL} OR NULLIF(main_business,'') IS NULL
                 OR {BUSINESS_EXPOSURE_MISSING_SQL}
@@ -734,7 +756,7 @@ def fill_target_details_from_local(cur, target_date, as_of):
                       'source','core.instruments.raw_data',
                       'as_of',%s))
           FROM core.instruments i
-         WHERE h.market_code='CN'
+         WHERE """ + ACTIVE_IPO_H_SQL + """
            AND (h.ipo_date=%s OR h.listing_date=%s)
            AND i.asset_class='stock'
            AND regexp_replace(i.canonical_code,'\\D','','g')=regexp_replace(h.security_code,'\\D','','g')
@@ -770,7 +792,7 @@ def fill_target_details_from_local(cur, target_date, as_of):
                       'source','market.daily_valuations',
                       'as_of',%s))
           FROM industry_pe p
-         WHERE h.market_code='CN'
+         WHERE """ + ACTIVE_IPO_H_SQL + """
            AND (h.ipo_date=%s OR h.listing_date=%s)
            AND h.industry=p.industry
            AND h.industry_pe IS NULL
@@ -789,7 +811,7 @@ def same_day_target_attempted_codes(cur, today, target_date):
         """
         SELECT security_code
           FROM ipo_history
-         WHERE market_code='CN'
+         WHERE """ + ACTIVE_IPO_SQL + """
            AND (ipo_date=%s OR listing_date=%s)
            AND data_quality_status->'enrichment'->>'attempted_on'=%s
            AND data_quality_status->'enrichment'->>'industry_parser_version'=%s
@@ -817,7 +839,7 @@ def enrich_stock_missing_details(cur, today, target_date=None, retry_same_day=Fa
              main_business,industry_pe,business_exposure,
              online_lottery_rate,oversubscribe_multiple,COALESCE(source_payload,'{}'::jsonb)
         FROM ipo_history
-         WHERE market_code='CN' AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
+         WHERE """ + ACTIVE_IPO_SQL + """ AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
          AND (%s::boolean OR security_code=ANY(%s::text[]))
          AND (%s::boolean OR security_code <> ALL(%s::text[]))
          AND ((%s::boolean AND security_code=ANY(%s::text[])) OR """ + mandatory_gap + """ OR """
@@ -1185,7 +1207,7 @@ def enrich_stock_missing_details(cur, today, target_date=None, retry_same_day=Fa
         count(*) FILTER (WHERE NULLIF(main_business,'') IS NULL),
         count(*) FILTER (WHERE {BUSINESS_EXPOSURE_MISSING_SQL})
       FROM ipo_history
-       WHERE market_code='CN' AND ipo_date ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
+       WHERE {ACTIVE_IPO_SQL} AND ipo_date ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
     """ + remaining_scope, (only_codes,) if only_codes else ())
     counts = cur.fetchone()
     remaining_by_field = dict(zip(("industry", "industry_pe", "main_business", "business_exposure"),
@@ -1196,7 +1218,7 @@ def enrich_stock_missing_details(cur, today, target_date=None, retry_same_day=Fa
       SELECT security_code,industry,industry_pe,main_business,business_exposure,
              COALESCE(data_quality_status,'{{}}'::jsonb)
         FROM ipo_history
-       WHERE market_code='CN' AND ipo_date ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
+       WHERE {ACTIVE_IPO_SQL} AND ipo_date ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
          AND ({INDUSTRY_MISSING_SQL} OR industry_pe IS NULL
               OR NULLIF(main_business,'') IS NULL OR {BUSINESS_EXPOSURE_MISSING_SQL})
          {diagnostic_scope}
@@ -1269,7 +1291,7 @@ def update_quality(cur, today, include_enrichment=True, only_codes=None):
              issue_pe,issue_pe_status,industry,industry_pe,main_business,business_exposure,ld_close_change,
              COALESCE(data_quality_status,'{}'::jsonb)
         FROM ipo_history
-       WHERE market_code='CN' AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
+       WHERE """ + ACTIVE_IPO_SQL + """ AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
     """
     params = ()
     if only_codes is not None:
@@ -1494,7 +1516,7 @@ def publication_quality(cur, records, today, run_id):
         """SELECT security_code,security_name,ipo_date,listing_date,issue_price,total_shares,online_shares,
                       online_lottery_rate,subscribe_upper_limit,fund_raised,circulation_mv,issue_pe,issue_pe_status
              FROM ipo_history
-            WHERE market_code='CN' AND (ipo_date=%s OR listing_date=%s)""",
+            WHERE """ + ACTIVE_IPO_SQL + """ AND (ipo_date=%s OR listing_date=%s)""",
         (target_date, target_date),
     )
     db_rows = cur.fetchall()
@@ -1517,7 +1539,7 @@ def publication_quality(cur, records, today, run_id):
     if source_with_listing:
         cur.execute(
             """SELECT security_code FROM ipo_history
-                WHERE market_code='CN' AND security_code=ANY(%s) AND (listing_date IS NULL OR listing_date='')""",
+                WHERE """ + ACTIVE_IPO_SQL + """ AND security_code=ANY(%s) AND (listing_date IS NULL OR listing_date='')""",
             (list(source_with_listing),),
         )
         unpersisted_listing = sorted(row[0] for row in cur.fetchall())
@@ -1525,7 +1547,7 @@ def publication_quality(cur, records, today, run_id):
         unpersisted_listing = []
     cur.execute(
         """SELECT COUNT(*) FROM ipo_history
-            WHERE market_code='CN' AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
+            WHERE """ + ACTIVE_IPO_SQL + """ AND ipo_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
               AND ipo_date<=%s AND (listing_date IS NULL OR listing_date='')""",
         (today.isoformat(),),
     )
@@ -1547,7 +1569,7 @@ def publication_quality(cur, records, today, run_id):
         raise RuntimeError("IPO事实质量门禁失败：" + "；".join(errors))
     cur.execute(
         f"""SELECT count(*) FROM ipo_history
-            WHERE market_code='CN' AND (ipo_date=%s OR listing_date=%s)
+            WHERE {ACTIVE_IPO_SQL} AND (ipo_date=%s OR listing_date=%s)
               AND ({INDUSTRY_MISSING_SQL} OR NULLIF(main_business,'') IS NULL
                 OR {BUSINESS_EXPOSURE_MISSING_SQL})""",
         (target_date, target_date),
@@ -1584,6 +1606,7 @@ def _refresh_new_share_snapshot(cur, today):
     if not raw_rows:
         finish_ingestion_run(cur, run_id, "empty", 0, "new_share 返回空结果")
         return {"fetched": 0, "inserted": 0, "refreshed": 0, "verified_empty": True, "ingestion_run_id": run_id}
+    raw_rows = active_new_shares(raw_rows)
     records = [normalize_share(row) for row in raw_rows]
     codes = [row["security_code"] for row in records]
     if len(codes) != len(set(codes)):
@@ -1701,6 +1724,7 @@ def run(today=None, mode="core"):
         )
         if not raw_rows:
             raise RuntimeError(f"Tushare new_share 在 {start}~{end} 返回空结果，已拒绝推进水位")
+        raw_rows = active_new_shares(raw_rows)
         records = [normalize_share(row) for row in raw_rows]
         codes = [row["security_code"] for row in records]
         if len(codes) != len(set(codes)):
@@ -1748,6 +1772,8 @@ def main():
     parser.add_argument("--confirm-production", action="store_true", help="生产定向补齐确认；必须同时取得用户授权")
     args = parser.parse_args()
     target_codes = [item.strip().split('.')[0] for item in args.target_codes.split(',') if item.strip()]
+    if any(paused_ipo(code) for code in target_codes):
+        parser.error("北交所新股采集已暂停，请移除对应目标")
     target_fields = [item.strip() for item in args.target_fields.split(',') if item.strip()]
     if set(target_fields) - {"business_exposure", "industry", "industry_pe", "ld_close_change", "sw2021"}:
         parser.error("--target-fields 仅支持 business_exposure、industry、industry_pe、ld_close_change、sw2021")

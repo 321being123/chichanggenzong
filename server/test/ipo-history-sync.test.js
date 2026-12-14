@@ -294,13 +294,13 @@ console.log('OK ipo-history-sync: 增量窗口、失败保留、18:00核心事�
     await client.query('BEGIN');
     const fixtures = [
       ['989841', '2026-12-02', true], ['989842', '2026-12-03', true],
-      ['989843', '2026-12-02', false], ['989844', '2026-12-02', true],
+      ['920993', '2026-12-02', true], ['989843', '2026-12-02', false], ['989844', '2026-12-02', true],
     ];
     const companyIds = new Map();
     for (const [code, listingDate, pending] of fixtures) {
       const [{ instrument_id: instrumentId }] = (await client.query(
         "INSERT INTO core.instruments(canonical_code, asset_class, market, list_date) VALUES($1, 'stock', 'CN', $2) RETURNING instrument_id",
-        [code + '.SH', listingDate])).rows;
+        [code + (code === '920993' ? '.BJ' : '.SH'), listingDate])).rows;
       for (const [label, validFrom] of [
         ['current', listingDate], ['legacy', code === '989844' ? listingDate : null],
       ]) {
@@ -316,7 +316,11 @@ console.log('OK ipo-history-sync: 增量窗口、失败保留、18:00核心事�
     }
     const list = async (date, codes) => (await listMissingListedIpoIndustries(date, codes, client))
       .filter(row => companyIds.has(row.security_code));
+    const { TOXIC_FIXTURES } = require('./helpers/regression-harness');
     const date = '2026-12-03';
+    const pgDate = TOXIC_FIXTURES.PG_TIMESTAMPTZ_TRADING();
+    assert.deepStrictEqual(await list(pgDate, ['920993']), [], 'PG Date 查询也应排除北交所');
+    assert.deepStrictEqual(await list(date, ['920993']), [], '暂停北交所申万定向和自动请求');
     const context = { businessDate: date, mode: 'prediction_ready', targetCodes: [], targetFields: [] };
     const calls = [];
     const deps = {

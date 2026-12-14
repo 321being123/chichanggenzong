@@ -60,6 +60,7 @@ async function ensureLedgerClosePrice(username, accountName, trade, result) {
       name: trade.name || '',
       type: trade.type || '',
       subtype: trade.subtype || '',
+      market: trade.market,
       quoteCurrency: trade.quote_currency || trade.quoteCurrency,
       tradeDate: (result && result.tradeDate) || trade.date,
     });
@@ -161,8 +162,8 @@ router.post('/accounts/:name/ledger/trades', requireLogin, asyncHandler(assertOw
     // 返回服务端最新账户结果（前端直接刷新内存，方案阶段二第 8 条）
     // 交易提交成功后立即刷新受影响证券，覆盖周末/收盘后新建持仓仍显示成交价的问题。
     const quoteRefresh = await tradeLedger.refreshPositionPrices(req.session.user, name, [r.code || trade.code]);
-    // 历史成交日的正式收盘价单独补齐：已有共享确认价直接复用，真缺才定点取价；
-    // 当天/未来日期交给现有收盘任务，不在这里写盘中候选价。
+    // 历史及已终盘成交日的正式收盘价单独补齐：已有共享确认价直接复用，真缺才定点取价；
+    // 未终盘和未来日期交给现有收盘任务，不在这里写盘中候选价。
     const closePrice = await ensureLedgerClosePrice(req.session.user, name, trade, r);
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
     res.json({ ok: true, id: r.id, cash: r.cash, tradeDate: r.tradeDate, quoteRefresh, closePrice, data: fresh });
@@ -228,8 +229,10 @@ router.post('/accounts/:name/ledger/position-events', requireLogin, asyncHandler
   try {
     const r = await tradeLedger.applyTrade(req.session.user, name, event, null, req.query.version);
     const quoteRefresh = await tradeLedger.refreshPositionPrices(req.session.user, name, [r.code || event.code]);
+    const closePrice = r.tradeDate === todayCN()
+      ? await ensureLedgerClosePrice(req.session.user, name, event, r) : null;
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
-    res.json({ ok: true, id: r.id, quoteRefresh, data: fresh });
+    res.json({ ok: true, id: r.id, quoteRefresh, closePrice, data: fresh });
   } catch (e) {
     respondRouteError(res, e);
   }
@@ -250,8 +253,19 @@ router.post('/accounts/:name/ledger/position-events/batch', requireLogin, asyncH
   try {
     const r = await tradeLedger.applyTradesBatch(req.session.user, name, events, req.query.version);
     const quoteRefresh = await tradeLedger.refreshPositionPrices(req.session.user, name, r.codes || events.map(event => event.code));
+    // 批量建仓只补当日错过收盘任务的标的。串行复用单笔路径，避免历史导入触发整段外采。
+    const today = todayCN();
+    const current = new Map();
+    for (const event of events) {
+      if (String(event.date || '').slice(0, 10) !== today) continue;
+      current.set(JSON.stringify([event.market, event.code, event.quote_currency]), event);
+    }
+    const closePrices = [];
+    for (const event of current.values()) {
+      closePrices.push(await ensureLedgerClosePrice(req.session.user, name, event));
+    }
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
-    res.json({ ok: true, ids: r.ids, added: r.added, quoteRefresh, data: fresh });
+    res.json({ ok: true, ids: r.ids, added: r.added, quoteRefresh, closePrices, data: fresh });
   } catch (e) {
     respondRouteError(res, e);
   }

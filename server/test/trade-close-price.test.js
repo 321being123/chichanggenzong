@@ -1,6 +1,6 @@
 // 反馈 #46 追加回归：交易录入后的定点收盘价补齐与现金结算 409 解耦。
 // 覆盖：本账户已有确认价但仍核对共享冲突、跨账户共享复用、两边都缺时单证券单日取价、
-// 证据不足/冲突/无净值行不阻塞交易、当天交易交给现有收盘流程、港股 5/6 位别名、
+// 证据不足/冲突/无净值行不阻塞交易、未终盘交易交给现有收盘流程、港股 5/6 位别名、
 // 现金收益结算 409 有限重试后立即返回待重算且不读写净值，以及前端手工录入的账户切换守卫。
 const assert = require('assert');
 const fs = require('fs');
@@ -195,13 +195,13 @@ function noopCounters() {
     assert.strictEqual(result.reason, 'history_close_unavailable');
   }
 
-  // 5) 当天/未来交易：尊重现有收盘流程，不写盘中候选价。
+  // 5) 盘中/未来交易：尊重现有收盘流程，不写盘中候选价。
   {
     const calls = noopCounters();
     const result = await ensureTradeClosePrice('u1', 'A', {
       code: BOND, subtype: '沪市', tradeDate: TODAY,
     }, {
-      today: TODAY,
+      today: TODAY, now: new Date('2026-11-22T06:00:00Z'),
       expectedCloseDate: async () => { calls.shared++; return TODAY; },
       readOwn: async () => { calls.own++; return []; },
       readShared: async () => { calls.shared++; return []; },
@@ -211,6 +211,30 @@ function noopCounters() {
     assert.strictEqual(result.status, 'skipped');
     assert.strictEqual(result.reason, 'today_close_flow');
     assert.strictEqual(calls.own + calls.shared + calls.save + calls.backfill, 0);
+  }
+
+  // 收盘任务执行后才建仓，同一时刻内地可补，港股未终盘不可补。
+  {
+    const { TOXIC_FIXTURES: f } = require('./helpers/regression-harness');
+    const date = '2026-12-04';
+    const own = [];
+    const requested = [];
+    const options = {
+      now: new Date('2026-12-04T07:45:00Z'),
+      expectedCloseDate: async () => date,
+      readOwn: async () => own, readShared: async () => [],
+      backfill: async (user, account, code, start, end, position, scope) => {
+        requested.push([code, start, end, scope.qualifiedOnly]);
+        own.push(priceRow({ date, code }));
+        return true;
+      },
+    };
+    const ensure = (code, opts) => ensureTradeClosePrice(f.HEX64_SUBJECT_ID, 'A', { code, tradeDate: date }, opts);
+    assert.strictEqual((await ensure('00700', options)).status, 'skipped');
+    assert.strictEqual((await ensure('000700', { ...options, now: f.PG_TIMESTAMPTZ_TRADING() })).status, 'skipped');
+    assert.strictEqual((await ensure('000700', options)).status, 'fetched');
+    assert.strictEqual((await ensure('000700', options)).status, 'already');
+    assert.deepStrictEqual(requested, [['000700', date, date, true]]);
   }
 
   // 6) 其它账户同日 confirmed 价格冲突：不选价、不写库、不补价。

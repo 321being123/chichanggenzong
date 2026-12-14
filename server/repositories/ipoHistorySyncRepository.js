@@ -39,6 +39,8 @@ async function listMissingListedIpoIndustries(businessDate, targetCodes, client 
           ) c
       ) issuer ON true
      WHERE h.market_code = 'CN' AND i.market = 'CN' AND i.asset_class = 'stock'
+       AND COALESCE(h.market_type,'') <> '北交所'
+       AND h.security_code !~ '^(92|82|83|87|43)' AND i.canonical_code NOT LIKE '%.BJ'
        AND h.ipo_status = 'listed'
        AND i.list_date < $1::date
        AND LEFT(h.listing_date, 10) = i.list_date::text

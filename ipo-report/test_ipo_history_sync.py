@@ -184,6 +184,9 @@ try:
     extracted = _extract_main_business(long_business)
     check("主营业务全文不截断", extracted is not None and len(extracted) > 200, str(len(extracted or "")))
 
+    mixed = [{"ts_code": code} for code in ("920113.BJ", "688815.SH", "831001", "301639.SZ", "430001.BJ")]
+    check("混合新股源只将沪深记录交给原始留证与主档",
+          [sync.normalize_share(r)["security_code"] for r in sync.active_new_shares(mixed)] == ["688815", "301639"])
     conn = sync.pg_connect()
     cur = conn.cursor()
     cur.execute("DELETE FROM ipo_history WHERE security_code='999999'")
@@ -770,10 +773,9 @@ try:
     cur.execute("SELECT security_code,data_quality_status FROM ipo_history WHERE security_code=ANY(%s)",
                 (["920998", "999997", "999996"],))
     quality_rows = dict(cur.fetchall())
-    check("北交所PE豁免不掩盖其他资料缺项",
-          "industry_pe" not in quality_rows["920998"]["missing_fields"]
-          and "industry" in quality_rows["920998"]["missing_fields"]
-          and quality_rows["920998"]["field_states"]["industry_pe"]["status"] == "not_required")
+    check("暂停北交所新股时不更新存量质量和申万待补队列",
+          quality_rows["920998"] == {"field_states": {"industry_pe": {}}}
+          and "920998" not in sync.target_enrichment_codes(cur, "2026-10-09"))
     check("未披露PE记录待披露但解析失败仍为缺项",
           "industry_pe" not in quality_rows["999997"]["missing_fields"]
           and "industry_pe" in quality_rows["999997"]["pending_not_due"]
@@ -790,7 +792,7 @@ try:
         sync.sync_sw_industry_taxonomies = original_taxonomy
     check("补全阶段告警计数排除北交所和有证据的待披露PE",
           policy_result["remaining_by_field"]["industry_pe"] == 1
-          and policy_result["diagnostic_summary"]["non_alerting_industry_pe"] == ["920998", "999997"])
+          and policy_result["diagnostic_summary"]["non_alerting_industry_pe"] == ["999997"])
     # IPO-FIRST-DAY-001：真实PG覆盖精确日期、本地优先、失败保留和未完成计数。
     cur.execute("SELECT source_id FROM ops.data_sources WHERE source_code='tushare'")
     first_source = cur.fetchone()[0]
@@ -894,11 +896,9 @@ try:
     try:
         bse_first = sync.backfill_first_day(cur, datetime(2026, 10, 9, 20), only_codes=['920996'])
         cur.execute("SELECT ld_close_change FROM ipo_history WHERE security_code='920996'")
-        check('北交所首日缺口使用统一Tushare日行情并严格隔离证券和日期',
-              bse_first['updated'] == 1 and bse_first['pending'] == 0 and cur.fetchone()[0] == 25
-              and first_daily_calls == [('daily', {'ts_code': '920996.BJ', 'start_date': '20260930', 'end_date': '20260930'})])
-        cur.execute("SELECT count(*) FROM ops.raw_records WHERE dataset_code='daily' AND source_key='920996.BJ:20260930'")
-        check('北交所首日采集留原始响应和标准行情便于复用', cur.fetchone()[0] == 1)
+        check('暂停北交所首日采集不联网不改历史不计待补',
+              bse_first['updated'] == 0 and bse_first['pending'] == 0 and cur.fetchone()[0] is None
+              and not first_daily_calls)
     finally:
         sync.resolve_provider_code, sync.tushare_query, sync._tencent_first_close = saved_provider, saved_query, saved_close_fetch
 

@@ -158,8 +158,12 @@ async function main() {
         // #260 打开个人中心生成密钥弹窗，验证复选框标签与勾选框不被 editor.css 污染为 block / width:100%
         await env.window.loadProfileApiTokens();
         userEvents.click(env.window, env.document.getElementById('profile-api-token-create-btn'));
-        await new Promise(r => setTimeout(r, 20));
-        const checkLabel = env.document.querySelector('#project-modal .profile-token-scope-check');
+        let checkLabel;
+        for (let attempt = 0; attempt < 100; attempt++) {
+          checkLabel = env.document.querySelector('#project-modal .profile-token-scope-check');
+          if (checkLabel) break;
+          await new Promise(r => setTimeout(r, 20));
+        }
         assert.ok(checkLabel, '弹窗必须渲染权限范围复选框行');
         const checkLabelCs = env.window.getComputedStyle(checkLabel);
         assert.strictEqual(checkLabelCs.display, 'flex', '#260 复选框行不得被 editor.css 覆盖为 display:block');

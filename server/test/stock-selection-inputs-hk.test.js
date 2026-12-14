@@ -346,7 +346,8 @@ async function main() {
     assert.ok(metrics.includes('q.ps.npatoshopc.t_o'), '普通股净利润必须取原始值');
     assert.ok(metrics.includes('q.bs.tetoshopc.t_o'), '普通股权益必须取原始值');
     assert.ok(metrics.includes('q.bs.ta.t_o'), '总资产必须取原始值');
-    assert.ok(!metrics.includes('q.ps.toi.t_o'), '金融类不发营业总收入，避免整批被判非法');
+    assert.ok(metrics.includes('q.ps.toi.t_o'), '理杏仁 1.22.26 金融类营业收入已更名为 ps.toi');
+    assert.ok(!metrics.includes('q.ps.oi.t_o'), '金融类不得再发已废弃的 ps.oi，避免整批被判非法');
     const bankCodes = new Set(require('../dataAccess/lixingerReportMetrics').metricsOfType('HK', 'bank')
       .map(item => item.code));
     assert.ok(calls.every(call => call.endpoint === 'hk/company/fs/bank'

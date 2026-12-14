@@ -1,6 +1,8 @@
 'use strict';
 
 // 三表展示元数据只依赖调用方传入的版本化科目元数据，不取数、不访问数据库。
+// 注意：PRESENTATION_VERSION 是前后端渲染协议 schema 版本（受 public/js/stock-analysis-statements.js supportedVersions 约束）；
+// 科目/层级规则版本由 lixingerReportMetrics.HIERARCHY_RULE_VERSION 独立控制缓存失效。
 const PRESENTATION_VERSION = '2026-11-23.1';
 const CONFLICT_GROUP_PATH = '其他已披露科目';
 // HKFRS 18 与财会〔2026〕11号会重构利润表的经营/投资/筹资分类；缺少明确列报版本时，不得启用依赖旧版列报分类的利润表父项。
@@ -8,12 +10,12 @@ const FORMAT_SENSITIVE_PARENTS = new Set(['ps.fe', 'ps.ivi', 'ps.noi', 'ps.noe']
 
 const PARENT_CODES = new Set([
   'bs.ta', 'bs.tca', 'bs.tnca', 'bs.tl', 'bs.tcl', 'bs.tncl', 'bs.toe', 'bs.tetoshopc', 'bs.cabwcb',
-  'bs.nraar', 'bs.or', 'bs.i', 'bs.fa', 'bs.cip', 'bs.ia', 'bs.rade', 'bs.npaap', 'bs.oap', 'bs.bp', 'bs.ltap', 'bs.oei',
-  'ps.toi', 'ps.oi', 'ps.toc', 'ps.tc', 'ps.op', 'ps.tp', 'ps.np', 'ps.fe', 'ps.ivi', 'ps.noi', 'ps.noe',
+  'bs.nraar', 'bs.or', 'bs.i', 'bs.fa', 'bs.cip', 'bs.ia', 'bs.rade', 'bs.npaap', 'bs.oap', 'bs.stbp', 'bs.bp', 'bs.ltap', 'bs.oei',
+  'ps.toi', 'ps.oi', 'ps.toc', 'ps.toe', 'ps.tc', 'ps.op', 'ps.tp', 'ps.np', 'ps.fe', 'ps.ivi', 'ps.noi', 'ps.noe',
   'cfs.stciffoa', 'cfs.stcoffoa', 'cfs.ncffoa', 'cfs.niicdadfbaofi',
   'cfs.stcifia', 'cfs.stcoffia', 'cfs.ncffia',
   'cfs.stcifffa', 'cfs.stcofffa', 'cfs.ncfffa', 'cfs.niicace',
-  'cfs.ncrfdossajvaou', 'cfs.ncpfbssajvaou', 'cfs.crfai', 'cfs.cpfdapdoi',
+  'cfs.ncrfdossajvaou', 'cfs.ncpfbssajvaou', 'cfs.ncrfdossaou', 'cfs.ncpfbssaou', 'cfs.crfai', 'cfs.cpfdapdoi',
 ]);
 
 const PARENT_HINTS = Object.freeze({
@@ -40,7 +42,8 @@ const PARENT_HINTS = Object.freeze({
   'cfs.niifahursaioa': 'cfs.stcoffoa', 'cfs.cpfphd': 'cfs.stcoffoa', 'cfs.niifahftp': 'cfs.stcoffoa',
   'cfs.cpfifac': 'cfs.stcoffoa', 'cfs.cptofe': 'cfs.stcoffoa', 'cfs.cpft': 'cfs.stcoffoa',
   'cfs.cprtooa': 'cfs.stcoffoa',
-  'cfs.crfrci': 'cfs.stcifia', 'cfs.crfii': 'cfs.stcifia', 'cfs.crfdofiaolta': 'cfs.stcifia',
+  'cfs.crfrci': 'cfs.stcifia', 'cfs.crfii': 'cfs.stcifia', 'cfs.crfiiad': 'cfs.stcifia', 'cfs.crfdofiaolta': 'cfs.stcifia',
+  'cfs.ncrfdossaou': 'cfs.stcifia', 'cfs.ncpfbssaou': 'cfs.stcoffia',
   'cfs.crrtoia': 'cfs.stcifia',
   'cfs.cpfpfiaolta': 'cfs.stcoffia', 'cfs.cpfi': 'cfs.stcoffia',
   'cfs.niipl': 'cfs.stcoffia', 'cfs.cprtoia': 'cfs.stcoffia',
@@ -65,11 +68,19 @@ const VERIFIED_RELATIONS = Object.freeze({
   'bs.ap': { parent: 'bs.npaap', contexts: ['CN|non_financial', 'HK|non_financial'] },
   'bs.intp': { parent: 'bs.oap', contexts: ['CN|non_financial'] },
   'bs.dp': { parent: 'bs.oap', contexts: ['CN|non_financial'] },
-  'bs.psibp': { parent: 'bs.bp', contexts: ['CN|non_financial'] },
-  'bs.pcsibp': { parent: 'bs.bp', contexts: ['CN|non_financial'] },
+  'bs.psibp': { parent: 'bs.bp', contexts: ['CN|non_financial', 'CN|bank', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.pcsibp': { parent: 'bs.bp', contexts: ['CN|non_financial', 'CN|bank', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.cpsibp': { parent: 'bs.bp', contexts: ['HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.cbibp': { parent: 'bs.bp', contexts: ['CN|non_financial', 'CN|bank', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.snibp': { parent: 'bs.bp', contexts: ['HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.obp': { parent: 'bs.bp', contexts: ['HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security'] },
+  'bs.cbistbp': { parent: 'bs.stbp', contexts: ['HK|non_financial'] },
+  'bs.snistbp': { parent: 'bs.stbp', contexts: ['HK|non_financial'] },
+  'bs.ostbp': { parent: 'bs.stbp', contexts: ['HK|non_financial'] },
   'bs.sap': { parent: 'bs.ltap', contexts: ['CN|non_financial'] },
   'bs.psioei': { parent: 'bs.oei', contexts: ['CN|non_financial', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|other_financial'] },
   'bs.pcsioei': { parent: 'bs.oei', contexts: ['CN|non_financial', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|other_financial'] },
+  'bs.cbioei': { parent: 'bs.oei', contexts: ['CN|non_financial', 'CN|bank', 'CN|insurance', 'CN|security', 'CN|other_financial', 'HK|non_financial', 'HK|bank', 'HK|insurance', 'HK|security', 'HK|other_financial', 'HK|reit'] },
   'ps.ieife': { parent: 'ps.fe', contexts: ['CN|non_financial'] },
   'ps.iiife': { parent: 'ps.fe', contexts: ['CN|non_financial', 'HK|non_financial'] },
   'ps.iifaajv': { parent: 'ps.ivi', contexts: ['CN|non_financial', 'CN|insurance', 'CN|security', 'CN|other_financial'] },
@@ -97,7 +108,7 @@ function measureType(metric) {
   if (metric.measure_type) return metric.measure_type;
   // These are amounts or liquidity multiples, despite the Chinese word “率”.
   if (metric.code === 'cfs.iocacedtfier') return 'currency';
-  if (metric.code === 'bs.tca_tcl_r' || metric.code === 'bs.q_r') return 'multiple';
+  if (metric.code === 'bs.tca_tcl_r' || metric.code === 'bs.c_r' || metric.code === 'bs.q_r') return 'multiple';
   const code = String(metric.code || '').toLowerCase();
   const text = `${code} ${metric.name}`.toLowerCase();
   if (/eps|per_share|每股/.test(text)) return 'per_share';

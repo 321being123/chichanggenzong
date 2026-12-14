@@ -594,9 +594,10 @@ function resolveFsTableTypeOf(item, options = {}) {
 
 // 港股金融类型各走自己的端点；只使用该类型的官方科目目录，禁止混发非金融类型科目。
 // 普通股专属指标仍可展示。归母合计只映射已验证的报告类型和对应原币科目。
+// 2026-12-14 理杏仁 1.22.26 实测：港股 5 类金融/REIT 营业收入字段由 ps.oi 统一更名为 ps.toi。
 const HK_FINANCIAL_TABLE_TYPES = new Set(['bank', 'insurance', 'security', 'reit', 'other_financial']);
 const HK_FINANCIAL_REPORT_METRICS = {
-  income: { revenue: 'ps.oi', total_profit: 'ps.tp' },
+  income: { total_revenue: 'ps.toi', revenue: 'ps.toi', total_profit: 'ps.tp' },
   balance: { total_assets: 'bs.ta', total_liab: 'bs.tl' },
   cashflow: { n_cashflow_act: 'cfs.ncffoa', n_cashflow_inv: 'cfs.ncffia', n_cash_flows_fnc_act: 'cfs.ncfffa' },
 };
@@ -696,9 +697,15 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
   };
   const rawMapping = hk ? (financialTable ? hkFinancialMapping : HK_REPORT_METRICS) : REPORT_METRICS;
   // A 股金融类型不能混入非金融科目；m.* 衍生项沿用已有映射，三表项必须在对应端点目录中。
-  const mapping = hk || !financialTable ? rawMapping : Object.fromEntries(Object.entries(rawMapping).map(([kind, fields]) => [kind,
-    Object.fromEntries(Object.entries(fields).filter(([, code]) => (Array.isArray(code) ? code : [code])
-      .every(item => item.startsWith('m.') || typeCodes.has(item))))]));
+  // 2026-12-14 理杏仁 1.22.26：A 股金融（银行/保险/证券/其他金融）营业收入由 ps.oi 更名为 ps.toi。
+  const mapping = hk || !financialTable ? rawMapping : Object.fromEntries(Object.entries(rawMapping).map(([kind, fields]) => {
+    const filtered = Object.fromEntries(Object.entries(fields).filter(([, code]) => (Array.isArray(code) ? code : [code])
+      .every(item => item.startsWith('m.') || typeCodes.has(item))));
+    if (kind === 'income' && !filtered.revenue && typeCodes.has('ps.toi')) {
+      filtered.revenue = 'ps.toi';
+    }
+    return [kind, filtered];
+  }));
   const metrics = [];
   for (const kind of kinds) {
     for (const base of Object.values(mapping[kind] || {})) {
@@ -711,12 +718,13 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
   // 已验证的普通股专属科目仍可展示，但不得写成归母合计标准事实。
   if (financialTable && kinds.includes('income') && typeCodes.has('ps.npatoshopc')) metrics.push(reportMetrics.requestCodeOf('ps.npatoshopc', expression));
   if (financialTable && kinds.includes('balance') && typeCodes.has('bs.tetoshopc')) metrics.push(reportMetrics.requestCodeOf('bs.tetoshopc', expression));
-  if (!metrics.length) return null;
+  const uniqueMetrics = [...new Set(metrics)];
+  if (!uniqueMetrics.length) return null;
   const endpoint = `${market.toLowerCase()}/company/fs/${tableType}`;
   // 三表全量：官方同一接口按指标点菜，单只股票一次最多 128 个指标，
-  // 因此除标准 17 项外，再按字典（A股 CAS / 港股 HKFRS 各自一套）分批发全量科目。
+  // 因此除标准核心指标外，再按字典（A股 CAS / 港股 HKFRS 各自一套）分批发全量科目。
   // 两套准则科目不同，字典按市场取，禁止互相套用。
-  const standardCodes = new Set(metrics);
+  const standardCodes = new Set(uniqueMetrics);
   const extraBatches = selectionCore ? [] : reportMetrics.requestBatchesOf(market, undefined, tableType, expression)
     .map(batch => batch.filter(code => !standardCodes.has(code)
       && kinds.includes(reportMetrics.statementOfMetricKey(code.replace(/^q\./, '').replace(/\.t(?:_o)?$/, '')))))
@@ -726,7 +734,7 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
     return Object.values(flattenMetrics(q)).some(v => v !== null && v !== undefined && v !== '');
   };
   const merged = new Map();
-  const batches = [metrics, ...extraBatches];
+  const batches = [uniqueMetrics, ...extraBatches];
   const responseEvidence = [];
   // 核心批次（标准科目）是否全部成功取齐；selection_core 下这是唯一计划批次。
   // 单批失败不静默写半份标准事实：记录 core_complete=false 后由数据层拒绝落标准层。

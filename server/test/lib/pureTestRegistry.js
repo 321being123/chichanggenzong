@@ -146,6 +146,7 @@ const VERIFIED_PURE_FILES = new Set([
   "knowledge-governance.test.js",
   "knowledge.test.js",
   "lazy-sections-retry.test.js",
+  "lixinger-fs-update-20261214.test.js",
   "lixinger-industry.test.js",
   "lixinger-report-metrics.test.js",
   "m1-m2-hotfix-ui.test.js",

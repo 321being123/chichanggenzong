@@ -12,11 +12,11 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = path.join(__dirname, 'catalog', 'lixingerReportMetrics.txt');
-// 版本化快照：不同财报类型只能请求其对应公司接口声明的科目。
-const TYPE_FILE = path.join(__dirname, 'catalog', 'lixingerCompanyStatementTypes_20261113.txt');
-const LAYOUT_FILE = path.join(__dirname, 'catalog', 'lixingerCompanyStatementLayout_20261113.txt');
-const HIERARCHY_RULE_FILE = path.join(__dirname, 'catalog', 'statementHierarchyRules_20261123.txt');
-const HIERARCHY_RULE_VERSION = '2026-11-23';
+// 版本化快照：不同财报类型只能请求其对应公司接口声明的科目（2026-12-14 理杏仁 1.22.26 实测快照）。
+const TYPE_FILE = path.join(__dirname, 'catalog', 'lixingerCompanyStatementTypes_20261214.txt');
+const LAYOUT_FILE = path.join(__dirname, 'catalog', 'lixingerCompanyStatementLayout_20261214.txt');
+const HIERARCHY_RULE_FILE = path.join(__dirname, 'catalog', 'statementHierarchyRules_20261214.txt');
+const HIERARCHY_RULE_VERSION = '2026-12-14';
 
 // 市场 → 会计准则体系（落库时用于隔离两套科目）
 const MARKET_STANDARD = Object.freeze({ CN: 'CAS', HK: 'HKFRS' });

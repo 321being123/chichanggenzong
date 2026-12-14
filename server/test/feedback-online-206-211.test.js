@@ -470,7 +470,8 @@ async function test(name, fn) {
   // ---------- #211 ----------
   await test('#211 港股利润表毛利缩进与顺序修正 + 全表零顶层 subtotal + 去绛红色', () => {
     const presentation = require('../domain/statementPresentation');
-    const ruleText = read('server/dataAccess/catalog/statementHierarchyRules_20261123.txt');
+    const dict = require('../dataAccess/lixingerReportMetrics');
+    const ruleText = fs.readFileSync(dict.HIERARCHY_RULE_FILE, 'utf8');
     const lines = ruleText.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('#'));
 
     // 1. 全表不变量：所有市场/类型中不得存在顶层分组代表行被标成 subtotal（无 › 且 rep_group 非空）

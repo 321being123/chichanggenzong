@@ -500,11 +500,11 @@ assert.ok(utilsScript.includes('function appChartTooltip(') && holdingsCharts.sp
   await pCtx.stockAnalysisSetStatementFilter('periodType', 'all');
   assert.strictEqual(pCtx.stockAnalysisStatementFilters().periodType, 'quarter', '#104: 非法/已移除的报告期必须回退季报');
   assert.strictEqual(rendered.periods.length, 1);
-  const rulesText = fs.readFileSync(path.join(root, 'server', 'dataAccess', 'catalog', 'statementHierarchyRules_20261123.txt'), 'utf8');
+  const dict = require(path.join(root, 'server', 'dataAccess', 'lixingerReportMetrics'));
+  const rulesText = fs.readFileSync(dict.HIERARCHY_RULE_FILE, 'utf8');
   assert.ok(!rulesText.includes('|营业总成本|'), '#93: 利润表分组不得重复出现「营业总成本」');
   assert.ok(!rulesText.includes('|营业利润至利润总额|') && !rulesText.includes('|利润总额至净利润|'), '#94: 利润表分组标题不得使用晦涩的「X至Y」写法');
   assert.ok(!rulesText.includes('|营业外收支|') && !rulesText.includes('|其他损益|') && !rulesText.includes('|补充指标|') && rulesText.includes('|所得税费用|'), '#137: 已移除营业外收支/其他损益/补充指标冗余分组，保留所得税费用');
-  const dict = require(path.join(root, 'server', 'dataAccess', 'lixingerReportMetrics'));
   const pres = require(path.join(root, 'server', 'domain', 'statementPresentation'));
   for (const [mkt, tbl] of [
     ['CN', 'non_financial'], ['CN', 'bank'], ['CN', 'insurance'], ['CN', 'security'], ['CN', 'other_financial'],

@@ -4,7 +4,7 @@ const assert = require('assert');
 const dict = require('../dataAccess/lixingerReportMetrics');
 const official = require('../services/lixingerOfficial');
 const { pool } = require('../db/connection');
-const { migration194FinancialStatementTypeColumns } = require('../db/migrations/era11FinancialStatements');
+const { migration194FinancialStatementTypeColumns, migration259FinancialStatementFields20261214 } = require('../db/migrations/era11FinancialStatements');
 
 async function main() {
   const statementService = require('../services/stockStatementService');
@@ -135,6 +135,8 @@ async function main() {
     await client.query('BEGIN');
     await migration194FinancialStatementTypeColumns(client);
     await migration194FinancialStatementTypeColumns(client);
+    await migration259FinancialStatementFields20261214(client);
+    await migration259FinancialStatementFields20261214(client);
     const rows = await client.query(`SELECT table_name,column_name FROM information_schema.columns
       WHERE table_schema='fundamental' AND (table_name,column_name) IN
       (('statement_balance_cas','bs_cabwcb'),('statement_balance_cas','bs_tlaatc'),('statement_income_cas','ps_nii'))`);
@@ -180,7 +182,7 @@ async function main() {
         assert.strictEqual(equityRatio.values[0].value, 25);
         assert.strictEqual(equityRatio.unit, '%');
       }
-      if (kind === 'income') assert.strictEqual(payload.fields.find(field => field.code === 'ps.nii').section, '营业收入');
+      if (kind === 'income') assert.strictEqual(payload.fields.find(field => field.code === 'ps.nii').section, '营业总收入');
     }
     const selection = require('../repositories/stockSelectionRepository');
     await client.query(`INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close)

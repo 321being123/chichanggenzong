@@ -593,7 +593,7 @@ assert.strictEqual(field(singleValidFlow, 'ps.tp').values[0].comparison_reason, 
       }
     }
   }
-  assert.strictEqual(totalRuleCount, 2243, '11 类 × 3 表共 2,243 条目录记录必须全覆盖');
+  assert.strictEqual(totalRuleCount, 2360, '11 类 × 3 表共 2,360 条目录记录必须全覆盖（2026-12-14 快照）');
 
   const zeroRepPayload = buildStatementPayload({
     market: 'CN', type: 'balance', options: { compare: 'none' }, canonicalCode: '600519.SH',
@@ -629,19 +629,20 @@ assert.strictEqual(field(singleValidFlow, 'ps.tp').values[0].comparison_reason, 
     '代表行无可用金额时必须保留独立分组标题');
   assert.strictEqual(field(missingRepPayload, 'bs.ta').values[0].status, 'source_not_disclosed');
 
-  // 港股证券核验关系（2026-11-23）
+  // 港股证券核验关系（2026-12-14 同步：ps.iifa/ps.iifjv 已于理杏仁 1.22.26 移除，保留 ps.ii/ps.ie→ps.nii 与 ps.nfifb→ps.nfaci）
   const hkSecIncome = buildStatementPayload({
     market: 'HK', type: 'income', options: { compare: 'none' }, canonicalCode: '02611.HK',
     rows: [row({
       report_id: 60, source_code: 'lixinger_official', currency_code: 'HKD', source_currency: 'HKD',
-      ps_nii: 100, ps_ii: 150, ps_ie: -50, ps_iifaajv: 20, ps_iifa: 12, ps_iifjv: 8,
-      statement_coverage: { fs_table_type: 'security', requested_metric_codes: ['ps.nii', 'ps.ii', 'ps.ie', 'ps.iifaajv', 'ps.iifa', 'ps.iifjv'], returned_metric_codes: ['ps.nii', 'ps.ii', 'ps.ie', 'ps.iifaajv', 'ps.iifa', 'ps.iifjv'], complete: true },
+      ps_nii: 100, ps_ii: 150, ps_ie: -50, ps_nfaci: 40, ps_nfifb: 25,
+      statement_coverage: { fs_table_type: 'security', requested_metric_codes: ['ps.nii', 'ps.ii', 'ps.ie', 'ps.nfaci', 'ps.nfifb'], returned_metric_codes: ['ps.nii', 'ps.ii', 'ps.ie', 'ps.nfaci', 'ps.nfifb'], complete: true },
     })],
   });
   const hkSecRow = code => hkSecIncome.presentation.rows.find(r => r.kind === 'field' && r.code === code);
   assert.strictEqual(hkSecRow('ps.ii').parent_code, 'ps.nii');
   assert.strictEqual(hkSecRow('ps.ii').row_role, 'detail');
-  assert.strictEqual(hkSecRow('ps.iifa').parent_code, 'ps.iifaajv');
+  assert.strictEqual(hkSecRow('ps.ie').parent_code, 'ps.nii');
+  assert.strictEqual(hkSecRow('ps.nfifb').parent_code, 'ps.nfaci');
 
   // 候选与仅样本不得误升格
   const bankCandidate = buildStatementPayload({

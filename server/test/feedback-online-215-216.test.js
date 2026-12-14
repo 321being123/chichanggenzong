@@ -240,7 +240,8 @@ async function test(name, fn) {
       dividends: 116,
       snapshots: 1,
     };
-    const res = await runHkSingleStockRefresh({
+    const { TOXIC_FIXTURES } = require('./helpers/regression-harness');
+    const runCase = (overrides = {}, coverage = fakeCoverage) => runHkSingleStockRefresh({
       tsCode: '00762.HK',
       targetDate: '2026-12-06',
       expectedMarketDate: '2026-12-04',
@@ -249,11 +250,11 @@ async function test(name, fn) {
           getDatasetCursors: async () => new Map(),
           markDatasetSuccess: async (scope, ds, payload) => { marked.push({ scope, ds, payload }); },
         },
-        readHkCoverage: async () => fakeCoverage,
+        readHkCoverage: async () => coverage,
         inputs: {
           collectHkMarketData: async (gap, asOfDate) => {
             marketCalls.push({ gap, asOfDate });
-            return { ok: true, bars: 6522, valuations: 0, partial: true, coverageSegments: { valuation: [{ startDate: '2000-06-22', endDate: '2015-09-29' }], bars: [] } };
+            return { ok: true, bars: 6522, valuations: 0, partial: true, coverageSegments: { valuation: [{ startDate: '2000-06-22', endDate: '2015-09-29' }], bars: [] }, ...overrides };
           },
           collectOne: async (gap, asOfDate) => {
             factCalls.push({ gap, asOfDate });
@@ -261,10 +262,11 @@ async function test(name, fn) {
           },
         },
         hkSecurityAnalysis: {
-          refreshHkAnalysis: async () => ({ display: { analysis_version: 'v-test' } }),
+          refreshHkAnalysis: async () => ({ display: { analysis_version: TOXIC_FIXTURES.HEX64_ACCOUNT_ID } }),
         },
       },
     });
+    const res = await runCase();
     assert.strictEqual(marketCalls.length, 1, 'barsMinDate 已齐但 valuationMinDate 卡在 2015-09-30 时必须触发早年补齐');
     assert.strictEqual(marketCalls[0].gap.historyStartDate, '2000-06-22', '必须透传上市日 historyStartDate');
     assert.strictEqual(factCalls.length, 1, '必须触发财报补齐');
@@ -272,6 +274,20 @@ async function test(name, fn) {
     assert.strictEqual(factCalls[0].gap.historyStartDate, '2000-06-22');
     assert.ok(!marked.some(m => m.ds === 'full_history'), '估值补齐部分失败时不得把 full_history 标为完成');
     assert.strictEqual(res.ok, false, '必需域 valuation 失败时整单不得宣称 ok=true');
+    const empty = { partial: false, valuationBatchesEmpty: true };
+    for (const [changes, coverage] of [
+      [{ partial: false }, fakeCoverage],
+      [{ ...empty, partial: true }, fakeCoverage],
+      [empty, { ...fakeCoverage, valuationDate: '2026-11-20' }],
+      [empty, { ...fakeCoverage, valuationMinDate: '2015-09-28' }],
+    ]) {
+      assert.strictEqual((await runCase(changes, coverage)).ok, false);
+      assert.ok(!marked.some(m => m.ds === 'full_history'));
+    }
+    const done = await runCase(empty);
+    assert.strictEqual(done.ok, true, '完整查询且只有首笔估值之前为空，不应误报失败');
+    assert.strictEqual(done.stageComplete, true);
+    assert.strictEqual(marked.find(m => m.ds === 'full_history').payload.cursorPayload.emptyValuationThrough, '2015-09-29');
   });
 
   // ---------- #216-C：前端 JSDOM 渲染几何边界与无裁剪回归 ----------

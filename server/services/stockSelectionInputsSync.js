@@ -513,11 +513,22 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
   });
   let rawValuations = [];
   let partial = false;
+  let valuationBatchesEmpty = false;
   for (const segment of valuationSegments) {
     try {
-      const rows = await readStockValuationSeriesBatch({
+      const request = {
         codes: [meta.ts_code], startDate: segment.startDate, endDate: segment.endDate, fsTableType,
-      });
+      };
+      // 普通批量接口把不可用也返回为 []，不能据此认定历史前段为空。
+      if (requestedHistoryStart && valuationSegments.length === 1 && datasets.readStockValuationSeriesDetailed) {
+        const detail = await datasets.readStockValuationSeriesDetailed(request);
+        if (!detail?.complete) partial = true;
+        valuationBatchesEmpty = detail?.complete === true && detail.planned > 0
+          && detail.succeeded === detail.planned && detail.emptyBatches === detail.planned && detail.rows.length === 0;
+        rawValuations = rawValuations.concat(detail?.rows || []);
+        continue;
+      }
+      const rows = await readStockValuationSeriesBatch(request);
       rawValuations = rawValuations.concat(rows || []);
     } catch (error) {
       if (Array.isArray(error && error.partialRows)) {
@@ -622,6 +633,7 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
     ok,
     reason: ok ? undefined : (valuationSegments.length || barFetchSegments.length ? 'projection_returned_empty' : 'already_covered'),
     valuations: valuationWritten,
+    valuationBatchesEmpty,
     bars: barWritten,
     adjustments: adjustmentWritten,
     partial,

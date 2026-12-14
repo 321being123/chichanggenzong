@@ -391,6 +391,24 @@ async function main() {
       const barCall = calls.find(call => call[0] === 'bars');
       assert.strictEqual(barCall[1], '2026-11-08', '行情只补尾部 3 天');
       assert.strictEqual(result.valuations, 1);
+      for (const [detail, expected] of [
+        [null, false],
+        [{ complete: false, planned: 2, succeeded: 1, emptyBatches: 1, rows: [] }, false],
+        [{ complete: true, planned: 2, succeeded: 2, emptyBatches: 1, rows: [] }, false],
+        [{ complete: true, planned: 2, succeeded: 2, emptyBatches: 2, rows: [] }, true],
+      ]) {
+        const scan = await inputs.collectHkMarketData({ code: '00590.HK', historyStartDate: '1997-05-06' }, '2026-11-10', null, {
+          fsTableType: 'non_financial',
+          readMeta: async () => ({ instrument_id: 1, ts_code: '00590.HK', market: 'HK', currency_code: 'HKD' }),
+          loadHkCoverageDates: async () => ({ valuation: new Set(calendar), bars: new Set(calendar) }),
+          loadHkTradeCalendar: async () => calendar,
+          datasets: {
+            readStockValuationSeriesDetailed: async () => detail,
+            readStockDailySeries: async () => [],
+          },
+        });
+        assert.strictEqual(scan.valuationBatchesEmpty, expected);
+      }
     } finally {
       if (originalRepo) require.cache[repoPath] = originalRepo; else delete require.cache[repoPath];
       if (originalStore) require.cache[storePath] = originalStore; else delete require.cache[storePath];

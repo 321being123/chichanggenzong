@@ -199,6 +199,18 @@ async function runHkSingleStockRefresh(options = {}) {
   const attemptFailures = attemptFailuresByDomain(attempts);
   // 采集后重查本地事实：接口成功但没落库不算覆盖。
   coverage = await readCoverage(tsCode);
+  const marketResult = attempts.find(a => a.domain === 'hk_market')?.result;
+  const segments = marketResult?.coverageSegments?.valuation;
+  const prefix = segments?.length === 1 ? segments[0] : null;
+  // 仅豁免已完整查询的上市日至首笔估值前一天。保留真实起点，不补造早年估值。
+  const emptyValuationThrough = historyStartDate && !fullHistoryDone && marketResult?.ok === true
+    && marketResult.valuationBatchesEmpty === true && marketResult.partial === false
+    && attemptFailures.get('valuation') === 'valuations_not_written'
+    && prefix?.startDate === historyStartDate && prefix.endDate >= historyStartDate
+    && shiftIsoDate(prefix.endDate, 1) === coverage.valuationMinDate
+    && coverage.valuations > 0 && isDomainFresh('valuation', coverage, expectedMarketDate, targetDate)
+    ? prefix.endDate : null;
+  if (emptyValuationThrough) attemptFailures.delete('valuation');
   if (historyStartDate && !fullHistoryDone && !attemptFailures.has('bars') && !attemptFailures.has('valuation') && !attemptFailures.has('reports')) {
     await cursorsApi.markDatasetSuccess(scope, 'full_history', {
       lastSuccessDate: targetDate,
@@ -206,6 +218,7 @@ async function runHkSingleStockRefresh(options = {}) {
         historyStartDate,
         barsMinDate: coverage.barsMinDate || null,
         valuationMinDate: coverage.valuationMinDate || null,
+        ...(emptyValuationThrough ? { emptyValuationThrough } : {}),
         reportsMinDate: coverage.reportsMinDate || null,
       },
     });

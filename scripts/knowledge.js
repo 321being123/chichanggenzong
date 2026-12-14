@@ -97,8 +97,10 @@ function query(root, options) {
     ...evidence.map(e => e.file).filter(f => f.startsWith('docs/incidents/'))]);
   const hits = matchRoutes(map, options.text, targets);
   const read = new Map();
-  for (const r of hits) for (const file of r.read) {
-    read.set(file, unique([...(read.get(file) || []), ...(r.readSections?.[file] || [])]));
+  for (const r of hits) {
+    for (const file of r.read) {
+      read.set(file, unique([...(read.get(file) || []), ...(r.readSections?.[file] || [])]));
+    }
   }
   const intent = options.incident ? '事故' : options.rule ? '规则' : options.diff || options.base ? '差异'
     : options.text?.match(/归档|交接|部署|发布|设计|排错|修复|开发|修改/)?.[0] || '查询';

@@ -4,9 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-function normalize(filePath) {
-  return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-}
+const { normalize, globMatches } = require('./knowledge-paths');
 
 const RELEASE_METADATA_FILES = new Set(['package.json', 'package-lock.json', 'CHANGELOG.md', 'public/changelog.json']);
 // 专项 Skill 入口：仓库内版本化维护，缺失时不报错（旧分支/旧工作区仍可用），存在则严格校验。
@@ -51,16 +49,6 @@ function isReleaseMetadataOnly(rootDir, files) {
   return !normalized.some(file => releaseFileHasRuntimeChange(rootDir, file));
 }
 
-function globMatches(pattern, filePath) {
-  const escaped = normalize(pattern)
-    .replace(/[|\\{}()[\]^$+?.]/g, '\\$&')
-    .replace(/\*\*/g, ':::DOUBLE_STAR:::')
-    .replace(/\*/g, '[^/]*')
-    .replace(/:::DOUBLE_STAR:::\//g, '(?:.*/)?')
-    .replace(/:::DOUBLE_STAR:::/g, '.*');
-  return new RegExp(`^${escaped}$`).test(normalize(filePath));
-}
-
 function loadMap(rootDir, errors) {
   const mapPath = path.join(rootDir, 'governance', 'knowledge-map.json');
   if (!fs.existsSync(mapPath)) {
@@ -85,7 +73,7 @@ function collectEntryDocumentErrors(rootDir) {
   const entries = ['docs/知识索引.md', 'docs/技术架构.md', 'docs/生产部署流程.md'];
   const datedNote = /^(?:最后核对(?:日期)?[：:]\s*)?\d{4}-\d{2}-\d{2}/;
   const receiptStart = /^(?:发布回执|发布前记录|待发布补记|\d+\.\d+\.\d+\.\d+\s+(?:已|未|待)(?:发布|上线|部署))/;
-  const releaseNote = /发布回执|定版|(?:已|未|待)(?:发布|上线|部署)|\d+\.\d+\.\d+\.\d+/;
+  const releaseNote = /生产闭环|整合发布|发布回执|定版|(?:已|未|待)(?:发布|上线|部署)|\d+\.\d+\.\d+\.\d+/;
   for (const entry of entries) {
     const filePath = path.join(rootDir, entry);
     if (!fs.existsSync(filePath)) continue;
@@ -412,6 +400,28 @@ function runCheck({ rootDir = path.resolve(__dirname, '..'), changedFiles = [] }
   errors.push(...collectReadSectionErrors(rootDir, map));
   errors.push(...collectEntryDocumentErrors(rootDir));
   const files = [...new Set(changedFiles.map(normalize).filter(Boolean))];
+  const { checkDocuments } = require('./knowledge-documents');
+  const { evaluate, reviewChanges } = require('./knowledge');
+  const report = checkDocuments(rootDir, files);
+  errors.push(...report.errors);
+  const warnings = report.warnings;
+  const candidates = path.join(rootDir, 'governance/knowledge-cases.json');
+  if (fs.existsSync(candidates)) {
+    try {
+      errors.push(...evaluate(map, JSON.parse(fs.readFileSync(candidates, 'utf8'))));
+    } catch (e) { errors.push('检索样本无效 ' + e.message); }
+  }
+  for (const item of reviewChanges(map, files)) {
+    warnings.push('请复核 ' + item.file + (item.changed ? '（已改，核对语义）' : '（未改，说明理由）'));
+  }
+  // schemaVersion 1 的完整生产路由才声明文件依赖，旧版最小夹具仍可验证路径行为。
+  if (map.schemaVersion) {
+    const targets = new Set(map.routes.flatMap(r => [...(r.read || []), ...(r.update || [])]));
+    for (const item of map.reviewOnChange || []) targets.add(item.file);
+    for (const file of targets) {
+      if (!fs.existsSync(path.join(rootDir, file))) errors.push('路由文件缺失 ' + file);
+    }
+  }
   const releaseMetadataOnly = isReleaseMetadataOnly(rootDir, files);
   const matchedRoutes = [];
   for (const route of map.routes) {
@@ -429,7 +439,7 @@ function runCheck({ rootDir = path.resolve(__dirname, '..'), changedFiles = [] }
       }
     }
   }
-  return { ok: errors.length === 0, errors, matchedRoutes };
+  return { ok: errors.length === 0, errors, warnings, matchedRoutes };
 }
 
 function parseArgs(argv) {
@@ -504,6 +514,7 @@ function main() {
   for (const route of result.matchedRoutes) {
     console.log(`命中路由：${route.id}（${route.risk}）→ ${route.files.join('、')}`);
   }
+  for (const warning of result.warnings || []) console.warn('知识复核：' + warning);
   if (!result.ok) {
     for (const error of result.errors) console.error(`知识治理检查失败：${error}`);
     process.exit(1);
@@ -511,7 +522,6 @@ function main() {
   console.log(`知识治理检查通过：必需入口完整，命中 ${result.matchedRoutes.length} 条路由。`);
 }
 
-if (require.main === module) main();
 
 function collectSkillEntryErrors(rootDir) {
   const errors = [];
@@ -602,3 +612,5 @@ module.exports = {
   splitGitOutput,
   workingTreeFiles,
 };
+
+if (require.main === module) main();

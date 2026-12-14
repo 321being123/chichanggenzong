@@ -16,6 +16,8 @@
     "check:date": "node scripts/check-date-boundary.js",
     "audit:selection-g0": "node server/scripts/stockSelectionG0Audit.js",
     "audit:financial-health": "node server/scripts/auditFinancialReportHealth.js",
+    "knowledge:query": "node scripts/knowledge.js query",
+    "knowledge:health": "node scripts/knowledge.js health",
     "check:knowledge": "node scripts/check-knowledge.js",
     "check:regression": "node scripts/check-regression-quality.js",
     "check:guards": "node scripts/check-co-build-guards.js",

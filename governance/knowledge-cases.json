@@ -1,0 +1,392 @@
+[
+  {
+    "question": "后台页面筛选栏和日期框样式不一致，怎样统一并兼顾手机？",
+    "expect": [
+      "frontend"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/技术架构.md",
+        "#### 5.3.1 共用移动端规则"
+      ],
+      [
+        "docs/技术架构.md",
+        "### 5.0 反馈入口、筛选栏与日期控件"
+      ],
+      [
+        "docs/技术架构.md",
+        "### 5.1 全局业务表格规范"
+      ]
+    ]
+  },
+  {
+    "question": "意见反馈页面截图上传成功，但本地预览空白，应该检查什么？",
+    "expect": [
+      "feedback"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "### 5.2 图片保存与读取"
+      ],
+      [
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "### 13.14 三条线上反馈的实体修复（2026-10-25，0.8.4.39）"
+      ],
+      [
+        "docs/技术架构.md",
+        "## 12. 配置与敏感信息"
+      ],
+      [
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "### 4.2 权限矩阵"
+      ]
+    ]
+  },
+  {
+    "question": "站内通知换账号或同名重注册后，旧详情响应还会回来，应如何隔离？",
+    "expect": [
+      "notification-center"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "#### 14.12.4 整体复测后的局部修复（2026-10-26，本地未部署）"
+      ],
+      [
+        "docs/意见反馈与版本发布闭环研发方案_20261023.md",
+        "### 14.6 数据模型、删除账号与锁"
+      ],
+      [
+        "docs/技术架构.md",
+        "### 9.8 意见反馈与版本发布闭环（已实现；站内通知已随 0.8.4.42 生产上线）"
+      ]
+    ]
+  },
+  {
+    "question": "站内通知准备生产部署，迁移由谁执行，备份和运行开关怎么核对？",
+    "expect": [
+      "deployment",
+      "notification-center"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/生产部署流程.md",
+        "## 4. 服务器标准部署"
+      ],
+      [
+        "docs/技术架构.md",
+        "### 4.2 启动顺序"
+      ],
+      [
+        "docs/生产部署流程.md",
+        "## 2. 本地验证"
+      ]
+    ]
+  },
+  {
+    "question": "净值任务目标日差一天，PG DATE与UTC截日应该怎样处理？",
+    "expect": [
+      "date-time-boundary"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/日期时间统一治理研发方案_20260928.md",
+        "### 3.3 数据库边界"
+      ],
+      [
+        "docs/日期时间统一治理研发方案_20260928.md",
+        "### 3.1 三类值必须分开"
+      ],
+      [
+        "docs/技术架构.md",
+        "### 8.2.2 后台任务、质量和熔断不变量（P0-2～P0-7）"
+      ]
+    ]
+  },
+  {
+    "question": "分批处理还有剩余，任务完成能标成功并关闭数据质量告警吗？",
+    "expect": [
+      "task-quality-governance"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/decisions/ADR-0002-后台任务与数据质量不变量.md",
+        "## 决策"
+      ]
+    ]
+  },
+  {
+    "question": "A股IPO行业PE尚未披露，应该填零并关闭告警吗？",
+    "expect": [
+      "ipo-industry-enrichment"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/线上告警与异常整改开发方案_20261023.md",
+        "#### 正常等待披露的运营确认（2026-10-25，沿用0.8.4.38，无代码变更）"
+      ]
+    ]
+  },
+  {
+    "question": "转债股价满足强赎，但有不提前赎回公告，强赎锁定期内应怎样显示？",
+    "expect": [
+      "convertible-bond-redemption"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/可转债强赎公告解析与锁定期状态治理_研发方案_20260915.md",
+        "### 7.2 锁定期口径"
+      ],
+      [
+        "docs/可转债强赎公告解析与锁定期状态治理_研发方案_20260915.md",
+        "### 7.1 状态优先级与时间口径"
+      ],
+      [
+        "docs/可转债强赎公告解析与锁定期状态治理_研发方案_20260915.md",
+        "### 13.2 状态边界"
+      ]
+    ]
+  },
+  {
+    "question": "市场周期页面从收藏进入时报403，是否要放开账户权限？",
+    "expect": [
+      "market-cycle"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/技术架构.md",
+        "### 9.4 市场周期"
+      ]
+    ]
+  },
+  {
+    "question": "多Agent知识写入时，旧待发布与新上线回执冲突，应该直接覆盖吗？",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/知识库公共规则.md",
+        "## 6. 多Agent写入与整合顺序"
+      ],
+      [
+        "docs/知识库公共规则.md",
+        "## 7. 证据引用、替代与归档"
+      ]
+    ]
+  },
+  {
+    "question": "知识治理",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/知识索引.md",
+        "## 快速入口（按需读取）"
+      ]
+    ]
+  },
+  {
+    "question": "知识库治理",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/知识索引.md",
+        "## 快速入口（按需读取）"
+      ]
+    ]
+  },
+  {
+    "question": "知识索引",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/知识索引.md",
+        "## 快速入口（按需读取）"
+      ]
+    ]
+  },
+  {
+    "question": "知识路由",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/知识索引.md",
+        "## 快速入口（按需读取）"
+      ]
+    ]
+  },
+  {
+    "question": "任务卡归档",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/tasks/README.md",
+        "## 归档后的复核入口"
+      ]
+    ]
+  },
+  {
+    "question": "发布回执",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "reject": [
+      "database",
+      "api",
+      "background-job"
+    ],
+    "locate": [
+      [
+        "docs/知识索引.md",
+        "## 快速入口（按需读取）"
+      ]
+    ]
+  },
+  {
+    "question": "PB 投影默认开启吗",
+    "expect": [
+      "pb-projection"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/architecture/投资策略选股.md",
+        "## 投影读取"
+      ]
+    ]
+  },
+  {
+    "question": "课中作业",
+    "expect": [
+      "online-courses"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/在线课程与作业批改研发方案_20261205.md",
+        "## 5. 作业生命周期、完结互看双状态与双向站内通知详细设计"
+      ]
+    ]
+  },
+  {
+    "question": "课程视频如何控制访问",
+    "expect": [
+      "online-courses"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/在线课程与作业批改研发方案_20261205.md",
+        "## 6. 权限矩阵、课程人员范围与六项统一访问裁决"
+      ]
+    ]
+  },
+  {
+    "question": "如何修改 Markdown 编辑器",
+    "expect": [
+      "markdown-editor"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/Markdown编辑器整体优化与重构研发方案_20261205.md",
+        "## 1. 用户已确认的核心决策与一次性交付边界（2026-12-05 正式生效）"
+      ]
+    ]
+  },
+  {
+    "question": "某次反馈已经发布了吗",
+    "expect": [
+      "feedback",
+      "deployment"
+    ],
+    "reject": [],
+    "locate": [
+      [
+        "docs/生产部署流程.md",
+        "### 反馈核对与多人 / 多 Agent 发布交接（强制）"
+      ]
+    ]
+  },
+  {
+    "question": "",
+    "files": [
+      "docs/tasks/active/新任务.md"
+    ],
+    "expect": [
+      "knowledge-maintenance"
+    ]
+  },
+  {
+    "question": "查看这个项目的知识治理文档，看看有哪些可以优化的地方，以及可以提出你的更优秀的想法",
+    "expect": [
+      "knowledge-maintenance"
+    ],
+    "locate": [
+      [
+        "docs/知识库公共规则.md",
+        "### 8.5 本地查询与复核"
+      ]
+    ]
+  },
+  {
+    "question": "格雷厄姆选股规则",
+    "expect": [
+      "stock-selection",
+      "market-cycle"
+    ]
+  },
+  {
+    "question": "任务成功但数据质量仍缺失",
+    "expect": [
+      "task-quality-governance",
+      "background-job"
+    ]
+  }
+]

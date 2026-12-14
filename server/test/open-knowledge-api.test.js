@@ -564,6 +564,125 @@ async function main() {
       assert.strictEqual(revealRevoked.status, 400, '已吊销密钥不得再通过 reveal 复制');
       assert.strictEqual(revealRevoked.json.code, 'REVOKED_API_TOKEN');
     });
+
+    await run('8. #261 真实 PG 外部发文密钥重命名 + 历史无密文密钥一键换发（rotate）与越权隔离', async () => {
+      // 创建一个模拟迁移 257 之前的历史旧密钥（无密文且名称含「语雀」）
+      const legacyCreate = await httpRequest(baseUrl, 'POST', '/api/profile/api-tokens', {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+        body: { name: '本地语雀发文脚本' },
+      });
+      assert.strictEqual(legacyCreate.status, 201);
+      const legacyId = legacyCreate.json.item.token_id;
+      await pool.query('UPDATE public.user_api_tokens SET token_ciphertext = NULL WHERE token_id = $1::uuid', [legacyId]);
+
+      // 异主不得重命名或换发
+      const otherRename = await httpRequest(baseUrl, 'PATCH', `/api/profile/api-tokens/${legacyId}`, {
+        cookie: otherCookie,
+        headers: { Origin: baseUrl },
+        body: { name: '越权改名' },
+      });
+      assert.strictEqual(otherRename.status, 404);
+      const otherRotate = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${legacyId}/rotate`, {
+        cookie: otherCookie,
+        headers: { Origin: baseUrl },
+        body: {},
+      });
+      assert.strictEqual(otherRotate.status, 404);
+
+      // 本人重命名成功
+      const renamed = await httpRequest(baseUrl, 'PATCH', `/api/profile/api-tokens/${legacyId}`, {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+        body: { name: '本地语雀临时名' },
+      });
+      assert.strictEqual(renamed.status, 200);
+      assert.strictEqual(renamed.json.item.name, '本地语雀临时名');
+      assert.strictEqual(renamed.json.item.can_copy, false);
+
+      // 一键换发（不传名时自动去除「语雀」字样，自动吊销旧密钥并加密留存新密钥）
+      const rotated = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${legacyId}/rotate`, {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+        body: {},
+      });
+      assert.strictEqual(rotated.status, 201);
+      assert.strictEqual(rotated.json.revoked_token_id, legacyId);
+      assert.strictEqual(rotated.json.item.can_copy, true);
+      assert.ok(!rotated.json.item.name.includes('语雀'), '换发默认名应自动清除「语雀」字样');
+
+      // 新密钥支持 reveal 且与返回明文一致；旧密钥已被吊销不可再用
+      const revealedNew = await httpRequest(baseUrl, 'POST', `/api/profile/api-tokens/${rotated.json.item.token_id}/reveal`, {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+      });
+      assert.strictEqual(revealedNew.status, 200);
+      assert.strictEqual(revealedNew.json.token, rotated.json.token);
+
+      const oldBearer = await httpRequest(baseUrl, 'GET', '/api/open/knowledge/categories', {
+        headers: { Authorization: 'Bearer ' + legacyCreate.json.token },
+      });
+      assert.strictEqual(oldBearer.status, 401);
+      assert.strictEqual(oldBearer.json.code, 'REVOKED_API_TOKEN');
+    });
+
+    await run('9. #270 迁移 258：未手动排序分类默认按时间由近到远，首次拖拽后锁定手动顺序且不报 409', async () => {
+      // 给 writer 补齐投资笔记写权限以验证分类拖拽排序
+      await pool.query(
+        `INSERT INTO public.auth_member_roles (username, subject_id, role_code, granted_by)
+         VALUES ($1, $2::uuid, 'role.notes_author', 'test')
+         ON CONFLICT DO NOTHING`,
+        [writerName, writer.subject_id],
+      );
+      const catRes = await pool.query(
+        `INSERT INTO public.article_categories (name, sort_order, owner_username)
+         VALUES ($1, 99, $2) RETURNING id, manual_sort_enabled`,
+        ['排序测试分类_' + suffix, writerName],
+      );
+      const catId = catRes.rows[0].id;
+      createdCategoryIds.push(catId);
+      assert.strictEqual(catRes.rows[0].manual_sort_enabled, false, '新建分类默认 manual_sort_enabled=false');
+
+      const aOld = await pool.query(
+        `INSERT INTO public.articles (title, content, summary, category_id, status, share_token, author_username, author_subject_id, published_at, sort_order, article_kind, revision)
+         VALUES ('旧文章', 'old', 'old', $1, 'published', $2, $3, $4::uuid, '2026-11-01T00:00:00Z', 100, 'note', 1) RETURNING id`,
+        [catId, 'tok_old_' + suffix, writerName, writer.subject_id],
+      );
+      const aNew = await pool.query(
+        `INSERT INTO public.articles (title, content, summary, category_id, status, share_token, author_username, author_subject_id, published_at, sort_order, article_kind, revision)
+         VALUES ('新文章', 'new', 'new', $1, 'published', $2, $3, $4::uuid, '2026-12-13T10:00:00Z', 110, 'note', 1) RETURNING id`,
+        [catId, 'tok_new_' + suffix, writerName, writer.subject_id],
+      );
+      const oldId = aOld.rows[0].id;
+      const newId = aNew.rows[0].id;
+      createdArticleIds.push(oldId, newId);
+
+      // 1) 未调整过排序时，按时间由近到远排序（新文章在前，旧文章在后）
+      const listBefore = await httpRequest(baseUrl, 'GET', `/api/knowledge/articles?category_id=${catId}`, {
+        cookie: writerCookie,
+      });
+      assert.strictEqual(listBefore.status, 200);
+      assert.deepStrictEqual(listBefore.json.map(a => a.id), [newId, oldId], '未手动排序分类必须按发布时间由近到远排序');
+      const orderVer = listBefore.headers['x-order-version'];
+      assert.ok(orderVer, '应返回规范化的 X-Order-Version');
+
+      // 2) 手动拖拽把「旧文章」放到「新文章」前面（即便与 id 递增序相同，也不得弹回！）
+      const reord = await httpRequest(baseUrl, 'PUT', '/api/knowledge/articles/reorder', {
+        cookie: writerCookie,
+        headers: { Origin: baseUrl },
+        body: { category_id: catId, article_ids: [oldId, newId], expected_order_version: orderVer },
+      });
+      assert.strictEqual(reord.status, 200, '首次在未排序分类中拖拽不得报 409 ORDER_VERSION_CONFLICT');
+
+      const catAfter = await pool.query('SELECT manual_sort_enabled FROM public.article_categories WHERE id = $1', [catId]);
+      assert.strictEqual(catAfter.rows[0].manual_sort_enabled, true, '手动重排后该分类应标记 manual_sort_enabled=true');
+
+      const listAfter = await httpRequest(baseUrl, 'GET', `/api/knowledge/articles?category_id=${catId}`, {
+        cookie: writerCookie,
+      });
+      assert.strictEqual(listAfter.status, 200);
+      assert.deepStrictEqual(listAfter.json.map(a => a.id), [oldId, newId], '手动排序后必须严格保持用户拖拽顺序');
+    });
   } finally {
     await new Promise(resolve => server.close(resolve));
     // 精准清理本次测试数据，保持测试库干净

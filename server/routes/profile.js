@@ -187,6 +187,36 @@ router.post('/profile/api-tokens', requireLogin, apiTokenCreateLimit, asyncHandl
   }
 }));
 
+router.patch('/profile/api-tokens/:tokenId', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const result = await apiTokenService.renameMyToken(req.authUser, req.params.tokenId, req.body);
+    res.json(result);
+  } catch (err) {
+    if (err && err.status) {
+      const payload = { error: err.message };
+      if (err.code) payload.code = err.code;
+      return res.status(err.status).json(payload);
+    }
+    throw err;
+  }
+}));
+
+router.post('/profile/api-tokens/:tokenId/rotate', requireLogin, apiTokenCreateLimit, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  try {
+    const result = await apiTokenService.rotateMyToken(req.authUser, req.params.tokenId, req.body);
+    res.status(201).json(result);
+  } catch (err) {
+    if (err && err.status) {
+      const payload = { error: err.message };
+      if (err.code) payload.code = err.code;
+      return res.status(err.status).json(payload);
+    }
+    throw err;
+  }
+}));
+
 router.post('/profile/api-tokens/:tokenId/reveal', requireLogin, apiTokenRevealLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {

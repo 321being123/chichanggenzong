@@ -7995,7 +7995,7 @@
     },
     {
       "id": "GRAHAM-NCAV-TOTAL-LIABILITIES-001",
-      "title": "格雷厄姆低估选股净流动资产采用总负债口径（流动资产合计 - 负债合计 > 总市值，formulaVersion=graham-net-net-formula-v2），缺失负债合计时判 PENDING 不静默回退流动负债，且 Web 实时预热涵盖 graham_net_net_v1",
+      "title": "格雷厄姆低估选股净流动资产按用户修订保持流动负债合计口径（流动资产合计 - 流动负债合计 > 总市值，formulaVersion=graham-net-net-formula-v1），缺失流动负债合计时判 PENDING 不静默回退总负债，且保留金融企业免 TOAST 回查与 Web 实时预热涵盖 graham_net_net_v1",
       "implementation": {
         "file": "server/domain/stockSelectionGrahamRules.js",
         "symbol": "evaluateGrahamCandidate"
@@ -8003,7 +8003,11 @@
       "tests": [
         {
           "file": "server/test/feedback-online-247-265.test.js",
-          "pattern": "3. #250 格雷厄姆选股改用负债合计 (CA - TL > MC)、前端展示负债合计且预热覆盖格雷厄姆"
+          "pattern": "3. #250 格雷厄姆选股按流动负债合计 (CA - CL > MC) 判定且预热覆盖格雷厄姆"
+        },
+        {
+          "file": "server/test/feedback-online-266-271.test.js",
+          "pattern": "1. #250 格雷厄姆改回流动负债合计 (CA - CL > MC) 且前端列头展示流动负债合计"
         }
       ],
       "owner": "投资策略选股",

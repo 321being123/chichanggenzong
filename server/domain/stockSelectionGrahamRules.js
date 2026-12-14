@@ -21,7 +21,7 @@ const GRAHAM_PARAMS = Object.freeze({
   slotsPerMarket: 30,
   industryLimitRatio: 1,
   marketGate: 'off',
-  formulaVersion: 'graham-net-net-formula-v2',
+  formulaVersion: 'graham-net-net-formula-v1',
   adapterVersion: 'selection-adapter-v1',
   riskVersion: 'selection-risk-v1',
   industryVersion: 'selection-industry-v1',
@@ -100,14 +100,13 @@ function evaluateGrahamCandidate(facts = {}) {
   }
 
   const caScaled = parseScaledBigInt(facts.currentAssets);
-  const tlRaw = facts.totalLiabilities !== undefined ? facts.totalLiabilities : null;
-  const tlScaled = parseScaledBigInt(tlRaw);
   const clScaled = parseScaledBigInt(facts.currentLiabilities);
-  if (caScaled === null || tlScaled === null) {
+  const tlScaled = parseScaledBigInt(facts.totalLiabilities);
+  if (caScaled === null || clScaled === null) {
     const g01 = {
       code: 'G01',
       status: STATUS.PENDING,
-      reason: 'current_assets_or_total_liabilities_unavailable',
+      reason: 'current_assets_or_current_liabilities_unavailable',
     };
     return { status: STATUS.PENDING, g01, rules: [g01], metrics: null, rankingScore: null, reason: g01.reason };
   }
@@ -141,9 +140,9 @@ function evaluateGrahamCandidate(facts = {}) {
   }
 
   const caInValScaled = balCcy === valCcy ? caScaled : mulScaledBigInt(caScaled, fxScaled);
-  const tlInValScaled = balCcy === valCcy ? tlScaled : mulScaledBigInt(tlScaled, fxScaled);
-  const clInValScaled = clScaled === null ? null : (balCcy === valCcy ? clScaled : mulScaledBigInt(clScaled, fxScaled));
-  const ncavScaled = caInValScaled - tlInValScaled;
+  const clInValScaled = balCcy === valCcy ? clScaled : mulScaledBigInt(clScaled, fxScaled);
+  const tlInValScaled = tlScaled === null ? null : (balCcy === valCcy ? tlScaled : mulScaledBigInt(tlScaled, fxScaled));
+  const ncavScaled = caInValScaled - clInValScaled;
   const surplusScaled = ncavScaled - mcScaled;
   const passed = surplusScaled > 0n;
 
@@ -152,11 +151,11 @@ function evaluateGrahamCandidate(facts = {}) {
 
   const metrics = {
     currentAssetsRaw: scaledToNumber(caScaled, 2),
-    totalLiabilitiesRaw: scaledToNumber(tlScaled, 2),
-    currentLiabilitiesRaw: clScaled === null ? null : scaledToNumber(clScaled, 2),
+    currentLiabilitiesRaw: scaledToNumber(clScaled, 2),
+    totalLiabilitiesRaw: tlScaled === null ? null : scaledToNumber(tlScaled, 2),
     currentAssets: scaledToNumber(caInValScaled, 2),
-    totalLiabilities: scaledToNumber(tlInValScaled, 2),
-    currentLiabilities: clInValScaled === null ? null : scaledToNumber(clInValScaled, 2),
+    currentLiabilities: scaledToNumber(clInValScaled, 2),
+    totalLiabilities: tlInValScaled === null ? null : scaledToNumber(tlInValScaled, 2),
     ncav: scaledToNumber(ncavScaled, 2),
     totalMarketCap: scaledToNumber(mcScaled, 2),
     netNetSurplus: scaledToNumber(surplusScaled, 2),

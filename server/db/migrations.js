@@ -299,6 +299,7 @@ const MIGRATIONS = [
   { version: '255_course_audio_ppt_and_qa', up: () => require('./migrations/era27CourseAudioPptAndQa').migration255CourseAudioPptAndQa(pool) },
   { version: '256_knowledge_open_api', up: () => require('./migrations/era28OpenKnowledgeApi').migration256KnowledgeOpenApi(pool) },
   { version: '257_api_token_encrypted_copy', up: () => require('./migrations/era28OpenKnowledgeApi').migration257ApiTokenEncryptedCopy(pool) },
+  { version: '258_article_category_manual_sort', up: () => require('./migrations/era28OpenKnowledgeApi').migration258ArticleCategoryManualSort(pool) },
 ];
 
 async function ensureMigrationsTable() {

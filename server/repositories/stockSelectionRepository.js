@@ -1401,12 +1401,12 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
   const lateralMarketPredicate = marketFinancialCandidatePredicate('fr', mkt, 'balance');
   const marketUnverified = marketFinancialUnverifiedForMarket('r', mkt, 'balance', 'raw_r');
   const tushareCaExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_assets', '')::numeric` : 'NULL::numeric';
-  const tushareTlExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_liab', '')::numeric` : 'NULL::numeric';
+  const tushareClExpr = mkt === 'CN' ? `NULLIF(raw_r.raw_payload->>'total_cur_liab', '')::numeric` : 'NULL::numeric';
   // 币种口径与 stockStatementsRepository 一致：宽表 → facts → 原件声明，A 股再兜底 CNY。
   // financial_reports 没有 currency_code 列，宽表也没有 statement_coverage 列，两处都不能直接取。
   const grahamCurrencyExpr = `COALESCE(NULLIF(upper(trim(wide.currency_code)),''),
       NULLIF(upper(trim(f_ca.currency_code)),''),
-      NULLIF(upper(trim(f_tl.currency_code)),''),
+      NULLIF(upper(trim(f_cl.currency_code)),''),
       NULLIF(${payloadCurrencySql('r', 'raw_r')},''),
       ${mkt === 'CN' ? `'CNY'` : 'NULL'})`;
   // 金融企业判定：理杏仁口径的 fs_table_type 在库中不存在（实测 0 条），
@@ -1420,7 +1420,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
   // 金融企业本身无流动科目结构直接判 NOT_APPLICABLE，绝不再触发回表读 TOAST（#250 性能优化）。
   const isKnownFinancialExpr = `(trim(COALESCE(r.comp_type,'')) IN ('2','3','4') OR lower(COALESCE(r.payload_fs_table_type,'')) IN ('bank','insurance','security','other_financial'))`;
   const rawPayloadJoinGuard = mkt === 'CN'
-    ? `(NOT r.payload_meta_synced OR (NOT ${isKnownFinancialExpr} AND ((wide.bs_tca IS NULL AND f_ca.numeric_value IS NULL) OR (wide.bs_tl IS NULL AND f_tl.numeric_value IS NULL))))`
+    ? `(NOT r.payload_meta_synced OR (NOT ${isKnownFinancialExpr} AND ((wide.bs_tca IS NULL AND f_ca.numeric_value IS NULL) OR (wide.bs_tcl IS NULL AND f_cl.numeric_value IS NULL))))`
     : `(NOT r.payload_meta_synced)`;
 
   const { rows } = await exec(`
@@ -1433,9 +1433,9 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
            CASE WHEN ${marketUnverified} THEN NULL
                 ELSE COALESCE(wide.bs_tca, f_ca.numeric_value, ${tushareCaExpr}) END AS current_assets,
            CASE WHEN ${marketUnverified} THEN NULL
-                ELSE COALESCE(wide.bs_tl, f_tl.numeric_value, ${tushareTlExpr}) END AS total_liabilities,
+                ELSE COALESCE(wide.bs_tcl, f_cl.numeric_value, ${tushareClExpr}) END AS current_liabilities,
            CASE WHEN ${marketUnverified} THEN NULL
-                ELSE wide.bs_tcl END AS current_liabilities,
+                ELSE wide.bs_tl END AS total_liabilities,
            ((${unverifiedFinancialCurrencySql(grahamCurrencyExpr, 'r', 'raw_r')}) OR ${marketUnverified}) AS currency_unverified
       FROM (SELECT DISTINCT company_id FROM unnest($1::bigint[]) AS cid(company_id)) c
       CROSS JOIN LATERAL (
@@ -1456,7 +1456,7 @@ async function loadGrahamBalanceFacts({ companyIds, asOfDate, availableBefore, m
       ) r
       LEFT JOIN ${wideTable} wide ON wide.report_id = r.report_id
       LEFT JOIN fundamental.financial_facts f_ca ON f_ca.report_id = r.report_id AND f_ca.metric_code = 'total_current_assets'
-      LEFT JOIN fundamental.financial_facts f_tl ON f_tl.report_id = r.report_id AND f_tl.metric_code = 'total_liabilities'
+      LEFT JOIN fundamental.financial_facts f_cl ON f_cl.report_id = r.report_id AND f_cl.metric_code = 'total_current_liabilities'
       LEFT JOIN fundamental.financial_reports raw_r ON raw_r.report_id = r.report_id AND ${rawPayloadJoinGuard}
   `, [companyIds, asOfDate, availableBefore || null]);
 

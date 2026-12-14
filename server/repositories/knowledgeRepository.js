@@ -25,6 +25,7 @@ async function listCategories(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
     `SELECT id, name, parent_id, sort_order,
+            COALESCE(manual_sort_enabled, false) AS manual_sort_enabled,
             COALESCE(owner_username = $1, false) AS can_manage
        FROM article_categories
        ORDER BY sort_order, id`,
@@ -62,10 +63,18 @@ async function readCategoryOwner(params, tx) {
 async function findCategoryById(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
-    'SELECT id, name, parent_id, owner_username FROM article_categories WHERE id=$1',
+    'SELECT id, name, parent_id, owner_username, COALESCE(manual_sort_enabled, false) AS manual_sort_enabled FROM article_categories WHERE id=$1',
     [params.id],
   );
   return rows[0] || null;
+}
+
+async function markCategoryManualSortEnabled(params, tx) {
+  const runner = tx || pool;
+  await runner.query(
+    'UPDATE article_categories SET manual_sort_enabled = TRUE WHERE id = $1',
+    [params.id],
+  );
 }
 
 async function findCategoriesByName(params, tx) {
@@ -827,6 +836,7 @@ module.exports = {
   readArticleStatusAndPublished,
   readCategoryOwner,
   findCategoryById,
+  markCategoryManualSortEnabled,
   findCategoriesByName,
   lockExternalArticleLinkKey,
   findExternalArticleLink,

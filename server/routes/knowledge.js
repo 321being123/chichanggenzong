@@ -195,7 +195,13 @@ function projectArticleActions(article, req, username) {
 }
 
 function computeOrderVersion(rows) {
-  const sig = (rows || []).map(function (r) {
+  const normalized = (rows || []).slice().sort(function (a, b) {
+    const sa = Number(a && a.sort_order != null ? a.sort_order : 0);
+    const sb = Number(b && b.sort_order != null ? b.sort_order : 0);
+    if (sa !== sb) return sa - sb;
+    return Number(a && a.id ? a.id : 0) - Number(b && b.id ? b.id : 0);
+  });
+  const sig = normalized.map(function (r) {
     return String(r.id) + ':' + String(r.sort_order == null ? '' : r.sort_order);
   }).join(',');
   return crypto.createHash('sha256').update(sig).digest('hex').slice(0, 16);
@@ -533,11 +539,17 @@ router.get('/articles', optionalLogin, asyncHandler(async (req, res) => {
       where += (where ? 'AND ' : 'WHERE ') + 'a.id = ANY($' + (params.length + 1) + '::int[]) ';
       params.push(hitIds);
     }
-    // 列表不返回 share_token（P0-2.5）；#251：全部文章按最新时间倒序，选中具体分类按手动 sort_order 排序
+    // 列表不返回 share_token（P0-2.5）；#251/#270：全部文章及未手动调整过排序的分类均按时间由近到远排序，
+    // 仅已手动调整过排序（manual_sort_enabled=true）的分类按 sort_order 手动排序。
+    let orderBy = 'latest';
+    if (categoryId) {
+      const catMeta = await knowledgeRepository.findCategoryById({ id: categoryId });
+      if (catMeta && catMeta.manual_sort_enabled) orderBy = 'manual';
+    }
     const rawRows = await knowledgeRepository.listArticles({
       where,
       values: params,
-      orderBy: categoryId ? 'manual' : 'latest',
+      orderBy,
     });
     res.setHeader('X-Order-Version', computeOrderVersion(rawRows));
     const linkRows = rawRows.length
@@ -772,6 +784,9 @@ router.put('/articles/reorder', requireLogin, requireNotesWrite, asyncHandler(as
 
     for (let i = 0; i < orderedIds.length; i++) {
       await knowledgeRepository.updateArticleSortOrder({ sortOrder: slots[i], id: orderedIds[i] }, client);
+    }
+    if (categoryId !== null) {
+      await knowledgeRepository.markCategoryManualSortEnabled({ id: categoryId }, client);
     }
     const nextOrderVersion = computeOrderVersion(simulated);
     await txControl.commit(client);

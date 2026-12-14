@@ -414,28 +414,38 @@
         html += '<a class="crs-pill-btn" href="/?main=courses&course=' + encodeURIComponent(ed.courseId) + '&lesson=' + encodeURIComponent(ed.lessonId) + '&tab=calibrate" target="_blank" rel="noopener noreferrer">前台预览与校准时间轴 ↗</a>';
       }
       html += '</div>';
-      html += '<label class="crs-checkbox-label crs-mt-sm"><input type="checkbox" id="acrs-pack-replace-lecture" checked> 同步用课程包内的语雀精校文稿覆盖下方「配套图文讲义」</label>';
+      html += '<label class="crs-checkbox-label crs-mt-sm"><input type="checkbox" id="acrs-pack-replace-lecture" checked> 同步用课程包内的精校文稿覆盖下方「配套图文讲义」</label>';
     }
     html += '</div>';
 
-    // 区块 3：配套图文讲义（全宽独立编辑区）
+    // 区块 3 & 4：配套图文讲义 / 课后作业题目与模板（标签切换，避免双编辑器纵向平铺，修复 #266）
+    var activeContentTab = ed.contentTab === 'homework' ? 'homework' : 'lecture';
     html += '<div class="crs-divider"></div>';
-    html += '<div class="crs-editor-section">';
-    html += '<h4 class="crs-section-heading">配套图文讲义</h4>';
+    html += '<div class="crs-editor-section crs-editor-tabbed-section">';
+    html += '<div class="crs-tabs crs-editor-content-tabs" role="tablist" aria-label="课时内容编辑切换">';
+    html += '<button type="button" role="tab" class="crs-tab-btn' + (activeContentTab === 'lecture' ? ' active' : '') + '"'
+      + ' id="acrs-tab-lecture" aria-selected="' + (activeContentTab === 'lecture' ? 'true' : 'false') + '" aria-controls="acrs-ls-panel-lecture"'
+      + ' data-acrs-act="switch-lesson-tab" data-lesson-tab="lecture">配套图文讲义</button>';
+    html += '<button type="button" role="tab" class="crs-tab-btn' + (activeContentTab === 'homework' ? ' active' : '') + '"'
+      + ' id="acrs-tab-homework" aria-selected="' + (activeContentTab === 'homework' ? 'true' : 'false') + '" aria-controls="acrs-ls-panel-homework"'
+      + ' data-acrs-act="switch-lesson-tab" data-lesson-tab="homework">课后作业题目与模板</button>';
+    html += '</div>';
+
+    html += '<div class="crs-editor-tab-panel" id="acrs-ls-panel-lecture" role="tabpanel" aria-labelledby="acrs-tab-lecture"'
+      + (activeContentTab === 'lecture' ? '' : ' hidden') + '>';
     html += '<p class="crs-field-hint crs-section-hint">支持所见即所得与 Markdown 排版，可直接粘贴截图自动压缩上传。</p>';
     html += '<div class="crs-editor-host crs-editor-host--lg" id="acrs-ls-lecture-host"></div>';
     html += '</div>';
 
-    // 区块 4：课后作业题目与模板（全宽独立编辑区）
-    html += '<div class="crs-divider"></div>';
-    html += '<div class="crs-editor-section">';
-    html += '<h4 class="crs-section-heading">课后作业题目与模板</h4>';
+    html += '<div class="crs-editor-tab-panel" id="acrs-ls-panel-homework" role="tabpanel" aria-labelledby="acrs-tab-homework"'
+      + (activeContentTab === 'homework' ? '' : ' hidden') + '>';
     html += '<p class="crs-field-hint crs-section-hint" id="acrs-ls-prompt-hint">'
       + (ed.assignmentMode === 'none'
           ? '当前课后作业要求为「无作业」，学员端不会展示作业区；如提前编写题目，保存后仍会为您保留。'
           : '填写本节作业要求或答题模板，学员进入「课后作业」页签即可看到。')
       + '</p>';
     html += '<div class="crs-editor-host crs-editor-host--md" id="acrs-ls-prompt-host"></div>';
+    html += '</div>';
     html += '</div>';
 
     // 底部操作栏
@@ -1275,6 +1285,25 @@
       }
       if (act === 'close-lesson-editor') {
         P.closeLessonEditor();
+        return;
+      }
+      if (act === 'switch-lesson-tab' && state.lessonEditor) {
+        var nextTab = btn.getAttribute('data-lesson-tab') === 'homework' ? 'homework' : 'lecture';
+        state.lessonEditor.contentTab = nextTab;
+        var lecBtn = root.querySelector('#acrs-tab-lecture');
+        var hwBtn = root.querySelector('#acrs-tab-homework');
+        var lecPanel = root.querySelector('#acrs-ls-panel-lecture');
+        var hwPanel = root.querySelector('#acrs-ls-panel-homework');
+        if (lecBtn) {
+          lecBtn.classList.toggle('active', nextTab === 'lecture');
+          lecBtn.setAttribute('aria-selected', nextTab === 'lecture' ? 'true' : 'false');
+        }
+        if (hwBtn) {
+          hwBtn.classList.toggle('active', nextTab === 'homework');
+          hwBtn.setAttribute('aria-selected', nextTab === 'homework' ? 'true' : 'false');
+        }
+        if (lecPanel) lecPanel.hidden = nextTab !== 'lecture';
+        if (hwPanel) hwPanel.hidden = nextTab !== 'homework';
         return;
       }
       if (act === 'upload-media-pack' && state.lessonEditor && state.lessonEditor.lessonId) {

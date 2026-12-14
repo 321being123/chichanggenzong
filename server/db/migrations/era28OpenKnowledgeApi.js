@@ -53,7 +53,30 @@ async function migration257ApiTokenEncryptedCopy(dbPool = defaultPool) {
   `);
 }
 
+// 迁移 258（线上反馈 #270）：文章分类记录是否已手动调整过排序；
+// 未调整过排序的分类按发布/更新时间由近到远排序，已手动调整过的分类保持 sort_order 手动排序。
+async function migration258ArticleCategoryManualSort(dbPool = defaultPool) {
+  await dbPool.query(`
+    ALTER TABLE public.article_categories
+      ADD COLUMN IF NOT EXISTS manual_sort_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+
+    UPDATE public.article_categories c
+       SET manual_sort_enabled = TRUE
+     WHERE COALESCE(c.manual_sort_enabled, FALSE) = FALSE
+       AND EXISTS (
+         SELECT 1
+           FROM public.articles a1
+           JOIN public.articles a2
+             ON a2.category_id = a1.category_id
+            AND a2.id > a1.id
+          WHERE a1.category_id = c.id
+            AND a1.sort_order > a2.sort_order
+       );
+  `);
+}
+
 module.exports = {
   migration256KnowledgeOpenApi,
   migration257ApiTokenEncryptedCopy,
+  migration258ArticleCategoryManualSort,
 };

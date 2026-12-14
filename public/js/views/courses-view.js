@@ -151,8 +151,20 @@
     }
     if (status === 'needs_revision') return '<span class="crs-badge crs-badge--revision">↩ 待订正重交</span>';
     if (status === 'submitted') return '<span class="crs-badge crs-badge--submitted">待老师批改</span>';
-    if (status === 'draft') return '<span class="crs-badge">草稿中</span>';
+    if (status === 'draft') return '<span class="crs-badge" title="已保存作业草稿，尚未正式提交">作业未提交</span>';
     return '';
+  }
+
+  function apPlayIconSvg(isPlaying) {
+    if (isPlaying) {
+      return '<svg class="crs-ap-play-ico" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">'
+        + '<rect x="6.5" y="5" width="4" height="14" rx="1"/>'
+        + '<rect x="13.5" y="5" width="4" height="14" rx="1"/>'
+        + '</svg>';
+    }
+    return '<svg class="crs-ap-play-ico" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">'
+      + '<path d="M8 5.5v13l11-6.5z"/>'
+      + '</svg>';
   }
 
   function reviewResultBadge(result) {
@@ -284,9 +296,11 @@
     }
     html += '</div>';
 
+    var isPlayingNow = !!(apRuntime.audioEl && !apRuntime.audioEl.paused);
     html += '<div class="crs-ap-controls">';
-    html += '<button type="button" class="crs-ap-play-btn" id="crs-ap-play-btn" data-crs-act="ap-toggle-play" aria-label="播放或暂停">'
-      + (apRuntime.audioEl && !apRuntime.audioEl.paused ? '⏸' : '▶') + '</button>';
+    html += '<button type="button" class="crs-ap-play-btn" id="crs-ap-play-btn" data-crs-act="ap-toggle-play" data-state="'
+      + (isPlayingNow ? 'playing' : 'paused') + '" aria-label="' + (isPlayingNow ? '暂停播放' : '开始播放') + '">'
+      + apPlayIconSvg(isPlayingNow) + '</button>';
     html += '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-skip" data-delta="-15">-15s</button>';
     html += '<button type="button" class="crs-pill-btn crs-btn-sm" data-crs-act="ap-skip" data-delta="15">+15s</button>';
     html += '<span class="crs-ap-time" id="crs-ap-time">' + fmtSec(apRuntime.audioEl ? apRuntime.audioEl.currentTime : 0) + ' / ' + fmtSec(ap.durationSec) + '</span>';
@@ -1492,11 +1506,19 @@
 
       audioEl.addEventListener('play', function () {
         var b = document.getElementById('crs-ap-play-btn');
-        if (b) b.textContent = '⏸';
+        if (b) {
+          b.innerHTML = apPlayIconSvg(true);
+          b.setAttribute('data-state', 'playing');
+          b.setAttribute('aria-label', '暂停播放');
+        }
       });
       audioEl.addEventListener('pause', function () {
         var b = document.getElementById('crs-ap-play-btn');
-        if (b) b.textContent = '▶';
+        if (b) {
+          b.innerHTML = apPlayIconSvg(false);
+          b.setAttribute('data-state', 'paused');
+          b.setAttribute('aria-label', '开始播放');
+        }
       });
       audioEl.addEventListener('timeupdate', function () {
         var cur = audioEl.currentTime || 0;

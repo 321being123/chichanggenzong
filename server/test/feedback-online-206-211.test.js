@@ -282,17 +282,26 @@ async function test(name, fn) {
 
     const indexHtml = read('public/index.html');
     const htmlDom = new JSDOM(indexHtml);
-    const topIconIds = [
-      'ks-edit-cancel', 'ks-studio-drawer-toggle', 'ks-studio-wide-toggle',
-      'ks-studio-outline-toggle', 'ks-studio-fullscreen-toggle',
-      'ks-import-url', 'ks-import-file', 'ks-export-pdf', 'ks-export-md',
-    ];
+    // #271：顶栏直接保留返回、抽屉与「更多工具」纯 SVG 图标按钮，其余次要工具收纳进 #ks-studio-more-menu 下拉菜单
+    const topIconIds = ['ks-edit-cancel', 'ks-studio-drawer-toggle', 'ks-studio-more-btn'];
     for (const id of topIconIds) {
       const btn = htmlDom.window.document.getElementById(id);
       assert.ok(btn, `顶栏按钮 #${id} 应存在`);
       assert.ok(btn.querySelector('svg'), `顶栏辅助按钮 #${id} 须使用 SVG 图标`);
       assert.strictEqual(btn.textContent.trim(), '', `顶栏辅助按钮 #${id} 不得混排文字`);
       assert.ok(btn.getAttribute('title') && btn.getAttribute('aria-label'), `顶栏辅助按钮 #${id} 须具备 title 与 aria-label`);
+    }
+    const moreMenu = htmlDom.window.document.getElementById('ks-studio-more-menu');
+    assert.ok(moreMenu && moreMenu.classList.contains('hidden'), '#271 更多工具菜单默认须折叠隐藏');
+    const collapsedItemIds = [
+      'ks-studio-wide-toggle', 'ks-studio-outline-toggle', 'ks-studio-fullscreen-toggle',
+      'ks-import-url', 'ks-import-file', 'ks-export-pdf', 'ks-export-md',
+    ];
+    for (const id of collapsedItemIds) {
+      const btn = moreMenu.querySelector('#' + id);
+      assert.ok(btn, `次要工具按钮 #${id} 应收纳在 #ks-studio-more-menu 内`);
+      assert.ok(btn.querySelector('svg'), `次要工具按钮 #${id} 须带 SVG 图标`);
+      assert.ok(btn.getAttribute('title') && btn.getAttribute('aria-label'), `次要工具按钮 #${id} 须具备 title 与 aria-label`);
     }
     assert.strictEqual(htmlDom.window.document.getElementById('ks-save-draft').textContent.trim(), '保存草稿', '保留主按钮文字：保存草稿');
     assert.strictEqual(htmlDom.window.document.getElementById('ks-publish').textContent.trim(), '发布文章', '保留主按钮文字：发布文章');

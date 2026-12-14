@@ -353,7 +353,16 @@
   border-radius: 8px;
   padding: 12px 14px;
   background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
+.hub-art-card:hover,
+.hub-art-card:focus-visible {
+  border-color: var(--primary, #2563eb);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
+  outline: none;
+}
+.hub-art-card:hover .hub-art-title-btn { color: var(--primary, #2563eb); }
 .hub-art-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hub-art-rel {
   font-size: 11px;

@@ -324,7 +324,7 @@ function ssRenderRuleScope(state) {
   var heroDesc = ssEl('ss-hero-desc');
   if (heroDesc) {
     heroDesc.textContent = isGraham
-      ? '格雷厄姆净流动资产法（G01）：筛选流动资产合计 − 负债合计（总负债） − 总市值 > 0 的深度低估标的，按净流动资产盈余占市值比降序排列。'
+      ? '格雷厄姆净流动资产法（G01）：筛选流动资产合计 − 流动负债合计 − 总市值 > 0 的深度低估标的，按净流动资产盈余占市值比降序排列。'
       : '按低 PB、十年出现过高 PB、有现金分红、净资产达标四项条件筛股；A股与港股各自独立排名，每个市场最多 30 只等权席位。仅供研究参考，不构成投资建议。';
   }
 }
@@ -550,7 +550,7 @@ function ssRenderCandidates(state) {
       return '<tr data-ss-code="' + ssEsc(item.code) + '" tabindex="0"><td class="text-right">' + ssEsc(order) + '</td><td><button type="button" class="ss-stock-link" data-ss-analysis="' + ssEsc(item.code) + '">' + ssEsc(item.name || item.code) + '</button><div class="ss-sub">' + ssEsc(item.code) + '</div></td><td>' + industry + '</td>'
         + '<td>' + ssEsc(gm.periodEnd || (item.detail && item.detail.periodEnd) || '--') + '</td>'
         + '<td class="text-right">' + fmtYi(gm.currentAssets) + '</td>'
-        + '<td class="text-right">' + fmtYi(gm.totalLiabilities != null ? gm.totalLiabilities : gm.currentLiabilities) + '</td>'
+        + '<td class="text-right">' + fmtYi(gm.currentLiabilities) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.ncav) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.totalMarketCap) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.netNetSurplus) + surplusPct + '</td>'
@@ -566,7 +566,7 @@ function ssRenderCandidates(state) {
       + '<td class="text-right">' + (item.currentPb === null ? '--' : Number(item.currentPb).toFixed(3)) + '</td><td class="text-right">' + (item.historicalPbMin === null || item.historicalPbMin === undefined ? '--' : Number(item.historicalPbMin).toFixed(3) + ' ~ ' + (item.historicalPbMax === null ? '--' : Number(item.historicalPbMax).toFixed(3))) + '</td><td class="text-right">' + ratio + '</td><td class="text-right">' + (item.currentPe === null ? '--' : Number(item.currentPe).toFixed(2)) + '</td><td class="text-right">' + product + '</td><td class="text-right">' + (item.dividendYield === null ? '--' : (Number(item.dividendYield) * 100).toFixed(2) + '%') + '</td><td class="text-right">' + (item.equityCny === null ? '--' : (Number(item.equityCny) / 1e8).toFixed(1) + ' 亿') + '</td><td class="text-right">' + [item.pbRank, item.peRank, item.dividendRank].map(function (v) { return v === null || v === undefined ? '--' : v; }).join(' / ') + '</td><td class="text-right">' + (item.totalScore === null || item.totalScore === undefined ? '--' : item.totalScore) + '</td><td>' + status + (personal ? '<div class="ss-sub">' + personal + '</div>' : '') + (reasons ? '<div class="ss-sub">' + reasons + '</div>' : '') + '</td><td>' + ssIndustryAction(item) + '</td></tr>';
   }).join('');
   var theadHtml = isGraham
-    ? '<tr><th class="text-right">排名</th><th>代码/名称</th><th>行业</th><th>财报期</th><th class="text-right">流动资产合计</th><th class="text-right">负债合计</th><th class="text-right">净流动资产(NCAV)</th><th class="text-right">总市值</th><th class="text-right">净流动资产盈余</th><th class="text-right">市值/净流动资产</th><th class="text-right">PB</th><th class="text-right">PE(TTM)</th><th class="text-right">股息率</th><th>状态/操作</th></tr>'
+    ? '<tr><th class="text-right">排名</th><th>代码/名称</th><th>行业</th><th>财报期</th><th class="text-right">流动资产合计</th><th class="text-right">流动负债合计</th><th class="text-right">净流动资产(NCAV)</th><th class="text-right">总市值</th><th class="text-right">净流动资产盈余</th><th class="text-right">市值/净流动资产</th><th class="text-right">PB</th><th class="text-right">PE(TTM)</th><th class="text-right">股息率</th><th>状态/操作</th></tr>'
     : '<tr><th class="text-right">名次</th><th>证券</th><th>' + ssHelp('行业', '按来源批次冻结的分类体系、版本和行业代码识别；缺失时不能按行业排除。') + '</th><th class="text-right">' + ssHelp('PB', '当前来源批次的市净率；缺值显示“—”，不当作 0。') + '</th><th class="text-right">十年 PB 区间</th><th class="text-right">' + ssHelp('正极值比', '最近十年有效正 PB 的最高值 ÷ 最低值；覆盖不足或无有效正值时不评估。') + '</th><th class="text-right">' + ssHelp('PE（TTM）', '滚动十二个月市盈率，按来源批次的财务可见性冻结；亏损/零利润不伪造为低 PE。') + '</th><th class="text-right">' + ssHelp('PB×PE', '仅当 PB 超过阈值且 PE（TTM）为正时计算；直接 PB 阈值通过、PE 缺失、非正或口径不一致时显示“—”，不表示读取失败。') + '</th><th class="text-right">' + ssHelp('股息率', '按来源批次冻结的股息率；缺失显示“—”，不混入另行估算值。') + '</th><th class="text-right">净资产（人民币）</th><th class="text-right">三项名次</th><th class="text-right">总分</th><th>结论</th><th>操作</th></tr>';
   root.innerHTML = '<div class="biz-table-scroll"><table class="biz-table"><thead>' + theadHtml + '</thead><tbody>' + rows + '</tbody></table></div><div class="ss-list-foot">已显示 ' + list.length + ' / ' + state.candidateTotal + ' 只<button class="btn btn-outline btn-sm" id="ss-load-more"' + (list.length >= state.candidateTotal ? ' disabled' : '') + '>加载更多</button></div>';
   var newViewport = root.querySelector('.biz-table-scroll'); if (newViewport && oldScrollLeft !== null) newViewport.scrollLeft = oldScrollLeft;
@@ -669,8 +669,8 @@ function ssRenderDetail(state) {
     var g01 = rules.G01 || {};
     var ncav = candidate.ncav != null ? candidate.ncav : (candidate.detail && candidate.detail.ncav);
     var surplusRatio = candidate.ncavSurplusRatio != null ? candidate.ncavSurplusRatio : (g01.value != null ? g01.value : null);
-    rows = '<tr><td>G01 净流动资产（NCAV）</td><td>' + ssEsc(g01.status || candidate.filterStatus || '--') + '</td><td>' + ssEsc(g01.reason || '流动资产合计 − 负债合计 − 总市值 > 0') + '</td><td class="text-right">' + (surplusRatio === null || surplusRatio === undefined ? '--' : (Number(surplusRatio) * 100).toFixed(2) + '%') + '</td></tr>' +
-      (ncav != null ? '<tr><td>净流动资产值</td><td>参考</td><td>流动资产合计 − 负债合计</td><td class="text-right">' + Number(ncav).toFixed(2) + '</td></tr>' : '');
+    rows = '<tr><td>G01 净流动资产（NCAV）</td><td>' + ssEsc(g01.status || candidate.filterStatus || '--') + '</td><td>' + ssEsc(g01.reason || '流动资产合计 − 流动负债合计 − 总市值 > 0') + '</td><td class="text-right">' + (surplusRatio === null || surplusRatio === undefined ? '--' : (Number(surplusRatio) * 100).toFixed(2) + '%') + '</td></tr>' +
+      (ncav != null ? '<tr><td>净流动资产值</td><td>参考</td><td>流动资产合计 − 流动负债合计</td><td class="text-right">' + Number(ncav).toFixed(2) + '</td></tr>' : '');
   } else {
     var labels = { R01: '当前 PB', R02: '十年 PB', R04: '股息率', R05: '净资产' };
     rows = ['R01', 'R02', 'R04', 'R05'].map(function (code) { var rule = rules[code] || {}; return '<tr><td>' + ssEsc(labels[code]) + '</td><td>' + ssEsc(rule.status || '--') + '</td><td>' + ssEsc(rule.reason || '') + '</td><td class="text-right">' + (rule.value === null || rule.value === undefined ? '--' : Number(rule.value).toFixed(4)) + '</td></tr>'; }).join('');

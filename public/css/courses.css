@@ -1602,11 +1602,29 @@
   height: 40px;
   border-radius: 50%;
   border: 0;
+  padding: 0;
   background: var(--primary, #164488);
   color: #ffffff;
   font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.crs-ap-play-ico {
+  display: block;
+  flex: none;
+}
+
+.crs-editor-content-tabs {
+  margin-bottom: 12px;
+}
+
+.crs-editor-tab-panel[hidden] {
+  display: none !important;
 }
 
 .crs-ap-time {
@@ -2123,6 +2141,11 @@
 @media (max-width: 760px) {
   .crs-ex-check-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .crs-ap-play-btn {
+    width: 44px;
+    height: 44px;
   }
 
   .crs-ap-play-btn,

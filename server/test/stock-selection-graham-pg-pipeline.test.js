@@ -180,8 +180,8 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     assert.ok(cn, 'A股必须取到资产负债表事实');
     assert.strictEqual(Number(cn.reportId), Number(cnPlainReport), 'A股必须命中同一 report_id');
     assert.strictEqual(Number(cn.currentAssets), 10000000, 'A股流动资产必须来自 statement_balance_cas');
-    assert.strictEqual(Number(cn.totalLiabilities), 5500000, 'A股总负债必须来自 statement_balance_cas.bs_tl');
-    assert.strictEqual(Number(cn.currentLiabilities), 4000000, 'A股流动负债参考字段保留来自 statement_balance_cas');
+    assert.strictEqual(Number(cn.currentLiabilities), 4000000, 'A股流动负债必须来自 statement_balance_cas.bs_tcl');
+    assert.strictEqual(Number(cn.totalLiabilities), 5500000, 'A股总负债参考字段保留来自 statement_balance_cas.bs_tl');
     assert.strictEqual(cn.currency, 'CNY', '币种以宽表为准，不能取原件的 USD 声明');
     assert.strictEqual(cn.currencyUnverified, false, 'tushare 来源不参与港股币种屏蔽');
 
@@ -191,7 +191,7 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     const bankEval = GRAHAM.evaluateGrahamCandidate({
       market: 'CN', asOfDate: AS_OF, tsCode: cnBank.code,
       hasBalanceReport: true, reportId: bank.reportId,
-      currentAssets: bank.currentAssets, totalLiabilities: bank.totalLiabilities,
+      currentAssets: bank.currentAssets, currentLiabilities: bank.currentLiabilities,
       totalMarketCap: '1000000', balanceCurrency: bank.currency, valuationCurrency: 'CNY',
       fsTableType: bank.fsTableType,
     });
@@ -201,17 +201,17 @@ async function insertHkfrsWide(client, { reportId, companyId, sourceId, tca, tcl
     // 3) 一般商业缺科目保持缺失，判 PENDING 而不是伪造 0，也不是不适用
     const gap = cnFacts.get(String(cnGapId));
     assert.strictEqual(gap.currentAssets, null, '缺科目必须保留 null');
-    assert.strictEqual(gap.totalLiabilities, null, '缺科目必须保留 null');
+    assert.strictEqual(gap.currentLiabilities, null, '缺科目必须保留 null');
     assert.strictEqual(gap.fsTableType, null, '一般商业不能带金融类型');
     const gapEval = GRAHAM.evaluateGrahamCandidate({
       market: 'CN', asOfDate: AS_OF, tsCode: cnGap.code,
       hasBalanceReport: true, reportId: gap.reportId,
-      currentAssets: gap.currentAssets, totalLiabilities: gap.totalLiabilities,
+      currentAssets: gap.currentAssets, currentLiabilities: gap.currentLiabilities,
       totalMarketCap: '1000000', balanceCurrency: gap.currency, valuationCurrency: 'CNY',
       fsTableType: gap.fsTableType,
     });
     assert.strictEqual(gapEval.status, STATUS.PENDING, '缺科目必须判待补');
-    assert.strictEqual(gapEval.reason, 'current_assets_or_total_liabilities_unavailable');
+    assert.strictEqual(gapEval.reason, 'current_assets_or_current_liabilities_unavailable');
 
     // 4) 港股同一 report_id 取数
     const hk = hkFacts.get(String(hkHkdId));

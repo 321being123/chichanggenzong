@@ -163,6 +163,13 @@
         main.appendChild(scopesWrap);
       }
 
+      if (item.status === 'active' && !item.can_copy) {
+        var legacyHint = document.createElement('div');
+        legacyHint.className = 'profile-token-legacy-hint';
+        legacyHint.textContent = '该历史密钥创建于加密留存上线前，无法直接再次复制；点击右侧「重新生成」将换发支持随时复制的新密钥并自动吊销旧密钥。';
+        main.appendChild(legacyHint);
+      }
+
       row.appendChild(main);
 
       if (item.status === 'active') {
@@ -178,7 +185,25 @@
             copyExistingProfileApiToken(item.token_id, item.name, copyBtn);
           });
           actionsWrap.appendChild(copyBtn);
+        } else {
+          var rotateBtn = document.createElement('button');
+          rotateBtn.type = 'button';
+          rotateBtn.className = 'btn btn-primary btn-sm profile-token-rotate-btn';
+          rotateBtn.textContent = '重新生成';
+          rotateBtn.addEventListener('click', function () {
+            rotateProfileApiToken(item.token_id, item.name, rotateBtn);
+          });
+          actionsWrap.appendChild(rotateBtn);
         }
+
+        var renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'btn btn-outline btn-sm profile-token-rename-btn';
+        renameBtn.textContent = '重命名';
+        renameBtn.addEventListener('click', function () {
+          openRenameProfileApiTokenModal(item.token_id, item.name);
+        });
+        actionsWrap.appendChild(renameBtn);
 
         var revokeBtn = document.createElement('button');
         revokeBtn.type = 'button';
@@ -430,6 +455,81 @@
     }
   }
 
+  async function openRenameProfileApiTokenModal(tokenId, currentName) {
+    if (typeof global.projectModal !== 'function' || !global.siteApi) return;
+    var defaultName = String(currentName || '').replace(/语雀/g, '').replace(/\s+/g, ' ').trim() || '本地发文脚本';
+    var renamed = await global.projectModal({
+      title: '重命名外部发文密钥',
+      confirmText: '保存名称',
+      buildContent: function (body) {
+        var field = document.createElement('div');
+        field.className = 'project-modal-field';
+        var label = document.createElement('label');
+        label.setAttribute('for', 'api-token-rename-input');
+        label.textContent = '密钥用途名称';
+        var input = document.createElement('input');
+        input.id = 'api-token-rename-input';
+        input.type = 'text';
+        input.maxLength = 80;
+        input.placeholder = '例如：本地自动发文脚本';
+        input.value = defaultName;
+        field.appendChild(label);
+        field.appendChild(input);
+        body.appendChild(field);
+
+        var errBox = document.createElement('div');
+        errBox.id = 'api-token-rename-error';
+        errBox.className = 'profile-token-form-error';
+        errBox.hidden = true;
+        body.appendChild(errBox);
+      },
+      onConfirm: async function (body) {
+        var input = body.querySelector('#api-token-rename-input');
+        var errBox = body.querySelector('#api-token-rename-error');
+        var nextName = input ? input.value.trim() : '';
+        if (!nextName) {
+          if (errBox) { errBox.textContent = '请填写密钥用途名称'; errBox.hidden = false; }
+          return false;
+        }
+        if (errBox) { errBox.textContent = ''; errBox.hidden = true; }
+        var res = await global.siteApi.patch('/api/profile/api-tokens/' + encodeURIComponent(tokenId), { name: nextName });
+        if (!res || !res.ok) {
+          if (errBox) { errBox.textContent = (res && res.payload && res.payload.error) || '保存名称失败，请稍后重试'; errBox.hidden = false; }
+          return false;
+        }
+        return res.payload;
+      },
+    });
+    if (renamed && renamed.ok) {
+      toast('密钥名称已更新');
+      await loadProfileApiTokens();
+    }
+  }
+
+  async function rotateProfileApiToken(tokenId, currentName, triggerBtn) {
+    if (typeof global.projectConfirm !== 'function' || !global.siteApi) return;
+    var suggestedName = String(currentName || '').replace(/语雀/g, '').replace(/\s+/g, ' ').trim() || '本地发文脚本';
+    var confirmed = await global.projectConfirm(
+      '重新生成将自动吊销当前旧密钥，并沿用原权限生成支持随时复制的新密钥（名称将更新为「' + suggestedName + '」）。确定继续吗？',
+      { title: '重新生成外部发文密钥', confirmText: '确认重新生成' }
+    );
+    if (!confirmed) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      var res = await global.siteApi.post('/api/profile/api-tokens/' + encodeURIComponent(tokenId) + '/rotate', { name: suggestedName });
+      if (!res || !res.ok || !res.payload || !res.payload.token) {
+        toast((res && res.payload && res.payload.error) || '重新生成失败，请稍后重试');
+        return;
+      }
+      await loadProfileApiTokens();
+      showCreatedTokenModal(res.payload.token, res.payload.item);
+    } catch (_) {
+      toast('重新生成失败，请稍后重试');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   async function revokeProfileApiToken(tokenId, tokenName) {
     if (typeof global.projectConfirm !== 'function') return;
     var confirmed = await global.projectConfirm(
@@ -459,6 +559,8 @@
   global.loadProfileApiTokens = loadProfileApiTokens;
   global.clearProfileApiTokens = clearProfileApiTokens;
   global.openCreateApiTokenModal = openCreateApiTokenModal;
+  global.openRenameProfileApiTokenModal = openRenameProfileApiTokenModal;
+  global.rotateProfileApiToken = rotateProfileApiToken;
   global.copyExistingProfileApiToken = copyExistingProfileApiToken;
   global.revokeProfileApiToken = revokeProfileApiToken;
 })(window);

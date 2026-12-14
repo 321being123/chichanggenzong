@@ -2184,7 +2184,8 @@ input[type="search"] {
 .profile-token-scope-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 400; color: var(--text-primary); cursor: pointer; min-height: 28px; line-height: 1.4; }
 .project-modal-field .profile-token-scope-check input[type="checkbox"],
 .profile-token-scope-check input[type="checkbox"] { width: 16px; height: 16px; min-width: 16px; min-height: 16px; padding: 0; margin: 0; flex: none; accent-color: var(--primary); cursor: pointer; }
-.profile-token-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.profile-token-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+.profile-token-legacy-hint { font-size: 12px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning-border); border-radius: var(--r-sm); padding: 6px 10px; line-height: 1.5; }
 .smart-toolbar-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .smart-status-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .smart-status-del-btn { height: 24px; min-height: 24px; padding: 0 8px; font-size: 11px; color: var(--danger); border-color: var(--danger-border, #fecaca); background: var(--bg-surface); }
@@ -2722,7 +2723,7 @@ input[type="search"] {
   .profile-token-item { flex-direction: column; align-items: stretch; }
   .profile-token-actions { width: 100%; }
   .profile-token-actions .btn { flex: 1; min-height: 44px; }
-  .profile-token-revoke-btn, .profile-token-copy-btn, #profile-api-token-create-btn { min-height: 44px; }
+  .profile-token-revoke-btn, .profile-token-copy-btn, .profile-token-rename-btn, .profile-token-rotate-btn, #profile-api-token-create-btn { min-height: 44px; }
   .project-modal-field .profile-token-scope-check,
   .profile-token-scope-check { min-height: 44px; }
   .smart-status-del-btn { min-height: 36px; padding: 0 10px; font-size: 12px; }

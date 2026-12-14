@@ -66,6 +66,22 @@ async function findTokenCipherByIdAndSubject(params, tx) {
   return rows[0] || null;
 }
 
+async function renameTokenBySubject(params, tx) {
+  const runner = tx || pool;
+  const { rows } = await runner.query(
+    `UPDATE public.user_api_tokens
+        SET name = $3
+      WHERE token_id = $1::uuid
+        AND subject_id = $2::uuid
+        AND revoked_at IS NULL
+      RETURNING token_id::text AS token_id, subject_id::text AS subject_id, username,
+                name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at,
+                (token_ciphertext IS NOT NULL AND token_ciphertext <> '') AS has_ciphertext`,
+    [params.tokenId, params.subjectId, params.name],
+  );
+  return rows[0] || null;
+}
+
 async function revokeTokenBySubject(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
@@ -76,6 +92,62 @@ async function revokeTokenBySubject(params, tx) {
     [params.tokenId, params.subjectId],
   );
   return rows[0] || null;
+}
+
+async function rotateTokenBySubject(params, tx) {
+  const ownClient = !tx;
+  const client = tx || await pool.connect();
+  try {
+    if (ownClient) await client.query('BEGIN');
+    const existingRes = await client.query(
+      `SELECT token_id::text AS token_id, subject_id::text AS subject_id, username,
+              name, token_prefix, scopes, expires_at, revoked_at
+         FROM public.user_api_tokens
+        WHERE token_id = $1::uuid AND subject_id = $2::uuid
+        FOR UPDATE`,
+      [params.oldTokenId, params.subjectId],
+    );
+    const existing = existingRes.rows[0] || null;
+    if (!existing || existing.revoked_at) {
+      if (ownClient) await client.query('ROLLBACK');
+      return { ok: false, reason: existing ? 'revoked' : 'not_found' };
+    }
+    await client.query(
+      `UPDATE public.user_api_tokens
+          SET revoked_at = now()
+        WHERE token_id = $1::uuid AND subject_id = $2::uuid AND revoked_at IS NULL`,
+      [params.oldTokenId, params.subjectId],
+    );
+    const nextName = params.name || existing.name;
+    const nextScopes = Array.isArray(params.scopes) && params.scopes.length ? params.scopes : existing.scopes;
+    const nextExpiresAt = params.hasExplicitExpiresAt ? params.expiresAt : existing.expires_at;
+    const insRes = await client.query(
+      `INSERT INTO public.user_api_tokens
+        (token_id, subject_id, username, name, token_prefix, token_hash, token_ciphertext, scopes, expires_at)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::text[], $9)
+       RETURNING token_id::text AS token_id, subject_id::text AS subject_id, username,
+                 name, token_prefix, scopes, expires_at, revoked_at, last_used_at, created_at,
+                 (token_ciphertext IS NOT NULL AND token_ciphertext <> '') AS has_ciphertext`,
+      [
+        params.newTokenId,
+        params.subjectId,
+        params.username,
+        nextName,
+        params.tokenPrefix,
+        params.tokenHash,
+        params.tokenCiphertext || null,
+        nextScopes,
+        nextExpiresAt || null,
+      ],
+    );
+    if (ownClient) await client.query('COMMIT');
+    return { ok: true, previous: existing, created: insRes.rows[0] };
+  } catch (err) {
+    if (ownClient) await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    if (ownClient) client.release();
+  }
 }
 
 async function findTokenWithUserByHash(params, tx) {
@@ -109,7 +181,9 @@ module.exports = {
   countActiveTokensBySubject,
   insertToken,
   findTokenCipherByIdAndSubject,
+  renameTokenBySubject,
   revokeTokenBySubject,
+  rotateTokenBySubject,
   findTokenWithUserByHash,
   touchTokenLastUsed,
 };

@@ -139,6 +139,112 @@ async function createMyToken(authUser, body) {
   };
 }
 
+async function renameMyToken(authUser, tokenId, body) {
+  const subjectId = authUser && authUser.subject_identity;
+  const username = authUser && authUser.username;
+  if (!subjectId || !username) {
+    throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
+  }
+  if (!canManageOwnTokens(authUser)) {
+    throw contract.createDomainError(403, '当前账号没有文章写作权限', 'FORBIDDEN');
+  }
+  if (!contract.isValidUuid(tokenId)) {
+    throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
+  }
+  const name = String((body && body.name) || '').trim();
+  if (!name) {
+    throw contract.createDomainError(400, '请填写密钥名称', 'INVALID_TOKEN_NAME');
+  }
+  if (name.length > 80) {
+    throw contract.createDomainError(400, '密钥名称不能超过 80 字', 'INVALID_TOKEN_NAME');
+  }
+  const updated = await apiTokenRepository.renameTokenBySubject({
+    tokenId: String(tokenId).trim(),
+    subjectId,
+    name,
+  });
+  if (!updated) {
+    throw contract.createDomainError(404, '有效密钥不存在或无权操作', 'TOKEN_NOT_FOUND');
+  }
+  await auditLog(
+    username,
+    'ks_api_token_rename',
+    updated.token_prefix,
+    `重命名外部发文密钥为「${updated.name}」（${updated.token_prefix}...）`,
+  ).catch(() => {});
+  return { ok: true, item: projectTokenRow(updated) };
+}
+
+async function rotateMyToken(authUser, tokenId, body) {
+  const subjectId = authUser && authUser.subject_identity;
+  const username = authUser && authUser.username;
+  if (!subjectId || !username) {
+    throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
+  }
+  if (!canManageOwnTokens(authUser)) {
+    throw contract.createDomainError(403, '当前账号没有文章写作权限', 'FORBIDDEN');
+  }
+  if (!contract.isValidUuid(tokenId)) {
+    throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
+  }
+  const existing = await apiTokenRepository.findTokenCipherByIdAndSubject({
+    tokenId: String(tokenId).trim(),
+    subjectId,
+  });
+  if (!existing) {
+    throw contract.createDomainError(404, '密钥不存在或无权操作', 'TOKEN_NOT_FOUND');
+  }
+  if (existing.revoked_at) {
+    throw contract.createDomainError(400, '已吊销的密钥无法重新生成，请直接新建密钥', 'REVOKED_API_TOKEN');
+  }
+  const available = contract.listAvailableScopesForUser(grantedOf(authUser)).map(item => item.scope);
+  const existingScopes = Array.isArray(existing.scopes) ? existing.scopes : [];
+  const nextScopes = existingScopes.filter(s => available.includes(s));
+  const finalScopes = nextScopes.length ? nextScopes : available.slice();
+
+  const rawProvidedName = body && body.name !== undefined ? String(body.name || '').trim() : '';
+  const cleanedOldName = String(existing.name || '').replace(/语雀/g, '').replace(/\s+/g, ' ').trim();
+  const nextName = rawProvidedName || cleanedOldName || '本地发文脚本';
+  if (nextName.length > 80) {
+    throw contract.createDomainError(400, '密钥名称不能超过 80 字', 'INVALID_TOKEN_NAME');
+  }
+
+  const rawToken = contract.TOKEN_PREFIX + crypto.randomBytes(24).toString('hex');
+  const newTokenId = crypto.randomUUID();
+  const tokenPrefix = contract.computeTokenPrefix(rawToken);
+  const tokenHash = contract.computeTokenHash(rawToken);
+  const tokenCiphertext = encryptTokenForCopy(rawToken);
+
+  const rotated = await apiTokenRepository.rotateTokenBySubject({
+    oldTokenId: String(tokenId).trim(),
+    newTokenId,
+    subjectId,
+    username,
+    name: nextName,
+    tokenPrefix,
+    tokenHash,
+    tokenCiphertext,
+    scopes: finalScopes,
+    hasExplicitExpiresAt: false,
+  });
+  if (!rotated || !rotated.ok) {
+    throw contract.createDomainError(409, '原密钥已变更或已吊销，请刷新后重试', 'TOKEN_ROTATE_CONFLICT');
+  }
+  await auditLog(
+    username,
+    'ks_api_token_rotate',
+    tokenPrefix,
+    `换发外部发文密钥「${nextName}」（旧 ${rotated.previous.token_prefix}... → 新 ${tokenPrefix}...）`,
+  ).catch(() => {});
+
+  return {
+    ok: true,
+    token: rawToken,
+    item: projectTokenRow(rotated.created),
+    revoked_token_id: rotated.previous.token_id,
+  };
+}
+
 async function revokeMyToken(authUser, tokenId) {
   const subjectId = authUser && authUser.subject_identity;
   const username = authUser && authUser.username;
@@ -263,6 +369,8 @@ module.exports = {
   canManageOwnTokens,
   listMyTokens,
   createMyToken,
+  renameMyToken,
+  rotateMyToken,
   revealMyToken,
   revokeMyToken,
   authenticateBearerToken,

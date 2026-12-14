@@ -262,6 +262,7 @@
       hasMediaPack: isEdit ? Boolean(lesson.hasMediaPack) : false,
       mediaUpdatedAt: isEdit ? (lesson.mediaUpdatedAt || null) : null,
       assignmentMode: isEdit ? (lesson.assignmentMode || 'none') : 'none',
+      contentTab: 'lecture',
       lectureMarkdown: isEdit ? (lesson.lectureMarkdown || '') : '',
       assignmentPromptMd: isEdit ? (lesson.assignmentPromptMd || '') : '',
     };

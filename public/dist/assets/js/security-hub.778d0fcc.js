@@ -283,10 +283,11 @@
     var cards = list.map(function (a) {
       var date = String(a.published_at || a.updated_at || '').slice(0, 10);
       var rel = a.relation_label ? '<span class="hub-art-rel">' + esc(a.relation_label) + '</span>' : '';
-      return '<div class="hub-art-card" data-hub-article-id="' + Number(a.id) + '">'
+      var titleStr = a.title || '无标题';
+      return '<div class="hub-art-card" data-hub-article-id="' + Number(a.id) + '" role="link" tabindex="0" aria-label="阅读文章：' + esc(titleStr) + '">'
         + '<div class="hub-art-card-head">'
         + rel
-        + '<button type="button" class="hub-art-title-btn" data-act="securityHubOpenArticle" data-arg1="' + Number(a.id) + '" data-arg2="' + esc(hostId) + '">' + esc(a.title || '无标题') + '</button>'
+        + '<button type="button" class="hub-art-title-btn" data-act="securityHubOpenInKnowledge" data-arg1="' + Number(a.id) + '">' + esc(titleStr) + '</button>'
         + '</div>'
         + (a.summary ? '<p class="hub-art-sum">' + esc(a.summary) + '</p>' : '')
         + '<div class="hub-art-meta"><span>' + esc(a.author_nickname || a.author_username || '匿名') + '</span>'
@@ -301,6 +302,26 @@
       ? '<div class="hub-articles-more"><button type="button" class="btn btn-outline btn-sm" data-act="securityHubLoadMoreArticles">查看更多（还有 ' + (count - list.length) + ' 篇）</button></div>'
       : '';
     el.innerHTML = head + '<div class="hub-art-list">' + cards + '</div>' + more;
+    if (!el.__hubCardNavBound) {
+      el.__hubCardNavBound = true;
+      el.addEventListener('click', function (e) {
+        var card = e.target && e.target.closest ? e.target.closest('.hub-art-card[data-hub-article-id]') : null;
+        if (!card || !el.contains(card)) return;
+        if (e.target.closest('.hub-inline-reader') || e.target.closest('button, a, input, textarea, select, label')) return;
+        var sel = typeof window.getSelection === 'function' ? String(window.getSelection() || '').trim() : '';
+        if (sel) return;
+        var aid = Number(card.getAttribute('data-hub-article-id'));
+        if (aid > 0) securityHubOpenInKnowledge(aid);
+      });
+      el.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        var card = e.target && e.target.closest ? e.target.closest('.hub-art-card[data-hub-article-id]') : null;
+        if (!card || e.target !== card) return;
+        e.preventDefault();
+        var aid = Number(card.getAttribute('data-hub-article-id'));
+        if (aid > 0) securityHubOpenInKnowledge(aid);
+      });
+    }
   }
 
   function mentionBoxHtml(boxKey) {

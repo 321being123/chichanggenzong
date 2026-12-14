@@ -173,12 +173,12 @@ async function main() {
     });
   });
 
-  await run('3. #250 格雷厄姆选股改用负债合计 (CA - TL > MC)、前端展示负债合计且预热覆盖格雷厄姆', async () => {
+  await run('3. #250 格雷厄姆选股按流动负债合计 (CA - CL > MC) 判定且预热覆盖格雷厄姆', async () => {
     const graham = require('../domain/stockSelectionGrahamRules');
-    assert.strictEqual(graham.GRAHAM_PARAMS.formulaVersion, 'graham-net-net-formula-v2');
+    assert.strictEqual(graham.GRAHAM_PARAMS.formulaVersion, 'graham-net-net-formula-v1');
 
-    // 高长期负债样本（地产/基建）：按旧公式 CA-CL=700 > MC=400 会误入选；按新公式 CA-TL=150 <= 400 必须淘汰
-    const highLongTermDebt = graham.evaluateGrahamCandidate({
+    // 按流动负债合计公式：CA=1000, CL=300 => NCAV=700 > MC=400 应入选（即使总负债=850）
+    const currentLiabPass = graham.evaluateGrahamCandidate({
       market: 'CN',
       asOfDate: '2026-12-11',
       tsCode: '600376.SH',
@@ -192,45 +192,45 @@ async function main() {
       balanceCurrency: 'CNY',
       valuationCurrency: 'CNY',
     });
-    assert.strictEqual(highLongTermDebt.status, 'FAIL', '高长期负债公司必须被总负债公式淘汰');
-    assert.strictEqual(highLongTermDebt.metrics.ncav, 150);
-    assert.strictEqual(highLongTermDebt.metrics.totalLiabilities, 850);
+    assert.strictEqual(currentLiabPass.status, 'PASS', '流动资产 - 流动负债 > 总市值必须入选');
+    assert.strictEqual(currentLiabPass.metrics.ncav, 700);
+    assert.strictEqual(currentLiabPass.metrics.currentLiabilities, 300);
 
-    // 真实 Net-Net 样本：CA=1000, TL=400 => NCAV=600 > MC=450 应入选
-    const trueNetNet = graham.evaluateGrahamCandidate({
+    // 流动负债偏高样本：CA=1000, CL=700 => NCAV=300 <= MC=450 必须淘汰
+    const currentLiabFail = graham.evaluateGrahamCandidate({
       market: 'CN',
       asOfDate: '2026-12-11',
       tsCode: '000001.SZ',
       hasBalanceReport: true,
       totalMarketCap: 450,
       currentAssets: 1000,
-      currentLiabilities: 200,
-      totalLiabilities: 400,
+      currentLiabilities: 700,
+      totalLiabilities: 750,
       isFinancialCompany: false,
       periodEnd: '2026-09-30',
       balanceCurrency: 'CNY',
       valuationCurrency: 'CNY',
     });
-    assert.strictEqual(trueNetNet.status, 'PASS', '流动资产 - 负债合计 > 总市值必须入选');
-    assert.strictEqual(trueNetNet.metrics.ncav, 600);
+    assert.strictEqual(currentLiabFail.status, 'FAIL', '流动资产 - 流动负债 <= 总市值必须淘汰');
+    assert.strictEqual(currentLiabFail.metrics.ncav, 300);
 
-    // 缺失 totalLiabilities 不得静默回退到 currentLiabilities
-    const missingTl = graham.evaluateGrahamCandidate({
+    // 缺失 currentLiabilities 不得静默回退到 totalLiabilities
+    const missingCl = graham.evaluateGrahamCandidate({
       market: 'CN',
       asOfDate: '2026-12-11',
       tsCode: '000002.SZ',
       hasBalanceReport: true,
       totalMarketCap: 400,
       currentAssets: 1000,
-      currentLiabilities: 200,
-      totalLiabilities: null,
+      currentLiabilities: null,
+      totalLiabilities: 200,
       isFinancialCompany: false,
       periodEnd: '2026-09-30',
       balanceCurrency: 'CNY',
       valuationCurrency: 'CNY',
     });
-    assert.strictEqual(missingTl.status, 'PENDING', '缺失负债合计必须判 PENDING');
-    assert.strictEqual(missingTl.rules[0].reason, 'current_assets_or_total_liabilities_unavailable');
+    assert.strictEqual(missingCl.status, 'PENDING', '缺失流动负债合计必须判 PENDING');
+    assert.strictEqual(missingCl.rules[0].reason, 'current_assets_or_current_liabilities_unavailable');
 
     // 验证 prewarmRealtimeScreenOnce 在未指定 strategyCode 时同时预热默认策略与格雷厄姆策略
     const svc = require('../services/stockSelectionService');

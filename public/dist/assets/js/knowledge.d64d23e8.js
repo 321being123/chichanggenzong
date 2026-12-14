@@ -1837,12 +1837,48 @@ function initKnowledgeEvents() {
       ksState.editor.setMode(btn.getAttribute('data-ks-mode'));
     });
   }
+  // 顶栏「更多工具」折叠菜单（#271 收纳次要工具按钮，保持编辑顶栏简洁）
+  function ksCloseStudioMoreMenu() {
+    var menu = ksEl('ks-studio-more-menu');
+    var trigger = ksEl('ks-studio-more-btn');
+    if (menu) menu.classList.add('hidden');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+  bind('ks-studio-more-btn', 'click', function (e) {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    var menu = ksEl('ks-studio-more-menu');
+    var trigger = ksEl('ks-studio-more-btn');
+    if (!menu) return;
+    var opening = menu.classList.contains('hidden');
+    menu.classList.toggle('hidden', !opening);
+    if (trigger) trigger.setAttribute('aria-expanded', opening ? 'true' : 'false');
+  });
+  var studioMoreMenu = ksEl('ks-studio-more-menu');
+  if (studioMoreMenu) {
+    studioMoreMenu.addEventListener('click', function (e) {
+      if (e.target && e.target.closest && e.target.closest('.ks-more-item')) {
+        ksCloseStudioMoreMenu();
+      }
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var wrap = ksEl('ks-studio-more-wrap');
+    if (wrap && !wrap.contains(e.target)) ksCloseStudioMoreMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') ksCloseStudioMoreMenu();
+  });
+
   bind('ks-studio-wide-toggle', 'click', function () {
     var shell = ksEl('ks-studio-shell');
     if (!shell) return;
-    var wide = shell.classList.toggle('is-wide');
+    var compact = shell.classList.toggle('is-compact');
     var btn = ksEl('ks-studio-wide-toggle');
-    if (btn) btn.classList.toggle('is-active', wide);
+    if (btn) {
+      btn.classList.toggle('is-active', compact);
+      var lbl = btn.querySelector('span');
+      if (lbl) lbl.textContent = compact ? '恢复全宽编辑' : '切换紧凑版心';
+    }
   });
   bind('ks-studio-drawer-toggle', 'click', function () {
     var drawer = ksEl('ks-studio-drawer');
@@ -1866,9 +1902,10 @@ function initKnowledgeEvents() {
       btn.classList.toggle('is-active', on);
       btn.setAttribute('title', on ? '退出专注全屏' : '专注全屏');
       btn.setAttribute('aria-label', on ? '退出专注全屏' : '专注全屏');
-      btn.innerHTML = on
+      btn.innerHTML = (on
         ? '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>'
-        : '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+        : '<svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>')
+        + '<span>' + (on ? '退出专注全屏' : '专注全屏') + '</span>';
     }
   });
   bind('ks-studio-new-note', 'click', function () { ksOpenEditor(null); });

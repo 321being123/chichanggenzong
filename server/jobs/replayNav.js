@@ -289,7 +289,7 @@ function sharedCloseEvidence(evidence) {
 }
 
 // 交易录入后的定点收盘价补齐（与净值重算、账本事务解耦）。
-// - 只处理历史日期；当天及未来尊重现有收盘任务，绝不写盘中候选/成交价为正式终盘。
+// - 历史及已终盘的当日按需补齐；盘中及未来沿用收盘任务，绝不写盘中候选/成交价为正式终盘。
 // - 同时读取本账户与其它账户同一「市场+代码+应有收盘日」的 confirmed/final 公开价；
 //   同日 confirmed 冲突（包括本账户已 confirmed 与另一账户不同价）整日不可用。
 // - 只有两边都确认无冲突时才复制共享价；真缺才按单证券单日取价。
@@ -300,16 +300,19 @@ async function ensureTradeClosePrice(username, accountName, trade = {}, options 
   if (!username || !accountName || !rawCode) return { status: 'skipped', reason: 'missing_scope' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) return { status: 'skipped', reason: 'invalid_trade_date', tradeDate };
   const today = options.today || cnDate(options.now || new Date());
-  if (tradeDate >= today) {
-    return { status: 'skipped', reason: 'today_close_flow', code: rawCode, tradeDate };
-  }
   try {
     const market = historicalKindFor(rawCode, trade) === 'hk_stock' ? 'HK' : 'CN';
+    if (tradeDate > today || (tradeDate === today && !isSettledBusinessDay(tradeDate, market, settledNow(options)))) {
+      return { status: 'skipped', reason: 'today_close_flow', code: rawCode, tradeDate };
+    }
     const expected = options.expectedCloseDate
       ? await options.expectedCloseDate(market, tradeDate)
       : await expectedCloseDateFor(market, tradeDate, options.query || pool.query.bind(pool), new Map(), 'historical');
     const base = { code: rawCode, market, tradeDate, closeDate: expected || null };
     if (!expected) return { ...base, status: 'pending', reason: 'expected_close_date_unknown' };
+    if (tradeDate === today && expected !== today) {
+      return { ...base, status: 'skipped', reason: 'today_close_flow' };
+    }
     const variants = codeVariants(rawCode, market === 'HK');
     const query = options.query || pool.query.bind(pool);
     const pairs = variants.map(code => ({ market, code, date: expected }));

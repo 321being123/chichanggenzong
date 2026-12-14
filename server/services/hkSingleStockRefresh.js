@@ -302,6 +302,9 @@ async function runHkSingleStockRefresh(options = {}) {
 
   return {
     ok: !requiredAttemptFailed,
+    ...(attemptFailures.get('reports') === 'financials_not_collected'
+      ? { error: `${tsCode} 财报未取得，本次保留历史数据，请核对财报接口及分批字段` }
+      : {}),
     status: stageComplete ? 'succeeded' : (requiredAttemptFailed ? 'failed' : 'partial'),
     stageComplete,
     mode: 'stock_analysis',

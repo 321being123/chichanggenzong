@@ -88,6 +88,7 @@ async function main() {
         },
       },
     });
+    assert.match(partialRes.error, /00363[.]HK.*财报.*未取得/, '港股分红成功不能掩盖财报缺失');
     assert.notStrictEqual(partialRes.status, 'succeeded', '部分成功时不得返回 succeeded');
     assert.strictEqual(partialRes.stageComplete, false, '部分成功时 stageComplete 应为 false');
     assert.ok(!partialMarked.some(m => m.domain === 'valuation' || m.domain === 'reports'), '未更新成功的 valuation 与 reports 不得推进游标');

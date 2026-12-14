@@ -238,6 +238,34 @@ async function test(name, fn) {
       if (ins.rows.length) seededCalendarKeys.push([ins.rows[0].exchange, ins.rows[0].trade_date]);
     }
 
+    await test('终盘后批量建仓及单笔调整复用共享确认价，不把成交价写作终盘', async () => {
+      const user = USER_PREFIX + '_late', source = USER_PREFIX + '_shared';
+      const RealDate = Date;
+      const instant = RealDate.parse(D_PREV + 'T16:48:00+08:00');
+      try {
+        const auth = await seedUserAccount(user, TOXIC_FIXTURES.HEX64_ACCOUNT_ID);
+        await seedUserAccount(source, TOXIC_FIXTURES.HEX64_BENCHMARK_ACCOUNT_ID);
+        await seedClose(source, [[D_PREV, '600331', 'CN', 19], [D_PREV, '563300', 'CN', 2]]);
+        global.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [instant])); }
+          static now() { return instant; }
+        };
+        await withExpressBridge(makeApp(user, auth), async ({ baseUrl }) => {
+          const event = { code: '600331', name: '测试股票', direction: 'open', price: 10, quantity: 100,
+            type: '股权', market: '沪市', subtype: '股票', date: D_PREV, import_batch_id: 'late_batch' };
+          await postJson(baseUrl, user, '/ledger/position-events/batch', { events: [event] });
+          await postJson(baseUrl, user, '/ledger/position-events', { event: { ...event, code: '563300', subtype: 'ETF' } });
+        });
+        const rows = await pool.query(`SELECT code,price::float8 FROM daily_prices WHERE username=$1
+          AND price_date=$2 AND quality='confirmed' AND is_final ORDER BY code`, [user, D_PREV]);
+        assert.deepStrictEqual(rows.rows, [{ code: '563300', price: 2 }, { code: '600331', price: 19 }]);
+      } finally {
+        global.Date = RealDate;
+        await cleanupUser(user);
+        await cleanupUser(source);
+      }
+    });
+
     await test('真实路由智能导入分批建仓+同日调仓/清仓：不写派生快照，次日净值按账本起点完整重放闭合', async () => {
       const accountId = TOXIC_FIXTURES.HEX64_ACCOUNT_ID; // 64 位十六进制账户 ID 全程保持字符串
       const userAuth = await seedUserAccount(U_LEDGER, accountId, 0);

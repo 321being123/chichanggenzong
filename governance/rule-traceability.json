@@ -2259,7 +2259,7 @@
     },
     {
       "id": "IPO-INDUSTRY-PE-ALERT-001",
-      "title": "北交所行业PE仅记录，有证据且未到披露日的行业PE不告警，真实失败仍计缺项",
+      "title": "暂停北交所新股采集和质量检查，沪深有证据且未到披露日的行业PE不告警，真实失败仍计缺项",
       "implementation": {
         "file": "ipo-report/ipo_history_sync.py",
         "symbol": "_industry_pe_non_alerting"
@@ -2267,7 +2267,7 @@
       "tests": [
         {
           "file": "ipo-report/test_ipo_history_sync.py",
-          "pattern": "北交所PE豁免不掩盖其他资料缺项"
+          "pattern": "暂停北交所新股时不更新存量质量和申万待补队列"
         },
         {
           "file": "ipo-report/test_ipo_history_sync.py",
@@ -2371,7 +2371,7 @@
         },
         {
           "file": "ipo-report/test_ipo_history_sync.py",
-          "pattern": "北交所首日缺口使用统一Tushare日行情并严格隔离证券和日期"
+          "pattern": "暂停北交所首日采集不联网不改历史不计待补"
         },
         {
           "file": "ipo-report/test_ipo_history_sync.py",

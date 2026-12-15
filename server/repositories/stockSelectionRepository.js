@@ -229,11 +229,11 @@ async function loadUniverse({ market, asOfDate, codes = null }, tx) {
            -- B4-1B：PB 源值直接返回，PB 空值回退改由服务层复用「随后加载的 loadEquityFacts 批量结果」
            -- 在内存中完成（applyEquityPbFallback），不再对全市场逐股跑归母净资产 LATERAL。
            -- 回退口径与原 COALESCE 表达式一致：总市值与归母权益同币种、权益非零时才相除；否则留 NULL。
-           COALESCE(v.pb, backup.pb) AS pb,
+           v.pb AS pb,
            -- 静态 PE 自 2026-11-05 起已不参与选股排名（统一用 pe_ttm），只保留源字段供排查。
            -- 这里不再为它逐股现算归母净利，删除对应财报 LATERAL（B4-1B）。
            v.pe_static AS pe_static,
-           COALESCE(v.pe_ttm, backup.pe_ttm) AS pe_ttm, v.dividend_yield_ttm, v.total_market_cap, v.currency_code AS valuation_currency,
+           v.pe_ttm, v.dividend_yield_ttm, v.total_market_cap, v.currency_code AS valuation_currency,
            v.trade_date::text AS valuation_date,
            b.close AS price, b.trade_date::text AS price_date,
            s.suspend_type
@@ -256,26 +256,26 @@ async function loadUniverse({ market, asOfDate, codes = null }, tx) {
       -- 不能只靠 suspend_type 触发回退：停牌表只覆盖转债正股与已跟踪股票，全市场并不完整
       -- （*ST康佳A 这类 9-03 之后就没有任何行情的，表里查不到）。60 天上限保证不会拿长期停牌/退市前的陈旧价格。
       LEFT JOIN LATERAL (
-        SELECT dv.pb, dv.pe_static, dv.pe_ttm, dv.dividend_yield_ttm, dv.total_market_cap,
-               dv.currency_code, dv.trade_date, dv.source_id
+        SELECT dv AS candidate, dv.pb, dv.pe_ttm, dv.currency_code, dv.trade_date, dv.source_id
           FROM market.daily_valuations dv
          WHERE dv.instrument_id = i.instrument_id
            AND dv.trade_date <= $2::date
            AND dv.trade_date > ($2::date - INTERVAL '60 days')
          ORDER BY dv.trade_date DESC, dv.source_id DESC LIMIT 1
-      ) v ON true
+      ) preferred ON true
       -- 历史补采保留两个来源。只取同证券、同交易日、同币种的完整估值对，零值不算空。
       LEFT JOIN LATERAL (
-        SELECT bval.pb, bval.pe_ttm
+        SELECT bval AS candidate
           FROM market.daily_valuations bval
          WHERE i.market='CN' AND i.canonical_code ~ '[.](SH|SZ)$'
-           AND v.pb IS NULL AND v.pe_ttm IS NULL AND v.currency_code='CNY'
-           AND v.source_id=(SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official')
-           AND bval.instrument_id=i.instrument_id AND bval.trade_date=v.trade_date
-           AND bval.currency_code=v.currency_code AND bval.pb IS NOT NULL AND bval.pe_ttm IS NOT NULL
+           AND preferred.pb IS NULL AND preferred.pe_ttm IS NULL AND preferred.currency_code='CNY'
+           AND preferred.source_id=(SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official')
+           AND bval.instrument_id=i.instrument_id AND bval.trade_date=preferred.trade_date
+           AND bval.currency_code=preferred.currency_code AND bval.pb IS NOT NULL AND bval.pe_ttm IS NOT NULL
            AND bval.source_id=(SELECT source_id FROM ops.data_sources WHERE source_code='tushare')
          LIMIT 1
       ) backup ON true
+      CROSS JOIN LATERAL (SELECT (COALESCE(backup.candidate, preferred.candidate)).*) v
       LEFT JOIN LATERAL (
         SELECT bb.close, bb.trade_date FROM market.daily_bars bb
          WHERE bb.instrument_id = i.instrument_id

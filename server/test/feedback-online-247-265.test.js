@@ -74,10 +74,10 @@ async function main() {
     try {
       const cs = (sel) => env.window.getComputedStyle(env.document.querySelector(sel));
       const toastCs = cs('#toast');
-      assert.strictEqual(toastCs.top, '50%', '#247 Toast 必须垂直居中 top:50%');
-      assert.strictEqual(toastCs.left, '50%', '#247 Toast 必须水平居中 left:50%');
-      assert.strictEqual(toastCs.bottom, 'auto', '#247 Toast 不应再锚定底部');
-      assert.ok(String(toastCs.transform).includes('-50%'), '#247 Toast 必须使用 translate(-50%, -50%)');
+      assert.strictEqual(toastCs.top, 'auto', '#279 Toast 不得居中遮挡正文（top 必须为 auto）');
+      assert.strictEqual(toastCs.bottom, '84px', '#279 Toast 必须固定在下方偏上位置（bottom: 84px）');
+      assert.strictEqual(toastCs.left, '50%', '#279 Toast 必须水平居中 left:50%');
+      assert.strictEqual(toastCs.transform, 'translateX(-50%)', '#279 Toast 必须使用 translateX(-50%)');
 
       // #248/#258 全站一级页面顶部 padding 统一为 var(--section-gap)（16px）
       assert.strictEqual(cs('#main-home .home-dashboard-shell > .home-section:first-child').marginTop, '0px', '#248 首页首模块顶距不得叠加 28px');

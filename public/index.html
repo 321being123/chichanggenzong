@@ -565,26 +565,6 @@
             </div>
             <div class="ks-studio-status" id="ks-save-status" aria-live="polite">未修改</div>
             <div class="ks-edit-actions">
-              <div class="ks-mode-switch" id="ks-mode-switch" role="group" aria-label="编辑模式切换">
-                <button type="button" class="ks-mode-btn is-active" data-ks-mode="wysiwyg" title="所见即所得">所见即所得</button>
-                <button type="button" class="ks-mode-btn" data-ks-mode="split" title="源码分屏预览">分屏</button>
-                <button type="button" class="ks-mode-btn" data-ks-mode="source" title="纯 Markdown 源码">源码</button>
-              </div>
-              <div class="ks-more-wrap" id="ks-studio-more-wrap">
-                <button id="ks-studio-more-btn" type="button" class="ks-icon-btn ks-more-trigger" title="更多工具" aria-label="更多工具" aria-haspopup="menu" aria-expanded="false" aria-controls="ks-studio-more-menu"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
-                <div id="ks-studio-more-menu" class="ks-more-menu hidden" role="menu" aria-label="编辑器更多工具">
-                  <button id="ks-studio-outline-toggle" type="button" class="ks-more-item" role="menuitem" title="展开/收起右侧大纲" aria-label="目录大纲"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h1"/><path d="M3 12h1"/><path d="M3 19h1"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg><span>显示/隐藏大纲</span></button>
-                  <button id="ks-studio-wide-toggle" type="button" class="ks-more-item" role="menuitem" title="切换全宽 / 居中版心" aria-label="切换宽屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 8 4 4-4 4"/><path d="m6 8-4 4 4 4"/><path d="M2 12h20"/></svg><span>切换紧凑版心</span></button>
-                  <button id="ks-studio-fullscreen-toggle" type="button" class="ks-more-item" role="menuitem" title="专注全屏" aria-label="专注全屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span>专注全屏</span></button>
-                  <button id="ks-insert-snapshot" type="button" class="ks-more-item" role="menuitem" title="插入客观快照" aria-label="插入客观快照" hidden><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>插入客观快照</span></button>
-                  <div class="ks-more-sep" role="separator"></div>
-                  <button id="ks-import-url" type="button" class="ks-more-item" role="menuitem" title="导入链接" aria-label="导入链接"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg><span>导入链接</span></button>
-                  <button id="ks-import-file" type="button" class="ks-more-item" role="menuitem" title="导入文件（.md / .txt / .docx）" aria-label="导入文件"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><span>导入文件</span></button>
-                  <button id="ks-export-pdf" type="button" class="ks-more-item" role="menuitem" title="导出 PDF / 打印" aria-label="导出 PDF"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg><span>导出 PDF / 打印</span></button>
-                  <button id="ks-export-md" type="button" class="ks-more-item" role="menuitem" title="下载 Markdown (.md)" aria-label="下载 Markdown"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg><span>下载 Markdown</span></button>
-                </div>
-              </div>
-              <span class="ks-toolbar-sep"></span>
               <button id="ks-save-draft" type="button">保存草稿</button>
               <button id="ks-publish" type="button">发布文章</button>
             </div>
@@ -631,6 +611,27 @@
                   <button id="ks-import-file-go" type="button" class="ks-btn ks-btn-primary">上传解析</button>
                 </div>
                 <div id="ks-import-status" class="ks-import-status"></div>
+              </div>
+              <div id="ks-editor-tools-dock" class="ks-editor-tools-dock">
+                <div class="ks-mode-switch" id="ks-mode-switch" role="group" aria-label="编辑模式切换">
+                  <button type="button" class="ks-mode-btn is-active" data-ks-mode="wysiwyg" title="所见即所得">所见即所得</button>
+                  <button type="button" class="ks-mode-btn" data-ks-mode="split" title="源码分屏预览">分屏</button>
+                  <button type="button" class="ks-mode-btn" data-ks-mode="source" title="纯 Markdown 源码">源码</button>
+                </div>
+                <div class="ks-more-wrap" id="ks-studio-more-wrap">
+                  <button id="ks-studio-more-btn" type="button" class="ks-icon-btn ks-more-trigger" title="更多工具" aria-label="更多工具" aria-haspopup="menu" aria-expanded="false" aria-controls="ks-studio-more-menu"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+                  <div id="ks-studio-more-menu" class="ks-more-menu hidden" role="menu" aria-label="编辑器更多工具">
+                    <button id="ks-studio-outline-toggle" type="button" class="ks-more-item" role="menuitem" title="展开/收起右侧大纲" aria-label="目录大纲"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h1"/><path d="M3 12h1"/><path d="M3 19h1"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg><span>显示/隐藏大纲</span></button>
+                    <button id="ks-studio-wide-toggle" type="button" class="ks-more-item" role="menuitem" title="切换全宽 / 居中版心" aria-label="切换宽屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 8 4 4-4 4"/><path d="m6 8-4 4 4 4"/><path d="M2 12h20"/></svg><span>切换紧凑版心</span></button>
+                    <button id="ks-studio-fullscreen-toggle" type="button" class="ks-more-item" role="menuitem" title="专注全屏" aria-label="专注全屏"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span>专注全屏</span></button>
+                    <button id="ks-insert-snapshot" type="button" class="ks-more-item" role="menuitem" title="插入客观快照" aria-label="插入客观快照" hidden><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>插入客观快照</span></button>
+                    <div class="ks-more-sep" role="separator"></div>
+                    <button id="ks-import-url" type="button" class="ks-more-item" role="menuitem" title="导入链接" aria-label="导入链接"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg><span>导入链接</span></button>
+                    <button id="ks-import-file" type="button" class="ks-more-item" role="menuitem" title="导入文件（.md / .txt / .docx）" aria-label="导入文件"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><span>导入文件</span></button>
+                    <button id="ks-export-pdf" type="button" class="ks-more-item" role="menuitem" title="导出 PDF / 打印" aria-label="导出 PDF"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg><span>导出 PDF / 打印</span></button>
+                    <button id="ks-export-md" type="button" class="ks-more-item" role="menuitem" title="下载 Markdown (.md)" aria-label="下载 Markdown"><svg class="se-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg><span>下载 Markdown</span></button>
+                  </div>
+                </div>
               </div>
               <div id="ks-editor"></div>
             </section>
@@ -711,20 +712,28 @@
     </div>
     <div id="bond-analysis-content" class="js-hidden bond-analysis-content">
       <div class="bond-analysis-summary" id="bond-analysis-summary"></div>
-      <div id="bond-hub-arbitrage" hidden></div>
-      <section class="bond-analysis-section"><h3>可转债基本信息</h3><div id="bond-analysis-basic"></div></section>
-      <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="根据募集说明书中的强赎、下修和回售条款，计算触发价格及观察窗口内满足条件的交易日数量。">触发价格与计数</span></h3><div id="bond-analysis-triggers"></div></section>
-      <section class="bond-analysis-section"><h3>募集用途与条款</h3><div id="bond-analysis-terms"></div></section>
-      <section class="bond-analysis-section"><h3>转股价调整历史</h3><div id="bond-analysis-price-history"></div></section>
-      <section class="bond-analysis-section"><h3>转股价不下修历史</h3><div id="bond-analysis-no-revision"></div></section>
-      <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="综合利息保障倍数、现金覆盖率、负债市值比和信用评级观察可转债偿债风险。">可转债安全性</span></h3><div id="bond-analysis-safety"></div></section>
-      <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="展示纯债价值、债底溢价率、票息及按未来现金流计算的到期收益率。">债券基本信息</span></h3><div id="bond-analysis-bond"></div></section>
-      <section class="bond-analysis-section"><h3>债券利息明细</h3><div id="bond-analysis-coupons"></div></section>
-      <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="实际期权价值＝转债市价－纯债价值；理论期权价值使用Black-Scholes模型估算。">期权价值</span></h3><small class="bond-analysis-method" id="bond-analysis-option-method"></small><div id="bond-analysis-option"></div></section>
-      <section class="bond-analysis-section"><h3>正股相关</h3><div id="bond-analysis-stock"></div></section>
-      <section class="bond-analysis-section"><h3>评级历史</h3><div id="bond-analysis-ratings"></div></section>
-      <section class="bond-analysis-section"><div id="bond-hub-articles"></div></section>
-      <div class="bond-analysis-status" id="bond-analysis-status"></div>
+      <div class="stock-analysis-view-tabs bond-analysis-view-tabs" role="tablist" aria-label="可转债数据视图">
+        <button class="selected" id="bond-analysis-view-analysis" role="tab" aria-selected="true" data-act="bondAnalysisSwitchView" data-arg="analysis">可转债分析</button>
+        <button id="bond-analysis-view-articles" role="tab" aria-selected="false" data-act="bondAnalysisSwitchView" data-arg="articles">研究讨论 (<span id="bond-analysis-articles-count">0</span>)</button>
+      </div>
+      <div id="bond-analysis-analysis-pane">
+        <div id="bond-hub-arbitrage" hidden></div>
+        <section class="bond-analysis-section"><h3>可转债基本信息</h3><div id="bond-analysis-basic"></div></section>
+        <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="根据募集说明书中的强赎、下修和回售条款，计算触发价格及观察窗口内满足条件的交易日数量。">触发价格与计数</span></h3><div id="bond-analysis-triggers"></div></section>
+        <section class="bond-analysis-section"><h3>募集用途与条款</h3><div id="bond-analysis-terms"></div></section>
+        <section class="bond-analysis-section"><h3>转股价调整历史</h3><div id="bond-analysis-price-history"></div></section>
+        <section class="bond-analysis-section"><h3>转股价不下修历史</h3><div id="bond-analysis-no-revision"></div></section>
+        <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="综合利息保障倍数、现金覆盖率、负债市值比和信用评级观察可转债偿债风险。">可转债安全性</span></h3><div id="bond-analysis-safety"></div></section>
+        <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="展示纯债价值、债底溢价率、票息及按未来现金流计算的到期收益率。">债券基本信息</span></h3><div id="bond-analysis-bond"></div></section>
+        <section class="bond-analysis-section"><h3>债券利息明细</h3><div id="bond-analysis-coupons"></div></section>
+        <section class="bond-analysis-section"><h3><span class="analysis-help" tabindex="0" data-help="实际期权价值＝转债市价－纯债价值；理论期权价值使用Black-Scholes模型估算。">期权价值</span></h3><small class="bond-analysis-method" id="bond-analysis-option-method"></small><div id="bond-analysis-option"></div></section>
+        <section class="bond-analysis-section"><h3>正股相关</h3><div id="bond-analysis-stock"></div></section>
+        <section class="bond-analysis-section"><h3>评级历史</h3><div id="bond-analysis-ratings"></div></section>
+        <div class="bond-analysis-status" id="bond-analysis-status"></div>
+      </div>
+      <div class="js-hidden" id="bond-analysis-articles-pane">
+        <section class="bond-analysis-section bond-analysis-articles-section"><div id="bond-hub-articles"></div></section>
+      </div>
     </div>
   </div>
 </div>

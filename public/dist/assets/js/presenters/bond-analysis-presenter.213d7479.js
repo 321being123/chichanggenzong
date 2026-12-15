@@ -101,6 +101,7 @@ async function securityAnalysisSubmit(selectedCode, ctx) {
   }
   // 证券分析页已内置可转债分析内容区，输入可转债代码直接在当前页渲染结果
   if (typeof stockAnalysisCancelSelection === 'function') stockAnalysisCancelSelection();
+  if (typeof bondAnalysisSwitchView === 'function') bondAnalysisSwitchView('analysis');
   securityAnalysisHideStockContent();
   return bondAnalysisLoad(false, ctx);
 }

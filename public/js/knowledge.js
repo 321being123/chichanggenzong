@@ -432,7 +432,10 @@ function ksHandleReadBack() {
     var code = target.code || '';
     var targetView = target.view || 'articles';
     Promise.resolve(openSecurityAnalysis(code)).then(function () {
-      if (targetView && typeof stockAnalysisSwitchView === 'function') {
+      var kind = typeof securityAnalysisKind === 'function' ? securityAnalysisKind(code) : 'stock';
+      if (kind === 'bond' && typeof bondAnalysisSwitchView === 'function') {
+        bondAnalysisSwitchView(targetView);
+      } else if (targetView && typeof stockAnalysisSwitchView === 'function') {
         stockAnalysisSwitchView(targetView);
       }
     });
@@ -1169,6 +1172,28 @@ function ksRenderStudioDrawer() {
   }).join('');
 }
 
+function ksMountToolbarControls(host) {
+  var container = host || ksEl('ks-editor');
+  if (!container) return;
+  var toolbar = container.querySelector('.se-toolbar');
+  if (!toolbar) return;
+  var seHost = container.querySelector('.se-host') || container;
+  var rightSlot = toolbar.querySelector('.ks-editor-tb-right');
+  if (!rightSlot) {
+    rightSlot = document.createElement('div');
+    rightSlot.className = 'se-tb-right ks-editor-tb-right';
+    toolbar.appendChild(rightSlot);
+  }
+  var modeSwitch = ksEl('ks-mode-switch');
+  var moreWrap = ksEl('ks-studio-more-wrap');
+  var moreMenu = ksEl('ks-studio-more-menu');
+  var dock = ksEl('ks-editor-tools-dock');
+  if (modeSwitch && modeSwitch.parentElement !== rightSlot) rightSlot.appendChild(modeSwitch);
+  if (moreWrap && moreWrap.parentElement !== rightSlot) rightSlot.appendChild(moreWrap);
+  if (moreMenu && seHost && moreMenu.parentElement !== seHost) seHost.appendChild(moreMenu);
+  if (dock) dock.classList.add('hidden');
+}
+
 function ksSyncModeButtons(mode) {
   document.querySelectorAll('#ks-mode-switch .ks-mode-btn').forEach(function (btn) {
     btn.classList.toggle('is-active', btn.getAttribute('data-ks-mode') === mode);
@@ -1222,6 +1247,7 @@ function ksEnsureEditor() {
         contentClassName: 'cme-content ks-content',
         labels: KS_EDITOR_LABELS,
         calloutLabels: KS_CALLOUT_LABELS,
+        toolbar: { hideActions: ['more'] },
         uiAdapter: {
           openModal: typeof window.projectModal === 'function' ? window.projectModal : undefined,
           prompt: typeof window.projectPrompt === 'function' ? window.projectPrompt : undefined,
@@ -1238,6 +1264,7 @@ function ksEnsureEditor() {
         onResolveShortVideoUrl: ksResolveShortVideoUrl,
         onNotify: function (msg) { if (msg) showToast(msg); },
       });
+      ksMountToolbarControls(host);
       ksState.editor = editor;
       ksStartCloudAutoSaveLoop();
       return editor;
@@ -1863,7 +1890,10 @@ function initKnowledgeEvents() {
   }
   document.addEventListener('click', function (e) {
     var wrap = ksEl('ks-studio-more-wrap');
-    if (wrap && !wrap.contains(e.target)) ksCloseStudioMoreMenu();
+    var menu = ksEl('ks-studio-more-menu');
+    if ((!wrap || !wrap.contains(e.target)) && (!menu || !menu.contains(e.target))) {
+      ksCloseStudioMoreMenu();
+    }
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') ksCloseStudioMoreMenu();

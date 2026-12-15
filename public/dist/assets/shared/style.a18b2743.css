@@ -1514,8 +1514,8 @@ input[type="search"] {
 .code-row input { flex: 1; min-width: 0; }
 .code-row .code-send { width: auto; padding: 0 16px; margin: 0; white-space: nowrap; font-size: var(--fs-sm); }
 
-/* ===== Toast（#247：居中展示避免底部被忽略） ===== */
-.toast { position: fixed; top: 50%; left: 50%; bottom: auto; transform: translate(-50%, -50%); background: var(--slate-900); color: var(--text-inverse); padding: 10px 20px; border-radius: var(--r-lg); font-size: var(--fs-sm); z-index: 9999; opacity: 0; transition: opacity var(--dur-slow) var(--ease); pointer-events: none; box-shadow: var(--shadow-lg); max-width: min(480px, calc(100vw - 32px)); text-align: center; }
+/* ===== Toast（#279：固定在下方偏上位置，不遮挡屏幕正中正文） ===== */
+.toast { position: fixed; top: auto; bottom: 84px; left: 50%; transform: translateX(-50%); background: var(--slate-900); color: var(--text-inverse); padding: 10px 20px; border-radius: var(--r-lg); font-size: var(--fs-sm); z-index: 9999; opacity: 0; transition: opacity var(--dur-slow) var(--ease); pointer-events: none; box-shadow: var(--shadow-lg); max-width: min(480px, calc(100vw - 32px)); text-align: center; }
 .toast.show { opacity: 1; }
 .toast--success { border-left: 3px solid var(--success); }
 .toast--error { border-left: 3px solid var(--danger); }
@@ -2739,7 +2739,7 @@ input[type="search"] {
   .project-modal-chip { min-height: 44px; }
   .modal [style*="grid-template-columns"], .admin-view [style*="grid-template-columns"] { grid-template-columns: minmax(0,1fr) !important; }
   .modal table:not(.biz-table) { display: block; max-width: 100%; overflow-x: auto; }
-  .toast { width: max-content; max-width: calc(100vw - 32px); top: 50%; bottom: auto; transform: translate(-50%, -50%); white-space: normal; overflow-wrap: anywhere; }
+  .toast { width: max-content; max-width: calc(100vw - 32px); top: auto; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); white-space: normal; overflow-wrap: anywhere; }
   .profile-card { padding: 16px; }
   .profile-head, .profile-card-head, .info-row, .acct-add { flex-wrap: wrap; gap: 8px; }
   .profile-token-item { flex-direction: column; align-items: stretch; }

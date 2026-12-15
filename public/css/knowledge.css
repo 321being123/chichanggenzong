@@ -164,6 +164,11 @@ body > svg[version="1.1"] {
 }
 
 .ks-page[data-view="edit"] {
+  max-width: 1240px;
+  padding: var(--section-gap, 16px) var(--sp-5, 20px) 48px;
+}
+
+body.is-editor-fullscreen .ks-page[data-view="edit"] {
   max-width: none;
   padding-left: 16px;
   padding-right: 16px;
@@ -966,9 +971,12 @@ body > svg[version="1.1"] {
 .ks-read-outline-wrap {
   position: sticky;
   top: 72px;
+  min-width: 0;
+  max-width: 100%;
   max-height: calc(100vh - 96px);
   padding: 18px 14px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--ks-surface);
   border: 1px solid var(--ks-border);
   border-radius: 12px;
@@ -2131,8 +2139,8 @@ body.md-lightbox-open { overflow: hidden; }
 }
 
 .ks-studio-canvas {
-  flex: 1 1 auto;
-  width: 100%;
+  flex: 1 1 0%;
+  width: auto;
   max-width: none;
   min-width: 0;
   border-radius: 14px;
@@ -2267,19 +2275,39 @@ body.is-editor-fullscreen .ks-studio-topbar {
   margin: 4px 6px;
   background: var(--border-default, #e2e8f0);
 }
+.ks-editor-tools-dock {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .se-toolbar {
   position: sticky;
   top: calc(var(--site-nav-height, 52px) + 56px);
   z-index: 10;
   display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-wrap: wrap;
+  overflow: visible;
   align-items: center;
-  gap: 4px;
-  padding: 6px 10px;
+  gap: 3px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border-default, #e2e8f0);
   border-radius: 12px 12px 0 0;
   background: #f8fafc;
+}
+.ks-editor-tb-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.se-host > .ks-more-menu {
+  position: absolute;
+  top: 44px;
+  right: 8px;
+  z-index: 45;
 }
 body.is-editor-fullscreen .se-toolbar {
   top: 52px;
@@ -2288,18 +2316,19 @@ body.is-editor-fullscreen .se-toolbar {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 2px;
-  padding-right: 6px;
+  gap: 1px;
+  padding-right: 4px;
   border-right: 1px solid #e2e8f0;
 }
-.se-tb-group:last-child { border-right: 0; padding-right: 0; }
+.se-tb-group:last-child,
+.se-toolbar > .se-tb-group:has(+ .se-tb-right) { border-right: 0; padding-right: 0; }
 .se-tb-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 5px;
+  min-width: 24px;
+  height: 26px;
+  padding: 0 3px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -2652,7 +2681,7 @@ body.is-editor-fullscreen .se-toolbar {
   .ks-import-panel > div:not(.ks-import-status) { align-items: stretch; flex-direction: column; }
 }
 
-/* ===== 分享文章页（share-knowledge.html）U-8：对齐全站 Design Tokens ===== */
+/* ===== 分享文章页（share-knowledge.html）U-8 / #272：对齐全站 Design Tokens 并锁死微信内置浏览器目录列宽 ===== */
 .share-page { margin: 0; background: var(--bg-canvas, #f6f7f9); font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text-primary, #0f172a); overflow-x: hidden; }
 .share-wrap { max-width: 1040px; margin: 0 auto; padding: 32px 18px 60px; box-sizing: border-box; }
 .share-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
@@ -2660,8 +2689,12 @@ body.is-editor-fullscreen .se-toolbar {
 .share-top h2 { margin: 0; color: var(--text-primary, #0f172a); font-weight: 700; }
 .share-status { text-align: center; color: var(--text-muted, #64748b); padding: 40px 0; }
 .share-read-body { display: flex; align-items: flex-start; gap: 20px; min-width: 0; }
-.share-read-body .ks-article { flex: 1 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; }
-.share-read-body .ks-outline-wrap { flex: 0 0 220px; position: sticky; top: 24px; padding: 14px; border: 1px solid var(--border-default, #e2e8f0); border-radius: 12px; background: #fff; box-sizing: border-box; }
+.share-read-body .ks-article { flex: 1 1 0%; width: 0; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.share-read-body .ks-outline-wrap { flex: 0 0 220px; width: 220px; max-width: 220px; min-width: 0; position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-x: hidden; overflow-y: auto; padding: 14px; border: 1px solid var(--border-default, #e2e8f0); border-radius: 12px; background: #fff; box-sizing: border-box; }
+.share-read-body .ks-outline-title { margin: 0 6px 10px; padding-bottom: 10px; border-bottom: 1px solid #eceef2; color: #171c2a; font-size: 14px; font-weight: 700; }
+.share-read-body .md-outline-list,
+.share-read-body .md-outline-item,
+.share-read-body .md-outline-btn { min-width: 0; max-width: 100%; }
 .ks-entity-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .ks-entity-pill { padding: 3px 10px; border-radius: 999px; background: #eff6ff; color: var(--primary, #2563eb); font-size: 12px; font-weight: 600; }
 .share-page .ks-meta { justify-content: center; }
@@ -2678,8 +2711,8 @@ body.is-editor-fullscreen .se-toolbar {
     padding: 18px 20px 14px;
   }
   .share-read-body { flex-direction: column; align-items: stretch; }
-  .share-read-body .ks-article { width: 100%; max-width: 100%; }
-  .share-read-body .ks-outline-wrap { position: static; flex: none; width: 100%; max-width: 100%; }
+  .share-read-body .ks-article { flex: none; width: 100%; max-width: 100%; }
+  .share-read-body .ks-outline-wrap { position: static; flex: none; width: 100%; max-width: 100%; max-height: none; }
   .ks-studio-shell { flex-direction: column; align-items: stretch; }
   .ks-studio-drawer, .ks-studio-outline { position: static; flex: none; width: 100%; max-width: 100%; max-height: none; box-sizing: border-box; }
   .ks-editor-card { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }

@@ -264,14 +264,18 @@ function openSecurityAnalysis(code, options) {
         history.pushState(null, '', newUrl);
       }
     }
-    if (typeof securityAnalysisSelect === 'function') {
-      securityAnalysisSelect(targetCode);
-    } else if (typeof securityAnalysisSubmit === 'function') {
-      securityAnalysisSubmit(targetCode);
-    }
-    if (opts.view && typeof stockAnalysisSwitchView === 'function') {
-      stockAnalysisSwitchView(opts.view);
-    }
+    var selectPromise = typeof securityAnalysisSelect === 'function'
+      ? Promise.resolve(securityAnalysisSelect(targetCode))
+      : (typeof securityAnalysisSubmit === 'function' ? Promise.resolve(securityAnalysisSubmit(targetCode)) : Promise.resolve());
+    return selectPromise.then(function () {
+      if (!opts.view) return;
+      var kind = typeof securityAnalysisKind === 'function' ? securityAnalysisKind(targetCode) : 'stock';
+      if (kind === 'bond' && typeof bondAnalysisSwitchView === 'function') {
+        bondAnalysisSwitchView(opts.view);
+      } else if (typeof stockAnalysisSwitchView === 'function') {
+        stockAnalysisSwitchView(opts.view);
+      }
+    });
   });
 }
 

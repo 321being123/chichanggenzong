@@ -784,18 +784,53 @@ function ipoPaintHistoryLoading(type, silent) {
   return scrollLeft;
 }
 
+function ipoJumpHistoryPage(type) {
+  var inp = document.getElementById('ipo-history-jump-input');
+  if (!inp) return;
+  var p = parseInt(inp.value, 10);
+  if (isNaN(p)) return;
+  var pageSize = Math.max(parseInt(inp.getAttribute('data-ipo-page-size'), 10) || 200, 1);
+  var totalPages = Math.max(parseInt(inp.getAttribute('data-ipo-total-pages'), 10) || 1, 1);
+  var targetPage = Math.min(Math.max(p, 1), totalPages);
+  if (typeof ipoLoadHistoryPage === 'function') {
+    ipoLoadHistoryPage(type, (targetPage - 1) * pageSize);
+  }
+}
+window.ipoJumpHistoryPage = ipoJumpHistoryPage;
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__ipoPagerKeyBound) {
+  window.__ipoPagerKeyBound = true;
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || !e.target || e.target.id !== 'ipo-history-jump-input') return;
+    var type = e.target.getAttribute('data-ipo-jump-type');
+    if (type) {
+      e.preventDefault();
+      ipoJumpHistoryPage(type);
+    }
+  });
+}
+
 function ipoPaintHistoryResult(type, d, pageOffset, pageSize, silent, scrollLeft) {
   var el = document.getElementById('ipo-history');
   if (el) {
     var html = ipoRenderHistory(type, d.rows || []);
     if ((type === 'hk_stock' || type === 'stock') && Number(d.total) > 0) {
       var total = Number(d.total);
-      var shownEnd = pageOffset + (d.rows || []).length;
-      html += '<div class="ipo-history-pagination" data-style="display:flex;align-items:center;justify-content:center;gap:12px;padding:12px 0;color:#6e6e6e;font-size:12px;">';
-      html += '<span>共 ' + total + ' 条</span>';
-      if (pageOffset > 0) html += '<button type="button" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="' + Math.max(0, pageOffset - pageSize) + '">上一页</button>';
-      if (shownEnd < total) html += '<button type="button" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="' + shownEnd + '">加载下一页</button>';
-      html += '</div>';
+      var size = Math.max(Number(pageSize) || 200, 1);
+      var totalPages = Math.max(1, Math.ceil(total / size));
+      var currentPage = Math.min(totalPages, Math.max(1, Math.floor((Number(pageOffset) || 0) / size) + 1));
+      var prevOffset = Math.max(0, (currentPage - 2) * size);
+      var nextOffset = Math.min((totalPages - 1) * size, currentPage * size);
+      var lastOffset = (totalPages - 1) * size;
+      html += '<div class="earnings-pager ipo-history-pagination">' +
+        '<button type="button" class="btn btn-sm btn-outline" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="0"' + (currentPage <= 1 ? ' disabled' : '') + '>首页</button>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="' + prevOffset + '"' + (currentPage <= 1 ? ' disabled' : '') + '>上一页</button>' +
+        '<span class="pager-info">第 ' + currentPage + ' / ' + totalPages + ' 页　共 ' + total + ' 条</span>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="' + nextOffset + '"' + (currentPage >= totalPages ? ' disabled' : '') + '>下一页</button>' +
+        '<button type="button" class="btn btn-sm btn-outline" data-act="ipoLoadHistoryPage" data-arg1="' + escapeHtml(type) + '" data-arg2="' + lastOffset + '"' + (currentPage >= totalPages ? ' disabled' : '') + '>尾页</button>' +
+        '<span class="pager-jump">跳至 <input type="number" id="ipo-history-jump-input" data-ipo-jump-type="' + escapeHtml(type) + '" data-ipo-page-size="' + size + '" data-ipo-total-pages="' + totalPages + '" min="1" max="' + totalPages + '" value="' + currentPage + '"> 页 ' +
+        '<button type="button" class="btn btn-sm btn-outline" data-act="ipoJumpHistoryPage" data-arg1="' + escapeHtml(type) + '">跳转</button></span>' +
+        '</div>';
     }
     el.innerHTML = html;
     if (window.BusinessTable) window.BusinessTable.attach(el, { page: '#main-ipo', top: '.nav' });

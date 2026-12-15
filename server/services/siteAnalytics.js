@@ -655,12 +655,27 @@ function runtimeBucket(key, bucket, routeKey, sampleType = 'request') {
   return item;
 }
 
+function resolveFullRequestPath(req) {
+  if (!req) return '';
+  const base = String(req.baseUrl || '');
+  const sub = String(req.path || '');
+  if (base) return base + (sub === '/' ? '' : sub);
+  if (req.originalUrl) return String(req.originalUrl).split('?')[0];
+  return sub;
+}
+
 function normalizedRoute(pathname) {
   const raw = String(pathname || '').split('?')[0].replace(/\\+/g, '/');
   if (!raw || raw === '/health' || raw === '/ready') return '';
   if (raw.startsWith('/admin') || raw.startsWith('/api/admin')) return '';
   if (raw.match(/\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|map)$/i)) return '';
   return raw.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id')
+    .replace(/\/nav\/\d{4}-\d{2}-\d{2}(?=\/|$)/gi, '/nav/:date')
+    .replace(/\/data\/[^/]+(?=\/|$)/gi, '/data/:account')
+    .replace(/\/knowledge\/share\/[^/]+(?=\/|$)/gi, '/knowledge/share/:token')
+    .replace(/\/s\/security\/(?:stock|bond)\/[^/]+(?=\/|$)/gi, '/s/security/:kind/:code')
+    .replace(/\/(?:stock-analysis|bond-analysis|security-hub)\/[^/]+(?=\/(?:refresh|context|statements)(?:\/|$)|$)/gi, (m) => m.slice(0, m.lastIndexOf('/')) + '/:code')
+    .replace(/\/\d{5}\.HK(?=\/|$)/gi, '/:code')
     .replace(/\/\d{6}(?:\.(?:SH|SZ|BJ))?(?=\/|$)/gi, '/:code')
     .replace(/\/\d+(?=\/|$)/g, '/:id').slice(0, 160);
 }
@@ -673,15 +688,19 @@ function requestKind(pathname) {
 }
 
 function recordAppRequest(req, res, startedAt) {
-  if (String(req && req.path || '').startsWith('/api/telemetry')) return;
-  const routeKey = normalizedRoute(req && req.path);
-  if (!routeKey) return;
+  const fullPath = resolveFullRequestPath(req);
+  if (fullPath.startsWith('/api/telemetry')) return null;
+  const status = Number(res && res.statusCode) || 0;
+  let routeKey = normalizedRoute(fullPath);
+  if (!routeKey) return null;
+  if (status === 404 && req && !req.route && !fullPath.startsWith('/api/')) {
+    routeKey = '__not_found__';
+  }
   const bucket = bucketStart();
   const key = `${bucket.toISOString()}:${routeKey}`;
   const item = runtimeBucket(key, bucket, routeKey);
-  item.requestKind = requestKind(req.path);
+  item.requestKind = routeKey === '__not_found__' ? 'unknown' : requestKind(fullPath);
   item.requestCount++;
-  const status = Number(res.statusCode) || 0;
   if (status >= 200 && status < 300) item.status2xx++;
   else if (status >= 300 && status < 400) item.status3xx++;
   else if (status === 429) { item.status4xx++; item.status429++; }
@@ -692,6 +711,7 @@ function recordAppRequest(req, res, startedAt) {
   else if (duration < 500) item.durationBuckets.ms100_499++;
   else if (duration < 1000) item.durationBuckets.ms500_999++;
   else item.durationBuckets.gte1000++;
+  return { routeKey: item.routeKey, requestKind: item.requestKind };
 }
 
 function recordEventLoopSample(sample = {}) {

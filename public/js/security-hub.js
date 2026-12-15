@@ -482,6 +482,8 @@
     var total = ctx && ctx.relatedArticlesTotal != null ? ctx.relatedArticlesTotal : articles.length;
     var tabCount = byId('stock-analysis-articles-count');
     if (tabCount) tabCount.textContent = String(total);
+    var bondTabCount = byId('bond-analysis-articles-count');
+    if (bondTabCount) bondTabCount.textContent = String(total);
     if (isBond) {
       renderArbitrageCards('bond-hub-arbitrage', (ctx && ctx.relatedArbitrageCases) || [], true);
       renderArticlesList('bond-hub-articles', articles, canWrite, 'security', '关联研究文章与讨论', total, !!(ctx && ctx.relatedArticlesHasMore));
@@ -504,6 +506,10 @@
     ['stock-hub-articles', 'bond-hub-articles'].forEach(function (id) {
       var el = byId(id);
       if (el) el.innerHTML = '';
+    });
+    ['stock-analysis-articles-count', 'bond-analysis-articles-count'].forEach(function (id) {
+      var el = byId(id);
+      if (el) el.textContent = '0';
     });
     securityHubPaintToolbar(null);
   }

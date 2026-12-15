@@ -477,7 +477,7 @@ async function main() {
       const shellStyle = env.window.getComputedStyle(env.document.querySelector('.ks-shell'));
       const canvasStyle = env.window.getComputedStyle(env.document.querySelector('.ks-studio-canvas'));
       const outlineStyle = env.window.getComputedStyle(env.document.querySelector('.ks-studio-outline'));
-      assert.strictEqual(pageStyle.maxWidth, 'none', '#271 编辑态 .ks-page 不得再限制窄 max-width 造成两端留空');
+      assert.strictEqual(pageStyle.maxWidth, '1240px', '#274 编辑态 .ks-page 须对齐全站 1240px 顶栏版心');
       assert.strictEqual(shellStyle.maxWidth, 'none', '#271 编辑态 .ks-shell 必须全宽铺开');
       assert.strictEqual(canvasStyle.maxWidth, 'none', '#271 默认编辑画布宽度必须放开');
       assert.ok(outlineStyle.flex.includes('220px') || outlineStyle.flexBasis === '220px', '#271 实时大纲宽度保持 220px 不变');

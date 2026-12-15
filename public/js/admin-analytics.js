@@ -90,7 +90,72 @@ var ANALYTICS_API_LABELS = {
 };
 var ANALYTICS_CREDENTIAL_LABELS = { primary: '主密钥', backup: '备用密钥', anonymous: '公共通道', legacy: '旧版凭据' };
 var ANALYTICS_WINDOW_LABELS = { minute: '分钟', day: '日' };
-var ANALYTICS_ROUTE_LABELS = { '__event_loop__': '主程序响应流畅度', '__static__': '静态资源' };
+var ANALYTICS_ROUTE_LABELS = {
+  '__event_loop__': '主程序响应流畅度',
+  '__static__': '静态资源',
+  '__not_found__': '未匹配页面（404 探测）',
+  '/': '主站首页',
+  '/login.html': '登录与注册页',
+  '/join.html': '邀请注册页',
+  '/share-knowledge.html': '投资笔记公开分享页',
+  '/ipo-report.html': '打新日报详情页',
+  '/bond-revision-motive.html': '可转债下修动机研究页',
+  '/changelog.json': '站点更新日志',
+  '/robots.txt': '爬虫访问规则文件',
+  '/auth.html': '旧版认证页（历史访问）',
+};
+
+var ANALYTICS_ENDPOINT_LABELS = {
+  '/market-state': '交易时段状态接口',
+  '/unread-count': '消息与套利未读数接口',
+  '/hkrate': '港币汇率接口',
+  '/quotes': '持仓实时行情接口',
+  '/me': '当前登录用户信息接口',
+  '/config': '站点公共配置接口',
+  '/accounts': '投资账户列表接口',
+  '/events': '事件埋点上报接口',
+  '/position-comparisons/visibility': '持仓对比可见性接口',
+  '/bonds': '可转债列表与行情接口',
+  '/calendar': '打新日历接口',
+  '/history': '打新历史记录接口',
+  '/report': '打新日报接口',
+  '/overview': '概览数据接口',
+  '/requests': '用户反馈请求列表接口',
+  '/home-cycle': '首页市场周期概览接口',
+  '/indices/overview': '常见指数行情概览接口',
+  '/indices/history': '常见指数历史走势接口',
+  '/latest': '最新投资笔记接口',
+  '/articles': '投资笔记文章列表接口',
+  '/categories': '投资笔记分类接口',
+  '/homeworks': '在线课程作业接口',
+  '/todo-count': '反馈待办数量接口',
+  '/audit': '后台审计日志接口',
+  '/jobs/overview': '后台任务总览接口',
+  '/jobs/slots': '后台任务计划槽位接口',
+  '/membership/batches': '会员批次管理接口',
+  '/analytics/overview': '后台运营分析 · 全站概览',
+  '/analytics/traffic': '后台运营分析 · 流量统计',
+  '/analytics/behavior': '后台运营分析 · 行为轨迹',
+  '/analytics/features': '后台运营分析 · 功能使用',
+  '/analytics/retention': '后台运营分析 · 留存分析',
+  '/analytics/funnels': '后台运营分析 · 转化漏斗',
+  '/analytics/activity': '后台运营分析 · 活跃度明细',
+  '/analytics/runtime': '系统健康 · 运行状态指标',
+  '/analytics/people/query': '后台运营分析 · 用户检索',
+  '/analytics/people/journey': '后台运营分析 · 用户旅程',
+  '/telemetry/events': '页面行为埋点上报接口',
+  '/bond-analysis/bonds': '可转债安全与行情列表接口',
+  '/bond-analysis/list/securities': '持仓与自选证券下拉接口',
+  '/bond-analysis/search/securities': '证券名称代码联想接口',
+  '/ipo/calendar': '打新日历接口',
+  '/ipo/history': '打新历史记录接口',
+  '/ipo/report': '打新日报接口',
+  '/knowledge/articles': '投资笔记文章列表接口',
+  '/knowledge/categories': '投资笔记分类接口',
+  '/stock-selection/screen': '投资策略选股接口',
+  '/market-volatility/indices/overview': '常见指数行情概览接口',
+  '/market-volatility/indices/history': '常见指数历史走势接口',
+};
 
 function analyticsCatalog() {
   return (typeof window !== 'undefined' && window.SiteAnalyticsCatalog) ? window.SiteAnalyticsCatalog : null;
@@ -120,13 +185,33 @@ function analyticsRangeLabel(value) {
 }
 
 function analyticsRouteLabel(value) {
-  var route = String(value == null ? '' : value);
+  var route = String(value == null ? '' : value).trim();
   if (!route) return '--';
   if (Object.prototype.hasOwnProperty.call(ANALYTICS_ROUTE_LABELS, route)) return ANALYTICS_ROUTE_LABELS[route];
-  if (route === '/') return '首页';
+  if (/^\/s\/security\//.test(route)) return '证券分析公开分享页（' + route + '）';
+  var stripped = route.indexOf('/api/admin/') === 0 ? route.slice('/api/admin'.length)
+    : (route.indexOf('/api/') === 0 ? route.slice('/api'.length) : route);
+  if (Object.prototype.hasOwnProperty.call(ANALYTICS_ENDPOINT_LABELS, stripped)) {
+    return ANALYTICS_ENDPOINT_LABELS[stripped] + '（' + route + '）';
+  }
+  if (/^\/nav\/(?::date|\d{4}-\d{2}-\d{2}|import)/.test(stripped)) return '账户净值记录接口（' + route + '）';
+  if (/^\/data\//.test(stripped)) return '账户持仓与交易数据接口（' + route + '）';
+  if (/^\/articles\/[^/]+\/comments/.test(stripped)) return '投资笔记评论接口（' + route + '）';
+  if (/^\/articles\/[^/]+/.test(stripped)) return '投资笔记文章详情接口（' + route + '）';
+  if (/^\/attachments\/[^/]+/.test(stripped)) return '受控附件读取接口（' + route + '）';
+  if (/^\/knowledge\/share\//.test(stripped)) return '投资笔记公开分享数据接口（' + route + '）';
+  if (/^\/(?:stock-analysis|bond-analysis|security-hub)\//.test(stripped) || /^\/(?::code|\d{5}\.HK|\d{6}(?:\.(?:SH|SZ|BJ))?)(?:\/|$)/i.test(stripped)) {
+    return '证券分析与财报数据接口（' + route + '）';
+  }
+  if (/^\/analytics\//.test(stripped)) return '后台运营分析接口（' + route + '）';
+  if (/^\/jobs\//.test(stripped)) return '后台任务调度接口（' + route + '）';
+  if (/^\/membership\//.test(stripped)) return '会员管理接口（' + route + '）';
   if (route.indexOf('/api/admin/') === 0) return '后台管理接口（' + route + '）';
   if (route.indexOf('/api/') === 0) return '业务接口（' + route + '）';
-  return '页面路由（' + route + '）';
+  if (/\.(?:php|sql|env|zip|tar|gz|bak|yml|yaml|ini|log|msi)$/i.test(route) || /^\/(?:\.env|\.git|wp-|actuator\/|vendor\/|xampp\/)/i.test(route)) {
+    return '无效扫描探测请求（' + route + '）';
+  }
+  return '其他页面或路径（' + route + '）';
 }
 function analyticsBudgetRisk(value) {
   var percent = Number(value);

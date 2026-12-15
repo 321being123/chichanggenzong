@@ -30,6 +30,19 @@ function securityAnalysisResetRefreshButtons() {
     var button=document.getElementById(id); if(button){button.disabled=false;button.textContent='刷新数据';}
   });
 }
+function bondAnalysisSwitchView(view) {
+  var articles = view === 'articles';
+  var analysisPane = document.getElementById('bond-analysis-analysis-pane');
+  var articlesPane = document.getElementById('bond-analysis-articles-pane');
+  var analysisTab = document.getElementById('bond-analysis-view-analysis');
+  var articlesTab = document.getElementById('bond-analysis-view-articles');
+  if (analysisPane) { analysisPane.classList.remove('js-hidden'); analysisPane.style.display = articles ? 'none' : ''; }
+  if (articlesPane) { articlesPane.classList.remove('js-hidden'); articlesPane.style.display = articles ? '' : 'none'; }
+  if (analysisTab) { analysisTab.classList.toggle('selected', !articles); analysisTab.setAttribute('aria-selected', String(!articles)); }
+  if (articlesTab) { articlesTab.classList.toggle('selected', articles); articlesTab.setAttribute('aria-selected', String(articles)); }
+}
+window.bondAnalysisSwitchView = bondAnalysisSwitchView;
+
 function securityAnalysisHideBondContent() {
   var bond=document.getElementById('bond-analysis-content'); if(bond) bond.style.display='none';
 }

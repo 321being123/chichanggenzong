@@ -417,6 +417,17 @@ async function resolveValuationSeries({ codes = [], startDate, endDate, options 
   return detail.rows;
 }
 
+function isDateOnlyHkBatch(rows, code, from, to) {
+  // 理杏仁早年可能只返回交易日期与证券代码。额外字段不能视为无指标。
+  return rows.length > 0 && rows.every(row => {
+    if (row.stockCode !== code || Object.keys(row).length !== 2 || typeof row.date !== 'string') return false;
+    if (!/^\d{4}-\d{2}-\d{2}(?:T00:00:00\+08:00)?$/.test(row.date)) return false;
+    const day = row.date.slice(0, 10);
+    const ms = Date.parse(day + 'T00:00:00Z');
+    return day >= from && day <= to && Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day;
+  });
+}
+
 /**
  * 估值序列的详细结果（R2-001）。
  * 计划按「单证券 × 日期段」冻结；某段失败只记录该段，不跳过该证券余下区间，
@@ -430,6 +441,7 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
   const failures = [];
   let attempted = 0;
   let emptyBatches = 0;
+  let dateOnlyBatches = 0;
   // 官方「区间」模式只接受单个 stockCodes：一次传多只直接 400 ValidationError
   // （2026-11-01 生产实测 n=1 正常、n=10/30/50/100 全部失败）。所以这里按单只循环，
   // 不能像按日快照 resolveValuationRows 那样按 100 只批量；批量调用方要自己承担逐只请求的成本。
@@ -458,6 +470,7 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
           metricsList: hk ? HK_VALUATION_METRICS : VALUATION_METRICS,
         }, { dataset: 'stock_valuation', targetDate: end, ...options });
         if (!result.rows.length) emptyBatches += 1;
+        else if (hk && isDateOnlyHkBatch(result.rows, item.code, from, to)) dateOnlyBatches += 1;
         for (const row of result.rows) {
           if (String(row.stockCode) !== String(item.code)) continue;
           const mapped = hk ? hkValuationRow(row, item.tsCode, to) : valuationRow(row, item.tsCode, to);
@@ -470,8 +483,9 @@ async function resolveValuationSeriesDetailed({ codes = [], startDate, endDate, 
       }
     }
   }
-  return summarizeBatches({ rows, planned: buildSeriesPlanSize(list, start, end), attempted, failures, emptyBatches,
+  const summary = summarizeBatches({ rows, planned: buildSeriesPlanSize(list, start, end), attempted, failures, emptyBatches,
     scope: { kind: 'series', startDate: start, endDate: end, codes: list.length } });
+  return { ...summary, dateOnlyBatches };
 }
 
 // 计划段数在请求前就可冻结：证券数 × 该区间的十年段数。

@@ -524,7 +524,8 @@ async function collectHkMarketData(gap, asOfDate, timing = null, deps = {}) {
         const detail = await datasets.readStockValuationSeriesDetailed(request);
         if (!detail?.complete) partial = true;
         valuationBatchesEmpty = detail?.complete === true && detail.planned > 0
-          && detail.succeeded === detail.planned && detail.emptyBatches === detail.planned && detail.rows.length === 0;
+          && detail.succeeded === detail.planned && detail.rows.length === 0
+          && detail.emptyBatches + (detail.dateOnlyBatches ?? 0) === detail.planned;
         rawValuations = rawValuations.concat(detail?.rows || []);
         continue;
       }

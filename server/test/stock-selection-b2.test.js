@@ -269,6 +269,7 @@ async function main() {
 
   await check('港股非金融/银行按 fsTableType 分流；未知类型留缺口不硬发', async () => {
     const calls = [];
+    let rangeRows;
     const officialPath = require.resolve('../services/lixingerOfficial');
     const original = require.cache[officialPath];
     require.cache[officialPath] = {
@@ -276,6 +277,7 @@ async function main() {
       exports: { ...require('../services/lixingerOfficial'),
         callEndpoint: async (endpoint, params) => {
           calls.push({ endpoint, params });
+          if (params.startDate) return { rows: rangeRows };
           return { rows: params.stockCodes.map(code => ({ stockCode: code, date: params.date, pb: 1.1, pe_ttm: 9, mc: 1e10 })) };
         } },
     };
@@ -291,6 +293,21 @@ async function main() {
       assert.deepStrictEqual(endpoints, ['hk/company/fundamental/bank', 'hk/company/fundamental/non_financial']);
       assert.deepStrictEqual(detail.gaps.unknownTypeCodes, ['09999.HK'], '未知类型不得硬发非金融端点');
       assert.strictEqual(detail.gaps.missingCodes.length, 0);
+      const { HOMOMORPHIC_CODES } = require('./helpers/regression-harness').TOXIC_FIXTURES;
+      const row = { stockCode: '00762', date: '2000-09-29T00:00:00+08:00' };
+      for (const [rows, expected] of [
+        [[row], 1], [[row, { ...row, stockCode: '00700' }], 0],
+        [[{ ...row, date: '2000-10-03' }], 0], [[{ ...row, date: '2000-02-31' }], 0],
+        [[{ ...row, changedMetric: 3 }], 0], [[{ ...row, pb: 1 }], 0], [[], 0],
+      ]) {
+        rangeRows = rows;
+        const scan = await adapter.resolveValuationSeriesDetailed({
+          codes: [HOMOMORPHIC_CODES.dualHk], startDate: '1997-05-06', endDate: '2000-10-02',
+          options: { fsTableType: 'non_financial' },
+        });
+        assert.strictEqual(scan.dateOnlyBatches, expected);
+        assert.strictEqual(scan.emptyBatches, rows.length ? 0 : 1);
+      }
     } finally {
       if (original) require.cache[officialPath] = original; else delete require.cache[officialPath];
       delete require.cache[adapterPath];
@@ -395,6 +412,7 @@ async function main() {
         [null, false],
         [{ complete: false, planned: 2, succeeded: 1, emptyBatches: 1, rows: [] }, false],
         [{ complete: true, planned: 2, succeeded: 2, emptyBatches: 1, rows: [] }, false],
+        [{ complete: true, planned: 2, succeeded: 2, emptyBatches: 1, dateOnlyBatches: 1, rows: [] }, true],
         [{ complete: true, planned: 2, succeeded: 2, emptyBatches: 2, rows: [] }, true],
       ]) {
         const scan = await inputs.collectHkMarketData({ code: '00590.HK', historyStartDate: '1997-05-06' }, '2026-11-10', null, {

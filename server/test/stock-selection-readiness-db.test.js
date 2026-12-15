@@ -142,6 +142,20 @@ async function run() {
     eq(restrictedUniverse.length, 1, 'codes 收窄必须只返回本批证券');
     const fullRow = fullUniverse.find(row => row.code === '990001.SH');
     sameRow(restrictedUniverse[0], fullRow, 'loadUniverse 收窄结果必须与全市场逐字段一致');
+    await client.query('SAVEPOINT dual_source');
+    const source = await client.query("SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official'");
+    const official = source.rows[0].source_id;
+    await client.query(
+      "INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_ttm,pb,total_market_cap,currency_code) VALUES ($1,$2,$3,null,null,10000000000,'CNY'),($4,$2,$3,null,0,10000000000,'CNY')",
+      [aId, CN_DATE, official, bId]);
+    const read = () => repo.loadUniverse({ market: 'CN', asOfDate: CN_DATE, codes: ['990001.SH','990002.SH'] }, client);
+    const pair = await read();
+    eq(Number(pair[0].pe_ttm), 8.5, '主源双空时选同币同日备源滚动市盈率');
+    eq(Number(pair[0].pb), 1.2, '双空时取同一备源市净率');
+    eq(pair[1].pe_ttm, null, '主源零值不触发回退');
+    await client.query(`UPDATE market.daily_valuations SET currency_code='HKD' WHERE instrument_id=$1 AND trade_date=$2 AND source_id=${SOURCE_SQL}`, [aId, CN_DATE]);
+    eq((await read())[0].pe_ttm, null, '错币备源不可用，也不能借上期数值');
+    await client.query('ROLLBACK TO SAVEPOINT dual_source');
 
     // ---------- 2. loadPbWindow 收窄与全市场逐字段一致，且不再扫全市场估值 ----------
     const fullPb = await repo.loadPbWindow({

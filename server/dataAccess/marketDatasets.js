@@ -671,6 +671,16 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
       officialRows = [];
     }
   }
+  // 主源只有市值时，同日两项估值都齐的沪深备源才可整行替代。保留真实来源，不拼接指标。
+  const completeBackup = new Map(universeRows.filter(row =>
+    /\.(SH|SZ)$/.test(row.ts_code) && normDate(row.trade_date) === normDate(tradeDate)
+    && [row.pe_ttm, row.pb].every(v => typeof v === 'number' && Number.isFinite(v))
+  ).map(row => [row.ts_code, row]));
+  officialRows = officialRows.map(row => {
+    const backup = completeBackup.get(row.ts_code);
+    return backup && row.pe_ttm == null && row.pb == null && normDate(row.trade_date) === normDate(tradeDate)
+      ? { ...backup, source_code: 'tushare' } : row;
+  });
   const covered = new Set(officialRows.map(row => row.ts_code));
   const fallbackRows = universeRows.filter(row => !covered.has(row.ts_code)).map(row => ({ ...row, source_code: 'tushare' }));
   return [...officialRows, ...fallbackRows];

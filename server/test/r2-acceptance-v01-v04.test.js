@@ -81,6 +81,24 @@ function valuationRows(params, count = 1) {
     }
   });
 
+  await check('沪深快照双空时只用同日完整备源，保留有指标的主源', async () => {
+    const code = require('./helpers/regression-harness').TOXIC_FIXTURES.HOMOMORPHIC_CODES.cnStock;
+    for (const [day, pe, primary, expected] of [
+      ['20261030', 12, {}, 'tushare'],
+      ['20261029', 12, {}, 'lixinger_official'],
+      ['20261030', null, {}, 'lixinger_official'],
+      ['20261030', 12, { pb: 0 }, 'lixinger_official'],
+      ['20261030', 12, { pe_ttm: -5 }, 'lixinger_official'],
+    ]) {
+      tushareHandler = async () => ({ fields: ['ts_code', 'trade_date', 'pe_ttm', 'pb'], items: [[code, day, pe, 1.69]] });
+      officialHandler = async (_, params) => ({ rows: [{ stockCode: '000700', date: params.date, mc: 4e10, ...primary }] });
+      const rows = await datasets.readStockValuationRows({ tradeDate: '2026-10-30' });
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(rows[0].source_code, expected);
+      if (expected === 'tushare') assert.strictEqual(rows[0].pe_ttm, 12);
+    }
+  });
+
   await check('快照读取同样区分"取消/截止"与"可回退故障"', async () => {
     tushareHandler = async () => ({ fields: ['ts_code', 'trade_date'], items: [['600519.SH', '20261030']] });
     officialHandler = async () => { throw sourceError('DEADLINE_EXCEEDED', '模拟'); };

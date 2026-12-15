@@ -2259,7 +2259,7 @@
     },
     {
       "id": "IPO-INDUSTRY-PE-ALERT-001",
-      "title": "暂停北交所新股采集和质量检查，沪深有证据且未到披露日的行业PE不告警，真实失败仍计缺项",
+      "title": "暂停北交所新股采集、申万补全和质量检查，保留历史，沪深有证据且未到披露日的行业PE不告警，真实失败仍计缺项",
       "implementation": {
         "file": "ipo-report/ipo_history_sync.py",
         "symbol": "_industry_pe_non_alerting"

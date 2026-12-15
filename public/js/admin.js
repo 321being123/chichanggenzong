@@ -941,6 +941,7 @@ const JOB_LABELS = {
   arbitrage_reparse: '套利公告重新解析',
   holiday_sync: '休市日历同步',
   site_analytics_retention: '网站统计数据保留清理',
+  site_analytics_rollup: '网站统计日级汇总',
   storage_retention: '数据库存储保留清理',
   notification_dispatch: '站内通知投递',
   account_price_backfill: '账户补齐行情与持仓基准',

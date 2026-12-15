@@ -53,7 +53,9 @@ test('访问矩阵保留公开别名 changelog 并加入 feedback', function () 
 });
 
 test('统计页键白名单与看板文案包含反馈', function () {
-  assert.ok(read('server/services/siteAnalytics.js').indexOf("'feedback.list'") >= 0, '统计页键白名单缺少 feedback.list');
+  const { PAGE_KEYS } = require('../services/siteAnalytics');
+  assert.ok(PAGE_KEYS && PAGE_KEYS.has('feedback.list'), '统计页键白名单缺少 feedback.list');
+  assert.ok(read('public/shared/analytics-catalog.js').indexOf("'feedback.list'") >= 0, '公共功能目录缺少 feedback.list');
   assert.ok(read('public/js/admin-analytics.js').indexOf("'feedback.list'") >= 0, '看板文案映射缺少 feedback.list');
 });
 

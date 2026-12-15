@@ -41,6 +41,7 @@ const { upsertSourceEndpointPolicy } = require('../services/sourceEndpointPolicy
 const { tokenFingerprint, manuallyCloseExternalCircuit } = require('../services/externalCallGuard');
 const { assertSafeUrl, fetchSafeAi } = require('../services/ai');
 const siteAnalytics = require('../services/siteAnalytics');
+const siteAnalyticsV2 = require('../services/siteAnalyticsV2');
 
 // PERM-02 + 2026-11-30 二期：后台入口要求拥有任一后台作用域动作权限，并按 HTTP 方法与完整路由精确派发细分动作；
 // 未登记的方法或路径默认 403 拒绝；所有后台响应统一发送 Cache-Control: private, no-store。
@@ -57,6 +58,12 @@ function adminCapabilityForPath(p, method) {
 
   if (normalized === '/overview' && isRead) return { kind: 'permission', code: 'system.overview_read' };
   if (normalized === '/audit' && isRead) return { kind: 'permission', code: 'audit.read' };
+  if ((normalized === '/analytics/people/query' || normalized === '/analytics/people/journey') && m === 'POST') {
+    return { kind: 'owner_all_permissions', codes: ['analytics.read', 'analytics.journey_read'] };
+  }
+  if (normalized === '/analytics/internal-overrides' && m === 'POST') {
+    return { kind: 'all_permissions', codes: ['analytics.read', 'access.manage'] };
+  }
   if (normalized.indexOf('/analytics/') === 0 && isRead) return { kind: 'permission', code: 'analytics.read' };
 
   if (normalized === '/access/routing') {
@@ -168,6 +175,23 @@ router.use(function (req, res, next) {
     }
     return next();
   }
+  if (need.kind === 'owner_all_permissions') {
+    const user = req.authUser;
+    if (!user) return res.status(401).json({ error: '未登录', requestId: req.id });
+    if (!accessControl.isOwnerActor(user) || !need.codes.every(c => accessControl.hasPermission(user, c))) {
+      return res.status(403).json({ error: '个人轨迹查询仅限网站所有者且同时具备个人行为轨迹与网站数据权限时使用', code: 'PERMISSION_DENIED', denied: 'permission', requestId: req.id });
+    }
+    return next();
+  }
+  if (need.kind === 'all_permissions') {
+    const user = req.authUser;
+    if (!user) return res.status(401).json({ error: '未登录', requestId: req.id });
+    const missing = need.codes.find(c => !accessControl.hasPermission(user, c));
+    if (missing) {
+      return res.status(403).json({ error: '无权限：需要 ' + missing + ' 权限', permission: missing, denied: 'permission', requestId: req.id });
+    }
+    return next();
+  }
   if (need.kind === 'any_permission') return requireAnyPermission(need.codes)(req, res, next);
   return requirePermission(need.code)(req, res, next);
 });
@@ -202,11 +226,58 @@ function analyticsHandler(loader) {
     }
   });
 }
+function analyticsV2GetHandler(loader) {
+  return asyncHandler(async (req, res) => {
+    try {
+      const data = await loader(req.query || {}, req.authUser);
+      if (data && data.ok === false) {
+        return res.status(data.status || 400).json(data);
+      }
+      res.json(data);
+    } catch (error) {
+      console.warn('[site-analytics-v2] 看板查询失败:', error.message);
+      res.status(503).json({ ok: false, error: '统计暂不可用，请稍后重试', coverage: { status: 'query_failed' }, rid: req.id || '-' });
+    }
+  });
+}
+function analyticsV2PostHandler(loader) {
+  return asyncHandler(async (req, res) => {
+    try {
+      const data = await loader(req.body || {}, req.authUser, { requestId: req.id });
+      if (data && data.ok === false) {
+        return res.status(data.status || 400).json(data);
+      }
+      res.json(data);
+    } catch (error) {
+      console.warn('[site-analytics-v2] 明细或修正请求失败:', error.message);
+      res.status(503).json({ ok: false, error: '统计暂不可用，请稍后重试', rid: req.id || '-' });
+    }
+  });
+}
 router.get('/analytics/overview', requirePermission('analytics.read'), analyticsHandler(siteAnalytics.getOverview));
 router.get('/analytics/traffic', requirePermission('analytics.read'), analyticsHandler(siteAnalytics.getTraffic));
-router.get('/analytics/behavior', requirePermission('analytics.read'), analyticsHandler(siteAnalytics.getBehavior));
+router.get('/analytics/behavior', requirePermission('analytics.read'), asyncHandler(async (req, res) => {
+  try {
+    const query = {
+      ...analyticsQuery(req),
+      allowPersonalRecent: siteAnalyticsV2.canViewPersonalJourney(req.authUser),
+    };
+    const data = await siteAnalytics.getBehavior(query);
+    res.json(data);
+  } catch (error) {
+    console.warn('[site-analytics] 行为查询失败:', error.message);
+    res.status(503).json({ ok: false, error: '统计暂不可用，请稍后重试', coverage: { status: 'query_failed' }, rid: req.id || '-' });
+  }
+}));
 router.get('/analytics/runtime', requirePermission('analytics.read'), analyticsHandler(siteAnalytics.getRuntime));
 router.get('/analytics/data-health', requirePermission('analytics.read'), analyticsHandler(siteAnalytics.getDataHealth));
+router.get('/analytics/activity', requirePermission('analytics.read'), analyticsV2GetHandler(siteAnalyticsV2.getActivityDashboard));
+router.get('/analytics/features', requirePermission('analytics.read'), analyticsV2GetHandler(siteAnalyticsV2.getFeaturesDashboard));
+router.get('/analytics/funnels', requirePermission('analytics.read'), analyticsV2GetHandler(siteAnalyticsV2.getFunnelsDashboard));
+router.get('/analytics/retention', requirePermission('analytics.read'), analyticsV2GetHandler(siteAnalyticsV2.getRetentionDashboard));
+router.post('/analytics/people/query', analyticsV2PostHandler(siteAnalyticsV2.queryPeople));
+router.post('/analytics/people/journey', analyticsV2PostHandler(siteAnalyticsV2.getPersonJourney));
+router.post('/analytics/internal-overrides', analyticsV2PostHandler(siteAnalyticsV2.applyInternalOverride));
 
 // ====== 用户管理（A01：查询/启停/重置密码/删号各自校验，保护站点所有者；旧角色开关已停用） ======
 router.get('/users', asyncHandler(async (req, res) => {

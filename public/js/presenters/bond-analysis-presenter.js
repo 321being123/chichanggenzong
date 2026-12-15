@@ -141,6 +141,7 @@ async function bondAnalysisLoad(refresh, ctx) {
     bondAnalysisRender(analysis, ctx);
     if(payload.queued)showToast('已显示数据库中的分析结果，缺失资料已交后台补采。');
     if (window.SiteTelemetry && window.SiteTelemetry.trackDetail) window.SiteTelemetry.trackDetail({ page_key: 'bond.analysis', module: 'bond', entry: ctx || 'analysis', detail_key: securityAnalysisState.code || 'bond', properties: { detail_type: 'bond' } });
+    if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('bond_detail_open', { page_key: 'bond.analysis', target_type: 'bond' });
     if(!res.ok&&payload.error) showToast('更新失败，已显示上一份有效数据：'+payload.error);
   } catch(error) { if(isCurrent()) stockAnalysisSetMessage(error.message||String(error),true, ctx); }
   finally { if(isCurrent()){securityAnalysisState.loading=false;bondAnalysisSetRefreshButton(p, false, '刷新数据');} }

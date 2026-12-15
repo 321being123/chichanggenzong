@@ -551,3 +551,6 @@ v10 修复代码前后格式、代码标签、大类与子类拼接和标准号�
 
 
 > 2026-12-01 核对（`fix/m1-m2-hotfix-ui-20261201`）：`server/services/jobOrchestrator.js` 本次仅扩展 `stock_analytics_refresh` 续跑上下文（`FIX-31`），不影响 A 股 IPO 行业补全调度。
+
+
+> 2026-12-15 路由核对（小站概览与运营分析 2.0 研发）：`server/services/jobDefinitions.js` 仅新增本地无外采任务 `site_analytics_rollup`，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。

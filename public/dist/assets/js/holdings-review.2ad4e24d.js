@@ -147,6 +147,9 @@
   async function loadOverview() {
     state.loading = true;
     render();
+    if (window.SiteTelemetry && typeof window.SiteTelemetry.trackAction === 'function') {
+      window.SiteTelemetry.trackAction('holdings_review_view', { page_key: 'holdings.review', target_type: 'review' });
+    }
     try {
       state.overview = await reqJson('GET', '/api/holdings-review/overview');
     } catch (e) {

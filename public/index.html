@@ -26,6 +26,7 @@
 <script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
 <script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
+<script src="shared/analytics-catalog.js?v=__APP_VERSION__" defer></script>
 <script src="shared/telemetry.js?v=__APP_VERSION__" defer></script>
 <script src="shared/chart-theme.js?v=__APP_VERSION__" defer></script>
 </head>
@@ -1330,6 +1331,24 @@
       </div>
     </div>
 
+    <div class="profile-card" id="profile-analytics-card">
+      <div class="profile-card-head">
+        <h3>数据统计与隐私设置</h3>
+        <span class="u-fs-12 u-c-muted" id="analytics-pref-state">正在读取...</span>
+      </div>
+      <p class="u-fs-12 u-c-muted u-m-0">站点仅采集页面访问、停留时长与脱敏功能操作次数以改进工具体验；不采集按键、输入内容、持仓明文或外部浏览记录，原始事件明细按保留期自动清理，删号同步清除关联统计记录。真实业务记录、必要安全审计与服务运维监控不受此开关影响。</p>
+      <div class="display-choice" role="group" aria-label="统计偏好控制">
+        <label>
+          <input type="checkbox" id="analytics-account-opt-out">
+          <span>关闭本账号的全端使用分析统计（跨设备登录同样生效）</span>
+        </label>
+        <label>
+          <input type="checkbox" id="analytics-browser-opt-out">
+          <span>仅在当前浏览器停用使用分析统计</span>
+        </label>
+      </div>
+    </div>
+
     <div class="profile-card" id="profile-api-tokens-card" hidden>
       <div class="profile-card-head">
         <h3>外部发文密钥（API Key）</h3>
@@ -1774,6 +1793,7 @@ async function loadProfile() {
         : '<div class="acct-empty">暂无账户</div>';
     }
     loadAmountGroupPreference();
+    loadAnalyticsPreference();
     if (typeof loadProfileApiTokens === 'function') loadProfileApiTokens();
   } catch (e) {}
 }
@@ -1817,10 +1837,78 @@ async function changeAmountGroupSize(size) {
 
 document.addEventListener('change', function (event) {
   const input = event.target;
-  if (!input || input.name !== 'amount-group') return;
-  const size = Number(input.value);
-  if (size === 3 || size === 4) changeAmountGroupSize(size);
+  if (!input) return;
+  if (input.name === 'amount-group') {
+    const size = Number(input.value);
+    if (size === 3 || size === 4) changeAmountGroupSize(size);
+  } else if (input.id === 'analytics-account-opt-out') {
+    updateAccountAnalyticsOptOut(Boolean(input.checked));
+  } else if (input.id === 'analytics-browser-opt-out') {
+    updateBrowserAnalyticsOptOut(Boolean(input.checked));
+  }
 });
+
+async function loadAnalyticsPreference() {
+  const accBox = document.getElementById('analytics-account-opt-out');
+  const broBox = document.getElementById('analytics-browser-opt-out');
+  const stateEl = document.getElementById('analytics-pref-state');
+  const browserOut = window.SiteTelemetry && typeof window.SiteTelemetry.isBrowserOptedOut === 'function'
+    ? window.SiteTelemetry.isBrowserOptedOut() : false;
+  if (broBox) broBox.checked = browserOut;
+  try {
+    const r = await window.siteApi.get('/api/profile/analytics-preference', { cache: 'no-store' });
+    if (r && r.ok && r.payload) {
+      const accountOut = Boolean(r.payload.analyticsOptOut);
+      if (accBox) accBox.checked = accountOut;
+      if (window.SiteTelemetry && typeof window.SiteTelemetry.applyAccountOptOut === 'function') {
+        window.SiteTelemetry.applyAccountOptOut(accountOut, r.payload.analyticsPrefVersion);
+      }
+      if (stateEl) {
+        stateEl.textContent = (accountOut || browserOut) ? '当前：已关闭非必要使用分析' : '当前：已启用';
+      }
+    }
+  } catch (_) {
+    if (stateEl) stateEl.textContent = browserOut ? '当前：本浏览器已关闭' : '当前：未读取到账号偏好';
+  }
+}
+
+async function updateAccountAnalyticsOptOut(optOut) {
+  const stateEl = document.getElementById('analytics-pref-state');
+  try {
+    const r = await window.siteApi.put('/api/profile/analytics-preference', { analyticsOptOut: Boolean(optOut) });
+    if (!r || !r.ok) {
+      showToast((r && r.payload && r.payload.error) || '更新统计设置失败');
+      loadAnalyticsPreference();
+      return;
+    }
+    const nextOut = Boolean(r.payload && r.payload.analyticsOptOut);
+    if (window.SiteTelemetry && typeof window.SiteTelemetry.applyAccountOptOut === 'function') {
+      window.SiteTelemetry.applyAccountOptOut(nextOut, r.payload && r.payload.analyticsPrefVersion);
+    }
+    if (window.SiteAuth && typeof window.SiteAuth.refreshProfile === 'function') {
+      window.SiteAuth.refreshProfile({ forceNew: true, reason: 'analytics_opt_out' });
+    }
+    if (stateEl) {
+      const broOut = window.SiteTelemetry && window.SiteTelemetry.isBrowserOptedOut ? window.SiteTelemetry.isBrowserOptedOut() : false;
+      stateEl.textContent = (nextOut || broOut) ? '当前：已关闭非必要使用分析' : '当前：已启用';
+    }
+    showToast(nextOut ? '已关闭账号级使用分析统计' : '已重新开启使用分析统计（自新访问起生效）');
+  } catch (e) {
+    showToast('更新统计设置失败：' + (e.message || e));
+    loadAnalyticsPreference();
+  }
+}
+
+function updateBrowserAnalyticsOptOut(optOut) {
+  const stateEl = document.getElementById('analytics-pref-state');
+  if (window.SiteTelemetry) {
+    if (optOut && typeof window.SiteTelemetry.disable === 'function') window.SiteTelemetry.disable();
+    else if (!optOut && typeof window.SiteTelemetry.enable === 'function') window.SiteTelemetry.enable();
+  }
+  const accOut = window.SiteTelemetry && window.SiteTelemetry.isAccountOptedOut ? window.SiteTelemetry.isAccountOptedOut() : false;
+  if (stateEl) stateEl.textContent = (optOut || accOut) ? '当前：已关闭非必要使用分析' : '当前：已启用';
+  showToast(optOut ? '已仅在本浏览器关闭使用分析' : '已在本浏览器重新开启使用分析');
+}
 
 // 保存个人资料（头像取当前 myProfile.avatar，未上传则保留服务端值）
 async function saveProfile() {

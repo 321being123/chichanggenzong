@@ -1,23 +1,88 @@
 const { pool } = require('../db/connection');
 
-// 自 server/services/siteAnalytics.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
+// 网站统计数据仓储层（仅负责参数化 SQL 读写；口径计算在 domain/services）。
 
 async function purgeAnalyticsData() {
   const days = Math.min(Math.max(Number(process.env.SITE_ANALYTICS_RETENTION_DAYS || 30), 7), 365);
-  let events = 0; let runtime = 0;
-  for (let i = 0; i < 20; i++) {
-    const result = await pool.query(`WITH doomed AS (SELECT event_id FROM ops.site_events WHERE received_at < now() - make_interval(days => $1) LIMIT 1000)
-      DELETE FROM ops.site_events e USING doomed d WHERE e.event_id=d.event_id`, [days]);
+  const cutoffRes = await pool.query(
+    `SELECT (now() - make_interval(days => $1)) AS cutoff_at,
+            (timezone('Asia/Shanghai', now() - make_interval(days => $1)))::date AS cutoff_date`,
+    [days]
+  );
+  const cutoffAt = cutoffRes.rows[0] && cutoffRes.rows[0].cutoff_at;
+  const cutoffDate = cutoffRes.rows[0] && cutoffRes.rows[0].cutoff_date;
+
+  // 清理前核对汇总水位：仅登记受影响日期的覆盖与清理缺口，不代跑汇总，也不因汇总落后无限延长明细保存。
+  const rollupStateRes = await pool.query(
+    `SELECT published_received_at FROM ops.site_analytics_rollup_state WHERE metric_version = 2 LIMIT 1`
+  );
+  const publishedThrough = rollupStateRes.rows[0] && rollupStateRes.rows[0].published_received_at;
+  const rollupCovered = Boolean(publishedThrough && cutoffAt && new Date(publishedThrough) >= new Date(cutoffAt));
+
+  // 登记即将被清理但尚未被完整覆盖的业务日缺口
+  await pool.query(
+    `INSERT INTO ops.site_analytics_daily_coverage
+       (biz_date, metric_version, coverage_status, reason, earliest_received_at, latest_received_at, purged_at, updated_at)
+     SELECT DISTINCT timezone('Asia/Shanghai', occurred_at)::date AS biz_date,
+            2 AS metric_version,
+            CASE WHEN $2::boolean THEN 'purged' ELSE 'gap' END AS coverage_status,
+            CASE WHEN $2::boolean THEN '明细已按保留期分批清理，日汇总保留' ELSE '明细已按保留期清理（汇总尚未覆盖至截止点）' END AS reason,
+            MIN(received_at), MAX(received_at), now(), now()
+       FROM ops.site_events
+      WHERE received_at < $1
+      GROUP BY 1
+     ON CONFLICT (biz_date, metric_version) DO UPDATE SET
+       coverage_status = CASE
+         WHEN ops.site_analytics_daily_coverage.coverage_status = 'gap' OR EXCLUDED.coverage_status = 'gap' THEN 'gap'
+         ELSE 'purged'
+       END,
+       reason = EXCLUDED.reason,
+       purged_at = now(),
+       updated_at = now()`,
+    [cutoffAt, rollupCovered]
+  );
+
+  let events = 0;
+  let runtime = 0;
+  for (let i = 0; i < 20; i += 1) {
+    const result = await pool.query(
+      `WITH doomed AS (SELECT event_id FROM ops.site_events WHERE received_at < $1 LIMIT 1000)
+       DELETE FROM ops.site_events e USING doomed d WHERE e.event_id = d.event_id`,
+      [cutoffAt]
+    );
     events += result.rowCount || 0;
     if (!result.rowCount) break;
   }
-  for (let i = 0; i < 20; i++) {
-    const result = await pool.query(`WITH doomed AS (SELECT runtime_id FROM ops.site_runtime_minute WHERE bucket_start < now() - make_interval(days => $1) LIMIT 1000)
-      DELETE FROM ops.site_runtime_minute r USING doomed d WHERE r.runtime_id=d.runtime_id`, [days]);
+  for (let i = 0; i < 20; i += 1) {
+    const result = await pool.query(
+      `WITH doomed AS (SELECT runtime_id FROM ops.site_runtime_minute WHERE bucket_start < $1 LIMIT 1000)
+       DELETE FROM ops.site_runtime_minute r USING doomed d WHERE r.runtime_id = d.runtime_id`,
+      [cutoffAt]
+    );
     runtime += result.rowCount || 0;
     if (!result.rowCount) break;
   }
-  return { ok: true, retentionDays: days, deletedEvents: events, deletedRuntimeRows: runtime };
+
+  const remRes = await pool.query(
+    `SELECT (SELECT COUNT(*)::int FROM ops.site_events WHERE received_at < $1) AS remaining_events,
+            (SELECT COUNT(*)::int FROM ops.site_runtime_minute WHERE bucket_start < $1) AS remaining_runtime`,
+    [cutoffAt]
+  );
+  const remainingEvents = Number(remRes.rows[0] && remRes.rows[0].remaining_events || 0);
+  const remainingRuntime = Number(remRes.rows[0] && remRes.rows[0].remaining_runtime || 0);
+  const complete = remainingEvents === 0 && remainingRuntime === 0;
+
+  return {
+    ok: true,
+    retentionDays: days,
+    cutoffDate: cutoffDate ? String(cutoffDate).slice(0, 10) : null,
+    rollupCovered,
+    deletedEvents: events,
+    deletedRuntimeRows: runtime,
+    remainingEvents,
+    remainingRuntime,
+    complete,
+  };
 }
 
 async function insert_ops_site_runtime_minute(params, client = pool) {
@@ -40,10 +105,6 @@ async function select_users(params, client = pool) {
         WHERE created_at >= $1 AND created_at < $2`, params);
 }
 
-// 待处理告警口径（方案 2026-11-18 P1）：必须与后台任务页共用同一判据和同一计数单位。
-// 任务页展示的是“按根因归并后的告警组数”，这里若按原始告警条数 COUNT(*) 统计，
-// 同一快照必然对不上（一条根因多条通知时就分叉）。因此复用 countAlertGroupsByStatus
-// ——活动告警判据与根因键都只有一处定义，且不受任何列表分页上限影响。
 async function select_ops_alert_notifications(params, client = pool) {
   const { countAlertGroupsByStatus } = require('./jobAlertMailerRepository');
   const { rows } = await countAlertGroupsByStatus(client);
@@ -142,31 +203,108 @@ async function select_ops_worker_heartbeats(params, client = pool) {
       FROM ops.worker_heartbeats ORDER BY role, last_seen_at DESC`);
 }
 
-// 埋点事件批量写入：占位符按行拼装，event_id 冲突时保留首条
+// 读取目标用户的统计归属状态（含不可复用 subject_id、opt_out、有效员工权限、会员/学员快照）
+async function readTargetUserAnalyticsState(username, client = pool) {
+  if (!username) return null;
+  const { rows } = await client.query(
+    `SELECT u.username,
+            u.status,
+            u.subject_id::text AS subject_identity,
+            COALESCE(u.analytics_opt_out, false) AS analytics_opt_out,
+            COALESCE(u.analytics_pref_version, 1) AS analytics_pref_version,
+            COALESCE((
+              SELECT ARRAY_AGG(DISTINCT rp.permission)
+                FROM public.auth_member_roles mr
+                JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active = TRUE
+                JOIN public.auth_role_permissions rp ON rp.role_code = ar.code
+               WHERE mr.username = u.username
+                 AND mr.subject_id = u.subject_id
+                 AND (mr.expires_at IS NULL OR mr.expires_at > now())
+            ), ARRAY[]::text[]) AS permissions,
+            EXISTS (
+              SELECT 1
+                FROM public.auth_member_roles mr
+                JOIN public.auth_roles ar ON ar.code = mr.role_code AND ar.is_active = TRUE
+               WHERE mr.username = u.username
+                 AND mr.subject_id = u.subject_id
+                 AND mr.role_code = 'custom.paid_member'
+                 AND (mr.expires_at IS NULL OR mr.expires_at > now())
+            ) AS is_member,
+            EXISTS (
+              SELECT 1
+                FROM public.course_enrollments ce
+               WHERE ce.subject_id = u.subject_id
+                 AND ce.status = 'active'
+                 AND (ce.expires_at IS NULL OR ce.expires_at > now())
+            ) AS is_learner
+       FROM public.users u
+      WHERE u.username = $1`,
+    [username]
+  );
+  return rows[0] || null;
+}
+
+async function isSubjectDeleted(subjectKeyVersion, userKey, client = pool) {
+  if (!userKey) return false;
+  const { rows } = await client.query(
+    `SELECT 1 FROM ops.site_analytics_deleted_subjects WHERE subject_key_version=$1 AND user_key=$2 LIMIT 1`,
+    [Number(subjectKeyVersion) || 2, userKey]
+  );
+  return rows.length > 0;
+}
+
+async function readActiveInternalOverride(subjectKeyVersion, userKey, occurredAt, client = pool) {
+  if (!userKey) return null;
+  const { rows } = await client.query(
+    `SELECT actor_class, reason
+       FROM ops.site_analytics_internal_overrides
+      WHERE subject_key_version = $1
+        AND user_key = $2
+        AND valid_from <= $3
+        AND (valid_to IS NULL OR valid_to > $3)
+      ORDER BY override_id DESC
+      LIMIT 1`,
+    [Number(subjectKeyVersion) || 2, userKey, occurredAt]
+  );
+  return rows[0] || null;
+}
+
+// 埋点事件批量写入：占位符按行拼装，event_id 冲突时保留首条；同时校验主体未被删除
 async function insertSiteEvents(params, client = pool) {
   const events = params.events || [];
   const identity = params.identity || {};
   if (!events.length) return { rowCount: 0 };
+
+  // 若携带登录统计键，写入前复核主体未被删除且仍存在于 users
+  const keyVersion = Number(identity.subjectKeyVersion || 2);
+  if (identity.userKey) {
+    const deleted = await isSubjectDeleted(keyVersion, identity.userKey, client);
+    if (deleted) return { rowCount: 0, rejectedDeleted: true };
+  }
+
   const values = [];
   const args = [];
   const add = (value) => { args.push(value); return '$' + args.length; };
   for (const event of events) {
-    values.push(`(${add(event.eventId)}, now(), ${add(event.occurredAt)}, ${add(identity.visitorKey)}, ${add(identity.userKey)}, ${add(identity.sessionKey || event.sessionKey)}, ${add(event.pageViewId)}, ${add(event.eventName)}, ${add(event.pageKey)}, ${add(event.module)}, ${add(event.entry)}, ${add(event.deviceType)}, ${add(event.sourceDomain || identity.sourceDomain || '')}, ${add(identity.internal)}, 1, ${add(JSON.stringify(event.properties))}::jsonb)`);
+    values.push(`(${add(event.eventId)}, now(), ${add(event.occurredAt)}, ${add(identity.visitorKey || null)}, ${add(identity.userKey || null)}, ${add(identity.sessionKey || event.sessionKey || null)}, ${add(event.pageViewId || null)}, ${add(event.eventName)}, ${add(event.pageKey)}, ${add(event.module || '')}, ${add(event.entry || '')}, ${add(event.deviceType || 'unknown')}, ${add(event.sourceDomain || identity.sourceDomain || '')}, ${add(Boolean(identity.internal))}, ${add(Number(event.dataVersion || 2))}, ${add(JSON.stringify(event.properties || {}))}::jsonb, ${add(identity.userKey ? keyVersion : 1)}, ${add(event.featureKey || '')}, ${add(event.actionKey || '')}, ${add(event.resultStatus || '')}, ${add(event.failureCategory || '')}, ${add(event.flowRefHash || '')}, ${add(event.targetType || '')}, ${add(event.targetRefHash || '')}, ${add(identity.envClass || 'prod')}, ${add(identity.actorClass || 'external')}, ${add(identity.classificationReason || '')}, ${add(Number(identity.classificationRuleVersion || 2))}, ${add(event.startedAt || null)}, ${add(event.endedAt || null)}, ${add(event.durationMs != null ? Number(event.durationMs) : null)}, ${add(event.segmentSeq != null ? Number(event.segmentSeq) : null)}, ${add(event.attemptId || '')}, ${add(identity.cohortMembership || null)}, ${add(identity.cohortLearner || null)})`);
   }
   return client.query(
     `INSERT INTO ops.site_events
     (event_id, received_at, occurred_at, visitor_key, user_key, session_key, page_view_id,
-     event_name, page_key, module, entry, device_type, source_domain, is_internal, data_version, properties)
+     event_name, page_key, module, entry, device_type, source_domain, is_internal, data_version, properties,
+     subject_key_version, feature_key, action_key, result_status, failure_category, flow_ref_hash,
+     target_type, target_ref_hash, env_class, actor_class, classification_reason, classification_rule_version,
+     started_at, ended_at, duration_ms, segment_seq, attempt_id, cohort_membership_at_event, cohort_learner_at_event)
     VALUES ${values.join(',')}
     ON CONFLICT (event_id) DO NOTHING`,
-    args,
+    args
   );
 }
 
-// 事件时间窗与内部流量口径（调用方传结构化 scope，SQL 片段在本层拼装）
+// 事件时间窗与内部流量口径（生产报表仅取 env_class='prod'）
 function buildEventWhere(alias, includeInternal) {
-  const where = [`${alias}.occurred_at >= $1`, `${alias}.occurred_at < $2`];
-  if (!includeInternal) where.push(`${alias}.is_internal=false`);
+  const where = [`${alias}.occurred_at >= $1`, `${alias}.occurred_at < $2`, `${alias}.env_class = 'prod'`];
+  if (!includeInternal) where.push(`${alias}.is_internal = false`);
   return where.join(' AND ');
 }
 
@@ -182,9 +320,9 @@ async function loadOverviewData(scope, client = pool) {
         COUNT(DISTINCT visitor_key)::int AS uv, COUNT(DISTINCT session_key)::int AS sessions,
         COUNT(DISTINCT user_key) FILTER (WHERE event_name <> 'telemetry_init')::int AS logged_users,
         COUNT(DISTINCT visitor_key) FILTER (WHERE occurred_at >= now() - interval '5 minutes'
-          AND event_name IN ('page_view','engagement','detail_open','filter_apply','register_view','register_submit','register_success','watchlist_add_success','import_result'))::int AS active_visitors,
+          AND event_name IN ('page_view','engagement','detail_open','filter_apply','register_view','register_submit','register_success','watchlist_add_success','import_result','feature_action','feature_result'))::int AS active_visitors,
         COUNT(*) FILTER (WHERE event_name='register_success')::int AS registrations,
-        COUNT(*) FILTER (WHERE event_name='watchlist_add_success')::int AS watchlist_adds
+        COUNT(*) FILTER (WHERE event_name='watchlist_add_success' OR (event_name='feature_result' AND action_key IN ('watchlist_add','bond_watchlist_add') AND result_status='success'))::int AS watchlist_adds
         FROM ops.site_events e WHERE ${where}`, params),
     client.query(`SELECT ${trendSql},
         COUNT(*) FILTER (WHERE event_name='page_view')::int AS pv,
@@ -194,7 +332,7 @@ async function loadOverviewData(scope, client = pool) {
     client.query(`SELECT page_key, COUNT(*) FILTER (WHERE event_name='page_view')::int AS pv,
         COUNT(DISTINCT visitor_key)::int AS uv,
         COUNT(*) FILTER (WHERE event_name='page_view' AND entry <> '')::int AS entries,
-        ROUND(AVG((properties->>'duration_sec')::numeric) FILTER (WHERE event_name='engagement'),1) AS avg_duration_sec
+        ROUND(AVG(COALESCE(duration_ms / 1000.0, (properties->>'duration_sec')::numeric)) FILTER (WHERE event_name='engagement'),1) AS avg_duration_sec
         FROM ops.site_events e WHERE ${where}
         GROUP BY page_key ORDER BY pv DESC LIMIT 12`, params),
     client.query(`SELECT device_type, COUNT(*) FILTER (WHERE event_name='page_view')::int AS pv
@@ -222,17 +360,17 @@ async function loadTrafficData(scope, client = pool) {
     client.query(`SELECT page_key, COUNT(*) FILTER (WHERE event_name='page_view')::int AS pv,
         COUNT(DISTINCT visitor_key)::int AS uv,
         COUNT(*) FILTER (WHERE event_name='page_view' AND entry <> '')::int AS entry_count,
-        ROUND(AVG((properties->>'duration_sec')::numeric) FILTER (WHERE event_name='engagement'),1) AS avg_duration_sec
+        ROUND(AVG(COALESCE(duration_ms / 1000.0, (properties->>'duration_sec')::numeric)) FILTER (WHERE event_name='engagement'),1) AS avg_duration_sec
         FROM ops.site_events e WHERE ${where} GROUP BY page_key ORDER BY pv DESC LIMIT 20`, params),
   ]);
   return { sources: sources.rows, entries: entries.rows, sessions: sessions.rows, pages: pages.rows };
 }
 
-// 行为分析：事件分布、注册/收藏/导入漏斗、页面停留、最近原始事件
+// 行为分析：事件分布、漏斗、页面停留、按权限隔离的近期记录
 async function loadBehaviorData(scope, client = pool) {
   const where = buildEventWhere('e', scope.includeInternal);
   const params = [scope.start, scope.end];
-  const [events, funnel, details, recent] = await Promise.all([
+  const [events, funnel, details, recentAggregated, recentIndividual] = await Promise.all([
     client.query(`SELECT event_name, COUNT(*)::int AS count,
         COUNT(DISTINCT COALESCE(user_key,visitor_key))::int AS users
         FROM ops.site_events e WHERE ${where} GROUP BY event_name ORDER BY count DESC`, params),
@@ -241,8 +379,8 @@ async function loadBehaviorData(scope, client = pool) {
             MIN(occurred_at) FILTER (WHERE event_name='register_view') AS register_view_at,
             MIN(occurred_at) FILTER (WHERE event_name='register_submit') AS register_submit_at,
             MIN(occurred_at) FILTER (WHERE event_name='register_success') AS register_success_at,
-            MIN(occurred_at) FILTER (WHERE event_name='watchlist_add_success') AS watchlist_add_at,
-            MIN(occurred_at) FILTER (WHERE event_name='import_result' AND properties->>'result'='success') AS import_success_at
+            MIN(occurred_at) FILTER (WHERE event_name='watchlist_add_success' OR (event_name='feature_result' AND action_key IN ('watchlist_add','bond_watchlist_add') AND result_status='success')) AS watchlist_add_at,
+            MIN(occurred_at) FILTER (WHERE (event_name='import_result' AND properties->>'result'='success') OR (event_name='feature_result' AND action_key='nav_import_save' AND result_status='success')) AS import_success_at
           FROM ops.site_events e WHERE ${where} AND session_key IS NOT NULL GROUP BY session_key
         )
         SELECT COUNT(*) FILTER (WHERE register_view_at IS NOT NULL)::int AS register_view,
@@ -251,17 +389,30 @@ async function loadBehaviorData(scope, client = pool) {
           COUNT(*) FILTER (WHERE watchlist_add_at IS NOT NULL)::int AS watchlist_add_success,
           COUNT(*) FILTER (WHERE import_success_at IS NOT NULL)::int AS import_success
         FROM session_steps`, params),
-    client.query(`SELECT page_key, COUNT(*)::int AS count, ROUND(AVG((properties->>'duration_sec')::numeric),1) AS avg_duration_sec
-        FROM ops.site_events e WHERE ${where} AND event_name IN ('detail_open','engagement') GROUP BY page_key ORDER BY count DESC LIMIT 20`, params),
-    client.query(`SELECT occurred_at, event_name, page_key, module, entry,
-          COALESCE(NULLIF(right(visitor_key,8),''),'匿名') AS visitor_label,
-          (user_key IS NOT NULL) AS logged_in
+    client.query(`SELECT page_key, COUNT(*)::int AS count,
+        ROUND(AVG(COALESCE(duration_ms / 1000.0, (properties->>'duration_sec')::numeric)),1) AS avg_duration_sec
+        FROM ops.site_events e WHERE ${where} AND event_name IN ('detail_open','engagement','feature_action') GROUP BY page_key ORDER BY count DESC LIMIT 20`, params),
+    client.query(`SELECT COALESCE(NULLIF(feature_key,''), 'home') AS feature_key,
+        event_name, COUNT(*)::int AS count, COUNT(DISTINCT COALESCE(user_key,visitor_key))::int AS users,
+        MAX(occurred_at) AS last_at
         FROM ops.site_events e
         WHERE e.occurred_at >= GREATEST($1, now() - interval '30 minutes') AND e.occurred_at < $2
-          ${scope.includeInternal ? '' : 'AND e.is_internal=false'} AND event_name <> 'telemetry_init'
-        ORDER BY occurred_at DESC LIMIT 50`, params),
+          AND e.env_class = 'prod' ${scope.includeInternal ? '' : 'AND e.is_internal=false'} AND event_name <> 'telemetry_init'
+        GROUP BY 1, 2 ORDER BY last_at DESC LIMIT 30`, params),
+    scope.allowPersonalRecent ? client.query(`SELECT occurred_at, event_name, page_key, feature_key, action_key, result_status, module, entry,
+          subject_key_version, user_key, (user_key IS NOT NULL) AS logged_in
+        FROM ops.site_events e
+        WHERE e.occurred_at >= GREATEST($1, now() - interval '30 minutes') AND e.occurred_at < $2
+          AND e.env_class = 'prod' ${scope.includeInternal ? '' : 'AND e.is_internal=false'} AND event_name <> 'telemetry_init'
+        ORDER BY occurred_at DESC LIMIT 50`, params) : Promise.resolve({ rows: [] }),
   ]);
-  return { events: events.rows, funnel: funnel.rows, details: details.rows, recent: recent.rows };
+  return {
+    events: events.rows,
+    funnel: funnel.rows,
+    details: details.rows,
+    recentAggregated: recentAggregated.rows,
+    recentIndividual: recentIndividual.rows,
+  };
 }
 
 module.exports = {
@@ -270,6 +421,9 @@ module.exports = {
   loadTrafficData,
   insertSiteEvents,
   purgeAnalyticsData,
+  readTargetUserAnalyticsState,
+  isSubjectDeleted,
+  readActiveInternalOverride,
   insert_ops_site_runtime_minute,
   select_users,
   select_ops_alert_notifications,

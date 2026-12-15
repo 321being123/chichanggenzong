@@ -70,7 +70,7 @@ const DEFAULT_ADMIN_PERMISSIONS = Object.freeze([
   'feedback.read', 'feedback.read_private', 'feedback.handle', 'feedback.assign',
   'feedback.moderate', 'feedback.update_status', 'feedback.manage_routing', 'feedback.release', 'feedback.verify',
   'users.read', 'users.status', 'users.reset_password', 'users.delete',
-  'system.overview_read', 'audit.read', 'analytics.read',
+  'system.overview_read', 'audit.read', 'analytics.read', 'analytics.journey_read',
   'settings.read', 'settings.write',
   'brokers.read', 'brokers.write',
   'integrations.read', 'integrations.write',

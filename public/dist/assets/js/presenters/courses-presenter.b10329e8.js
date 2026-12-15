@@ -163,6 +163,14 @@
 
       if (pushUrl !== false) syncUrl(true);
       render();
+      if (global.SiteTelemetry) {
+        if (typeof global.SiteTelemetry.trackPage === 'function') {
+          global.SiteTelemetry.trackPage('courses.lesson', 'courses', 'course');
+        }
+        if (typeof global.SiteTelemetry.trackAction === 'function') {
+          global.SiteTelemetry.trackAction('course_lesson_open', { page_key: 'courses.lesson', target_type: 'lesson' });
+        }
+      }
 
       // 登录态首次打开某课时，幂等上报一次 view（同课时屏幕旋转/重绘绝不重复上报）
       var viewKey = String(courseId) + ':' + String(lessonId);
@@ -188,6 +196,14 @@
       };
       if (pushUrl !== false) syncUrl(true);
       render();
+      if (global.SiteTelemetry) {
+        if (typeof global.SiteTelemetry.trackPage === 'function') {
+          global.SiteTelemetry.trackPage('courses.lesson', 'courses', 'course');
+        }
+        if (typeof global.SiteTelemetry.trackAction === 'function') {
+          global.SiteTelemetry.trackAction('course_lesson_open', { page_key: 'courses.lesson', target_type: 'lesson' });
+        }
+      }
     }
   }
 
@@ -202,6 +218,9 @@
     }
     if (tab === 'exercises' && state.activeCourseId && state.activeLessonId && !state.exercises.length && !state.exercisesLoading) {
       loadLessonExercises(state.activeCourseId, state.activeLessonId);
+    }
+    if (tab === 'exercises' && global.SiteTelemetry && typeof global.SiteTelemetry.trackAction === 'function') {
+      global.SiteTelemetry.trackAction('course_practice_start', { page_key: 'courses.lesson', target_type: 'lesson' });
     }
     if (tab === 'qa' && state.activeCourseId && state.activeLessonId) {
       loadLessonQuestions(state.activeCourseId, state.activeLessonId, state.questionFilter);

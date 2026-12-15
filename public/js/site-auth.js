@@ -18,6 +18,9 @@
     actions: {},
     capabilities: {},
     siteFeatures: { coursesPublic: false },
+    analyticsContext: '',
+    analyticsOptOut: false,
+    analyticsPrefVersion: 1,
     profile: null,
     loaded: false,
     sessionEpoch: 0,
@@ -47,6 +50,9 @@
         actions: {},
         capabilities: {},
         siteFeatures: siteFeatures,
+        analyticsContext: '',
+        analyticsOptOut: false,
+        analyticsPrefVersion: 1,
         profile: null,
       };
     }
@@ -65,6 +71,9 @@
       actions: actions,
       capabilities: (raw.capabilities && typeof raw.capabilities === 'object') ? Object.assign({}, raw.capabilities) : {},
       siteFeatures: siteFeatures,
+      analyticsContext: String(raw.analyticsContext || ''),
+      analyticsOptOut: Boolean(raw.analyticsOptOut),
+      analyticsPrefVersion: Number(raw.analyticsPrefVersion || 1),
       profile: raw,
     };
   }
@@ -88,6 +97,8 @@
     var nextPermsKey = next.permissions.slice().sort().join(',');
     var prevFeaturesKey = JSON.stringify(state.siteFeatures || {});
     var nextFeaturesKey = JSON.stringify(next.siteFeatures || {});
+    var prevAnalyticsKey = [state.analyticsContext, state.analyticsOptOut ? 1 : 0, state.analyticsPrefVersion].join('|');
+    var nextAnalyticsKey = [next.analyticsContext, next.analyticsOptOut ? 1 : 0, next.analyticsPrefVersion].join('|');
     var accountChanged = (prevUser !== next.username) || (prevIdentity !== next.accountIdentity);
     if (accountChanged) state.sessionEpoch += 1;
 
@@ -99,6 +110,9 @@
     state.actions = next.actions;
     state.capabilities = next.capabilities;
     state.siteFeatures = next.siteFeatures;
+    state.analyticsContext = next.analyticsContext;
+    state.analyticsOptOut = next.analyticsOptOut;
+    state.analyticsPrefVersion = next.analyticsPrefVersion;
     state.profile = next.profile;
     state.loaded = true;
     state.lastRefreshedAt = Date.now();
@@ -109,7 +123,20 @@
         previousIdentity: prevIdentity,
         username: state.username,
         accountIdentity: state.accountIdentity,
+        analyticsContext: state.analyticsContext,
+        analyticsOptOut: state.analyticsOptOut,
+        analyticsPrefVersion: state.analyticsPrefVersion,
         siteFeatures: Object.assign({}, state.siteFeatures),
+        sessionEpoch: state.sessionEpoch,
+        reason: (meta && meta.reason) || 'sync',
+      });
+    } else if (prevAnalyticsKey !== nextAnalyticsKey) {
+      dispatch('site:analytics-context', {
+        username: state.username,
+        accountIdentity: state.accountIdentity,
+        analyticsContext: state.analyticsContext,
+        analyticsOptOut: state.analyticsOptOut,
+        analyticsPrefVersion: state.analyticsPrefVersion,
         sessionEpoch: state.sessionEpoch,
         reason: (meta && meta.reason) || 'sync',
       });
@@ -204,9 +231,20 @@
     hasSiteFeature: hasSiteFeature,
     getSiteFeatures: function () { return Object.assign({}, state.siteFeatures); },
     isLoggedIn: function () { return Boolean(state.username); },
+    isLoaded: function () { return Boolean(state.loaded); },
     isStaff: function () { return Boolean(state.username && state.staff); },
     getUsername: function () { return state.username; },
     getAccountIdentity: function () { return state.accountIdentity; },
+    getAnalyticsState: function () {
+      return {
+        loaded: Boolean(state.loaded),
+        mode: !state.loaded ? 'pending' : (state.username ? 'authenticated' : 'guest'),
+        analyticsContext: state.analyticsContext,
+        analyticsOptOut: Boolean(state.analyticsOptOut),
+        analyticsPrefVersion: Number(state.analyticsPrefVersion || 1),
+        sessionEpoch: state.sessionEpoch,
+      };
+    },
     getSessionEpoch: function () { return state.sessionEpoch; },
     getProfile: function () { return state.profile; },
     getPermissions: function () { return state.permissions.slice(); },

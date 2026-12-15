@@ -16,6 +16,7 @@
 <script src="shared/autofill-guard.js?v=__APP_VERSION__"></script>
 <script src="shared/ui-actions.js?v=__APP_VERSION__"></script>
 <script src="shared/mobile-ui.js?v=__APP_VERSION__" defer></script>
+<script src="shared/analytics-catalog.js?v=__APP_VERSION__" defer></script>
 <script src="shared/telemetry.js?v=__APP_VERSION__" defer></script>
 </head>
 <body>
@@ -30,8 +31,9 @@
     <nav class="admin-menu" id="admin-menu">
       <div class="admin-menu-group" data-menu-group="overview">
         <div class="admin-menu-group-label">总览与看板</div>
-        <button class="admin-menu-item active" data-view="overview">工作台总览</button>
-        <button class="admin-menu-item" data-view="analytics">网站数据</button>
+        <button class="admin-menu-item active" data-view="overview">小站概览</button>
+        <button class="admin-menu-item" data-view="analytics">数据分析</button>
+        <button class="admin-menu-item" data-view="system-health">系统健康</button>
       </div>
       <div class="admin-menu-group" data-menu-group="service">
         <div class="admin-menu-group-label">会员与服务</div>
@@ -71,7 +73,7 @@
         <button type="button" class="btn btn-ghost btn-icon admin-collapse-btn" id="admin-sidebar-toggle" data-act="toggleAdminSidebar" aria-label="折叠或展开左侧导航" title="折叠或展开左侧导航">«</button>
         <span class="admin-breadcrumb-group" id="admin-group-title">总览与看板</span>
         <span class="admin-breadcrumb-sep" aria-hidden="true">/</span>
-        <h1 id="admin-title">工作台总览</h1>
+        <h1 id="admin-title">小站概览</h1>
       </div>
       <div class="admin-topbar-right">
         <span class="admin-topbar-status" id="admin-topbar-status" hidden></span>
@@ -81,6 +83,7 @@
     <div class="admin-content">
       <section class="admin-view active" id="view-overview"></section>
       <section class="admin-view" id="view-analytics"></section>
+      <section class="admin-view" id="view-system-health"></section>
       <section class="admin-view" id="view-users"></section>
       <section class="admin-view" id="view-access"></section>
       <section class="admin-view" id="view-membership"></section>

@@ -327,6 +327,18 @@ async function ksOpenArticle(id, focusCommentId, options) {
   if (window.SiteTelemetry) {
     window.SiteTelemetry.trackPage('knowledge.detail', 'knowledge', 'article');
     window.SiteTelemetry.trackEvent('detail_open', { page_key: 'knowledge.detail', module: 'knowledge', entry: 'list', properties: { detail_type: 'article' } });
+    if (typeof window.SiteTelemetry.trackAction === 'function') {
+      window.SiteTelemetry.trackAction('article_open', { page_key: 'knowledge.detail', target_type: 'article' });
+      if (window.__ksReadTimer) clearTimeout(window.__ksReadTimer);
+      var readSeq = ksState.articleSeq;
+      if (typeof window.SiteTelemetry.scheduleForegroundAction === 'function') {
+        window.__ksReadTimer = window.SiteTelemetry.scheduleForegroundAction(30000, 'article_read_30s', {
+          page_key: 'knowledge.detail', target_type: 'article'
+        }, function () {
+          return ksState.articleSeq === readSeq && Boolean(ksState.readingId);
+        });
+      }
+    }
   }
   // 阅读量 +1
   window.siteApi.post('/api/knowledge/articles/' + id + '/view', {});

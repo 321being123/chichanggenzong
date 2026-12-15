@@ -38,6 +38,7 @@ module.exports = {
   setUserRole: users.setUserRole,
   setUserStatus: users.setUserStatus,
   setKnowledgeEnabled: users.setKnowledgeEnabled,
+  setUserAnalyticsOptOut: users.setUserAnalyticsOptOut,
   adminSetPassword: users.adminSetPassword,
   deleteUser: users.deleteUser,
   getUserDetail: users.getUserDetail,

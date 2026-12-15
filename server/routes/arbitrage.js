@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const svc = require('../services/arbitrageService');
+const { recordServerEvent } = require('../services/siteAnalytics');
 const { optionalLogin, requireLogin } = require('../middleware/auth');
 
 // 列表
@@ -27,6 +28,10 @@ router.post('/:caseId/seen', requireLogin, asyncHandler(async (req, res) => {
   }
   const saved = await svc.markArbitrageSeen(req.authUser.username, caseId);
   if (!saved) return res.status(404).json({ error: '未找到该套利机会' });
+  recordServerEvent('feature_result', {
+    pageKey: 'arbitrage.detail', featureKey: 'arbitrage', actionKey: 'arbitrage_seen',
+    resultStatus: 'success', module: 'arbitrage',
+  }, { req, username: req.authUser.username, dedupeKey: `arb-seen:${req.authUser.username}:${caseId}` }).catch(() => {});
   res.json(Object.assign({ ok: true }, await svc.getArbitrageBadgeState(req.authUser.username)));
 }));
 

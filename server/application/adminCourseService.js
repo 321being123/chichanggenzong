@@ -1488,6 +1488,17 @@ async function gradeHomework(actor, rawHomeworkId, body) {
 
     await txControl.commit(client);
 
+    if (studentAccount && studentAccount.username) {
+      require('../services/siteAnalytics').recordServerEvent('feature_result', {
+        pageKey: 'courses.lesson', featureKey: 'courses', actionKey: 'course_homework_grade',
+        resultStatus: 'delivered', targetType: 'lesson', targetCode: hw.lesson_id,
+        flowType: 'course_homework', flowId: hw.id, module: 'courses',
+      }, {
+        targetUsername: studentAccount.username,
+        dedupeKey: `hw-grade:${hw.id}:a${targetAttemptNo}`,
+      }).catch(() => {});
+    }
+
     const gradableCourseIds = await courseRepo.listGradableCourseIds(actor);
     const nextPendingHomeworkId = await courseRepo.findNextSubmittedHomeworkId({
       courseIds: gradableCourseIds,

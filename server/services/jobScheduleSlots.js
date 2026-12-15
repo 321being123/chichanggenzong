@@ -717,6 +717,21 @@ async function syncScheduleSlots(now = new Date()) {
     if (definition.manualOnly || definition.disabled) continue;
     if (convergenceEnabled && definition.supersededBy) continue;
     if (!convergenceEnabled && CONVERGED_JOB_CODES.includes(definition.jobCode)) continue;
+    if (definition.intervalMinutes && definition.intervalMinutes > 0) {
+      const shParts = shanghaiParts(now);
+      const curH = Number(shParts.hour);
+      const curM = Number(shParts.minute);
+      const totalMins = (Number.isFinite(curH) ? curH : 0) * 60 + (Number.isFinite(curM) ? curM : 0);
+      const interval = Math.max(1, Number(definition.intervalMinutes));
+      const bucketStartMin = Math.floor(totalMins / interval) * interval;
+      const bucketHour = Math.floor(bucketStartMin / 60);
+      const bucketMinute = bucketStartMin % 60;
+      const scheduledFor = scheduledDate(today, bucketHour, bucketMinute);
+      const slot = await ensureSlot(definition.jobCode, scheduledFor, today, 'scheduled', { mode: definition.mode || 'core' });
+      const current = await reconcileSlot(slot);
+      created.push(current);
+      continue;
+    }
     const schedules = [
       { hour: definition.hour, minute: definition.minute, mode: definition.mode || 'core' },
       ...(definition.additionalSchedules || []),

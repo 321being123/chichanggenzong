@@ -24,7 +24,10 @@ function sessionSubject(req) {
 async function resolveSessionUser(req) {
   if (!req.session || !req.session.user) return { status: 401, error: '未登录' };
   const { rows } = await pool.query(
-    'SELECT username, role, status, auth_version, permissions, subject_id::text AS subject_identity FROM users WHERE username=$1',
+    `SELECT username, role, status, auth_version, permissions, subject_id::text AS subject_identity,
+            COALESCE(analytics_opt_out, false) AS analytics_opt_out,
+            COALESCE(analytics_pref_version, 1) AS analytics_pref_version
+       FROM users WHERE username=$1`,
     [req.session.user]
   );
   const user = rows[0];
@@ -44,6 +47,8 @@ async function resolveSessionUser(req) {
     destroySession(req);
     return { status: 401, error: '登录态已失效，请重新登录' };
   }
+  user.analyticsOptOut = Boolean(user.analytics_opt_out);
+  user.analyticsPrefVersion = Number(user.analytics_pref_version) || 1;
   // 新授权体系：每次请求按显式角色关系算一次有效权限，同请求内所有中间件复用。
   await accessControl.attachAccess(user);
   return { user };

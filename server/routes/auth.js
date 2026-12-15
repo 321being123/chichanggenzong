@@ -7,7 +7,7 @@ const rateLimit = require('../middleware/rateLimit');
 const { requireLogin, checkLocked, recordFail, clearFail, checkRegLimit, requireSessionStore, isAdminIdentity, hasCapability, CAPABILITY_WHITELIST, setPrivateNoStore } = require('../middleware/auth');
 const { mailer, REGISTER_CODE } = require('../config');
 const { registerUser, hashPwd, verifyPwd, isLegacyHash, changePassword, upgradePasswordHash, syncUserAccounts, getUserProfile, getUserAuth, getUserAuthByIdentifier, getUserForPasswordReset, updateUserProfile, updateLastLogin, getConfig } = require('../db');
-const { recordServerEvent } = require('../services/siteAnalytics');
+const { recordServerEvent, computeTelemetryContext } = require('../services/siteAnalytics');
 const accessControl = require('../services/accessControl');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -63,6 +63,7 @@ function establishSession(req, username, authVersion, subjectIdentity) {
     req.session.user = username;
     req.session.authVersion = (authVersion === undefined || authVersion === null) ? 1 : authVersion;
     req.session.subjectId = String(subjectIdentity || '');
+    req.session.analyticsNonce = crypto.randomBytes(16).toString('hex');
   };
   const discard = () => { try { if (req.session && typeof req.session.destroy === 'function') req.session.destroy(() => {}); } catch (_) { /* 忽略销毁异常 */ } };
   // 兼容桩 session（没有真实 Store 的调用方）：只设置身份。
@@ -125,10 +126,20 @@ router.post('/register', requireSessionStore, registerIpLimit, asyncHandler(asyn
     console.error('[auth] 注册后会话建立失败（账号已创建）:', String(e && e.message).slice(0, 160));
     return res.status(503).json({ error: '账号已创建，但登录会话未能建立，请用刚才的账号直接登录' });
   }
-  recordServerEvent('register_success', { pageKey: 'register', module: 'auth' }, {
+  recordServerEvent('register_success', { pageKey: 'register', featureKey: 'auth', actionKey: 'register_complete', resultStatus: 'success', module: 'auth' }, {
     req, username, dedupeKey: 'register:' + username
   }).catch(() => {});
-  res.json({ ok: true, username });
+  const analyticsOptOut = Boolean(created && created.analytics_opt_out);
+  const analyticsPrefVersion = Number(created && created.analytics_pref_version) || 1;
+  const analyticsContext = !analyticsOptOut && created && created.subject_identity
+    ? computeTelemetryContext({
+        subjectId: created.subject_identity,
+        authVersion: created.auth_version,
+        loginNonce: req.session && req.session.analyticsNonce,
+        prefVersion: analyticsPrefVersion,
+      })
+    : '';
+  res.json({ ok: true, username, analyticsOptOut, analyticsPrefVersion, analyticsContext });
 }));
 
 // 会话固定防护（P1-1）：登录成功后重建会话，丢弃旧会话ID，防会话固定攻击；
@@ -163,7 +174,24 @@ router.post('/login', requireSessionStore, loginIpLimit, asyncHandler(async (req
     return next(e);
   }
   updateLastLogin(canonicalUsername).catch(() => {});
-  res.json({ ok: true, username: canonicalUsername, role: isAdminIdentity(canonicalUsername, user.role) ? 'admin' : (user.role || 'user') });
+  const analyticsOptOut = Boolean(user.analytics_opt_out);
+  const analyticsPrefVersion = Number(user.analytics_pref_version) || 1;
+  const analyticsContext = !analyticsOptOut && user.subject_identity
+    ? computeTelemetryContext({
+        subjectId: user.subject_identity,
+        authVersion: user.auth_version,
+        loginNonce: req.session && req.session.analyticsNonce,
+        prefVersion: analyticsPrefVersion,
+      })
+    : '';
+  res.json({
+    ok: true,
+    username: canonicalUsername,
+    role: isAdminIdentity(canonicalUsername, user.role) ? 'admin' : (user.role || 'user'),
+    analyticsOptOut,
+    analyticsPrefVersion,
+    analyticsContext,
+  });
 }));
 
 router.post('/logout', (req, res) => {
@@ -199,6 +227,17 @@ router.get('/me', asyncHandler(async (req, res) => {
   const actor = { username: p.username, grantedPermissions: granted };
   const actions = {};
   accessControl.permissionCodes().forEach(function (code) { actions[code] = granted.indexOf(code) >= 0; });
+  if (!req.session.analyticsNonce) req.session.analyticsNonce = crypto.randomBytes(16).toString('hex');
+  const analyticsOptOut = Boolean(a.analytics_opt_out);
+  const analyticsPrefVersion = Number(a.analytics_pref_version) || 1;
+  const analyticsContext = !analyticsOptOut
+    ? computeTelemetryContext({
+        subjectId: expectedSubject,
+        authVersion: a.auth_version,
+        loginNonce: req.session.analyticsNonce,
+        prefVersion: analyticsPrefVersion,
+      })
+    : '';
   // accountIdentity 是不可复用账号身份（建号时间），供前端隔离跨账号缓存；
   // 只暴露这个摘要，不返回注册时间原值或其他内部字段。
   res.json({
@@ -208,6 +247,7 @@ router.get('/me', asyncHandler(async (req, res) => {
     // staff 决定是否显示后台入口；permissions 是当前账号的有效动作权限，前端据此控制菜单与按钮。
     staff: accessControl.isStaffActor(actor), permissions: granted, roles: access.roles,
     roleExpirations: access.roleExpirations || {}, actions, siteFeatures,
+    analyticsOptOut, analyticsPrefVersion, analyticsContext,
   });
 }));
 router.get('/config', asyncHandler(async (req, res) => {

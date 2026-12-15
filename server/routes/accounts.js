@@ -30,11 +30,21 @@ function navImportCountBucket(count) {
   return '200_plus';
 }
 
-function recordNavImportEvent(req, username, batchId, count) {
+function recordNavImportEvent(req, username, batchId, count, extra = {}) {
+  const status = extra.result === 'failure' ? 'failure' : 'success';
+  const accountName = extra.accountName || '';
   return recordServerEvent('import_result', {
-    pageKey: 'holdings.nav', module: 'holdings',
-    properties: { import_type: 'nav', result: 'success', count_bucket: navImportCountBucket(count) }
-  }, { req, username, dedupeKey: 'nav-import:' + batchId }).catch(() => {});
+    pageKey: 'holdings.nav',
+    featureKey: 'holdings',
+    actionKey: 'nav_import_save',
+    resultStatus: status,
+    failureCategory: extra.failureCategory || (status === 'failure' ? 'validation_error' : ''),
+    flowType: 'nav_import',
+    flowId: accountName || batchId,
+    attemptId: String(batchId || '').slice(0, 60),
+    module: 'holdings',
+    properties: { import_type: 'nav', result: status, count_bucket: navImportCountBucket(count) }
+  }, { req, username, dedupeKey: `nav-import:${batchId}:${status}` }).catch(() => {});
 }
 
 // 乐观锁版本必填中间件（2026-08-04 第二轮修复）：核心业务写接口必须携带 ?version=，
@@ -265,6 +275,10 @@ router.post('/accounts/:name/ledger/position-events/batch', requireLogin, asyncH
       closePrices.push(await ensureLedgerClosePrice(req.session.user, name, event));
     }
     const fresh = await tradeLedger.loadLedgerResult(req.session.user, name);
+    recordServerEvent('feature_result', {
+      pageKey: 'holdings.positions', featureKey: 'holdings', actionKey: 'position_add',
+      resultStatus: 'success', targetType: 'account', module: 'holdings',
+    }, { req, username: req.session.user, dedupeKey: `pos-event:${req.session.user}:${r.ids && r.ids[0] || Date.now()}` }).catch(() => {});
     res.json({ ok: true, ids: r.ids, added: r.added, quoteRefresh, closePrices, data: fresh });
   } catch (e) {
     respondRouteError(res, e);
@@ -290,9 +304,16 @@ router.put('/accounts', requireLogin, asyncHandler(async (req, res) => {
     if (!isValidAccountName(name)) return res.status(400).json({ error: '账户名含非法字符或长度不合法' });
   }
   // 单用户原子更新账户列表，杜绝全表快照并发覆盖
+  const beforeNames = await accountsRepository.listAccountNames({ username: req.session.user }).catch(() => []);
   await updateUserAccounts(req.session.user, req.body);
   // P2-3：同步结构化 accounts 表（新增补行、移除删除行），作为列表权威来源
   await syncUserAccounts(req.session.user, req.body);
+  if (req.body.length > beforeNames.length) {
+    recordServerEvent('feature_result', {
+      pageKey: 'holdings.dashboard', featureKey: 'holdings', actionKey: 'account_create',
+      resultStatus: 'success', targetType: 'account', module: 'holdings',
+    }, { req, username: req.session.user, dedupeKey: `acct-create:${req.session.user}:${req.body.length}:${Math.floor(Date.now() / 60000)}` }).catch(() => {});
+  }
   res.json({ ok: true });
 }));
 
@@ -1069,15 +1090,19 @@ router.post('/nav/import', requireLogin, asyncHandler(assertOwnership), requireV
     return { deletedLegacyRows, deletedStaleSnapshots };
     });
   } catch (e) {
+    const failureCategory = e && e.status === 409 ? 'conflict' : e && e.status === 403 ? 'permission_denied' : e && e.status >= 500 ? 'timeout' : 'validation_error';
+    recordNavImportEvent(req, username, importBatchId || `fail-${Date.now()}`, 0, {
+      result: 'failure', failureCategory, accountName,
+    });
     return res.status(e.status || 500).json({ error: e.message });
   }
   if (idempotentOutcome) {
     const result = await loadAccountData(username, accountName);
-    recordNavImportEvent(req, username, idempotentOutcome.batchId, idempotentOutcome.count);
+    recordNavImportEvent(req, username, idempotentOutcome.batchId, idempotentOutcome.count, { accountName });
     return res.json({ ok: true, idempotent: true, batchId: idempotentOutcome.batchId, count: idempotentOutcome.count, data: result });
   }
   const result = await loadAccountData(username, accountName);
-  recordNavImportEvent(req, username, importBatchId, normalizedRecords.length);
+  recordNavImportEvent(req, username, importBatchId, normalizedRecords.length, { accountName });
   res.json({ ok: true, batchId: importBatchId, count: normalizedRecords.length, duplicates: duplicateCount, deletedLegacyRows: outcome.deletedLegacyRows, data: result });
 }));
 

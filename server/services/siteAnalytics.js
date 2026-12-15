@@ -1,12 +1,15 @@
-// 网站数据看板：匿名统计、运行时聚合和后台查询。
-// 这里明确区分“统计事实”“运行采样”和“依赖健康”，不读取用户持仓、金额、搜索词或完整 URL。
+// 网站数据看板：身份归属、统计上下文、双层内部识别、事件接收与运行采样。
+// 明确区分「统计事实」「运行采样」和「依赖健康」，绝不采集持仓明细、金额、搜索词或完整 URL。
+'use strict';
+
 const crypto = require('crypto');
 const os = require('os');
 const { pool } = require('../db/connection');
-const { redis, redisUsable } = require('../config');
-const { isAdminIdentity } = require('../middleware/auth');
-const { purgeAnalyticsData } = require('../repositories/siteAnalyticsRepository.js');
+const { redis, redisUsable, SECRET } = require('../config');
+const accessControl = require('./accessControl');
+const Catalog = require('../../public/shared/analytics-catalog');
 const repository = require('../repositories/siteAnalyticsRepository.js');
+const { purgeAnalyticsData } = repository;
 
 const VISITOR_COOKIE = 'site_visitor';
 const VISITOR_MAX_AGE = 30 * 24 * 60 * 60;
@@ -14,23 +17,17 @@ const EVENT_BATCH_MAX = 20;
 const PROPERTY_MAX_BYTES = 4096;
 const RUNTIME_CACHE_TTL = 30 * 1000;
 const DASHBOARD_CACHE_TTL = 60 * 1000;
-const MEMORY_CACHE_MAX = 64;
+const MEMORY_CACHE_MAX = 128;
+const CLASSIFICATION_RULE_VERSION = 2;
 const APP_PROCESS = `${os.hostname()}:${process.pid}`.slice(0, 120);
 
-const EVENT_NAMES = new Set([
-  'page_view', 'engagement', 'detail_open', 'filter_apply', 'register_view',
-  'register_submit', 'register_success', 'watchlist_add_success', 'import_result',
-  'telemetry_init'
-]);
-const SERVER_ONLY_EVENTS = new Set(['register_success', 'watchlist_add_success', 'import_result']);
-const PAGE_KEYS = new Set([
-  'home', 'login', 'register', 'profile', 'changelog', 'holdings.dashboard', 'holdings.positions',
-  'holdings.trades', 'holdings.nav', 'ipo.calendar', 'ipo.report', 'bond.safety', 'bond.cycle',
-  'bond.valuation', 'bond.list', 'bond.redemption', 'bond.revision', 'bond.analysis',
-  'stock.analysis', 'market.volatility', 'knowledge.list', 'knowledge.detail', 'knowledge.share',
-  'arbitrage.list', 'arbitrage.detail', 'feedback.list'
-]);
+const EVENT_NAMES = new Set(Object.keys(Catalog.EVENTS));
+const SERVER_ONLY_EVENTS = new Set(
+  Object.keys(Catalog.EVENTS).filter((k) => Catalog.EVENTS[k].serverOnly)
+);
+const PAGE_KEYS = new Set(Object.keys(Catalog.PAGES));
 const SAFE_VALUE_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
+const BOT_UA_RE = /\b(bot|spider|crawler|curl|wget|python-requests|go-http-client|headlesschrome|playwright|puppeteer|lighthouse|uptime-kuma)\b/i;
 
 const memoryCache = new Map();
 const appRuntimeBuckets = new Map();
@@ -41,19 +38,60 @@ function isEnabled() {
   return process.env.SITE_ANALYTICS_ENABLED !== '0';
 }
 
+function subjectKeyVersion() {
+  const n = Number(process.env.SITE_ANALYTICS_KEY_VERSION || 2);
+  return Number.isInteger(n) && n >= 2 ? n : 2;
+}
+
 function analyticsSecret() {
   const value = String(process.env.SITE_ANALYTICS_SECRET || '');
   return value.length >= 32 ? value : '';
 }
 
-function hmac(value) {
-  const secret = analyticsSecret();
+function previousAnalyticsSecrets() {
+  const raw = String(process.env.SITE_ANALYTICS_PREVIOUS_SECRETS || '').trim();
+  if (!raw) return [];
+  return raw.split(',').map((entry) => {
+    const trimmed = entry.trim();
+    if (!trimmed) return null;
+    const colon = trimmed.indexOf(':');
+    if (colon > 0 && /^\d+$/.test(trimmed.slice(0, colon))) {
+      const ver = Number(trimmed.slice(0, colon));
+      const sec = trimmed.slice(colon + 1);
+      return sec.length >= 32 ? { version: ver, secret: sec } : null;
+    }
+    return trimmed.length >= 32 ? { version: 2, secret: trimmed } : null;
+  }).filter(Boolean);
+}
+
+function hmacWithSecret(secret, value) {
   if (!secret) return null;
   return crypto.createHmac('sha256', secret).update(String(value)).digest('hex');
 }
 
+function hmac(value) {
+  const secret = analyticsSecret();
+  if (!secret) return null;
+  return hmacWithSecret(secret, value);
+}
+
+function contextHmac(value) {
+  const key = analyticsSecret() || String(SECRET || 'site-analytics-ctx-fallback');
+  return hmacWithSecret(key, value);
+}
+
 function sha(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+
+function safeEqualHex(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+  if (left.length !== right.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
+  } catch (_) {
+    return false;
+  }
 }
 
 function parseCookie(header) {
@@ -61,7 +99,11 @@ function parseCookie(header) {
   String(header || '').split(';').forEach(pair => {
     const at = pair.indexOf('=');
     if (at < 0) return;
-    result[pair.slice(0, at).trim()] = decodeURIComponent(pair.slice(at + 1).trim());
+    try {
+      result[pair.slice(0, at).trim()] = decodeURIComponent(pair.slice(at + 1).trim());
+    } catch (_) {
+      result[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+    }
   });
   return result;
 }
@@ -71,7 +113,7 @@ function visitorKeyFromValue(value) {
   const match = /^([a-f0-9]{32})\.([a-f0-9]{64})$/.exec(String(value || ''));
   if (!secret || !match) return null;
   const expected = hmac('visitor-cookie:' + match[1]);
-  if (!expected || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(match[2]))) return null;
+  if (!expected || !safeEqualHex(expected, match[2])) return null;
   return hmac('visitor:' + match[1]);
 }
 
@@ -96,35 +138,132 @@ function ensureVisitorCookie(req, res) {
   }
   const id = crypto.randomBytes(16).toString('hex');
   const signed = id + '.' + hmac('visitor-cookie:' + id);
-  const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const secure = req.secure || (req.headers && req.headers['x-forwarded-proto'] === 'https');
   const parts = [
     `${VISITOR_COOKIE}=${encodeURIComponent(signed)}`,
     `Max-Age=${VISITOR_MAX_AGE}`,
     'Path=/', 'HttpOnly', 'SameSite=Lax'
   ];
   if (secure) parts.push('Secure');
-  res.append('Set-Cookie', parts.join('; '));
+  if (res && typeof res.append === 'function') res.append('Set-Cookie', parts.join('; '));
   req.analyticsIdentity = { visitorKey: hmac('visitor:' + id) };
   return req.analyticsIdentity;
 }
 
 function clearVisitorCookie(req, res) {
-  const secure = req && (req.secure || req.headers && req.headers['x-forwarded-proto'] === 'https');
+  const secure = req && (req.secure || (req.headers && req.headers['x-forwarded-proto'] === 'https'));
   const parts = [`${VISITOR_COOKIE}=`, 'Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax'];
   if (secure) parts.push('Secure');
-  res.append('Set-Cookie', parts.join('; '));
+  if (res && typeof res.append === 'function') res.append('Set-Cookie', parts.join('; '));
 }
 
+// 兼容一期间的用户名键；二期正式使用基于不可复用 users.subject_id 的 subjectKeyV2
 function userKey(username) {
   return username ? hmac('user:' + username) : null;
 }
 
-function isInternalTraffic(req, username) {
-  if (process.env.NODE_ENV !== 'production') return true;
-  if (isAdminIdentity(username, req && req.authUser && req.authUser.role)) return true;
+function subjectKeyV2(subjectId, version = subjectKeyVersion(), secret = analyticsSecret()) {
+  if (!subjectId || !secret) return null;
+  return hmacWithSecret(secret, `subject:v${version}:${String(subjectId)}`);
+}
+
+function allSubjectKeysForDeletion(subjectId) {
+  if (!subjectId) return [];
+  const pairs = [];
+  const seen = new Set();
+  const add = (ver, sec) => {
+    const key = subjectKeyV2(subjectId, ver, sec);
+    if (!key) return;
+    const sig = `${ver}:${key}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    pairs.push({ version: ver, userKey: key });
+  };
+  const currentSec = analyticsSecret();
+  if (currentSec) {
+    add(subjectKeyVersion(), currentSec);
+    if (subjectKeyVersion() !== 2) add(2, currentSec);
+  }
+  for (const prev of previousAnalyticsSecrets()) {
+    add(prev.version, prev.secret);
+  }
+  return pairs;
+}
+
+function computeTelemetryContext({ subjectId, authVersion, loginNonce, prefVersion }) {
+  if (!subjectId || !loginNonce) return '';
+  const payload = `telemetry-ctx:v2:${String(subjectId)}:${Number(authVersion || 1)}:${String(loginNonce)}:${Number(prefVersion || 1)}`;
+  return contextHmac(payload);
+}
+
+function hashFlowRef(flowType, flowId) {
+  if (!flowType || flowId == null || flowId === '') return '';
+  const payload = `flow:v2:${String(flowType)}:${String(flowId)}`;
+  return (hmac(payload) || sha(payload)).slice(0, 48);
+}
+
+function hashTargetRef(targetType, targetCode) {
+  if (!targetType || targetCode == null || targetCode === '') return '';
+  const payload = `target:v2:${String(targetType)}:${String(targetCode)}`;
+  return (hmac(payload) || sha(payload)).slice(0, 48);
+}
+
+function isAnomalyUserAgent(ua) {
+  const text = String(ua || '').trim();
+  if (!text) return false;
+  return BOT_UA_RE.test(text);
+}
+
+function isInternalListUser(username) {
+  if (!username) return false;
   const users = String(process.env.SITE_ANALYTICS_INTERNAL_USERS || '')
     .split(',').map(s => s.trim()).filter(Boolean);
-  return !!username && users.includes(username);
+  return users.includes(username);
+}
+
+// 双层内部访问分类（第四节）：
+// 第一层（环境与页面）：非生产环境、后台页面、异常爬虫不进入生产运营报表，不可用「包含内部访问」放回；
+// 第二层（人员）：以事件发生时的有效后台角色（accessControl.isStaffActor，不含仅前台角色）或显式测试名单为准。
+function classifyTraffic(req, targetActor, pageKey, override = null) {
+  let envClass = 'prod';
+  const reqPath = String((req && (req.originalUrl || req.path)) || '');
+  const pg = String(pageKey || '');
+  if (process.env.NODE_ENV !== 'production') {
+    envClass = 'non_prod';
+  } else if (pg.startsWith('admin') || reqPath.startsWith('/admin') || reqPath.startsWith('/api/admin')) {
+    envClass = 'admin_page';
+  } else if (req && isAnomalyUserAgent(req.get && req.get('user-agent'))) {
+    envClass = 'anomaly';
+  }
+
+  let actorClass = 'external';
+  let reason = 'guest';
+  if (override && override.actor_class) {
+    actorClass = override.actor_class;
+    reason = `override:${override.reason || 'manual_correction'}`;
+  } else if (targetActor && targetActor.username) {
+    if (accessControl.isStaffActor(targetActor)) {
+      actorClass = 'internal_staff';
+      reason = 'effective_staff_role';
+    } else if (isInternalListUser(targetActor.username)) {
+      actorClass = 'internal_list';
+      reason = 'env_internal_list';
+    } else {
+      actorClass = 'external';
+      reason = 'external_user';
+    }
+  } else if (targetActor === 'unknown') {
+    actorClass = 'unknown';
+    reason = 'actor_unverified';
+  }
+
+  return {
+    envClass,
+    actorClass,
+    classificationReason: reason,
+    classificationRuleVersion: CLASSIFICATION_RULE_VERSION,
+    internal: envClass !== 'prod' || actorClass !== 'external',
+  };
 }
 
 function cleanSourceDomain(value) {
@@ -138,7 +277,7 @@ function cleanSourceDomain(value) {
 }
 
 function sourceDomain(req) {
-  const value = req && (req.get('referer') || req.get('origin'));
+  const value = req && req.get && (req.get('referer') || req.get('origin'));
   const source = cleanSourceDomain(value);
   const requestHost = cleanSourceDomain(req && req.get && req.get('host'));
   return source && source !== requestHost ? source : '';
@@ -149,17 +288,18 @@ function sessionKey(value) {
   return /^[a-zA-Z0-9._:-]{8,128}$/.test(text) ? sha('session:' + text) : null;
 }
 
-function validPageKey(value) {
-  const key = String(value || '');
-  return PAGE_KEYS.has(key) ? key : '';
+function validPageKey(value, clientVersion = 2) {
+  const resolved = Catalog.resolvePageKey(value, { clientVersion });
+  return resolved.ok ? resolved.pageKey : '';
 }
 
 function safeValue(value) {
-  const text = String(value == null ? '' : value);
+  const text = String(value == null ? '' : value).trim();
   return SAFE_VALUE_RE.test(text) ? text : '';
 }
 
 function boundedInteger(value, min, max) {
+  if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < min || number > max) return null;
   return number;
@@ -182,6 +322,14 @@ function sanitizeProperties(eventName, input) {
     if (['success', 'failure'].includes(source.result)) put('result', source.result);
     if (['0', '1_10', '11_50', '51_200', '200_plus'].includes(source.count_bucket)) put('count_bucket', source.count_bucket);
   }
+  if (eventName === 'feature_action' || eventName === 'feature_result') {
+    put('action_key', safeValue(source.action_key));
+    put('filter_name', safeValue(source.filter_name));
+    put('detail_type', safeValue(source.detail_type));
+    put('entry_source', safeValue(source.entry_source));
+    put('progress_mode', safeValue(source.progress_mode));
+    if (['0', '1_10', '11_50', '51_200', '200_plus'].includes(source.count_bucket)) put('count_bucket', source.count_bucket);
+  }
   if (Buffer.byteLength(JSON.stringify(output), 'utf8') > PROPERTY_MAX_BYTES) return null;
   return output;
 }
@@ -197,30 +345,110 @@ function occurredAt(value, now = Date.now()) {
 function sanitizeEvent(raw, options = {}) {
   const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const server = options.server === true;
+  const now = options.now != null ? Number(options.now) : Date.now();
   const eventName = String(item.event_name || item.eventName || '');
   if (!EVENT_NAMES.has(eventName) || (!server && SERVER_ONLY_EVENTS.has(eventName))) return { error: '事件类型不允许' };
-  const pageKey = validPageKey(item.page_key || item.pageKey);
-  if (!pageKey) return { error: '页面标识不允许' };
+
+  const clientVer = boundedInteger(item.client_version || item.clientVersion, 1, 20) || 2;
+  const pageResolved = Catalog.resolvePageKey(item.page_key || item.pageKey, { clientVersion: clientVer });
+  if (!pageResolved.ok) return { error: pageResolved.error || '页面标识不允许' };
+  const pageKey = pageResolved.pageKey;
+
   const eventId = String(item.event_id || item.eventId || '');
   if (!/^[a-zA-Z0-9._:-]{8,80}$/.test(eventId)) return { error: '事件编号无效' };
-  const occurred = occurredAt(item.occurred_at || item.occurredAt);
+  const occurred = occurredAt(item.occurred_at || item.occurredAt, now);
   if (!occurred) return { error: '事件时间无效' };
   const properties = sanitizeProperties(eventName, item.properties);
   if (!properties) return { error: '事件属性过大' };
+
   if (eventName === 'page_view' && item.page_view_id && !/^[a-zA-Z0-9._:-]{8,80}$/.test(String(item.page_view_id))) {
     return { error: '页面访问编号无效' };
   }
+
+  let actionKey = safeValue(item.action_key || item.actionKey || properties.action_key || '');
+  if (eventName === 'feature_action' || eventName === 'feature_result') {
+    const act = Catalog.resolveAction(actionKey);
+    if (!act) return { error: '操作标识未登记' };
+    if (!server && act.serverOnly) return { error: '服务端专属操作不允许客户端上报' };
+  } else if (!actionKey) {
+    if (eventName === 'filter_apply') actionKey = 'filter_apply';
+    else if (eventName === 'register_submit') actionKey = 'register_submit';
+    else if (eventName === 'register_success') actionKey = 'register_complete';
+    else if (eventName === 'watchlist_add_success') actionKey = (item.target_type === 'bond' || item.module === 'bond' || pageKey === 'bond.analysis') ? 'bond_watchlist_add' : 'watchlist_add';
+    else if (eventName === 'import_result') actionKey = 'nav_import_save';
+  }
+
+  const actMeta = Catalog.resolveAction(actionKey);
+  let featureKey = safeValue(item.feature_key || item.featureKey || '');
+  if (actMeta && actMeta.featureKey) featureKey = actMeta.featureKey;
+  if (!featureKey || !Object.prototype.hasOwnProperty.call(Catalog.FEATURES, featureKey)) {
+    featureKey = pageResolved.featureKey || '';
+  }
+  if (eventName === 'watchlist_add_success' && (item.target_type === 'bond' || item.module === 'bond' || pageKey === 'bond.analysis')) {
+    featureKey = 'convertible_bond';
+  }
+
+  let startedAt = null;
+  let endedAt = null;
+  let durationMs = null;
+  if (item.started_at != null || item.ended_at != null || item.duration_ms != null) {
+    const s = item.started_at != null ? new Date(item.started_at) : null;
+    const e = item.ended_at != null ? new Date(item.ended_at) : occurred;
+    const durInput = item.duration_ms != null ? Number(item.duration_ms) : (s && e ? e.getTime() - s.getTime() : null);
+    if ((s && !Number.isFinite(s.getTime())) || !Number.isFinite(e.getTime())) {
+      return { error: '计时起止时间无效' };
+    }
+    if (s && e.getTime() <= s.getTime()) return { error: '计时结束时间必须晚于开始时间' };
+    if (s && (s.getTime() < now - 25 * 60 * 60 * 1000 || e.getTime() > now + 5 * 60 * 1000)) {
+      return { error: '计时区间超出允许时间范围' };
+    }
+    if (!Number.isFinite(durInput) || durInput < 0 || durInput > 3600000) {
+      return { error: '计时毫秒数超出允许范围' };
+    }
+    if (eventName === 'engagement' && durInput <= 0) {
+      return { error: '零秒计时片段不予入库' };
+    }
+    startedAt = s || new Date(e.getTime() - Math.round(durInput));
+    endedAt = e;
+    durationMs = Math.round(durInput);
+  } else if (eventName === 'engagement') {
+    const sec = boundedInteger(properties.duration_sec, 1, 600);
+    if (!sec) return { error: '有效停留必须提供正数时长' };
+    durationMs = sec * 1000;
+    endedAt = occurred;
+    startedAt = new Date(occurred.getTime() - durationMs);
+  }
+
+  const targetType = ['stock', 'bond', 'article', 'course', 'lesson', 'account', 'review', 'classroom', 'feedback', ''].includes(String(item.target_type || ''))
+    ? String(item.target_type || '') : '';
+  const resultStatus = server && ['success', 'failure', 'pending', 'delivered', ''].includes(String(item.result_status || ''))
+    ? String(item.result_status || '') : '';
+  const failureCategory = server ? safeValue(item.failure_category || '') : '';
+
   return {
     eventId,
     occurredAt: occurred,
     eventName,
     pageKey,
-    module: safeValue(item.module),
+    featureKey,
+    actionKey,
+    resultStatus,
+    failureCategory,
+    flowRefHash: server ? safeValue(item.flow_ref_hash || '') : '',
+    targetType,
+    targetRefHash: server ? safeValue(item.target_ref_hash || '') : '',
+    module: safeValue(item.module || (pageResolved.page && pageResolved.page.module) || ''),
     entry: safeValue(item.entry),
     deviceType: ['mobile', 'desktop', 'tablet', 'unknown'].includes(item.device_type) ? item.device_type : 'unknown',
     sessionKey: sessionKey(item.session_id),
     pageViewId: item.page_view_id ? String(item.page_view_id).slice(0, 80) : null,
     sourceDomain: cleanSourceDomain(item.source_domain || item.sourceDomain),
+    dataVersion: 2,
+    startedAt,
+    endedAt,
+    durationMs,
+    segmentSeq: boundedInteger(item.segment_seq, 0, 1000000),
+    attemptId: safeValue(item.attempt_id || ''),
     properties,
   };
 }
@@ -229,29 +457,93 @@ function currentUser(req) {
   return (req && req.authUser && req.authUser.username) || (req && req.session && req.session.user) || '';
 }
 
+function createAuthError(status, message, extra = {}) {
+  const error = new Error(message);
+  error.status = status;
+  Object.assign(error, extra);
+  return error;
+}
+
 async function insertEvents(events, identity = {}) {
   if (!events.length || !isEnabled()) return { accepted: 0, disabled: !isEnabled() };
   const result = await repository.insertSiteEvents({ events, identity });
-  return { accepted: result.rowCount || 0, received: events.length };
+  return { accepted: result.rowCount || 0, received: events.length, rejectedDeleted: Boolean(result.rejectedDeleted) };
 }
 
 async function ingestTelemetry(req, events) {
   if (!Array.isArray(events) || events.length < 1 || events.length > EVENT_BATCH_MAX) {
-    const error = new Error(`一次最多提交 ${EVENT_BATCH_MAX} 条事件`);
-    error.status = 400;
-    throw error;
+    throw createAuthError(400, `一次最多提交 ${EVENT_BATCH_MAX} 条事件`);
   }
+
+  const ctxHeader = String(req && req.get && req.get('X-Site-Analytics-Ctx') || '').trim();
+  const modeHeader = String(req && req.get && req.get('X-Site-Analytics-Mode') || '').trim();
+  const optOutHeader = String(req && req.get && req.get('X-Site-Analytics-Opt-Out') || '').trim() === '1';
+
+  const authUser = req && req.authUser;
+  if (authUser) {
+    if (authUser.analyticsOptOut || optOutHeader) {
+      return { accepted: 0, optedOut: true, stopRetry: true };
+    }
+    const expectedCtx = computeTelemetryContext({
+      subjectId: authUser.subject_identity,
+      authVersion: authUser.auth_version,
+      loginNonce: req.session && req.session.analyticsNonce,
+      prefVersion: authUser.analyticsPrefVersion || 1,
+    });
+    if (!ctxHeader || !expectedCtx || !safeEqualHex(ctxHeader, expectedCtx)) {
+      throw createAuthError(403, '统计上下文已失效，请刷新当前身份状态', {
+        code: 'ANALYTICS_CONTEXT_MISMATCH',
+        stopRetry: true,
+      });
+    }
+  } else {
+    if (ctxHeader || modeHeader === 'authenticated') {
+      throw createAuthError(403, '登录状态已结束，旧批次事件不作为游客重放', {
+        code: 'ANALYTICS_CONTEXT_MISMATCH',
+        stopRetry: true,
+      });
+    }
+    if (modeHeader === 'pending') {
+      throw createAuthError(403, '尚未取得可信身份，暂不归属', {
+        code: 'ANALYTICS_IDENTITY_PENDING',
+        stopRetry: true,
+      });
+    }
+    if (optOutHeader) {
+      return { accepted: 0, optedOut: true, stopRetry: true };
+    }
+  }
+
   const normalized = [];
   for (const item of events) {
     const result = sanitizeEvent(item);
-    if (result.error) { const error = new Error(result.error); error.status = 400; throw error; }
+    if (result.error) throw createAuthError(400, result.error);
     normalized.push(result);
   }
-  const username = currentUser(req);
-  const identity = req.analyticsIdentity || ensureVisitorCookie(req, { append: () => {} });
-  identity.userKey = userKey(username);
-  identity.internal = isInternalTraffic(req, username);
+
+  const identity = (req && req.analyticsIdentity) || ensureVisitorCookie(req, { append: () => {} });
+  if (authUser && authUser.subject_identity) {
+    const keyVer = subjectKeyVersion();
+    const uKey = subjectKeyV2(authUser.subject_identity, keyVer);
+    identity.subjectKeyVersion = keyVer;
+    identity.userKey = uKey;
+    const state = await repository.readTargetUserAnalyticsState(authUser.username).catch(() => null);
+    if (state) {
+      if (state.analytics_opt_out) return { accepted: 0, optedOut: true, stopRetry: true };
+      identity.cohortMembership = state.is_member ? 'member' : 'non_member';
+      identity.cohortLearner = state.is_learner ? 'learner' : 'non_learner';
+    }
+    const override = await repository.readActiveInternalOverride(keyVer, uKey, normalized[0].occurredAt).catch(() => null);
+    const cls = classifyTraffic(req, authUser, normalized[0].pageKey, override);
+    Object.assign(identity, cls);
+  } else {
+    identity.subjectKeyVersion = 1;
+    identity.userKey = null;
+    const cls = classifyTraffic(req, null, normalized[0].pageKey, null);
+    Object.assign(identity, cls);
+  }
   identity.sourceDomain = sourceDomain(req);
+
   return insertEvents(normalized, identity);
 }
 
@@ -261,29 +553,87 @@ function serverEventId(eventName, dedupeKey) {
 
 async function recordServerEvent(eventName, data = {}, options = {}) {
   if (!SERVER_ONLY_EVENTS.has(eventName) || !isEnabled()) return { accepted: 0, disabled: !isEnabled() };
-  if (options.req && String(options.req.get && options.req.get('X-Site-Analytics-Opt-Out') || '').trim() === '1') {
+
+  const targetUsername = options.targetUsername || options.username || (options.req && currentUser(options.req));
+  const isStaffTargetOverride = Boolean(options.targetUsername && options.req && options.req.authUser && options.targetUsername !== options.req.authUser.username);
+
+  if (!isStaffTargetOverride && options.req && String(options.req.get && options.req.get('X-Site-Analytics-Opt-Out') || '').trim() === '1') {
     return { accepted: 0, optedOut: true };
   }
-  const username = options.username || (options.req && currentUser(options.req));
-  const identity = options.req && options.req.analyticsIdentity
-    ? options.req.analyticsIdentity : { visitorKey: options.req ? requestVisitorKey(options.req) : null };
-  const requestSession = options.sessionId || (options.req && options.req.get && options.req.get('X-Site-Session'));
+
+  let targetState = null;
+  if (targetUsername) {
+    targetState = await repository.readTargetUserAnalyticsState(targetUsername).catch(() => null);
+  }
+
+  // 若目标用户存在，必须核验主体与统计退出偏好；无法核验或已退出时停止采集（§6.7 / §7.2）
+  if (targetUsername && !targetState) {
+    return { accepted: 0, rejectedUnverified: true };
+  }
+  if (targetState && targetState.analytics_opt_out) {
+    return { accepted: 0, optedOut: true };
+  }
+  if (!isStaffTargetOverride && options.req && options.req.authUser && options.req.authUser.analyticsOptOut) {
+    return { accepted: 0, optedOut: true };
+  }
+
+  const keyVer = subjectKeyVersion();
+  const uKey = targetState && targetState.subject_identity
+    ? subjectKeyV2(targetState.subject_identity, keyVer)
+    : null;
+
+  const identity = (!isStaffTargetOverride && options.req && options.req.analyticsIdentity)
+    ? { ...options.req.analyticsIdentity }
+    : { visitorKey: (!isStaffTargetOverride && options.req) ? requestVisitorKey(options.req) : null };
+
+  const requestSession = isStaffTargetOverride
+    ? null
+    : (options.sessionId || (options.req && options.req.get && options.req.get('X-Site-Session')));
+
+  const flowRefHash = data.flowRefHash || hashFlowRef(data.flowType, data.flowId);
+  const targetRefHash = data.targetRefHash || hashTargetRef(data.targetType, data.targetCode);
+
   const event = sanitizeEvent({
-    event_id: serverEventId(eventName, options.dedupeKey || `${eventName}:${username}:${Date.now()}`),
-    occurred_at: new Date(), event_name: eventName,
+    event_id: serverEventId(eventName, options.dedupeKey || `${eventName}:${targetUsername || 'anon'}:${Date.now()}`),
+    occurred_at: data.occurredAt || new Date(),
+    event_name: eventName,
     page_key: data.pageKey || data.page_key || (eventName === 'register_success' ? 'register' : 'holdings.dashboard'),
-    module: data.module, entry: data.entry, device_type: data.deviceType || 'unknown',
+    feature_key: data.featureKey || data.feature_key || '',
+    action_key: data.actionKey || data.action_key || '',
+    result_status: data.resultStatus || data.result_status || (eventName === 'register_success' || eventName === 'watchlist_add_success' ? 'success' : ''),
+    failure_category: data.failureCategory || data.failure_category || '',
+    flow_ref_hash: flowRefHash,
+    target_type: data.targetType || data.target_type || '',
+    target_ref_hash: targetRefHash,
+    attempt_id: data.attemptId || data.attempt_id || '',
+    module: data.module,
+    entry: data.entry,
+    device_type: data.deviceType || 'unknown',
     session_id: requestSession,
-    source_domain: options.req ? sourceDomain(options.req) : '',
+    source_domain: (!isStaffTargetOverride && options.req) ? sourceDomain(options.req) : '',
     properties: data.properties || data,
   }, { server: true });
+
   if (event.error) return { accepted: 0, error: event.error };
+
+  const actorForClassify = targetState
+    ? { username: targetState.username, grantedPermissions: targetState.permissions || [] }
+    : (isStaffTargetOverride ? 'unknown' : ((options.req && options.req.authUser) || null));
+
+  const override = uKey
+    ? await repository.readActiveInternalOverride(keyVer, uKey, event.occurredAt).catch(() => null)
+    : null;
+  const cls = classifyTraffic(isStaffTargetOverride ? null : options.req, actorForClassify, event.pageKey, override);
+
   return insertEvents([event], {
     visitorKey: identity.visitorKey,
-    userKey: userKey(username),
-    sourceDomain: event.sourceDomain || (options.req ? sourceDomain(options.req) : ''),
+    subjectKeyVersion: keyVer,
+    userKey: uKey,
+    sourceDomain: event.sourceDomain || ((!isStaffTargetOverride && options.req) ? sourceDomain(options.req) : ''),
     sessionKey: event.sessionKey,
-    internal: isInternalTraffic(options.req, username),
+    cohortMembership: targetState ? (targetState.is_member ? 'member' : 'non_member') : null,
+    cohortLearner: targetState ? (targetState.is_learner ? 'learner' : 'non_learner') : null,
+    ...cls,
   });
 }
 
@@ -378,7 +728,6 @@ async function flushRuntimeMinute() {
     await writeRuntimeRows(ready);
     return { flushed: ready.length };
   } catch (error) {
-    // 运行统计不能影响业务请求；写库失败时把已取出的桶放回有界内存队列，等待下一轮重试。
     for (const item of ready) {
       const key = `${item.bucketStart.toISOString()}:${item.routeKey}`;
       if (!appRuntimeBuckets.has(key)) appRuntimeBuckets.set(key, { ...item, durationBuckets: { ...(item.durationBuckets || {}) } });
@@ -399,14 +748,8 @@ function parseAnalyticsRange(query = {}) {
   return { range, start, end, includeInternal: String(query.include_internal || '') === '1' };
 }
 
-function eventWhere(scope, includeInternal) {
-  const where = [`${scope}.occurred_at >= $1`, `${scope}.occurred_at < $2`];
-  if (!includeInternal) where.push(`${scope}.is_internal=false`);
-  return where.join(' AND ');
-}
-
 function numberRows(rows) {
-  return rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+  return (rows || []).map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
     if (value !== null && /^\d+(\.\d+)?$/.test(String(value))) return [key, Number(value)];
     return [key, value];
   })));
@@ -428,21 +771,28 @@ function percentileFromBuckets(value, percentile) {
   return limits[limits.length - 1][1];
 }
 
+let cacheEpoch = 1;
+function invalidateAnalyticsCache() {
+  memoryCache.clear();
+  cacheEpoch += 1;
+}
+
 async function cacheGet(key, ttl, loader) {
+  const fullKey = `v2:${cacheEpoch}:${key}`;
   const now = Date.now();
-  const memory = memoryCache.get(key);
+  const memory = memoryCache.get(fullKey);
   if (memory && memory.expiresAt > now) return memory.value;
   if (redis.ready && redis.client) {
     try {
-      const cached = await redis.client.get('site:analytics:' + key);
+      const cached = await redis.client.get('site:analytics:' + fullKey);
       if (cached) return JSON.parse(cached);
     } catch (_) { /* Redis 失败时使用有界内存缓存 */ }
   }
   const value = await loader();
-  memoryCache.set(key, { expiresAt: now + ttl, value });
+  memoryCache.set(fullKey, { expiresAt: now + ttl, value });
   while (memoryCache.size > MEMORY_CACHE_MAX) memoryCache.delete(memoryCache.keys().next().value);
   if (redis.ready && redis.client) {
-    try { await redis.client.setEx('site:analytics:' + key, Math.ceil(ttl / 1000), JSON.stringify(value)); } catch (_) {}
+    try { await redis.client.setEx('site:analytics:' + fullKey, Math.ceil(ttl / 1000), JSON.stringify(value)); } catch (_) {}
   }
   return value;
 }
@@ -451,25 +801,26 @@ async function getOverview(query = {}) {
   const scope = parseAnalyticsRange(query);
   const cacheKey = `overview:${scope.range}:${scope.includeInternal ? 'internal' : 'public'}`;
   return cacheGet(cacheKey, DASHBOARD_CACHE_TTL, async () => {
-    const where = eventWhere('e', scope.includeInternal);
-    const params = [scope.start, scope.end];
-    const trendSql = scope.range === 'today'
-      ? `timezone('Asia/Shanghai', date_trunc('hour', occurred_at)) AS day`
-      : `timezone('Asia/Shanghai', occurred_at)::date AS day`;
     const [overviewData, newUsers, pending] = await Promise.all([
       repository.loadOverviewData(scope),
       repository.select_users([scope.start, scope.end]),
       repository.select_ops_alert_notifications([]),
     ]);
-    const summary = { rows: overviewData.summary };
-    const daily = { rows: overviewData.daily };
-    const pages = { rows: overviewData.pages };
-    const devices = { rows: overviewData.devices };
-    const summaryRow = numberRows(summary.rows)[0] || {};
+    const summaryRow = numberRows(overviewData.summary)[0] || {};
     summaryRow.new_registrations = Number(newUsers.rows[0] && newUsers.rows[0].new_registrations || 0);
     summaryRow.pending_exceptions = Number(pending.rows[0] && pending.rows[0].pending_exceptions || 0);
     const hasData = Number(summaryRow.pv || 0) > 0 || Number(summaryRow.sessions || 0) > 0;
-    return { range: scope.range, generatedAt: new Date().toISOString(), summary: summaryRow, daily: numberRows(daily.rows), topPages: numberRows(pages.rows), devices: numberRows(devices.rows), coverage: { status: hasData ? 'complete' : 'no_data', source: 'ops.site_events' } };
+    return {
+      range: scope.range,
+      timezone: 'Asia/Shanghai',
+      metricVersion: 2,
+      generatedAt: new Date().toISOString(),
+      summary: summaryRow,
+      daily: numberRows(overviewData.daily),
+      topPages: numberRows(overviewData.pages),
+      devices: numberRows(overviewData.devices),
+      coverage: { status: hasData ? 'complete' : 'no_data', source: 'ops.site_events' },
+    };
   });
 }
 
@@ -477,30 +828,59 @@ async function getTraffic(query = {}) {
   const scope = parseAnalyticsRange(query);
   const cacheKey = `traffic:${scope.range}:${scope.includeInternal ? 'internal' : 'public'}`;
   return cacheGet(cacheKey, DASHBOARD_CACHE_TTL, async () => {
-    const where = eventWhere('e', scope.includeInternal);
-    const params = [scope.start, scope.end];
     const trafficData = await repository.loadTrafficData(scope);
-    const sources = { rows: trafficData.sources };
-    const entries = { rows: trafficData.entries };
-    const sessions = { rows: trafficData.sessions };
-    const pages = { rows: trafficData.pages };
-    return { range: scope.range, sources: numberRows(sources.rows), entries: numberRows(entries.rows), sessions: numberRows(sessions.rows), pages: numberRows(pages.rows), coverage: { status: sources.rows.length || entries.rows.length ? 'complete' : 'no_data' } };
+    const sources = trafficData.sources || [];
+    const entries = trafficData.entries || [];
+    return {
+      range: scope.range,
+      timezone: 'Asia/Shanghai',
+      metricVersion: 2,
+      sources: numberRows(sources),
+      entries: numberRows(entries),
+      sessions: numberRows(trafficData.sessions || []),
+      pages: numberRows(trafficData.pages || []),
+      coverage: { status: sources.length || entries.length ? 'complete' : 'no_data' },
+    };
   });
 }
 
 async function getBehavior(query = {}) {
   const scope = parseAnalyticsRange(query);
-  const cacheKey = `behavior:${scope.range}:${scope.includeInternal ? 'internal' : 'public'}`;
-  return cacheGet(cacheKey, DASHBOARD_CACHE_TTL, async () => {
-    const where = eventWhere('e', scope.includeInternal);
-    const params = [scope.start, scope.end];
+  scope.allowPersonalRecent = query.allowPersonalRecent === true;
+  const load = async () => {
     const behaviorData = await repository.loadBehaviorData(scope);
-    const events = { rows: behaviorData.events };
-    const funnel = { rows: behaviorData.funnel };
-    const details = { rows: behaviorData.details };
-    const recent = { rows: behaviorData.recent };
-    return { range: scope.range, events: numberRows(events.rows), funnel: numberRows(funnel.rows)[0] || {}, details: numberRows(details.rows), recent: recent.rows, coverage: { status: events.rows.length ? 'complete' : 'no_data' } };
-  });
+    const events = behaviorData.events || [];
+    const recentAggregated = behaviorData.recentAggregated || [];
+    const recentIndividual = scope.allowPersonalRecent
+      ? (behaviorData.recentIndividual || []).map((row) => ({
+          occurred_at: row.occurred_at,
+          event_name: row.event_name,
+          page_key: row.page_key,
+          feature_key: row.feature_key,
+          action_key: row.action_key,
+          result_status: row.result_status,
+          module: row.module,
+          entry: row.entry,
+          logged_in: row.logged_in,
+          user_ref: row.user_key ? `${Number(row.subject_key_version || 2)}:${String(row.user_key)}` : '',
+        }))
+      : [];
+    return {
+      range: scope.range,
+      timezone: 'Asia/Shanghai',
+      metricVersion: 2,
+      events: numberRows(events),
+      funnel: numberRows(behaviorData.funnel || [])[0] || {},
+      details: numberRows(behaviorData.details || []),
+      recent: scope.allowPersonalRecent ? recentIndividual : [],
+      recentAggregated: numberRows(recentAggregated),
+      personalAllowed: scope.allowPersonalRecent,
+      coverage: { status: events.length ? 'complete' : 'no_data' },
+    };
+  };
+  if (scope.allowPersonalRecent) return load();
+  const cacheKey = `behavior:${scope.range}:${scope.includeInternal ? 'internal' : 'public'}`;
+  return cacheGet(cacheKey, DASHBOARD_CACHE_TTL, load);
 }
 
 async function getRuntime(query = {}) {
@@ -533,6 +913,7 @@ async function getRuntime(query = {}) {
     const totalRows = Number(rows[0] && rows[0].total_rows) || 0;
     return {
       range: scope.range,
+      timezone: 'Asia/Shanghai',
       rows: numberRows(enriched),
       summary: numberRows(summary),
       dependency: await getDependencyHealth(),
@@ -545,7 +926,14 @@ async function getRuntime(query = {}) {
 async function getConfigStatus() {
   const { rows } = await repository.select_platform_config();
   const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
-  return { enabled: isEnabled(), secretConfigured: !!analyticsSecret(), retentionDays: Math.min(Math.max(Number(process.env.SITE_ANALYTICS_RETENTION_DAYS || 30), 7), 365), nginxConfigured: !!process.env.NGINX_ACCESS_LOG_PATH, enabledAt: values.site_analytics_enabled_at || null };
+  return {
+    enabled: isEnabled(),
+    secretConfigured: !!analyticsSecret(),
+    keyVersion: subjectKeyVersion(),
+    retentionDays: Math.min(Math.max(Number(process.env.SITE_ANALYTICS_RETENTION_DAYS || 30), 7), 365),
+    nginxConfigured: !!process.env.NGINX_ACCESS_LOG_PATH,
+    enabledAt: values.site_analytics_enabled_at || null,
+  };
 }
 
 async function getDataHealth(query = {}) {
@@ -570,6 +958,7 @@ async function getDataHealth(query = {}) {
     const hasData = Number(eventSummary.count || 0) > 0 || Number(runtimeSummary.row_count || 0) > 0 || datasets.rows.length > 0;
     return {
       range: scope.range,
+      timezone: 'Asia/Shanghai',
       events: eventSummary,
       runtime: runtimeSummary,
       nginxCursor: cursor.rows[0] || null,
@@ -637,11 +1026,12 @@ async function getDependencyHealth() {
   return value;
 }
 
-/* purgeAnalyticsData 已迁入 server/repositories/siteAnalyticsRepository.js */
-
 module.exports = {
   EVENT_NAMES, PAGE_KEYS, SERVER_ONLY_EVENTS, sanitizeEvent, parseAnalyticsRange,
+  subjectKeyVersion, subjectKeyV2, allSubjectKeysForDeletion, userKey,
+  computeTelemetryContext, safeEqualHex, hashFlowRef, hashTargetRef, classifyTraffic,
   ensureVisitorCookie, clearVisitorCookie, ingestTelemetry, recordServerEvent, recordAppRequest, recordEventLoopSample,
   flushRuntimeMinute, writeRuntimeRows, getOverview, getTraffic, getBehavior, getRuntime, getDataHealth,
   getConfigStatus, getDependencyHealth, purgeAnalyticsData, normalizedRoute, parseCookie,
+  cacheGet, invalidateAnalyticsCache, numberRows,
 };

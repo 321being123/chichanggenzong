@@ -143,13 +143,13 @@ function ssRenderRealtimeHeader(state) {
 function ssInitView() {
   if (window.__ssReady) return; window.__ssReady = true;
   var tabs = ssEl('ss-tabs');
-  if (tabs) tabs.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-market]'); if (button && window.StockSelectionPresenter) window.StockSelectionPresenter.switchMarket(button.dataset.ssMarket); });
+  if (tabs) tabs.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-market]'); if (button && window.StockSelectionPresenter) { if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('filter_apply', { page_key: 'stock.selection', filter_name: 'market' }); window.StockSelectionPresenter.switchMarket(button.dataset.ssMarket); } });
   var schemeTabs = ssEl('ss-scheme-tabs');
-  if (schemeTabs) schemeTabs.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-scheme]'); if (button && window.StockSelectionPresenter) window.StockSelectionPresenter.selectScheme(button.dataset.ssScheme); });
+  if (schemeTabs) schemeTabs.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-scheme]'); if (button && window.StockSelectionPresenter) { if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('filter_apply', { page_key: 'stock.selection', filter_name: 'scheme' }); window.StockSelectionPresenter.selectScheme(button.dataset.ssScheme); } });
   var viewMode = ssEl('ss-view-mode');
-  if (viewMode) viewMode.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-mode]'); if (button && window.StockSelectionPresenter) window.StockSelectionPresenter.switchViewMode(button.dataset.ssMode); });
+  if (viewMode) viewMode.addEventListener('click', function (event) { var button = event.target.closest('[data-ss-mode]'); if (button && window.StockSelectionPresenter) { if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('filter_apply', { page_key: 'stock.selection', filter_name: 'mode' }); window.StockSelectionPresenter.switchViewMode(button.dataset.ssMode); } });
   var asOfDate = ssEl('ss-asof-date');
-  if (asOfDate) asOfDate.addEventListener('change', function (event) { if (window.StockSelectionPresenter) window.StockSelectionPresenter.setAsOfDate(event.target.value); });
+  if (asOfDate) asOfDate.addEventListener('change', function (event) { if (window.StockSelectionPresenter) { if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('filter_apply', { page_key: 'stock.selection', filter_name: 'as_of_date' }); window.StockSelectionPresenter.setAsOfDate(event.target.value); } });
   var runSelect = ssEl('ss-run-select');
   if (runSelect) runSelect.addEventListener('change', function (event) { if (window.StockSelectionPresenter) window.StockSelectionPresenter.selectRun(event.target.value); });
   var runMore = ssEl('ss-run-load-more');
@@ -182,9 +182,17 @@ function ssInitView() {
       }
       if (event.target.closest('.ss-row-actions')) return;
       var jump = event.target.closest('[data-ss-analysis]');
-      if (jump && window.StockSelectionPresenter) { event.preventDefault(); event.stopPropagation(); window.StockSelectionPresenter.openInAnalysis(jump.getAttribute('data-ss-analysis')); return; }
+      if (jump && window.StockSelectionPresenter) {
+        event.preventDefault(); event.stopPropagation();
+        if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('selection_result_open', { page_key: 'stock.selection', target_type: 'stock' });
+        window.StockSelectionPresenter.openInAnalysis(jump.getAttribute('data-ss-analysis')); return;
+      }
       if (id === 'ss-candidates') {
-        var row = event.target.closest('[data-ss-code]'); if (row && window.StockSelectionPresenter) window.StockSelectionPresenter.openStock(row.dataset.ssCode);
+        var row = event.target.closest('[data-ss-code]');
+        if (row && window.StockSelectionPresenter) {
+          if (window.SiteTelemetry && window.SiteTelemetry.trackAction) window.SiteTelemetry.trackAction('selection_result_open', { page_key: 'stock.selection', target_type: 'stock' });
+          window.StockSelectionPresenter.openStock(row.dataset.ssCode);
+        }
       }
     });
   });

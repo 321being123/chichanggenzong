@@ -1671,6 +1671,16 @@ async function publishReport(authUser, requestIdRaw, params) {
     }
 
     await txControl.commit(client);
+    if (member && member.username) {
+      require('./siteAnalytics').recordServerEvent('feature_result', {
+        pageKey: 'holdings.review', featureKey: 'membership_review', actionKey: 'holdings_review_deliver',
+        resultStatus: 'delivered', targetType: 'review',
+        flowType: 'holdings_review', flowId: req.id, module: 'membership',
+      }, {
+        targetUsername: member.username,
+        dedupeKey: `hr-deliver:${req.id}:v${nextVersion}`,
+      }).catch(() => {});
+    }
     return { ok: true, requestId: req.id, report: report };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});

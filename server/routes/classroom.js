@@ -408,6 +408,10 @@ router.post('/:id/join', requireLogin, asyncHandler(async (req, res, next) => {
       authUser: req.authUser,
       nickname: req.body && req.body.nickname,
     });
+    require('../services/siteAnalytics').recordServerEvent('feature_result', {
+      pageKey: 'classroom.play', featureKey: 'classroom', actionKey: 'classroom_join',
+      resultStatus: 'success', module: 'classroom',
+    }, { req, username: req.authUser.username, dedupeKey: `classroom-join:${req.authUser.username}:${req.params.id}` }).catch(() => {});
     res.json(out);
   } catch (err) {
     handleServiceError(err, res, next);
@@ -450,6 +454,10 @@ router.post('/:id/rounds/:roundNo/submit', requireLogin, asyncHandler(async (req
       allocations: req.body && req.body.allocations,
       clientRequestId: req.body && req.body.clientRequestId,
     });
+    require('../services/siteAnalytics').recordServerEvent('feature_result', {
+      pageKey: 'classroom.play', featureKey: 'classroom', actionKey: 'classroom_round_submit',
+      resultStatus: 'success', module: 'classroom',
+    }, { req, username: req.authUser.username, dedupeKey: `classroom-round:${req.authUser.username}:${req.params.id}:${req.params.roundNo}` }).catch(() => {});
     res.json(out);
   } catch (err) {
     handleServiceError(err, res, next);

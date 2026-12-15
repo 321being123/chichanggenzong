@@ -108,13 +108,23 @@ function switchMain(main, noPushState, bondSub) {
   if (mp) mp.classList.add('active');
   if (window.MobileUI) { window.MobileUI.closeMenus(); window.MobileUI.syncNavigation(); }
   if (window.SiteTelemetry && main !== 'bond-safety') {
+    var navParams = new URLSearchParams(window.location.search);
     var telemetryPageMap = {
-      home: 'home', profile: 'profile', feedback: 'feedback.list', ipo: 'ipo.calendar',
-      'stock-analysis': 'stock.analysis', 'stock-selection': 'stock.selection', 'market-volatility': 'market.volatility',
-      arbitrage: new URLSearchParams(window.location.search).get('case') ? 'arbitrage.detail' : 'arbitrage.list', knowledge: 'knowledge.list'
+      home: 'home', profile: 'profile',
+      feedback: navParams.get('feedback') ? 'feedback.detail' : 'feedback.list',
+      notifications: 'notifications.inbox',
+      ipo: 'ipo.calendar',
+      'stock-selection': 'stock.selection',
+      'stock-analysis': 'stock.analysis',
+      'market-volatility': 'market.volatility',
+      'position-compare': 'position.compare',
+      'holdings-review': 'holdings.review',
+      arbitrage: navParams.get('case') ? 'arbitrage.detail' : 'arbitrage.list',
+      knowledge: 'knowledge.list',
+      courses: navParams.get('homework') ? 'courses.homework' : (navParams.get('lesson') ? 'courses.lesson' : 'courses.list')
     };
     var telemetryPage = main === 'holdings'
-      ? ({ positions: 'holdings.positions', earnings: 'holdings.nav', trades: 'holdings.trades' }[new URLSearchParams(window.location.search).get('sub')] || 'holdings.dashboard')
+      ? ({ positions: 'holdings.positions', earnings: 'holdings.nav', trades: 'holdings.trades' }[navParams.get('sub')] || 'holdings.dashboard')
       : telemetryPageMap[main];
     if (telemetryPage) window.SiteTelemetry.trackPage(telemetryPage, main, 'nav');
   }

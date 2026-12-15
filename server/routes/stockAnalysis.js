@@ -71,7 +71,8 @@ router.post('/watchlist', requireLogin, rateLimit({ prefix: 'stock-watchlist', w
     await stockAnalysisRepository.updateWatchlistName({ username: req.session.user, tsCode: bondCode, name: meta.name || '' });
     if (watchlistInsert.rowCount > 0) {
       recordServerEvent('watchlist_add_success', {
-        pageKey: 'stock.analysis', module: 'bond',
+        pageKey: 'bond.analysis', featureKey: 'convertible_bond', actionKey: 'bond_watchlist_add',
+        resultStatus: 'success', targetType: 'bond', targetCode: bondCode, module: 'bond',
       }, { req, username: req.session.user, dedupeKey: `watchlist:${req.session.user}:${bondCode}:${Math.floor(Date.now() / 60000)}` }).catch(() => {});
     }
     return res.json({ ok: true, stock: { ts_code: bondCode, name: meta.name || '', type: 'bond' } });
@@ -86,7 +87,8 @@ router.post('/watchlist', requireLogin, rateLimit({ prefix: 'stock-watchlist', w
   }
   const watchlistInsert = await stockAnalysisRepository.insertWatchlist({ username: req.session.user, tsCode });
   const recordWatchlistEvent = () => recordServerEvent('watchlist_add_success', {
-    pageKey: 'stock.analysis', module: 'stock'
+    pageKey: 'stock.analysis', featureKey: 'stock_analysis', actionKey: 'watchlist_add',
+    resultStatus: 'success', targetType: 'stock', targetCode: tsCode, module: 'stock',
   }, { req, username: req.session.user, dedupeKey: `watchlist:${req.session.user}:${tsCode}:${Math.floor(Date.now() / 60000)}` }).catch(() => {});
   // 港股不套用 A 股公式重算：只登记自选，由同一单股刷新入口补齐资料。
   if (market === 'HK') {

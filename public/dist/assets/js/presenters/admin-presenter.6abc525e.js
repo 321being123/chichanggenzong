@@ -284,6 +284,11 @@ async function adminCollectAuthorizedSummary(includeDetails) {
       }));
     }
   }
+  if (includeDetails && adminPresenterHasExplicitPerm('analytics.read')) {
+    tasks.push(adminSafeGet('/api/admin/analytics/activity?range=today').then(function (r) {
+      if (r && r.ok && r.payload) out.analyticsActivity = r.payload;
+    }));
+  }
   if (includeDetails && adminPresenterHasExplicitPerm('audit.read')) {
     tasks.push(adminSafeGet('/api/admin/audit?limit=8').then(function (r) {
       if (r && r.ok && r.payload) out.recentAudits = r.payload.list || [];

@@ -685,6 +685,10 @@ router.post('/articles', requireLogin, requireArticleCreate, asyncHandler(async 
     if (!created.reused) {
       await auditLog(req.session.user, 'ks_article_create', newId,
         '新建' + (kind === 'research' ? '研究' : '笔记') + (status === 'published' ? '并发布' : '草稿') + '文章：' + title).catch(() => {});
+      require('../services/siteAnalytics').recordServerEvent('feature_result', {
+        pageKey: 'knowledge.detail', featureKey: 'knowledge', actionKey: 'article_save',
+        resultStatus: 'success', targetType: 'article', module: 'knowledge',
+      }, { req, username: req.session.user, dedupeKey: `article-save:${newId}:v1` }).catch(() => {});
     }
     res.json({
       ok: true,
@@ -854,6 +858,10 @@ router.put('/articles/:id', requireLogin, requireArticleAccess('edit'), asyncHan
       entityLinks: hasEntityLinks ? req.body.entity_links : undefined,
     });
     await auditLog(req.session.user, 'ks_article_update', id, '编辑文章（状态：' + status + '）').catch(() => {});
+    require('../services/siteAnalytics').recordServerEvent('feature_result', {
+      pageKey: 'knowledge.detail', featureKey: 'knowledge', actionKey: 'article_save',
+      resultStatus: 'success', targetType: 'article', module: 'knowledge',
+    }, { req, username: req.session.user, dedupeKey: `article-save:${id}:v${Number(updated.revision || 1)}` }).catch(() => {});
     res.json({
       ok: true,
       status,

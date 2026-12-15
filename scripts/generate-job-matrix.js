@@ -25,6 +25,7 @@ function scheduleOf(job) {
     ),
   ].join('<br>');
   if (job.monthly) return `每月 ${String(job.hour).padStart(2, '0')}:${String(job.minute).padStart(2, '0')}`;
+  if (job.intervalMinutes && job.intervalMinutes > 0) return `每 ${job.intervalMinutes} 分钟`;
   return [
     `${String(job.hour).padStart(2, '0')}:${String(job.minute).padStart(2, '0')}`,
     ...(job.additionalSchedules || []).map(item =>

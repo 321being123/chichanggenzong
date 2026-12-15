@@ -294,3 +294,6 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 
 
 > 2026-12-01 核对（`fix/m1-m2-hotfix-ui-20261201`）：`server/services/jobOrchestrator.js` 本次仅将 `completedKeys` 续跑注入扩展至 `stock_analytics_refresh`（`FIX-31`），不涉及 A 股 IPO 行业事实与 PE 口径隔离逻辑。
+
+
+> 2026-12-15 路由核对（小站概览与运营分析 2.0 研发）：`server/services/jobDefinitions.js` 仅新增零外采的运营分析日汇总任务 `site_analytics_rollup`，A 股 IPO 行业事实、行业 PE 与产业链口径均未改动。

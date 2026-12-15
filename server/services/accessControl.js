@@ -157,6 +157,10 @@ const PERMISSIONS = {
     feature: '监控与审计', scope: 'admin', assignableToCustomRole: true,
     label: '查看网站数据看板（流量、行为、运行与数据健康）',
   },
+  'analytics.journey_read': {
+    feature: '监控与审计', scope: 'admin', assignableToCustomRole: false,
+    label: '查看单个注册用户行为轨迹、用户名单与最近个人动态（仅站点所有者可用）',
+  },
 
   // ---- A07 全局参数（scope: 'admin'）----
   'settings.read': {
@@ -307,8 +311,8 @@ const BUILTIN_ROLES = [
   },
   {
     code: 'role.site_owner', name: '站点所有者',
-    description: '始终拥有用户与权限管理入口、群发权限、全局课程管理权和保护账号所需的权限；其余业务能力按需另授。',
-    permissions: ['access.manage', 'notifications.broadcast', 'course.admin_all'],
+    description: '始终拥有用户与权限管理入口、群发权限、全局课程管理权、个人行为轨迹查看权和保护账号所需的权限；其余业务能力按需另授。',
+    permissions: ['access.manage', 'notifications.broadcast', 'course.admin_all', 'analytics.journey_read'],
   },
 ];
 

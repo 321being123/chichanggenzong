@@ -189,6 +189,7 @@ function stockAnalysisSetMessage(text, error, ctx) {
 function stockAnalysisRender(d) {
   stockAnalysisState.data = d; stockAnalysisSetMessage('');
   if (window.SiteTelemetry && window.SiteTelemetry.trackDetail) window.SiteTelemetry.trackDetail({ page_key: 'stock.analysis', module: 'stock', entry: 'analysis', detail_key: d.ts_code || stockAnalysisState.selected || 'stock', properties: { detail_type: 'stock' } });
+  if (window.SiteTelemetry && typeof window.SiteTelemetry.trackAction === 'function') window.SiteTelemetry.trackAction('stock_detail_open', { page_key: 'stock.analysis', target_type: 'stock' });
   var bondContent = document.getElementById('bond-analysis-content'); if (bondContent) bondContent.style.display = 'none';
   var content = document.getElementById('stock-analysis-content'); if (content) content.style.display = 'block';
   var buEl=document.getElementById('bond-analysis-updated'); if(buEl) buEl.style.display='none';

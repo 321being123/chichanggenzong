@@ -597,6 +597,48 @@ function buildAdminExpressFixtures() {
 
     app.get('/api/admin/analytics/:section', (req, res) => {
       const sec = req.params.section;
+      if (sec === 'activity') {
+        return res.json({
+          ok: true,
+          fromDate: '2026-12-01',
+          toDate: '2026-12-06',
+          comparisonLabel: '此前 6 天',
+          coverage: { status: 'complete', statusLabel: '数据完整' },
+          metrics: {
+            registeredUsersActive: { value: 620, delta: 12 },
+            registeredUsersNew: { value: 45, delta: 3 },
+            visitorUv: { value: 3400, delta: 120 },
+            effectiveDurationSec: { medianSec: 95, avgSec: 120 },
+            featureKeyCompletions: { users: 88, count: 140 },
+            recent5mVisitors: { value: 18, registeredUsers: 6 },
+          },
+          summary: [{ text: '今日截至当前，620 人有效使用，比上周同期多 12 人。', filter: { tab: 'features', feature: 'stock_selection' } }],
+          dailySeries: [{ bizDate: '2026-12-06', activeRegisteredUsers: 180, visitors: 520, pv: 1500, successCount: 25, avgDurationSec: 95 }],
+          hourly: [{ hour: 9, label: '09:00', visitors: 80, pageViews: 200 }],
+          segments: [{ segment: 'steady', label: '稳定活跃（近7天2–4天）', users: 310 }],
+          versions: [{ version: '0.9.6.46', date: '2026-12-06', highlights: ['运营分析 2.0 上线'] }],
+        });
+      }
+      if (sec === 'features') {
+        return res.json({
+          ok: true,
+          coverage: { status: 'complete', statusLabel: '数据完整' },
+          features: [{ featureKey: 'stock_selection', label: '股票筛选', statusLabel: '已采集', activeUsers: 220, visitorCount: 600, actionCount: 410, medianDurationSec: 95, completedUsers: 88, completionRate: { display: '40.0%' } }],
+          quadrant: { ready: false, reason: '样本功能不足 4 个，暂不划分四象限' },
+          actions: [{ actionCode: 'stock_selection_filter', actionLabel: '应用股票筛选', featureLabel: '股票筛选', uniqueSubjects: 220, totalCount: 410, successCount: 88, failureCount: 0 }],
+        });
+      }
+      if (sec === 'retention') {
+        return res.json({
+          ok: true,
+          coverage: { status: 'complete', statusLabel: '数据完整' },
+          cohortDefinition: '按选定区间内首次产生有效使用的注册账号入组',
+          summaryOffsets: { d1: { display: '45.0%', numerator: 18, denominator: 40 }, d7: { display: '观察中', numerator: 0, denominator: 0, pendingCohort: 40 } },
+          cohorts: [],
+          comparisons: [],
+          newUserActivation: { registeredUsers: 45, activatedWithin7d: 30, revisitedAfterActivation: 18, activationRate: { display: '66.7%' } },
+        });
+      }
       if (sec === 'overview') {
         return res.json({
           ok: true,
@@ -606,6 +648,27 @@ function buildAdminExpressFixtures() {
           daily: [{ day: '2026-12-06', pv: 520, uv: 180 }],
           topPages: [{ page_key: 'stock.selection', pv: 2100, uv: 600, entries: 320, avg_duration_sec: 95 }],
           devices: [{ device_type: 'desktop', pv: 11000 }, { device_type: 'mobile', pv: 4200 }],
+        });
+      }
+      if (sec === 'traffic') {
+        return res.json({
+          ok: true,
+          range: '30d',
+          coverage: { status: 'complete' },
+          sources: [{ source_domain: '直接访问', pv: 15200, uv: 3400 }],
+          entries: [{ entry: 'direct', pv: 9000, uv: 2100 }],
+          sessions: [{ day: '2026-12-06', sessions: 300, logged_users: 90 }],
+          pages: [{ page_key: 'stock.selection', pv: 2100, uv: 600, entry_count: 320, avg_duration_sec: 95 }],
+        });
+      }
+      if (sec === 'behavior') {
+        return res.json({
+          ok: true,
+          range: '30d',
+          coverage: { status: 'complete' },
+          events: [{ event_name: 'feature_action', users: 180, count: 420 }],
+          recent: [],
+          recentAggregated: [{ event_name: 'feature_action', page_key: 'stock.selection', count: 12, visitors: 8 }],
         });
       }
       if (sec === 'runtime') {
@@ -695,7 +758,7 @@ async function runCase(name, fn) {
           ['总览与看板', '会员与服务', '内容与投研', '数据与系统']
         );
         const items = Array.from(doc.querySelectorAll('.admin-menu-item'));
-        assert.strictEqual(items.length, 14, '14 个一级菜单视图契约必须完整保留');
+        assert.strictEqual(items.length, 15, '15 个一级菜单视图契约（含独立系统健康入口）必须完整保留');
         assert.ok(items.every((i) => i.querySelector('.admin-menu-icon svg') && i.querySelector('.admin-menu-text')), '每项菜单均须挂载线性 SVG 图标与文本容器');
 
         // 获权待办角标与顶栏后台任务进程健康状态（白话中文，无 Worker/online 裸英文；#229 套利已自动审核不显示角标）
@@ -986,22 +1049,27 @@ async function runCase(name, fn) {
         assert.ok(techDetails && !techDetails.open, '槽位/代次/扫描轮次等底层技术参数默认应折叠在详情中');
         userEvents.click(win, doc.querySelector('#admin-modal .modal-close'));
 
-        // 9. 网站数据：去 PV/UV/P50/P95/Nginx/Redis/Worker + 新数据集白话字典与未知代码中文兜底 + 底部口径说明默认折叠
+        // 9. 数据分析（运营驾驶舱 + 访客与来源）与独立「系统健康」（运行状态 + 数据健康）：
+        //    去 PV/UV/P50/P95/Nginx/Redis/Worker + 新数据集白话字典与未知代码中文兜底 + 底部口径说明默认折叠
         userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="analytics"]'));
-        await settle(3);
+        await settle(4);
+        const cockpitText = doc.getElementById('analytics-panel').textContent;
+        assert.ok(cockpitText.includes('有效使用登录用户') && cockpitText.includes('股票筛选'), '数据分析驾驶舱应展示运营指标与中文功能名');
+        userEvents.click(win, doc.querySelector('[data-analytics-tab="visitors"]'));
+        await settle(4);
         const anOvText = doc.getElementById('analytics-panel').textContent;
-        assert.ok(anOvText.includes('页面浏览次数') && anOvText.includes('独立访客人数') && anOvText.includes('股票筛选'));
+        assert.ok(anOvText.includes('页面浏览次数') && anOvText.includes('独立访客人数（估计）') && anOvText.includes('股票筛选'));
         assert.ok(!anOvText.includes('（PV）') && !anOvText.includes('（UV）') && !anOvText.includes('stock.selection'));
 
-        userEvents.click(win, doc.querySelector('[data-analytics-tab="runtime"]'));
-        await settle(3);
-        const anRtText = doc.getElementById('analytics-panel').textContent;
+        userEvents.click(win, doc.querySelector('.admin-menu-item[data-view="system-health"]'));
+        await settle(4);
+        const anRtText = doc.getElementById('analytics-health-panel').textContent;
         assert.ok(anRtText.includes('常规耗时（中位数，毫秒）') && anRtText.includes('网关层') && anRtText.includes('主程序响应流畅度') && anRtText.includes('高速缓存服务'));
         assert.ok(!/P50|P95|Redis|Worker|边缘层/.test(anRtText));
 
-        userEvents.click(win, doc.querySelector('[data-analytics-tab="data-health"]'));
-        await settle(3);
-        const healthPanel = doc.getElementById('analytics-panel');
+        userEvents.click(win, doc.querySelector('[data-health-tab="data-health"]'));
+        await settle(4);
+        const healthPanel = doc.getElementById('analytics-health-panel');
         const anHealthText = healthPanel.textContent;
         assert.ok(anHealthText.includes('市净率月度汇总') && anHealthText.includes('A股') && anHealthText.includes('港股') && anHealthText.includes('其他数据集'));
         assert.ok(!anHealthText.includes('pb_projection') && !anHealthText.includes('unmapped_future_dataset_v2'), '数据健康表不得裸露未登记的英文 snake_case 数据集代码');

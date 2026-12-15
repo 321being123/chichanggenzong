@@ -7,9 +7,10 @@ const rateLimit = require('../middleware/rateLimit');
 const apiTokenService = require('../application/apiTokenService');
 const {
   getUserProfile, getUserAuth, updateUserProfile, changePassword, hashPwd, verifyPwd,
-  readDisplayPreferences, saveDisplayPreferences,
+  readDisplayPreferences, saveDisplayPreferences, setUserAnalyticsOptOut,
   readFilterPreference, saveFilterPreference, ALLOWED_FILTER_SCOPES, normalizeFilterPreference,
 } = require('../db');
+const { computeTelemetryContext, clearVisitorCookie } = require('../services/siteAnalytics');
 const AVATAR_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 const passwordChangeLimit = rateLimit({
   prefix: 'profile-password', windowMs: 15 * 60 * 1000, max: 5,
@@ -245,6 +246,47 @@ router.delete('/profile/api-tokens/:tokenId', requireLogin, asyncHandler(async (
     }
     throw err;
   }
+}));
+
+// 统计偏好设置（二期 §6.7 / §7.2）：账号级开关随服务端身份跨端生效，变更即递增偏好版本。
+router.get('/profile/analytics-preference', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  const optOut = Boolean(req.authUser && req.authUser.analyticsOptOut);
+  const prefVersion = Number(req.authUser && req.authUser.analyticsPrefVersion) || 1;
+  res.json({
+    optOut,
+    analyticsOptOut: optOut,
+    prefVersion,
+    analyticsPrefVersion: prefVersion,
+    retentionDays: Math.min(Math.max(Number(process.env.SITE_ANALYTICS_RETENTION_DAYS || 30), 7), 365),
+  });
+}));
+
+router.put('/profile/analytics-preference', requireLogin, asyncHandler(async (req, res) => {
+  setPrivateNoStore(res);
+  const body = req.body || {};
+  const optOut = Boolean(body.optOut !== undefined ? body.optOut : body.analyticsOptOut);
+  const updated = await setUserAnalyticsOptOut(req.session.user, optOut);
+  if (!updated) return res.status(404).json({ error: '用户不存在' });
+  if (optOut) clearVisitorCookie(req, res);
+  const prefVersion = Number(updated.analytics_pref_version) || 1;
+  const analyticsContext = !optOut && updated.subject_identity
+    ? computeTelemetryContext({
+        subjectId: updated.subject_identity,
+        authVersion: updated.auth_version,
+        loginNonce: req.session && req.session.analyticsNonce,
+        prefVersion,
+      })
+    : '';
+  res.json({
+    ok: true,
+    optOut: Boolean(updated.analytics_opt_out),
+    analyticsOptOut: Boolean(updated.analytics_opt_out),
+    prefVersion,
+    analyticsPrefVersion: prefVersion,
+    updatedAt: updated.analytics_opt_out_updated_at || null,
+    analyticsContext,
+  });
 }));
 
 module.exports = router;

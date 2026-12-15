@@ -383,6 +383,7 @@ async function openAccessMemberDetail(username) {
     '仓位对比：<b>' + ((d.permissions || []).indexOf('benchmark.view') >= 0 ? '已授权' : '未授权') + '</b> · ' +
     '发布持仓标杆：<b>' + ((d.permissions || []).indexOf('benchmark.publish') >= 0 ? '已授权' : '未授权') + '</b> · ' +
     '模拟沙盘教师：<b>' + ((d.permissions || []).indexOf('classroom.teach') >= 0 ? '已授权' : '未授权') + '</b>' +
+    ((d.roles || []).indexOf(accessState.ownerRole) >= 0 ? '<br>个人行为轨迹：<b>' + ((d.permissions || []).indexOf('analytics.journey_read') >= 0 && (d.permissions || []).indexOf('analytics.read') >= 0 ? '已同时具备轨迹与数据看板权限' : '需同时持有「查看个人行为轨迹」与「查看网站数据看板」权限') + '</b>' : '') +
   '</div>';
 
   openAdminModal('账号有效权限与来源：' + username,
@@ -533,9 +534,11 @@ function accessRolesTabHtml() {
     '</tr>';
   }).join('');
 
+  var canJourneyJump = accessHas('analytics.read') && accessHas('analytics.journey_read') && (typeof adminProfile === 'object' && adminProfile && Array.isArray(adminProfile.roles) && adminProfile.roles.indexOf(accessState.ownerRole) >= 0);
   return '<div class="filter-bar">' +
     '<button type="button" class="btn btn-primary btn-sm" data-role-action="create">+ 新建自定义角色</button>' +
-    '<span class="sub">内置角色不可直接修改，可复制为自定义角色；受保护权限（授权管理、全站群发）不可加入自定义角色。</span>' +
+    (canJourneyJump ? '<button type="button" class="btn btn-outline btn-sm" data-act="adminOpenAnalyticsFilter" data-arg1="journey" data-arg2="">前往数据分析 · 用户行为轨迹</button>' : '') +
+    '<span class="sub">内置角色不可直接修改，可复制为自定义角色；受保护权限（授权管理、全站群发、个人行为轨迹）不可加入自定义角色。个人行为轨迹仅限「网站所有者」且同时持有网站数据看板查看权限时访问。</span>' +
   '</div>' +
   '<div class="admin-table-wrap biz-table-scroll"><table class="biz-table">' +
     '<thead><tr><th>角色</th><th>说明</th><th>包含动作</th><th>操作</th></tr></thead>' +

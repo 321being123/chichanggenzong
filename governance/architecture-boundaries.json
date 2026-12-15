@@ -691,6 +691,13 @@
       "note": "上市可转债列与文本/百分比格式定义：浏览器 View 与 Node 导出共用，0 SQL/0 联网/0 DOM"
     },
     {
+      "path": "public/shared/analytics-catalog.js",
+      "role": "shared_pure",
+      "batch": 4,
+      "status": "registered",
+      "note": "运营分析 2.0 双端同源功能目录、事件白名单与中文词典：0 SQL/0 联网/0 DOM"
+    },
+    {
       "path": "public/shared/core-returns.js",
       "role": "shared_render",
       "batch": 4,
@@ -1414,6 +1421,20 @@
       "batch": 3,
       "status": "registered",
       "note": "service_legacy 存量终态归位：按实际职责登记（0 SQL/0 联网/0 DOM，扫描器核验）"
+    },
+    {
+      "path": "server/services/siteAnalyticsRollup.js",
+      "role": "application",
+      "batch": 5,
+      "status": "registered",
+      "note": "小站概览与运营分析 2.0 增量日汇总编排（调用 domain 与 repository，0 SQL/0 联网/0 DOM）"
+    },
+    {
+      "path": "server/services/siteAnalyticsV2.js",
+      "role": "application",
+      "batch": 5,
+      "status": "registered",
+      "note": "小站概览与运营分析 2.0 查询与个人轨迹服务（严格权限校验与脱敏，0 SQL/0 联网/0 DOM）"
     },
     {
       "path": "server/services/stockAnalysis.js",
@@ -2253,6 +2274,7 @@
           "public/shared/autofill-guard.js",
           "public/shared/ui-actions.js",
           "public/shared/mobile-ui.js",
+          "public/shared/analytics-catalog.js",
           "public/shared/telemetry.js",
           "public/shared/core-date.js",
           "public/js/utils.js",
@@ -2294,6 +2316,7 @@
         "scripts": [
           "public/shared/autofill-guard.js",
           "public/shared/mobile-ui.js",
+          "public/shared/analytics-catalog.js",
           "public/shared/telemetry.js",
           "public/shared/ui-actions.js",
           "public/shared/core-date.js",
@@ -2316,6 +2339,7 @@
           "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
           "public/vendor/cunzaimarkdown/reader.iife.min.js",
           "public/shared/mobile-ui.js",
+          "public/shared/analytics-catalog.js",
           "public/shared/telemetry.js",
           "public/js/api/client.js"
         ],
@@ -2332,6 +2356,7 @@
           "public/shared/autofill-guard.js",
           "public/shared/ui-actions.js",
           "public/shared/mobile-ui.js",
+          "public/shared/analytics-catalog.js",
           "public/shared/telemetry.js",
           "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
           "public/vendor/cunzaimarkdown/reader.iife.min.js",
@@ -2350,6 +2375,7 @@
         "scripts": [
           "public/shared/autofill-guard.js",
           "public/shared/mobile-ui.js",
+          "public/shared/analytics-catalog.js",
           "public/shared/telemetry.js",
           "public/shared/ui-actions.js",
           "public/shared/business-table.js",
@@ -2641,7 +2667,8 @@
       "files": [
         "public/shared/core-date.js",
         "public/shared/core-fees.js",
-        "public/shared/core-returns.js"
+        "public/shared/core-returns.js",
+        "public/shared/analytics-catalog.js"
       ],
       "kind": "shared_pure_function",
       "reason": "View 可调用逐符号批准的只读格式化/费用/收益预览函数；不得带 I/O、修改业务状态或决定正式入账/评分",

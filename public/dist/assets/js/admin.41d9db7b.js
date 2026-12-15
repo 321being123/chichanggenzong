@@ -7,8 +7,9 @@ let adminPermSyncScheduled = false;
 let adminLastSyncedPermSig = null;
 
 const VIEW_TITLES = {
-  overview: '工作台总览',
-  analytics: '网站数据',
+  overview: '小站概览',
+  analytics: '数据分析',
+  'system-health': '系统健康',
   users: '账号与权限',
   jobs: '自动任务',
   settings: '系统设置',
@@ -27,6 +28,7 @@ const VIEW_TITLES = {
 const VIEW_GROUPS = {
   overview: '总览与看板',
   analytics: '总览与看板',
+  'system-health': '总览与看板',
   membership: '会员与服务',
   'holdings-review': '会员与服务',
   courses: '会员与服务',
@@ -45,6 +47,7 @@ const VIEW_GROUPS = {
 const VIEW_ICONS = {
   overview: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>',
   analytics: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13.5h12"/><path d="M4.5 11V7.5"/><path d="M8 11V4"/><path d="M11.5 11V6"/></svg>',
+  'system-health': '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h2.5l1.5-3.5 2.5 7 1.8-4.5L12 8h2"/></svg>',
   membership: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.5"/><path d="M2 13c0-2.1 1.8-3.5 4-3.5s4 1.4 4 3.5"/><path d="M11 6.5l1.3 1.3 2.5-2.6"/></svg>',
   'holdings-review': '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v5.5h5.5"/><circle cx="8" cy="8" r="5.5"/></svg>',
   courses: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h4.5a1.5 1.5 0 0 1 1.5 1.5v8a1 1 0 0 0-1-1H2.5z"/><path d="M13.5 3.5H9A1.5 1.5 0 0 0 7.5 5v8a1 1 0 0 1 1-1h5z"/></svg>',
@@ -72,6 +75,7 @@ const VIEW_PERMISSION = {
   feedback: ['feedback.read'],
   notifications: ['notifications.broadcast'],
   analytics: ['analytics.read'],
+  'system-health': ['analytics.read'],
   jobs: ['jobs.read', 'jobs.run', 'jobs.backfill', 'jobs.alerts'],
   settings: ['settings.read', 'settings.write', 'integrations.read', 'integrations.write', 'brokers.read', 'brokers.write'],
   ops: ['jobs.read', 'jobs.run', 'jobs.backfill'],
@@ -364,6 +368,21 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 function adminSwitchViewAct(view) {
   if (view) switchView(String(view));
 }
+function adminOpenAnalyticsFilter(tab, filterArg) {
+  if (!adminCanView('analytics')) return;
+  const parts = String(filterArg || '').split('|');
+  const feature = parts[0] || '';
+  const segment = parts[1] || '';
+  if (typeof window.adminAnalyticsPrepareContext === 'function') {
+    window.adminAnalyticsPrepareContext({
+      tab: String(tab || 'cockpit'),
+      feature: feature || 'all',
+      segment: segment || 'all',
+    });
+  }
+  switchView('analytics');
+}
+window.adminOpenAnalyticsFilter = adminOpenAnalyticsFilter;
 
 function adminOpenTodoAct(view, filter) {
   const targetView = String(view || '');
@@ -453,6 +472,7 @@ function switchView(view, navOpts) {
   } catch (_) {}
   if (view === 'overview') renderOverview();
   else if (view === 'analytics') renderAnalytics();
+  else if (view === 'system-health' && typeof renderSystemHealth === 'function') renderSystemHealth();
   else if (view === 'users') renderUsers();
   else if (view === 'jobs') renderJobs();
   else if (view === 'settings') renderSettings();
@@ -613,6 +633,36 @@ function adminPaintOverview(d, extra) {
       '</div>';
     }
     html += '</div>';
+  }
+  if (adminCanPermission('analytics.read') && extra && extra.analyticsActivity) {
+    const act = extra.analyticsActivity;
+    const ms = act.metrics || {};
+    const cov = act.coverage || {};
+    const sumList = Array.isArray(act.summary) ? act.summary : [];
+    const activeVal = ms.registeredUsersActive ? Number(ms.registeredUsersActive.value || 0) : 0;
+    const uvVal = ms.visitorUv ? Number(ms.visitorUv.value || 0) : 0;
+    const liveVal = ms.recent5mVisitors ? Number(ms.recent5mVisitors.value || 0) : 0;
+    const durVal = ms.effectiveDurationSec ? Number(ms.effectiveDurationSec.medianSec || 0) : 0;
+    html += '<div class="admin-panel-card">' +
+      '<div class="admin-panel-head">' +
+        '<h3 class="admin-panel-title">今日运营摘要</h3>' +
+        '<span class="admin-panel-meta">口径：' + escapeHtml(cov.statusLabel || '数据完整') +
+          (cov.rollupPublishedThrough ? ' · 汇总截至 ' + fmtTime(cov.rollupPublishedThrough) : '') +
+          ' <button type="button" class="btn btn-ghost btn-sm" data-act="adminSwitchViewAct" data-arg1="analytics">进入数据分析</button></span>' +
+      '</div>' +
+      '<div class="admin-job-health-bar">' +
+        '<span>有效活跃用户 <b>' + activeVal + '</b> 人</span>' +
+        '<span>独立访客(估计) <b>' + uvVal + '</b></span>' +
+        '<span>人均中位停留 <b>' + durVal + '</b> 秒</span>' +
+        '<span>近 5 分钟活跃(估计) <b>' + liveVal + '</b></span>' +
+      '</div>' +
+      (sumList.length ? '<div class="u-mt-8">' + sumList.map(function (item) {
+        const fTab = (item.filter && item.filter.tab) || 'cockpit';
+        const fFeat = (item.filter && item.filter.feature) || '';
+        const fSeg = (item.filter && item.filter.segment) || '';
+        return '<div class="u-mb-8"><button type="button" class="btn btn-ghost btn-sm" data-act="adminOpenAnalyticsFilter" data-arg1="' + escapeHtml(fTab) + '" data-arg2="' + escapeHtml(fFeat + '|' + fSeg) + '">' + escapeHtml(item.text || '') + ' →</button></div>';
+      }).join('') + '</div>' : '') +
+    '</div>';
   }
   el.innerHTML = html;
 }
@@ -2191,7 +2241,8 @@ const AUDIT_MODULE_LABELS = {
   bond: '可转债数据',
   stock_selection: '股票筛选',
   market: '市场指标',
-  benchmark: '标杆组合'
+  benchmark: '标杆组合',
+  analytics: '运营分析'
 };
 
 const ADMIN_AUDIT_ACTION_LABELS = {
@@ -2321,7 +2372,10 @@ const ADMIN_AUDIT_ACTION_LABELS = {
   market_fed_import: '导入美联储利率数据',
   benchmark_publish: '发布标杆持仓组合',
   benchmark_privatize: '撤回公开标杆持仓',
-  benchmark_update: '更新标杆持仓组合'
+  benchmark_update: '更新标杆持仓组合',
+  'analytics.people_query': '查询个人行为名单',
+  'analytics.people_journey': '查看个人行为轨迹',
+  'analytics.internal_override': '修正内部流量归类'
 };
 
 function adminAuditActionLabel(action) {

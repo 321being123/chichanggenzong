@@ -13,6 +13,7 @@ const courseService = require('../application/courseService');
 const attachmentService = require('../application/courseAttachmentService');
 const mediaService = require('../application/courseMediaService');
 const qaService = require('../application/courseQaService');
+const { recordServerEvent } = require('../services/siteAnalytics');
 
 const router = express.Router();
 
@@ -261,7 +262,14 @@ router.put('/:courseId/lessons/:lessonId/homework/draft', ...requireCourseLoginA
 router.post('/:courseId/lessons/:lessonId/homework/submit', ...requireCourseLoginAccess, writeRateLimit, asyncHandler(async (req, res) => {
   setPrivateNoStore(res);
   try {
-    res.json(await courseService.submitHomework(req.authUser, req.params.courseId, req.params.lessonId, req.body || {}));
+    const out = await courseService.submitHomework(req.authUser, req.params.courseId, req.params.lessonId, req.body || {});
+    recordServerEvent('feature_result', {
+      pageKey: 'courses.lesson', featureKey: 'courses', actionKey: 'course_homework_submit',
+      resultStatus: 'success', targetType: 'lesson', targetCode: req.params.lessonId,
+      flowType: 'course_homework', flowId: out && out.homework && out.homework.id || `${req.authUser.username}:${req.params.lessonId}`,
+      module: 'courses',
+    }, { req, username: req.authUser.username, dedupeKey: `hw-submit:${out && out.homework && out.homework.id || req.params.lessonId}:${out && out.homework && out.homework.active_attempt_no || Date.now()}` }).catch(() => {});
+    res.json(out);
   } catch (err) {
     sendError(res, err);
   }

@@ -8028,6 +8028,30 @@
       ],
       "owner": "知识分享与开放发文",
       "status": "local_verified"
+    },
+    {
+      "id": "SITE-ANALYTICS-V2-001",
+      "title": "小站运营分析 2.0 必须基于不可复用 users.subject_id 生成带密钥版本统计键与登录周期 analyticsContext、以单调时钟连续区间做上海自然日去重日汇总（全站时长取跨功能并集），并严格将个人行为轨迹限定在 role.site_owner + analytics.journey_read + analytics.read（审计禁止落明文搜索词），删号跨密钥版本清理并留墓碑防复活",
+      "implementation": {
+        "file": "server/services/siteAnalyticsV2.js",
+        "symbol": "getPersonJourney"
+      },
+      "tests": [
+        {
+          "file": "server/test/site-analytics-v2.test.js",
+          "pattern": "A02/A06 登录周期 analyticsContext 绑定 + 失效/登出批次返回 403 stopRetry"
+        },
+        {
+          "file": "server/test/site-analytics-v2.test.js",
+          "pattern": "A10/A11 权限边界矩阵（仅 owner + journey + read 可查轨迹）+ 审计脱敏 + 接口 400/403"
+        },
+        {
+          "file": "server/test/site-analytics-v2.test.js",
+          "pattern": "A12/A13 账号级统计退出偏好失效旧上下文 + 删号多版本清理与墓碑防复活"
+        }
+      ],
+      "owner": "小站运营分析",
+      "status": "local_verified"
     }
   ]
 }

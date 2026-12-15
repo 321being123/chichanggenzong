@@ -6,6 +6,7 @@ const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const { requireLogin, setPrivateNoStore } = require('../middleware/auth');
 const svc = require('../services/holdingsReviewService');
+const { recordServerEvent } = require('../services/siteAnalytics');
 
 router.use(function (req, res, next) {
   setPrivateNoStore(res);
@@ -40,6 +41,14 @@ router.post('/requests', asyncHandler(async (req, res) => {
     memberNote: body.memberNote,
     stockNotes: body.stockNotes,
   });
+  if (!result.idempotentReplay) {
+    recordServerEvent('feature_result', {
+      pageKey: 'holdings.review', featureKey: 'membership_review', actionKey: 'holdings_review_submit',
+      resultStatus: 'success', targetType: 'review',
+      flowType: 'holdings_review', flowId: result.request && result.request.id,
+      module: 'membership',
+    }, { req, username: req.authUser.username, dedupeKey: `hr-submit:${result.request && result.request.id}` }).catch(() => {});
+  }
   res.status(result.idempotentReplay ? 200 : 201).json(result);
 }));
 

@@ -36,7 +36,7 @@ async function updateUserAccounts(username, accountsList) {
 
 async function getUserProfile(username) {
   const { rows } = await pool.query(
-    'SELECT username, nickname, bio, avatar, email, phone, phone_verified_at, last_login, role, status, knowledge_enabled, permissions, accounts FROM users WHERE username=$1',
+    'SELECT username, nickname, bio, avatar, email, phone, phone_verified_at, last_login, role, status, knowledge_enabled, permissions, accounts, COALESCE(analytics_opt_out, false) AS analytics_opt_out, COALESCE(analytics_pref_version, 1) AS analytics_pref_version FROM users WHERE username=$1',
     [username]
   );
   const r = rows[0];
@@ -54,7 +54,9 @@ async function getUserProfile(username) {
     status: r.status || 'active',
     knowledgeEnabled: r.knowledge_enabled || false,
     permissions: (r.permissions && typeof r.permissions === 'object') ? r.permissions : {},
-    accounts: JSON.parse(r.accounts || '[]')
+    accounts: JSON.parse(r.accounts || '[]'),
+    analyticsOptOut: Boolean(r.analytics_opt_out),
+    analyticsPrefVersion: Number(r.analytics_pref_version) || 1,
   };
 }
 
@@ -65,7 +67,9 @@ async function getUserAuth(username) {
     // 只暴露摘要给前端缓存隔离，鉴权仍由服务端比对。
     `SELECT username, password, role, status, email, phone, phone_verified_at, auth_version,
             subject_id::text AS subject_identity,
-            COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity
+            COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity,
+            COALESCE(analytics_opt_out, false) AS analytics_opt_out,
+            COALESCE(analytics_pref_version, 1) AS analytics_pref_version
        FROM users WHERE username=$1`,
     [username]
   );
@@ -84,7 +88,9 @@ async function getUserAuthByIdentifier(identifier) {
   const { rows } = await pool.query(
     `SELECT username, password, role, status, email, phone, phone_verified_at, auth_version,
             subject_id::text AS subject_identity,
-            COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity
+            COALESCE(extract(epoch FROM created_at)::text, '') AS account_identity,
+            COALESCE(analytics_opt_out, false) AS analytics_opt_out,
+            COALESCE(analytics_pref_version, 1) AS analytics_pref_version
        FROM users
       WHERE phone = $1
         AND status = 'active'
@@ -144,10 +150,53 @@ async function setKnowledgeEnabled(username, enabled) {
 async function adminSetPassword(username, newHash) {
   await pool.query('UPDATE users SET password=$2, auth_version = auth_version + 1 WHERE username=$1', [username, newHash]);
 }
+async function setUserAnalyticsOptOut(username, optOut) {
+  const { rows } = await pool.query(
+    `UPDATE users
+        SET analytics_opt_out = $2,
+            analytics_opt_out_updated_at = now(),
+            analytics_pref_version = COALESCE(analytics_pref_version, 1) + 1
+      WHERE username = $1
+      RETURNING subject_id::text AS subject_identity, auth_version,
+                analytics_opt_out, analytics_pref_version, analytics_opt_out_updated_at`,
+    [username, Boolean(optOut)]
+  );
+  return rows[0] || null;
+}
+
 async function deleteUser(username) {
+  const { allSubjectKeysForDeletion, invalidateAnalyticsCache } = require('../services/siteAnalytics');
   const client = await pool.connect();
+  let subjectId = '';
   try {
     await client.query('BEGIN');
+    const { rows: lockedUsers } = await client.query(
+      'SELECT subject_id::text AS subject_id FROM users WHERE username=$1 FOR UPDATE',
+      [username]
+    );
+    subjectId = lockedUsers[0] ? String(lockedUsers[0].subject_id || '') : '';
+    if (subjectId) {
+      const keyPairs = allSubjectKeysForDeletion(subjectId);
+      for (const kp of keyPairs) {
+        await client.query(
+          `INSERT INTO ops.site_analytics_deleted_subjects (subject_key_version, user_key)
+           VALUES ($1, $2) ON CONFLICT (subject_key_version, user_key) DO NOTHING`,
+          [kp.version, kp.userKey]
+        );
+        await client.query(
+          'DELETE FROM ops.site_events WHERE subject_key_version=$1 AND user_key=$2',
+          [kp.version, kp.userKey]
+        );
+        await client.query(
+          'DELETE FROM ops.site_user_feature_daily WHERE subject_key_version=$1 AND user_key=$2',
+          [kp.version, kp.userKey]
+        );
+        await client.query(
+          'DELETE FROM ops.site_analytics_internal_overrides WHERE subject_key_version=$1 AND user_key=$2',
+          [kp.version, kp.userKey]
+        );
+      }
+    }
     await client.query('DELETE FROM account_data WHERE username=$1', [username]);
     await client.query('DELETE FROM accounts WHERE username=$1', [username]);
     await client.query('DELETE FROM positions WHERE username=$1', [username]);
@@ -160,6 +209,7 @@ async function deleteUser(username) {
     await client.query('COMMIT');
   } catch (e) { await client.query('ROLLBACK'); throw e; }
   finally { client.release(); }
+  if (typeof invalidateAnalyticsCache === 'function') invalidateAnalyticsCache();
 }
 async function getUserDetail(username) {
   const { rows: u } = await pool.query(
@@ -242,6 +292,7 @@ module.exports = {
   setUserRole,
   setUserStatus,
   setKnowledgeEnabled,
+  setUserAnalyticsOptOut,
   adminSetPassword,
   deleteUser,
   getUserDetail,

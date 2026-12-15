@@ -40,6 +40,7 @@ const AUDIT_MODULES = {
   stock_selection: 'stock_selection_',
   market: 'market_',
   benchmark: 'benchmark_',
+  analytics: 'analytics.',
 };
 // 参数摘要键名黑名单：任何疑似凭据的字段一律不落库（AUDIT-01 硬性要求）
 // 结构化摘要只放开受限白名单：值可以是标量、只含标量的平表对象，或由二者组成的数组；

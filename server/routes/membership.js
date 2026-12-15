@@ -59,6 +59,7 @@ function establishSession(req, username, authVersion, subjectIdentity) {
     req.session.user = username;
     req.session.authVersion = (authVersion === undefined || authVersion === null) ? 1 : authVersion;
     req.session.subjectId = String(subjectIdentity || '');
+    req.session.analyticsNonce = crypto.randomBytes(16).toString('hex');
   };
   const discard = () => { try { if (req.session && typeof req.session.destroy === 'function') req.session.destroy(() => {}); } catch (_) {} };
   if (!req.session || typeof req.session.regenerate !== 'function') { apply(); return Promise.resolve(); }
@@ -108,7 +109,11 @@ router.post('/batches/:code/register', requireSessionStore, registerLimiter, asy
   } catch (e) {
     return res.status(503).json({ error: '账号与登记已创建，但登录会话未能建立，请直接登录查看' });
   }
-  recordServerEvent('register_success', { pageKey: 'membership_join', module: 'auth' }, {
+  recordServerEvent('register_success', {
+    pageKey: 'membership.join', featureKey: 'membership_review', actionKey: 'membership_claim_submit',
+    resultStatus: 'success', module: 'membership',
+    flowType: 'membership_claim', flowId: result.claim && result.claim.id,
+  }, {
     req, username: created.username, dedupeKey: 'register:' + created.username,
   }).catch(() => {});
   res.status(201).json({
@@ -155,6 +160,10 @@ router.post('/batches/:code/login-claim', requireSessionStore, loginClaimLimiter
     registrationMode: 'existing',
     requestId: req.id,
   });
+  recordServerEvent('feature_result', {
+    pageKey: 'membership.join', featureKey: 'membership_review', actionKey: 'membership_claim_submit',
+    resultStatus: 'success', flowType: 'membership_claim', flowId: claim && claim.id, module: 'membership',
+  }, { req, username: user.username, dedupeKey: `membership-claim:${claim && claim.id}` }).catch(() => {});
   res.json({ ok: true, username: user.username, claim: claim });
 }));
 
@@ -168,6 +177,10 @@ router.post('/batches/:code/claim', requireLogin, claimLimiter, asyncHandler(asy
     registrationMode: 'existing',
     requestId: req.id,
   });
+  recordServerEvent('feature_result', {
+    pageKey: 'membership.join', featureKey: 'membership_review', actionKey: 'membership_claim_submit',
+    resultStatus: 'success', flowType: 'membership_claim', flowId: claim && claim.id, module: 'membership',
+  }, { req, username: req.authUser.username, dedupeKey: `membership-claim:${claim && claim.id}` }).catch(() => {});
   res.json({ ok: true, username: req.authUser.username, claim: claim });
 }));
 

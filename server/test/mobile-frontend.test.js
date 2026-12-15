@@ -91,9 +91,10 @@ async function standaloneAndDialogs() {
     load(dom.window, 'shared/mobile-ui.js');
     if (file === 'admin.html') {
       const button = d.querySelector('.mobile-nav-toggle'); button.click();
-      // 2026-12-06 在线课程与作业批改新增独立工作台一级菜单，菜单数为 14
-      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 14,
-        '后台 14 个菜单保留完整名字，含社群会员、持仓分析与在线课程一级入口，券商与休市日历已归入全局参数');
+      // 2026-12-15 小站概览与运营分析 2.0 拆分独立「系统健康」一级菜单，菜单数为 15
+      ok(d.querySelectorAll('.mobile-nav-panel .admin-menu-item').length === 15,
+        '后台 15 个菜单保留完整名字，含小站概览、数据分析、系统健康、社群会员、持仓分析与在线课程一级入口');
+      ok(d.querySelector('.admin-menu-item[data-view="system-health"]'), '后台菜单应包含系统健康入口');
       ok(d.querySelector('.admin-menu-item[data-view="access"]'), '后台菜单应包含用户与权限入口');
       ok(d.querySelector('.admin-menu-item[data-view="membership"]'), '后台菜单应包含社群会员独立入口');
       ok(d.querySelector('.admin-menu-item[data-view="courses"]'), '后台菜单应包含在线课程独立入口');

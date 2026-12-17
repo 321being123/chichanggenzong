@@ -25,18 +25,22 @@ const readPublic = (rel) => fs.readFileSync(path.join(ROOT_DIR, 'public', rel), 
 
 function findPython() {
   const candidates = [
-    path.join(ROOT_DIR, 'venv', 'Scripts', 'python.exe'),
+    process.env.PYTHON,
+    process.env.IPO_PYTHON_PATH,
+    path.join(ROOT_DIR, 'ipo-report', 'venv', 'bin', 'python'),
+    path.join(ROOT_DIR, 'ipo-report', 'venv', 'Scripts', 'python.exe'),
     path.join(ROOT_DIR, 'venv', 'bin', 'python'),
-    'python',
+    path.join(ROOT_DIR, 'venv', 'Scripts', 'python.exe'),
     'python3',
-  ];
+    'python',
+  ].filter(Boolean);
   for (const bin of candidates) {
     try {
-      execFileSync(bin, ['--version'], { stdio: 'pipe' });
+      execFileSync(bin, ['-c', 'import fitz'], { stdio: 'pipe' });
       return bin;
     } catch (_) {}
   }
-  throw new Error('找不到可用 Python 解释器');
+  throw new Error('找不到包含 fitz (PyMuPDF) 的 Python 解释器');
 }
 
 async function main() {
@@ -618,6 +622,93 @@ async function main() {
     } finally {
       env.close();
     }
+  });
+
+  // 9. #290 向下修正公告不得混入不下修历史并虚构到期日为重新起算日，且实施事件必须补全转股价调整历史
+  await run('9. #290 下修实施公告拒入不下修锁定期并补齐历史下修记录', async () => {
+    const py = findPython();
+    const revisedAnnouncement = [
+      '关于向下修正“宏图转债”转股价格暨转股停牌的公告',
+      '公司在本次发行的可转债存续期间（2022年11月28日至2028年11月28日）内，经股东会批准决定于2026年6月24日将“宏图转债”转股价格由24.55元/股向下修正为13.12元/股，自2026年6月25日起生效。',
+    ].join('');
+    const pyOut = execFileSync(py, [
+      '-c',
+      `import json, sys; sys.path.insert(0, 'server/scripts'); import extractConvertibleBondNoRevision as m; print(json.dumps(m.extract_period(sys.stdin.read()), ensure_ascii=False))`,
+    ], { cwd: ROOT_DIR, input: revisedAnnouncement, encoding: 'utf8' });
+    const parsedPeriod = JSON.parse(pyOut);
+    assert.strictEqual(parsedPeriod.no_revision_evidence, false, '纯粹下修实施公告不含不下修证据');
+    assert.strictEqual(parsedPeriod.lock_declared, false, '不含不下修证据时不得将存续期误判为锁定期');
+    assert.strictEqual(parsedPeriod.next_eligible_date, null, '不得将到期日 2028-11-28 写入重新起算日');
+
+    const storePath = path.join(ROOT_DIR, 'server', 'services', 'convertibleBondAnalysisStore.js');
+    const storeRealRequire = createRequire(storePath);
+    const storeMod = { exports: {} };
+    runInNewContext(fs.readFileSync(storePath, 'utf8'), {
+      module: storeMod,
+      exports: storeMod.exports,
+      __filename: storePath,
+      __dirname: path.dirname(storePath),
+      process,
+      console,
+      Buffer,
+      require(id) {
+        if (id === '../db' || id === '../db/connection') {
+          return {
+            pool: {
+              async query(sql) {
+                if (sql.includes('convertible_bond_announcement_history')) {
+                  return {
+                    rows: [
+                      {
+                        fact_type: 'no_revision',
+                        announced_at: '2026-07-29',
+                        next_eligible_date: '2026-08-13',
+                        summary: '关于不向下修正“宏图转债”转股价格的公告',
+                        source_url: 'https://www.sse.com.cn/nr.pdf',
+                        raw_payload: { no_revision_evidence: true },
+                      },
+                      {
+                        fact_type: 'no_revision',
+                        announced_at: '2026-06-24',
+                        next_eligible_date: '2028-11-28',
+                        summary: '关于向下修正“宏图转债”转股价格暨转股停牌的公告',
+                        source_url: 'https://www.sse.com.cn/rev_jun.pdf',
+                        raw_payload: { lock_declared: true, no_revision_evidence: false },
+                      },
+                    ],
+                  };
+                }
+                if (sql.includes('event.convertible_bond_revision_events')) {
+                  return {
+                    rows: [
+                      { event_type: 'proposal', announced_at: '2026-06-04', effective_date: null, price_before: null, price_after: null },
+                      {
+                        event_type: 'implemented',
+                        announced_at: '2026-06-24',
+                        effective_date: '2026-06-25',
+                        price_before: 24.55,
+                        price_after: 13.12,
+                        revision_floor_price: null,
+                        title: '关于向下修正“宏图转债”转股价格暨转股停牌的公告',
+                        source_url: 'https://www.sse.com.cn/rev_jun.pdf',
+                      },
+                    ],
+                  };
+                }
+                return { rows: [] };
+              },
+            },
+          };
+        }
+        return storeRealRequire(id);
+      },
+    });
+    const extras = await storeMod.exports.loadExtraData(381, '2026-12-17');
+    assert.strictEqual(extras.no_revision_history.length, 1, '误写入不下修表的下修公告必须被过滤掉');
+    assert.strictEqual(extras.no_revision_history[0].announced_at, '2026-07-29');
+    assert.strictEqual(extras.price_changes.length, 1, 'event.convertible_bond_revision_events 中的已实施下修必须补入转股价调整历史');
+    assert.strictEqual(extras.price_changes[0].price_after, 13.12);
+    assert.strictEqual(extras.price_changes[0].proposal_date, '2026-06-04');
   });
 
   const failed = results.filter(r => r[0] === 'FAIL');

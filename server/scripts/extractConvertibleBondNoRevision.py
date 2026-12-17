@@ -94,6 +94,20 @@ def extract_period(text):
     decision_date = max((match_date(item) for item in decision_matches), default=None)
     document_dates = [match_date(item) for item in re.finditer(r"董事会" + DATE_PATTERN + r"(?:日)?$", text)]
     document_date = max(document_dates, default=None)
+    no_revision_evidence = bool(re.search(r"(?:不向下修正|不下修|不修正)", decision_text))
+    if not no_revision_evidence:
+        return {
+            "lock_start_date": None,
+            "valid_until": None,
+            "next_eligible_date": None,
+            "lock_declared": False,
+            "symbolic_lock": False,
+            "symbolic_reference_type": None,
+            "symbolic_report_period": None,
+            "symbolic_check_from": None,
+            "no_revision_evidence": False,
+            "parser_version": "7",
+        }
     next_day_restart = bool(re.search(r"(?:召开)?次(?:日|一交易日).{0,12}?重新(?:起算|计算)", decision_text))
     # 有些公告把锁定期写成“至某次董事会会议召开之日”，没有可直接落库的日期。
     # 这类公告仍必须标记为锁定，等后续董事会公告给出新的重新起算日。

@@ -295,13 +295,19 @@ async function test(name, fn) {
     assert.ok(moreMenu && moreMenu.classList.contains('hidden'), '#271 更多工具菜单默认须折叠隐藏');
     const collapsedItemIds = [
       'ks-studio-wide-toggle', 'ks-studio-outline-toggle', 'ks-studio-fullscreen-toggle',
-      'ks-import-url', 'ks-import-file', 'ks-export-pdf', 'ks-export-md',
+      'ks-export-pdf', 'ks-export-md',
     ];
     for (const id of collapsedItemIds) {
       const btn = moreMenu.querySelector('#' + id);
       assert.ok(btn, `次要工具按钮 #${id} 应收纳在 #ks-studio-more-menu 内`);
       assert.ok(btn.querySelector('svg'), `次要工具按钮 #${id} 须带 SVG 图标`);
       assert.ok(btn.getAttribute('title') && btn.getAttribute('aria-label'), `次要工具按钮 #${id} 须具备 title 与 aria-label`);
+    }
+    for (const id of ['ks-import-url', 'ks-import-file']) {
+      const btn = htmlDom.window.document.querySelector('.ks-studio-topbar .ks-edit-actions #' + id);
+      assert.ok(btn, `#284 导入按钮 #${id} 应置于发布文章所在顶栏行`);
+      assert.ok(btn.querySelector('svg'), `导入按钮 #${id} 须带 SVG 图标`);
+      assert.ok(btn.getAttribute('title') && btn.getAttribute('aria-label'), `导入按钮 #${id} 须具备 title 与 aria-label`);
     }
     assert.strictEqual(htmlDom.window.document.getElementById('ks-save-draft').textContent.trim(), '保存草稿', '保留主按钮文字：保存草稿');
     assert.strictEqual(htmlDom.window.document.getElementById('ks-publish').textContent.trim(), '发布文章', '保留主按钮文字：发布文章');

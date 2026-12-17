@@ -681,7 +681,7 @@ async function extractNoRevisionPeriods(events, cachedRows, { allowFailed = fals
       if (event) parsedUrls.add(event.url);
       const nextEligible = isoDate(item.next_eligible_date);
       const explicitTitle = /(?:不向下修正|不下修|不修正)/.test(String(event && event.title || ''));
-      const lockEvidence = explicitTitle || item.no_revision_evidence === true || item.lock_declared === true;
+      const lockEvidence = explicitTitle || item.no_revision_evidence === true;
       // 普通实施公告没有锁定期是正常结果，不应被记录成解析失败；只有正文明确了
       // 不下修或锁定期，才作为 no_revision 事实返回并写入历史表。
       if (!lockEvidence) {
@@ -806,11 +806,31 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
     proposal_date: row.raw_payload && row.raw_payload.proposal_date || null,
     meeting_date: row.raw_payload && row.raw_payload.meeting_date || null,
   }));
-  const noRevision = history.rows.filter(row => row.fact_type === 'no_revision').map(row => ({
-    announced_at: isoDate(row.announced_at), valid_until: isoDate(row.valid_until), next_eligible_date: isoDate(row.next_eligible_date),
-    summary: row.summary, source_url: row.source_url,
-  }));
-  const mergedChanges = normalizePriceChanges([...changes, ...standardChanges.rows]).map(item => {
+  const implementedFromRev = revRows
+    .filter(ev => ev.event_type === 'implemented' && finite(ev.price_after) != null)
+    .map(ev => ({
+      publish_date: ev.announced_at,
+      change_date: ev.effective_date || ev.announced_at,
+      price_before: ev.price_before,
+      price_after: ev.price_after,
+      reason: ev.title,
+      source_url: ev.source_url,
+      revision_floor_price: ev.revision_floor_price,
+      proposal_date: (ev.details && ev.details.price_change && ev.details.price_change.proposal_date) || null,
+      meeting_date: (ev.details && ev.details.price_change && ev.details.price_change.meeting_date) || null,
+    }));
+  const noRevision = history.rows
+    .filter(row => row.fact_type === 'no_revision')
+    .filter(row => /(?:不向下修正|不下修|不修正)/.test(String(row.summary || ''))
+      || Boolean(row.raw_payload && row.raw_payload.no_revision_evidence === true))
+    .map(row => ({
+      announced_at: isoDate(row.announced_at), valid_until: isoDate(row.valid_until), next_eligible_date: isoDate(row.next_eligible_date),
+      summary: row.summary, source_url: row.source_url,
+    }));
+  const mergedChanges = normalizePriceChanges([...changes, ...standardChanges.rows, ...implementedFromRev])
+    .sort((a, b) => String(isoDate(b.change_date) || isoDate(b.publish_date) || '')
+      .localeCompare(String(isoDate(a.change_date) || isoDate(a.publish_date) || '')))
+    .map(item => {
     const before = finite(item.price_before), after = finite(item.price_after);
     const isDown = (before != null && after != null && after < before)
       || /向下修正|下修/.test(String(item.reason || ''));

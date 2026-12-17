@@ -56,6 +56,7 @@ async function loadRevisionBonds(targetDate) {
                 COALESCE((raw_payload->>'no_revision_evidence')::boolean,false) AS no_revision_evidence
            FROM fundamental.convertible_bond_no_revision_history nr0
           WHERE nr0.instrument_id=i.instrument_id AND nr0.announced_at <= $1::date
+            AND (nr0.summary ~ '不向下修正|不下修|不修正' OR COALESCE((nr0.raw_payload->>'no_revision_evidence')::boolean, false) = true)
           ORDER BY nr0.announced_at DESC,nr0.history_id DESC LIMIT 1
        ) no_revision ON true
       WHERE i.asset_class='convertible_bond' AND i.status='listed' AND u.status='listed'

@@ -282,7 +282,14 @@ async function main() {
 
         // #275 选择转债 113691.SH 后，上方标签页出现并显示研究讨论篇数
         await env.window.securityAnalysisSelect('113691.SH');
-        await new Promise((r) => setTimeout(r, 80));
+        const waitDeadline = Date.now() + 2500;
+        while (Date.now() < waitDeadline) {
+          const cnt = doc.getElementById('bond-analysis-articles-count');
+          const rbtn = doc.getElementById('stock-analysis-refresh');
+          if (cnt && cnt.textContent === '2' && rbtn && !rbtn.disabled) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 30));
 
         const bondAnalysisTab = doc.getElementById('bond-analysis-view-analysis');
         const bondArticlesTab = doc.getElementById('bond-analysis-view-articles');

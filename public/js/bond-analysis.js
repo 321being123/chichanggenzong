@@ -50,6 +50,7 @@ function securityAnalysisHideStockContent() {
   var stock=document.getElementById('stock-analysis-content'); if(stock) stock.style.display='none';
 }
 function bondAnalysisSetRefreshButton(p, busy, text) {
+  if (typeof document === 'undefined' || !document) return;
   var button=document.getElementById(p+'refresh');
   if(button){button.disabled=!!busy;button.textContent=text;}
 }

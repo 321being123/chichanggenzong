@@ -237,7 +237,7 @@ async function assembleConvertibleBondAnalysis({ tsCode, stockCode, profile, ids
       rating_company: profile.rating_comp || null },
     liquidity: { volume: finite(latestBond.vol), amount: finite(latestBond.amount), double_low: bondPrice != null && convPremium != null ? bondPrice + convPremium * 100 : null },
     data_status: {
-      cb_price_chg: priceChangeDetails.length || (reportPriceHistory && reportPriceHistory.price_changes.length) || priceChangeCache.some(row => row.parser_version === '3')
+      cb_price_chg: priceChangeDetails.length || (reportPriceHistory && reportPriceHistory.price_changes.length) || priceChangeCache.some(row => ['3', '4'].includes(String(row.parser_version || '')))
         ? 'announcement_parsed' : 'unavailable',
       coupon_schedule: extras.coupons.some(r=>r.source==='rate_clause')?'parsed_from_clause':extras.coupons.length?'ok':'pending_source_document',
       fund_holding: extras.fund_holding ? 'ok' : holderNotDisclosed?'not_disclosed':profile.analysis_inputs?.not_due ? 'not_due' : 'pending_official_report',

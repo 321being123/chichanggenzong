@@ -449,16 +449,27 @@ function bondListStartAutoRefresh() {
 }
 function bondListRefresh() { loadBondList(true); }
 // View 对外入口（批次4）：Presenter 只调这些函数改界面，自己不碰 DOM。
-function bondListShowUpdated(data, forceRefresh) {
+function bondListShowUpdated(data, _forceRefresh) {
   bondListSyncRatingMenu();
   bondListSyncSafetyMenu();
   var status = document.getElementById('bond-list-updated');
   var stale = document.getElementById('bond-list-stale');
   if (stale) { stale.classList.remove('js-hidden'); stale.style.display = data.stale ? '' : 'none'; }
   var quoteTime = data.quote_time ? new Date(data.quote_time).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) : null;
-  var quoteText = quoteTime ? '最新行情：' + quoteTime : '收盘数据';
-  if (forceRefresh && data.quote_status === 'partial') quoteText += ' · 行情部分更新';
-  if (status) status.textContent = data.trade_date ? '数据日期：' + data.trade_date + ' · ' + quoteText + '（' + bondListState.rows.length + ' 条）' : '暂无数据';
+  var totalCount = bondListState.rows.length;
+  var fullTotal = Number(data.total || totalCount);
+  var quoteCount = Number(data.bond_quote_count != null ? data.bond_quote_count : (data.quote_count || 0));
+  var quoteText;
+  if (data.quote_status === 'partial') {
+    quoteText = quoteTime
+      ? '部分实时行情：' + quoteTime + '（仅 ' + quoteCount + '/' + fullTotal + ' 条为实时，其余为收盘数据）'
+      : '部分实时行情（其余为收盘数据）';
+  } else if (data.quote_status === 'fresh' && quoteTime) {
+    quoteText = '最新实时行情：' + quoteTime;
+  } else {
+    quoteText = '收盘数据（非实时，点击“刷新行情”获取最新）';
+  }
+  if (status) status.textContent = data.trade_date ? '数据日期：' + data.trade_date + ' · ' + quoteText + '（' + totalCount + ' 条）' : '暂无数据';
 }
 
 function bondListShowError(error) {

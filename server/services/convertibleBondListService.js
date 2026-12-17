@@ -159,7 +159,17 @@ function profileClause(row, key) {
   return String((row.profile_payload && row.profile_payload[key]) || '');
 }
 
-function calculateRow(row, stockRows, coupons) {
+function buildFutureDatesCache(rows) {
+  const cache = new Map();
+  for (const row of rows || []) {
+    const td = dateText(row && row.trade_date);
+    if (!td || cache.has(td)) continue;
+    cache.set(td, futureTradeCalendar(buildWeekdayCalendar(td), td, 800));
+  }
+  return cache;
+}
+
+function calculateRow(row, stockRows, coupons, precomputedFutureDates = null) {
   const tradeDate = dateText(row.trade_date);
   const bondPrice = numberOrNull(row.close);
   const conversionValue = numberOrNull(row.conversion_value);
@@ -202,9 +212,10 @@ function calculateRow(row, stockRows, coupons) {
     required_days: Number(row.put_required_days) || Number(row.put_observation_days) || 30,
     comparison: 'lt',
   };
-  const calendarRows = buildWeekdayCalendar(tradeDate);
-  const futureDates = futureTradeCalendar(calendarRows, tradeDate, 800)
-    .filter(value => !maturityDate || value <= maturityDate);
+  const baseFutureDates = Array.isArray(precomputedFutureDates)
+    ? precomputedFutureDates
+    : futureTradeCalendar(buildWeekdayCalendar(tradeDate), tradeDate, 800);
+  const futureDates = baseFutureDates.filter(value => !maturityDate || value <= maturityDate);
   const putTimeline = putTerm && putStartDate
     ? estimatePutTimeline(stockHistory, putTerm, numberOrNull(row.current_conv_price), putStartDate, futureDates, stockPrice, tradeDate)
     : null;
@@ -318,8 +329,10 @@ async function buildDailyMetrics({ tradeDate = null, reason = 'scheduled' } = {}
     fetchCoupons(universe.map(row => row.instrument_id)),
     repository.fetchBondHistoricalMinClose(universe.map(row => row.instrument_id), date),
   ]);
+  const futureDatesByTradeDate = buildFutureDatesCache(universe);
   const metrics = universe.map(row => {
-    const m = calculateRow(row, stocks, couponMap.get(String(row.instrument_id)) || []);
+    const precomputed = futureDatesByTradeDate.get(dateText(row.trade_date)) || null;
+    const m = calculateRow(row, stocks, couponMap.get(String(row.instrument_id)) || [], precomputed);
     const hist = histMinMap.get(String(row.instrument_id));
     m.diagnostics = {
       ...(m.diagnostics || {}),
@@ -397,6 +410,7 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     ? { rows: [], liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() }
     : await loadIntradayContext(universe, shouldRefreshQuotes);
   const intradayRows = new Map(intraday.rows.map(item => [String(item.row.instrument_id), item]));
+  const futureDatesByTradeDate = intraday.liveCount ? buildFutureDatesCache(universe) : new Map();
   const q = String(query || '').trim().toLowerCase();
   const max = Math.max(1, Math.min(1000, Number(limit) || 500));
   const data = universe.filter(row => {
@@ -407,7 +421,12 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     const live = intradayRows.get(String(row.instrument_id));
     const sourceRow = live && live.live ? live.row : row;
     const calculated = live && live.live
-      ? calculateRow(sourceRow, intraday.stockHistory, intraday.couponMap.get(String(row.instrument_id)) || [])
+      ? calculateRow(
+        sourceRow,
+        intraday.stockHistory,
+        intraday.couponMap.get(String(row.instrument_id)) || [],
+        futureDatesByTradeDate.get(dateText(sourceRow.trade_date)) || null
+      )
       : null;
     const metric = calculated || metrics.get(String(row.instrument_id)) || {};
     const rawDiagnostics = metric.diagnostics && typeof metric.diagnostics === 'object' ? metric.diagnostics : {};
@@ -493,9 +512,10 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
       data_status: dataStatus, diagnostics,
     };
   });
-  const latest = intraday.liveCount ? new Date().toISOString()
+  const bondQuoteCount = intraday.rows.filter(item => item.bondQuote).length;
+  const latest = bondQuoteCount ? new Date().toISOString()
     : metricRows.reduce((maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate, null);
-  const quoteTimes = intraday.rows.flatMap(item => [item.bondQuote, item.stockQuote])
+  const quoteTimes = intraday.rows.map(item => item.bondQuote)
     .filter(Boolean).map(quote => new Date(quote.quote_time).toISOString()).sort();
   return {
     trade_date: date, requested_trade_date: requestedDate, stale,
@@ -503,11 +523,12 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     partition_diagnostics: readablePartition && readablePartition.diagnostics || {},
     updated_at: latest,
     count: data.length, total: universe.length, data, formula_version: FORMULA_VERSION,
-    quote_source: intraday.liveCount ? 'tencent' : null,
-    quote_status: intraday.liveCount || intraday.error
-      ? (intraday.error || intraday.liveCount < universe.length ? 'partial' : 'fresh')
+    quote_source: bondQuoteCount ? 'tencent' : null,
+    quote_status: bondQuoteCount || intraday.error
+      ? (intraday.error || bondQuoteCount < universe.length ? 'partial' : 'fresh')
       : 'daily',
-    quote_count: intraday.liveCount,
+    quote_count: bondQuoteCount,
+    bond_quote_count: bondQuoteCount,
     quote_time: quoteTimes.length ? quoteTimes[quoteTimes.length - 1] : null,
   };
 }

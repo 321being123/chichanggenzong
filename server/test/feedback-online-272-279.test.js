@@ -177,10 +177,13 @@ async function main() {
       const seHost = doc.querySelector('#ks-editor .se-host');
       assert.ok(seToolbar, '编辑器工具栏必须已挂载');
       assert.strictEqual(seToolbar.querySelector('[data-se-more-trigger]'), null, '不得出现第二个重复三点按钮');
-      assert.ok(seToolbar.querySelector('#ks-mode-switch'), '#273 模式切换必须挂载进编辑器工具栏右侧');
+      assert.strictEqual(seToolbar.querySelector('#ks-mode-switch'), null, '#283 模式切换应收入三个点菜单而非平铺在工具栏');
       assert.ok(seToolbar.querySelector('#ks-studio-more-btn'), '#273 更多工具按钮必须挂载进编辑器工具栏右侧');
       const moreMenu = doc.getElementById('ks-studio-more-menu');
       assert.strictEqual(moreMenu.parentElement, seHost, '下拉菜单应挂载在 .se-host 下避免被工具栏横向滚动裁剪');
+      assert.ok(moreMenu.querySelector('#ks-mode-switch'), '#283 模式切换必须收进三个点菜单');
+      assert.ok(topbar.querySelector('.ks-edit-actions #ks-import-url'), '#284 导入链接应放到发布文章顶栏');
+      assert.ok(topbar.querySelector('.ks-edit-actions #ks-import-file'), '#284 导入文件应放到发布文章顶栏');
 
       // 点击工具栏上的三点按钮展开下拉菜单并触发大纲切换
       const moreBtn = doc.getElementById('ks-studio-more-btn');

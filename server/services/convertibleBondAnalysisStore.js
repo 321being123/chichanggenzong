@@ -724,7 +724,7 @@ function runPriceChangeExtractor(executable, events) {
 }
 
 async function extractPriceChangeDetails(events, cachedRows) {
-  const cachedUrls = new Set((cachedRows || []).filter(row => finite(row.price_after) != null && row.source_url && row.parser_version === '3').map(row => row.source_url));
+  const cachedUrls = new Set((cachedRows || []).filter(row => finite(row.price_after) != null && row.source_url && String(row.parser_version || '') === '4').map(row => row.source_url));
   const candidates = (events || []).filter(event => ['revised','adjusted'].includes(revisionDecision(event.title)) &&
     event.url && !cachedUrls.has(event.url)).slice(0, 10);
   if (!candidates.length) return [];
@@ -781,7 +781,7 @@ async function loadSafety(code) {
 }
 
 async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
-  const [ratings, history, coupons, holdings,standardChanges] = await Promise.all([
+  const [ratings, history, coupons, holdings, standardChanges, revisionEvents] = await Promise.all([
     pool.query(`SELECT rating_date::text,announced_at::text,rating_company,rating,rating_outlook,
       (NULLIF(raw_payload->>'outlook_source_url','') IS NULL AND NULLIF(raw_payload->>'outlook_inferred_from_date','') IS NOT NULL) AS outlook_estimated
       FROM fundamental.convertible_bond_ratings WHERE instrument_id=$1 AND rating_date<=$2::date ORDER BY rating_date DESC`, [instrumentId,targetDate]),
@@ -794,17 +794,63 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
     pool.query(`SELECT publish_date,change_date,price_before,price_after,reason,raw_payload->>'source_url' AS source_url
       FROM fundamental.convertible_bond_price_changes WHERE instrument_id=$1 AND change_date<=$2::date AND publish_date<=$2::date
       ORDER BY change_date DESC`,[instrumentId,targetDate]),
+    pool.query(`SELECT event_type,announced_at::text,effective_date::text,price_before,revision_floor_price,price_after,source_url,details
+      FROM event.convertible_bond_revision_events WHERE instrument_id=$1 AND announced_at<=$2::date
+      ORDER BY announced_at ASC`, [instrumentId, targetDate]),
   ]);
+  const revRows = revisionEvents.rows || [];
   const changes = history.rows.filter(row => row.fact_type === 'price_change').map(row => ({
     publish_date: row.announced_at, change_date: row.effective_date, price_before: row.price_before,
     price_after: row.price_after, reason: row.summary, source_url: row.source_url,
     revision_floor_price: row.raw_payload && row.raw_payload.revision_floor_price,
+    proposal_date: row.raw_payload && row.raw_payload.proposal_date || null,
+    meeting_date: row.raw_payload && row.raw_payload.meeting_date || null,
   }));
   const noRevision = history.rows.filter(row => row.fact_type === 'no_revision').map(row => ({
     announced_at: isoDate(row.announced_at), valid_until: isoDate(row.valid_until), next_eligible_date: isoDate(row.next_eligible_date),
     summary: row.summary, source_url: row.source_url,
   }));
-  return { ratings: ratings.rows, price_changes: normalizePriceChanges([...standardChanges.rows,...changes]), no_revision_history: noRevision, coupons: coupons.rows, fund_holding: holdings.rows[0] || null };
+  const mergedChanges = normalizePriceChanges([...changes, ...standardChanges.rows]).map(item => {
+    const before = finite(item.price_before), after = finite(item.price_after);
+    const isDown = (before != null && after != null && after < before)
+      || /向下修正|下修/.test(String(item.reason || ''));
+    const changeMs = item.change_date ? new Date(item.change_date).getTime() : NaN;
+    const pubDate = isoDate(item.publish_date);
+    const matchedImpl = revRows.find(ev => ev.event_type === 'implemented' && (
+      (item.source_url && ev.source_url === item.source_url) ||
+      (finite(ev.price_after) === after && Math.abs(new Date(ev.effective_date || ev.announced_at).getTime() - changeMs) <= 14 * 86400000)
+    ));
+    const implDetails = (matchedImpl && matchedImpl.details && matchedImpl.details.price_change) || {};
+    let proposalDate = item.proposal_date || implDetails.proposal_date || null;
+    let meetingDate = item.meeting_date || implDetails.meeting_date || null;
+    if (isDown && Number.isFinite(changeMs)) {
+      if (!proposalDate) {
+        const proposals = revRows.filter(ev => ev.event_type === 'proposal' && ev.announced_at &&
+          new Date(ev.announced_at).getTime() <= changeMs &&
+          changeMs - new Date(ev.announced_at).getTime() <= 60 * 86400000);
+        if (proposals.length) proposalDate = proposals[proposals.length - 1].announced_at;
+      }
+      if (!meetingDate) {
+        const propMs = proposalDate ? new Date(proposalDate).getTime() : (changeMs - 45 * 86400000);
+        const meetings = revRows.filter(ev => ['meeting_approved', 'meeting_notice'].includes(ev.event_type) && ev.announced_at &&
+          new Date(ev.announced_at).getTime() >= propMs &&
+          new Date(ev.announced_at).getTime() <= changeMs);
+        if (meetings.length) {
+          const approved = meetings.filter(ev => ev.event_type === 'meeting_approved');
+          const picked = approved.length ? approved[approved.length - 1] : meetings[meetings.length - 1];
+          meetingDate = picked.effective_date || picked.announced_at || pubDate;
+        }
+      }
+    }
+    return Object.assign({}, item, {
+      revision_floor_price: finite(item.revision_floor_price) != null
+        ? item.revision_floor_price
+        : (matchedImpl ? matchedImpl.revision_floor_price : null),
+      proposal_date: isoDate(proposalDate),
+      meeting_date: isoDate(meetingDate),
+    });
+  });
+  return { ratings: ratings.rows, price_changes: mergedChanges, no_revision_history: noRevision, coupons: coupons.rows, fund_holding: holdings.rows[0] || null };
 }
 
 async function latestFinancial(stockTsCode) {

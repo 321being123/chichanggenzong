@@ -348,14 +348,14 @@ async function runFeedback225UiAndExportSuite() {
   assert.ok(noteBtn, '总资产卡片头部必须渲染备注类提示图标');
   assert.strictEqual(
     noteBtn.getAttribute('data-help'),
-    '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算'
+    '今日收盘价更新中，暂按最近收盘价计算，仅供参考'
   );
 
   // 真实触发鼠标移入 → 验证全站 AppTooltip 弹出对应说明，移出后隐藏
   noteBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true, clientX: 120, clientY: 80 }));
   const tipEl = doc.querySelector('.analysis-help-tooltip.app-tooltip');
   assert.ok(tipEl && tipEl.style.display === 'block', '鼠标移入备注图标必须显示浮框说明');
-  assert.ok(tipEl.textContent.includes('今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算'));
+  assert.ok(tipEl.textContent.includes('今日收盘价更新中，暂按最近收盘价计算，仅供参考'));
   noteBtn.dispatchEvent(new win.MouseEvent('mouseout', { bubbles: true }));
   assert.strictEqual(tipEl.style.display, 'none', '鼠标移出备注图标后浮框必须收起');
 
@@ -364,11 +364,11 @@ async function runFeedback225UiAndExportSuite() {
   assert.ok(!homeEl.textContent.includes('估值不完整') && !homeEl.textContent.includes('今日收盘价更新中'));
   assert.ok(homeEl.querySelector('.stat-note-tip.app-help'), '首页卡片也必须使用备注图标展示收盘更新说明');
 
-  // 导出 Excel 同口径：比例保持空，底部提示改为中性
+  // 导出 Excel 同口径（#285）：正常收盘更新期按最近收盘价计算市值与比例，并附中性备注
   const expClose = buildPositionExport(closeUpdatingData);
   assert.strictEqual(expClose.complete, false);
-  assert.ok(expClose.rows.slice(1).every(r => r[6] == null), '收盘更新期导出仍不得计算比例');
-  assert.strictEqual(expClose.rows.at(-1)[2], '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算');
+  assert.ok(expClose.rows[2][5] > 0 && expClose.rows[2][6] > 0, '正常收盘更新期导出应暂按最近收盘价计算市值与比例');
+  assert.strictEqual(expClose.rows.at(-1)[2], '今日收盘价更新中，暂按最近收盘价计算，仅供参考');
 
   // 注入真实收盘失败故障：备注图标必须撤下，卡片正文与导出恢复醒目 ⚠ 估值不完整
   closeUpdatingData.valuation.prices['CN|127089'].closeConfirmationStatus = 'close_update_failed';
@@ -376,6 +376,7 @@ async function runFeedback225UiAndExportSuite() {
   assert.strictEqual(doc.querySelector('#stat-total-note .stat-note-tip'), null, '真故障时不得伪装成柔和备注图标');
   assert.ok(doc.getElementById('stat-total-sub').textContent.includes('⚠ 估值不完整'), '真故障必须在卡片正文醒目提示估值不完整');
   const expFail = buildPositionExport(closeUpdatingData);
+  assert.ok(expFail.rows[2][5] == null && expFail.rows[2][6] == null, '真故障时不得计算故障标的市值与比例');
   assert.ok(String(expFail.rows.at(-1)[2]).includes('⚠ 估值不完整'), '真故障时导出必须恢复告警提示');
 
   assert.strictEqual(uncaught.length, 0);

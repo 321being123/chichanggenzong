@@ -18,9 +18,19 @@ function closeUpdateExportNotice(valuation) {
   )) return '';
   const statuses = codes.map(code => prices[code] && prices[code].closeConfirmationStatus);
   if (!statuses.every(s => s === 'intraday_quote_pending' || s === 'close_updating' || s === 'close_price_missing')) return '';
-  if (statuses.includes('close_price_missing')) return '今日收盘价暂缺，暂按最近收盘价展示，合计与比例未计算';
-  if (statuses.includes('intraday_quote_pending')) return '行情更新中，暂按最近收盘价展示，合计与比例未计算';
-  return '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算';
+  if (statuses.includes('close_price_missing')) return '今日收盘价暂缺，暂按最近收盘价计算，仅供参考';
+  if (statuses.includes('intraday_quote_pending')) return '行情更新中，暂按最近收盘价计算，仅供参考';
+  return '今日收盘价更新中，暂按最近收盘价计算，仅供参考';
+}
+
+function positionCloseStatus(position, valuation) {
+  if (position && position.closeConfirmationStatus) return String(position.closeConfirmationStatus);
+  const prices = (valuation && valuation.prices) || {};
+  const bare = String((position && position.code) || '').replace(/\.(SH|SZ|BJ|HK)$/i, '');
+  const matched = Object.keys(prices).find(k => k === bare || k.endsWith('|' + bare));
+  return matched && prices[matched] && prices[matched].closeConfirmationStatus
+    ? String(prices[matched].closeConfirmationStatus)
+    : '';
 }
 
 function buildPositionExport(result) {
@@ -28,6 +38,7 @@ function buildPositionExport(result) {
   // 汇率必须是服务端可核实的同批汇率：账户默认值（0.868 之类）不能拿来算人民币市值。
   const rateConfirmed = data.hkRateConfirmed === true;
   const hkRate = Number(data.hkRate) > 0 ? Number(data.hkRate) : null;
+  const closeUpdateNotice = closeUpdateExportNotice(data.valuation);
   const positions = (data.positions || []).filter(position => Number(position.quantity) > 0);
   const rows = [HEADER.slice()];
   const missingCodes = [];
@@ -47,11 +58,17 @@ function buildPositionExport(result) {
       continue;
     }
     // 价格存在但资格不足（遗留未核验/兼容持仓价/过期参考价/派生价）时，
-    // 只能显示这个参考价本身，不得据此输出市值和比例——否则导出里会出现“看起来已完成”的金额。
-    // 退市债固定价是本账户的有效当前估值（不是市场收盘价），允许输出市值与比例。
-    const qualified = ['confirmed', 'candidate', 'manual_delisted'].includes(String(position.priceQuality || ''));
+    // 只能显示这个参考价本身，不得据此输出市值和比例——否则导出里会出现“看起来已完成”的金额；
+    // 仅当整批仅处于正常收盘更新期（closeUpdateNotice 非空）且该标的有最近已确认收盘价时，允许暂按最近收盘价计算并在备注中说明。
+    const quality = String(position.priceQuality || '');
+    const qualified = ['confirmed', 'candidate', 'manual_delisted'].includes(quality);
+    const closeStatus = positionCloseStatus(position, data.valuation);
+    const usingFallbackClose = !qualified &&
+      Boolean(closeUpdateNotice) &&
+      quality === 'stale_reference' &&
+      ['intraday_quote_pending', 'close_updating', 'close_price_missing'].includes(closeStatus);
     const isHk = require('../../public/js/code-classify').isHkMarketOrSubtype(position);
-    if (!qualified) {
+    if (!qualified && !usingFallbackClose) {
       missingCodes.push(code);
       const label = isHk ? 'HK$' + price.toFixed(2) : price.toFixed(2);
       rows.push([code, code + suffix, position.name || '', label + '（未确认）', quantity, null, null,
@@ -68,29 +85,35 @@ function buildPositionExport(result) {
     }
     const marketValue = price * quantity * (isHk ? hkRate : 1);
     positionValue += marketValue;
+    const basePriceLabel = isHk ? 'HK$' + price.toFixed(2) : price.toFixed(2);
     const displayPrice = position.priceQuality === 'manual_delisted'
       ? price + '（退市固定价）'
-      : (isHk ? 'HK$' + price.toFixed(2) : price.toFixed(2));
+      : (usingFallbackClose ? basePriceLabel + '（暂按最近收盘价）' : basePriceLabel);
     rows.push([code, code + suffix, position.name || '', displayPrice,
       quantity, Math.round(marketValue * 100) / 100, null, position.type || '', position.subtype || '']);
   }
 
-  // 只有完整总资产才允许计算比例；totalAsset 为空即代表“没有完整总资产”。
+  // 完整估值或正常收盘更新期（按最近收盘价暂算）允许输出比例；真实缺价/失败时 totalAsset 与比例均留空。
   const complete = Boolean(data.valuation && data.valuation.complete === true) && data.totalAsset != null;
   let totalAsset = null;
+  let ratioBase = null;
   if (complete) {
     const declared = Number(data.totalAsset);
     totalAsset = declared > 0 ? declared : (missingCodes.length === 0 ? positionValue : null);
+    ratioBase = totalAsset;
+  } else if (closeUpdateNotice && missingCodes.length === 0 && fxMissingCodes.length === 0) {
+    const partial = Number(data.totalAssetPartial);
+    ratioBase = partial > 0 ? partial : (positionValue + (Number(data.cash) || 0));
   }
   for (const row of rows.slice(1)) {
-    row[6] = totalAsset > 0 && row[5] != null ? Math.round(row[5] / totalAsset * 10000) / 10000 : null;
+    row[6] = ratioBase > 0 && row[5] != null ? Math.round(row[5] / ratioBase * 10000) / 10000 : null;
   }
 
   const cash = Number(data.cash) || 0;
   rows.push([null, null, null, null, null, Math.round(cash * 100) / 100,
-    totalAsset > 0 ? Math.round(cash / totalAsset * 10000) / 10000 : null, '债权', '现金']);
+    ratioBase > 0 ? Math.round(cash / ratioBase * 10000) / 10000 : null, '债权', '现金']);
   if (!complete) {
-    const neutralNotice = fxMissingCodes.length === 0 ? closeUpdateExportNotice(data.valuation) : '';
+    const neutralNotice = fxMissingCodes.length === 0 ? closeUpdateNotice : '';
     if (neutralNotice) {
       rows.push([null, null, neutralNotice, null, null, null, null, '提示', '']);
     } else {

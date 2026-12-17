@@ -1767,7 +1767,10 @@ function adminPaintJobs(data) {
     const freshness = document.getElementById('jobs-freshness');
     if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return formatSlotDisplayName(slot) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
     if (runBody) runBody.innerHTML = runs.recent && runs.recent.length ? runs.recent.map(function (j) {
-      return '<tr><td>' + escapeHtml(jobLabel(j.job)) + '</td><td>' + jobStatusTag(j.status) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td>' + escapeHtml(jobTriggerLabel(j.trigger_type || 'scheduled')) + '</td><td class="biz-table-note-cell biz-table-note-cell--300 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
+      const collapsedNote = Number(j.collapsed_count) > 1
+        ? ' <span class="job-collapsed-tag">（' + escapeHtml(j.collapsed_date || '') + ' 合并 ' + Number(j.collapsed_count) + ' 次）</span>'
+        : '';
+      return '<tr><td>' + escapeHtml(jobLabel(j.job)) + collapsedNote + '</td><td>' + jobStatusTag(j.status) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td>' + escapeHtml(jobTriggerLabel(j.trigger_type || 'scheduled')) + '</td><td class="biz-table-note-cell biz-table-note-cell--300 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
     }).join('') : '<tr><td colspan="6" class="biz-table-state-cell">暂无运行记录</td></tr>';
     if (alertBody) alertBody.innerHTML = alerts.length ? alerts.map(function (alert) {
        return '<tr><td>' + fmtTime(alert.last_seen_at) + '</td><td>' + escapeHtml(jobLabel(alert.job_code)) + '</td><td class="biz-table-note-cell biz-table-note-cell--320 biz-table-break-word">' + renderGroupedAlertSummary(alert) + '</td><td>' + escapeHtml(jobStatusLabel(alert.status)) + '</td><td><button class="btn btn-outline btn-xs" data-act="resendJobAlert" data-arg1="' + Number(alert.alert_id) + '">重发</button> <button class="btn btn-outline btn-xs" data-act="acknowledgeJobAlert" data-arg1="' + Number(alert.alert_id) + '">确认</button></td></tr>';
@@ -1869,8 +1872,14 @@ function renderJobSlotRow(slot) {
   // 不能只用“待运行”表示，也不能把它标成超时待处理。
   const waitingState = slot.waiting_state && slot.waiting_state.waiting ? slot.waiting_state : null;
   const waitingNote = waitingState && waitingState.label ? waitingState.label + '；' : '';
-  const resultText = waitingNote + (slot.last_error || (slot.result_summary ? formatJobDetail(slot.result_summary, 300) : ''));
-  return '<tr><td>' + escapeHtml(formatSlotDisplayName(slot)) + '</td><td>' + fmtTime(slot.scheduled_for) + '</td><td>' + jobSlotStatusTag(slot.status, slot.is_late, Boolean(waitingState)) + '</td><td>' + Number(slot.attempt_count || 0) + '/' + Number(slot.max_attempts || 4) + '</td><td>' + escapeHtml(watermark) + '</td><td class="biz-table-note-cell biz-table-note-cell--260 biz-table-break-word">' + escapeHtml(jobDisplayText(resultText, 300)) + '</td><td>' + detail + validate + retry + '</td></tr>';
+  const collapsedNote = Number(slot.collapsed_count) > 1
+    ? '当日合并 ' + Number(slot.collapsed_count) + ' 次计划（成功 ' + Number(slot.collapsed_succeeded || 0) + '，待执行 ' + Number(slot.collapsed_pending || 0) + '）；'
+    : '';
+  const resultText = collapsedNote + waitingNote + (slot.last_error || (slot.result_summary ? formatJobDetail(slot.result_summary, 300) : ''));
+  const titleBadge = Number(slot.collapsed_count) > 1
+    ? ' <span class="job-collapsed-tag">（合并 ' + Number(slot.collapsed_count) + ' 条）</span>'
+    : '';
+  return '<tr><td>' + escapeHtml(formatSlotDisplayName(slot)) + titleBadge + '</td><td>' + fmtTime(slot.scheduled_for) + '</td><td>' + jobSlotStatusTag(slot.status, slot.is_late, Boolean(waitingState)) + '</td><td>' + Number(slot.attempt_count || 0) + '/' + Number(slot.max_attempts || 4) + '</td><td>' + escapeHtml(watermark) + '</td><td class="biz-table-note-cell biz-table-note-cell--260 biz-table-break-word">' + escapeHtml(jobDisplayText(resultText, 300)) + '</td><td>' + detail + validate + retry + '</td></tr>';
 }
 
 

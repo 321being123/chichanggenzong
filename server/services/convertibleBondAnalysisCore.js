@@ -67,20 +67,37 @@ function normalizePriceChange(row) {
 
 function normalizePriceChanges(rows) {
   const normalized = (rows || []).map(normalizePriceChange);
-  return normalized.filter((row, index) => {
+  const merged = [];
+  for (const row of normalized) {
     const before = finite(row.price_before);
     const after = finite(row.price_after);
-    if (before == null || after == null) return true;
     const currentDate = new Date(row.change_date).getTime();
-    return !normalized.slice(0, index).some(previous => {
-      const previousDate = new Date(previous.change_date).getTime();
-      return finite(previous.price_before) === before
-        && finite(previous.price_after) === after
-        && Number.isFinite(currentDate)
-        && Number.isFinite(previousDate)
-        && Math.abs(currentDate - previousDate) <= 14 * 86400000;
+    const existingIndex = (before != null && after != null && Number.isFinite(currentDate))
+      ? merged.findIndex(prev => {
+        const previousDate = new Date(prev.change_date).getTime();
+        return finite(prev.price_before) === before
+          && finite(prev.price_after) === after
+          && Number.isFinite(previousDate)
+          && Math.abs(currentDate - previousDate) <= 14 * 86400000;
+      })
+      : -1;
+    if (existingIndex < 0) {
+      merged.push(Object.assign({}, row));
+      continue;
+    }
+    const prev = merged[existingIndex];
+    const prevGarbled = /^\d{4}年.{0,12}\d+\.\d+/.test(String(prev.reason || ''));
+    const nextGarbled = /^\d{4}年.{0,12}\d+\.\d+/.test(String(row.reason || ''));
+    merged[existingIndex] = Object.assign({}, prev, {
+      revision_floor_price: finite(prev.revision_floor_price) != null ? prev.revision_floor_price : row.revision_floor_price,
+      source_url: prev.source_url || row.source_url,
+      proposal_date: prev.proposal_date || row.proposal_date,
+      meeting_date: prev.meeting_date || row.meeting_date,
+      reason: (prevGarbled && !nextGarbled && row.reason) ? row.reason : (prev.reason || row.reason),
+      publish_date: prev.publish_date || row.publish_date,
     });
-  });
+  }
+  return merged;
 }
 
 function yuanToHundredMillion(value) {

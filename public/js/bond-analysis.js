@@ -233,24 +233,55 @@ function bondAnalysisSourceLink(url,label) {
 }
 function bondAnalysisRevisionType(row) {
   var reason=String(row&&row.reason||'');
-  var before=Number(row&&row.price_before), after=Number(row&&row.price_after), floor=Number(row&&row.revision_floor_price);
+  var before=(row&&row.price_before!=null&&row.price_before!=='')?Number(row.price_before):NaN;
+  var after=(row&&row.price_after!=null&&row.price_after!=='')?Number(row.price_after):NaN;
+  var floor=(row&&row.revision_floor_price!=null&&row.revision_floor_price!=='')?Number(row.revision_floor_price):NaN;
   if(/送股|转增|派发新股|增发|配股|非公开发行股票|授予.{0,12}股票/.test(reason)) return '派发新股';
   if(/分红|利润分配|权益分派|派息/.test(reason)) return '分红';
   if(/回购注销/.test(reason)) return '回购注销';
   if(/向下修正|下修/.test(reason)||Number.isFinite(before)&&Number.isFinite(after)&&after<before){
     var floorTick=Math.ceil((floor-0.00000001)*100)/100;
-    if(Number.isFinite(after)&&Number.isFinite(floor)) return '<span class="bond-analysis-revision-down">'+(Math.abs(after-floorTick)<=0.005?'下修到底':'下修不到底')+'</span>';
+    if(Number.isFinite(after)&&Number.isFinite(floor)&&floor>0) return '<span class="bond-analysis-revision-down">'+(Math.abs(after-floorTick)<=0.005?'下修到底':'下修不到底')+'</span>';
     return '<span class="bond-analysis-revision-down">下修</span>';
   }
   return '其他';
+}
+function bondAnalysisDateInline(value) {
+  if (!value) return '';
+  var text = String(value);
+  if (/T.*Z$/.test(text)) {
+    var date = new Date(text);
+    if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+  }
+  return text.slice(0, 10);
 }
 function bondAnalysisRevisionNote(row) {
   var reason=String(row&&row.reason||'');
   if(/送股|转增|派发新股|增发|配股|非公开发行股票|授予.{0,12}股票/.test(reason)) return '派发新股';
   if(/分红|利润分配|权益分派|派息/.test(reason)) return '分红';
   if(/回购注销/.test(reason)) return '回购注销股票导致转股价上调';
-  if(reason) return bondAnalysisText(reason);
-  return Number(row&&row.price_after)<Number(row&&row.price_before)?'转股价调整':'转股价变更';
+  var before=Number(row&&row.price_before), after=Number(row&&row.price_after), floor=Number(row&&row.revision_floor_price);
+  var isDown=/向下修正|下修/.test(reason)||(Number.isFinite(before)&&Number.isFinite(after)&&after<before);
+  if(isDown){
+    var parts=[];
+    if(Number.isFinite(after)&&Number.isFinite(floor)&&floor>0){
+      var floorTick=Math.ceil((floor-0.00000001)*100)/100;
+      var reached=Math.abs(after-floorTick)<=0.005;
+      parts.push(reached?('下修到底（下修底价 '+floorTick.toFixed(2)+' 元）'):('未下修到底，下修底价 '+floorTick.toFixed(2)+' 元'));
+    } else {
+      parts.push('转股价下修（详情见公告链接）');
+    }
+    var proposal=bondAnalysisDateInline(row&&row.proposal_date);
+    var meeting=bondAnalysisDateInline(row&&row.meeting_date);
+    var effective=bondAnalysisDateInline(row&&row.change_date);
+    var timeline=[];
+    if(proposal) timeline.push('提议 '+proposal);
+    if(meeting) timeline.push('开会确定 '+meeting);
+    if(effective) timeline.push('生效 '+effective);
+    if(proposal||meeting) parts.push(timeline.join(' · '));
+    return escapeHtml(parts.join('；'));
+  }
+  return Number(row&&row.price_after)<Number(row&&row.price_before)?'转股价下修':'转股价调整';
 }
 function bondAnalysisDate(value) {
   if (!value) return '暂无数据';

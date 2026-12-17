@@ -148,14 +148,22 @@ RE_CASH_OFFER = re.compile(
     r'要約(?:的)?價格|要约(?:的)?价格|要約(?:的)?價|要约(?:的)?价|'
     r'收購(?:的)?價格|收购(?:的)?价格|收購(?:的)?價(?!款)|收购(?:的)?价(?!款)|'
     r'現金代價|现金代价)'
-            r'[\s:：]*'                              # 冒号/空格
+    r'[\s:：]*'                              # 冒号/空格
     r'(?:為|为|是)?'                         # 为/是（简繁兼容）
     r'的?'                                   # 的（如「价格为的」/「价格为」）
     r'[\s:：]*'                              # 更多空格/冒号
-    r'(?:每?股)?'                            # 可选「每股」
+    r'(?:每?股(?:(?:要約|要约|計劃|計畫)?股份)?)?'  # 可选「每股」「每股股份」
     r'(?:港幣|港元|港币|HK\$?|HKD|人民幣|人民币|RMB)?'  # 货币
     r'\s*'
-    r'(\d+(?:\.\d+)?)(?![\d.,，])', re.I)
+    r'(\d+(?:\.\d+)?)(?![\d.,，])(?!\s*[%％倍折])', re.I)
+
+RE_CASH_OFFER_REVERSE = re.compile(
+    r'(?:按|以|為|为)?\s*'
+    r'(?:每股(?:(?:要約|要约|計劃|計畫)?股份)?)\s*'
+    r'(?:港幣|港元|港币|HK\$?|HKD|人民幣|人民币|RMB)?\s*'
+    r'(\d+(?:\.\d+)?)\s*(?:港元|港幣|港币|元)\s*'
+    r'(?:之|的)?\s*'
+    r'(?:現金要約價|现金要约价|要約價|要约价|註銷價|注销价|注銷價|現金選擇價|现金选择价|現金對價|现金对价)', re.I)
 
 # 吸收合并双方的现金退出权可能分别写作“收购请求权”或“现金选择权”，且价格与关键词之间
 # 常夹有“定价基准日前120个交易日均价”等长说明，不能只依赖关键词后紧跟数字的短格式。
@@ -244,12 +252,14 @@ RE_DISCLAIMER_END = re.compile(
     r'(?:'
     r'分發。'
     r'|分派。'
+    r'|相關法律。'
+    r'|相关法律。'
     r'|要約人\s*或\s*本公司\s*證\s*券\s*(?:之\s*邀請\s*或\s*要約)?\s*[。.]?'
     r')')
-# 免责声明之后的公司名：英文（Xxx Limited / Holdings …）或中文（XX控股/投資/能源/金融/證券/股份 有限公司）
+# 免责声明之后的公司名：英文（Xxx (HK) Limited / Holdings …）或中文（XX控股/投資/能源/金融/證券/股份 有限公司）
 RE_COMPANY_AFTER = re.compile(
-    r'([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*(?:\s+(?:Limited|LIMITED|Holdings|HOLDINGS|Capital|CAPITAL|'
-    r'Group|GROUP|International|INTERNATIONAL|Agents|AGENTS|Investment|INVESTMENT))'
+    r'([A-Z][A-Za-z0-9&.-]*(?:\s+(?:[A-Za-z0-9&.-]+|\([A-Za-z0-9]+\)))*(?:\s+(?:Limited|LIMITED|Holdings|HOLDINGS|Capital|CAPITAL|'
+    r'Group|GROUP|International|INTERNATIONAL|Agents|AGENTS|Investment|INVESTMENT|Partners|PARTNERS))'
     r'|[一-鿿]+(?:控股|集團|投資|能源|金融|證券|企業|股份)?有限公司?)')
 # A 股等其他场景的兜底：要約人/收購方：XXX（不含法律声明碎片）
 RE_OFFEROR = re.compile(r'(?:要約人|要约人|收購人|收购人|收購方|收购方)[:：\s]*(?:為|为|是)?[:：\s]*([^，。\n]{2,30})')
@@ -662,14 +672,19 @@ def parse_fields(text, target_code=None):
     # 已知 A 股目标但正文找不到该公司具名条款时，不使用其他公司的现金价兜底，
     # 让案件进入不完整状态，避免跨主体串价。
     if cash_val is None and not (is_standard_a_share and short_name):
-        for _m in RE_CASH_OFFER.finditer(text):
-            if is_standard_a_share and re.search(r'港幣|港元|港币|HKD|HK\$', _m.group(0), re.I):
-                continue
-            _v = _to_num(_m.group(1))
-            if _v is not None and _v > 0:
-                cash_val = _v
-                cash_ev = {'field': 'cash_offer_price', 'value': _m.group(1), 'pos': _m.start()}
-                break
+        _cash_candidates = []
+        for _rex in (RE_CASH_OFFER, RE_CASH_OFFER_REVERSE):
+            for _m in _rex.finditer(text):
+                if is_standard_a_share and re.search(r'港幣|港元|港币|HKD|HK\$', _m.group(0), re.I):
+                    continue
+                _v = _to_num(_m.group(1))
+                if _v is not None and _v > 0:
+                    _cash_candidates.append((_m.start(), _v, _m))
+        _cash_candidates.sort(key=lambda item: item[0])
+        if _cash_candidates:
+            _, _v, _m = _cash_candidates[0]
+            cash_val = _v
+            cash_ev = {'field': 'cash_offer_price', 'value': _m.group(1), 'pos': _m.start()}
     # 同一报告可能同时保留初始价和除权除息后的现行价；目标公司具名的“调整为”条款优先。
     if target_code and not has_explicit_a_cash:
         short_name = _infer_short_name_by_code(text, target_code)
@@ -900,7 +915,12 @@ def parse_fields(text, target_code=None):
         m = RE_OFFEROR.search(text)
         if m:
             _cand = m.group(1).strip()
-            if '一致' not in _cand and '司法' not in _cand and '邀請' not in _cand and '招攬' not in _cand:
+            if (
+                '一致' not in _cand and '司法' not in _cand and '邀請' not in _cand
+                and '招攬' not in _cand and '本公司' not in _cand
+                and '證券' not in _cand and '证券' not in _cand
+                and '要約人' not in _cand and '要约人' not in _cand
+            ):
                 _off = _cand
                 _off_pos = m.start()
     # 股份回购计划由上市公司本身支付现金代价，页面的「要约人」列展示该回购主体。

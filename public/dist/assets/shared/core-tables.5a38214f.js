@@ -69,9 +69,24 @@ function valuationCloseNoteText(valuation) {
     if (status === 'close_price_missing') hasMissingClose = true;
     else if (status === 'intraday_quote_pending') hasIntradayPending = true;
   });
-  if (hasMissingClose) return '今日收盘价暂缺，暂按最近收盘价展示，合计与比例未计算';
-  if (hasIntradayPending) return '行情更新中，暂按最近收盘价展示，合计与比例未计算';
-  return '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算';
+  if (hasMissingClose) return '今日收盘价暂缺，暂按最近收盘价计算，仅供参考';
+  if (hasIntradayPending) return '行情更新中，暂按最近收盘价计算，仅供参考';
+  return '今日收盘价更新中，暂按最近收盘价计算，仅供参考';
+}
+
+function canUseCloseUpdateAttribution(liveAttribution, valuation) {
+  var today = todayCN();
+  if (!valuationOnlyCloseUpdates(valuation)) return false;
+  if (!liveAttribution || liveAttribution.currentDate !== today) return false;
+  if (liveAttribution.totalChange == null || !Number.isFinite(Number(liveAttribution.totalChange))) return false;
+  if (Array.isArray(liveAttribution.missingCodes) && liveAttribution.missingCodes.length > 0) return false;
+  if (Array.isArray(liveAttribution.unqualifiedBasisCodes) && liveAttribution.unqualifiedBasisCodes.length > 0) return false;
+  if (Array.isArray(liveAttribution.reasonCodes)) {
+    for (var i = 0; i < liveAttribution.reasonCodes.length; i++) {
+      if (liveAttribution.reasonCodes[i] !== 'current_valuation_incomplete') return false;
+    }
+  }
+  return true;
 }
 
 function valuationCloseNoteIconHtml(valuation) {
@@ -285,20 +300,42 @@ function computePeriodReturn(startDate, endDate) {
     else if (!firstAfter) firstAfter = r;
   });
   if (!endRow) return { amount: null, reason: '区间内无净值记录' };
-  // 请求到今天但当天完整估值/净值尚未生成时，不能拿上一日记录冒充“本月/本年至今”。
+  // 请求到今天但当天完整估值/净值尚未生成时：若仅处于正常收盘更新窗口且已有部分估值，暂按最近收盘价估算并标注。
   var today = todayCN();
-  if (endDate >= today && endRow.date < today) return { amount: null, reason: '今日净值未就绪' };
+  var fallbackEndTotal = null;
+  var closeUpdateEstimated = false;
+  var effectiveEndDate = endRow.date;
+  if (endDate >= today && endRow.date < today) {
+    fallbackEndTotal = (data && typeof data.totalAsset === 'number' && Number.isFinite(data.totalAsset))
+      ? Number(data.totalAsset)
+      : ((data && valuationOnlyCloseUpdates(data.valuation) && typeof data.totalAssetPartial === 'number' && Number.isFinite(data.totalAssetPartial))
+        ? Number(data.totalAssetPartial)
+        : null);
+    if (fallbackEndTotal == null) return { amount: null, reason: '今日净值未就绪' };
+    closeUpdateEstimated = true;
+    effectiveEndDate = today;
+  }
   var partial = false;
   if (!baseRow) { baseRow = firstAfter; partial = true; }
   if (!baseRow) return { amount: null, reason: '区间内无净值记录' };
-  if (baseRow.date === endRow.date) {
-    return { amount: null, baseDate: baseRow.date, endDate: endRow.date, partial: partial, reason: '区间内仅一条净值记录' };
+  if (baseRow.date === effectiveEndDate) {
+    return { amount: null, baseDate: baseRow.date, endDate: effectiveEndDate, partial: partial, reason: '区间内仅一条净值记录' };
   }
-  if (baseRow.date > endRow.date) return { amount: null, reason: '区间起点晚于终点' };
-  var flow = pnlExternalFlow(baseRow.date, endRow.date);
-  var amount = endRow.totalAsset - baseRow.totalAsset - flow;
+  if (baseRow.date > effectiveEndDate) return { amount: null, reason: '区间起点晚于终点' };
+  var flow = pnlExternalFlow(baseRow.date, effectiveEndDate);
+  var effectiveEndTotal = closeUpdateEstimated ? fallbackEndTotal : endRow.totalAsset;
+  var amount = effectiveEndTotal - baseRow.totalAsset - flow;
   var pct = null;
-  if (baseRow.nav != null && endRow.nav != null && baseRow.nav > 0) {
+  if (closeUpdateEstimated) {
+    if (baseRow.nav != null && endRow.nav != null && baseRow.nav > 0 && endRow.totalAsset > 0) {
+      var postFlow = pnlExternalFlow(endRow.date, today);
+      var stepNav = endRow.nav * ((fallbackEndTotal - postFlow) / endRow.totalAsset);
+      pct = Number.isFinite(stepNav) && stepNav > 0 ? (stepNav / baseRow.nav - 1) : null;
+    } else {
+      var estDenom = baseRow.totalAsset + flow;
+      pct = estDenom > 0 ? amount / estDenom : null;
+    }
+  } else if (baseRow.nav != null && endRow.nav != null && baseRow.nav > 0) {
     pct = endRow.nav / baseRow.nav - 1;
   } else {
     var denom = baseRow.totalAsset + flow;
@@ -308,9 +345,10 @@ function computePeriodReturn(startDate, endDate) {
     amount: amount,
     pct: pct,
     baseDate: baseRow.date,
-    endDate: endRow.date,
+    endDate: effectiveEndDate,
     netFlow: flow,
-    partial: partial
+    partial: partial,
+    estimated: closeUpdateEstimated
   };
 }
 
@@ -330,6 +368,16 @@ function computeTodayPnl() {
       pct: base > 0 ? Number(live.totalChange) / base : null,
       baseDate: live.previousDate || '',
       endDate: today
+    };
+  }
+  if (canUseCloseUpdateAttribution(live, data && data.valuation)) {
+    var estBase = Number(live.previousTotalAsset);
+    return {
+      amount: Number(live.totalChange),
+      pct: estBase > 0 ? Number(live.totalChange) / estBase : null,
+      baseDate: live.previousDate || '',
+      endDate: today,
+      estimated: true
     };
   }
   return { amount: null, reason: '今日归因未就绪' };
@@ -367,6 +415,7 @@ function pnlSubText(result) {
   if (result.partial) text += '（记录起点）';
   var pct = pnlPctText(result);
   if (pct) text += ' · ' + pct;
+  if (result.estimated) text += '（暂按最近收盘价）';
   return text;
 }
 
@@ -375,6 +424,7 @@ function pnlTodaySubText(result) {
   var text = result.baseDate ? '对比 ' + result.baseDate : '';
   var pct = pnlPctText(result);
   if (pct) text += (text ? ' · ' : '') + pct;
+  if (result.estimated) text += '（暂按最近收盘价）';
   return text;
 }
 
@@ -441,14 +491,22 @@ function renderStats() {
   var container = document.getElementById('stats-container');
   if (!container) return;
   
-  // 按服务端核验完整的当日归因显示真实涨跌，休市也保留汇率和现金影响。
+  // 按服务端核验完整的当日归因显示真实涨跌；正常收盘更新窗口内也按最近收盘价计算并备注。
   var liveAttribution = data && data.navAttribution;
-  var changeAmt = 0, changePct = 0, hasChange = false;
+  var valuationIncomplete = Boolean(data && data.valuation && data.valuation.complete === false);
+  var closeUpdateOnly = valuationIncomplete && valuationOnlyCloseUpdates(data && data.valuation);
+  var changeAmt = 0, changePct = 0, hasChange = false, changeEstimated = false;
   if (liveAttribution && liveAttribution.complete === true && liveAttribution.currentDate === todayCN() && liveAttribution.totalChange != null && Number.isFinite(Number(liveAttribution.totalChange))) {
     changeAmt = Number(liveAttribution.totalChange);
     var attributionBase = Number(liveAttribution.previousTotalAsset);
     changePct = attributionBase > 0 ? (changeAmt / attributionBase * 100) : 0;
     hasChange = true;
+  } else if (closeUpdateOnly && canUseCloseUpdateAttribution(liveAttribution, data && data.valuation)) {
+    changeAmt = Number(liveAttribution.totalChange);
+    var estAttributionBase = Number(liveAttribution.previousTotalAsset);
+    changePct = estAttributionBase > 0 ? (changeAmt / estAttributionBase * 100) : 0;
+    hasChange = true;
+    changeEstimated = true;
   }
   
   // 首次渲染生成卡片结构
@@ -490,7 +548,6 @@ function renderStats() {
   // 不依赖“今日涨跌”浮框（归因不完整时那个浮框根本不会绑定）。
   // 服务端只在估值完整时给出 totalAsset；不完整时该字段为空，另有 totalAssetPartial。
   // 页面因此必须显式区分“完整金额”与“部分金额”，不能把部分金额当完整值展示。
-  var valuationIncomplete = Boolean(data && data.valuation && data.valuation.complete === false);
   var completeTotal = (data && typeof data.totalAsset === 'number' && Number.isFinite(data.totalAsset)) ? Number(data.totalAsset) : null;
   var partialTotal = (data && typeof data.totalAssetPartial === 'number' && Number.isFinite(data.totalAssetPartial)) ? Number(data.totalAssetPartial) : null;
   var displayTotal = completeTotal != null ? completeTotal : (partialTotal != null ? partialTotal : s.total);
@@ -502,7 +559,6 @@ function renderStats() {
       el('stat-total').style.color = isUp ? '#d93025' : '#137333';
     }
   }
-  var closeUpdateOnly = valuationIncomplete && valuationOnlyCloseUpdates(data.valuation);
   if (el('stat-total-note')) {
     el('stat-total-note').innerHTML = closeUpdateOnly ? valuationCloseNoteIconHtml(data.valuation) : '';
   }
@@ -515,7 +571,8 @@ function renderStats() {
     if (hasChange) {
       var arrow = changeAmt >= 0 ? '▲' : '▼';
       var color = changeAmt >= 0 ? '#d93025' : '#137333';
-      scEl.innerHTML = '<span data-style="color:' + color + ';">' + (changeAmt === 0 ? '0' : arrow + ' ' + fmt(Math.abs(changeAmt)) + ' (' + (changeAmt >= 0 ? '+' : '') + changePct.toFixed(2) + '%)') + '</span>';
+      scEl.innerHTML = '<span data-style="color:' + color + ';">' + (changeAmt === 0 ? '0' : arrow + ' ' + fmt(Math.abs(changeAmt)) + ' (' + (changeAmt >= 0 ? '+' : '') + changePct.toFixed(2) + '%)') + '</span>' +
+        (changeEstimated ? '<span class="u-muted">（暂按最近收盘价）</span>' : '');
       // 悬浮浮框：分解今日涨跌（股价影响 + 汇率影响 + 计算过程）；隐私模式下不绑定。
       if (!statsHidden()) bindChangeTip(scEl, changeAmt, changePct);
       else scEl.innerHTML = '<span>****</span>';

@@ -1535,9 +1535,61 @@ async function acknowledgeSlot(slotId) {
   } : null;
 }
 
+const COLLAPSIBLE_SLOT_STATUSES = new Set(['pending', 'succeeded', 'skipped']);
+
+function collapseIntervalJobSlots(mappedSlots) {
+  const result = [];
+  const groups = new Map();
+  for (const slot of mappedSlots) {
+    const def = getJobDefinition(slot.job_code);
+    const interval = Number(def && def.intervalMinutes) || 0;
+    const triggerType = String(slot.trigger_type || 'scheduled');
+    if (interval <= 0 || !COLLAPSIBLE_SLOT_STATUSES.has(String(slot.status || '')) || triggerType === 'manual_retry') {
+      result.push(slot);
+      continue;
+    }
+    const key = `${slot.job_code}|${slot.business_date}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { items: [], placeholderIndex: result.length };
+      groups.set(key, group);
+      result.push(null);
+    }
+    group.items.push(slot);
+  }
+  for (const group of groups.values()) {
+    const items = group.items;
+    if (items.length === 1) {
+      result[group.placeholderIndex] = items[0];
+      continue;
+    }
+    const succeededCount = items.filter(s => s.status === 'succeeded').length;
+    const pendingCount = items.filter(s => s.status === 'pending').length;
+    const skippedCount = items.filter(s => s.status === 'skipped').length;
+    // 代表行优先选最近一条已完成（succeeded/skipped），若全部待执行则选最近将执行或列表首条
+    const rep = items.find(s => s.status === 'succeeded')
+      || items.find(s => s.status === 'skipped')
+      || items[0];
+    const times = items.map(s => new Date(s.scheduled_for).getTime()).filter(Number.isFinite);
+    const earliestAt = times.length ? new Date(Math.min(...times)).toISOString() : rep.scheduled_for;
+    const latestAt = times.length ? new Date(Math.max(...times)).toISOString() : rep.scheduled_for;
+    result[group.placeholderIndex] = {
+      ...rep,
+      collapsed_count: items.length,
+      collapsed_succeeded: succeededCount,
+      collapsed_pending: pendingCount,
+      collapsed_skipped: skippedCount,
+      collapsed_earliest_at: earliestAt,
+      collapsed_latest_at: latestAt,
+    };
+  }
+  return result.filter(Boolean);
+}
+
 async function listJobSlots(options = {}) {
   const businessDate = options.date && /^\d{4}-\d{2}-\d{2}$/.test(String(options.date)) ? String(options.date) : dateText();
   const limit = Math.min(Math.max(parseInt(options.limit, 10) || 100, 1), 300);
+  const fetchLimit = Math.min(Math.max(limit * 3, 250), 500);
   const status = ['pending', 'running', 'succeeded', 'degraded', 'failed', 'blocked', 'skipped', 'waiting_external', 'waiting_readiness'].includes(options.status) ? options.status : null;
   const triggerType = String(options.trigger || '').trim() || null;
   const keyword = String(options.keyword || '').trim() || null;
@@ -1546,9 +1598,9 @@ async function listJobSlots(options = {}) {
   const keywordCodes = keyword
     ? JOB_DEFINITIONS.filter(item => item.jobCode.toLowerCase().includes(keyword.toLowerCase()) || item.label.includes(keyword)).map(item => item.jobCode)
     : null;
-  const { rows } = await repository.select_ops_job_schedule_slots_6([businessDate, status, limit, triggerType, keyword, categoryCodes, keywordCodes]);
+  const { rows } = await repository.select_ops_job_schedule_slots_6([businessDate, status, fetchLimit, triggerType, keyword, categoryCodes, keywordCodes]);
   const labels = new Map(JOB_DEFINITIONS.map(item => [item.jobCode, item.label]));
-  return rows.map(row => {
+  const mapped = rows.map(row => {
     const definition = getJobDefinition(row.job_code);
     const lateAt = new Date(row.scheduled_for).getTime() + Number(definition.deadlineMinutes || 180) * 60000;
     const waitingState = slotWaitingState(row);
@@ -1566,6 +1618,7 @@ async function listJobSlots(options = {}) {
       is_late: ['pending', 'running', 'failed', 'degraded'].includes(row.status) && lateAt < Date.now()
         && !waitingState.waiting };
   });
+  return collapseIntervalJobSlots(mapped).slice(0, limit);
 }
 
 async function getJobSlot(slotId) {
@@ -1731,7 +1784,7 @@ module.exports = {
   enqueueSelectionPeriodJob, selectionBusinessKeyOf,
   claimSlot, completeSlot, deferSlot, waitForExternalSlot, continueSlot, mergeSlotExternalCallSummary, touchSlot, recoverExpiredSlots, listDueSlots, retryJobSlot, acknowledgeSlot,
   waitForReadinessSlot, reconcileReadinessSlots, isReadinessPilot, nextReadinessCheckpoint, readinessMoment,
-  listJobSlots, getJobSlot, validateJobSlot, heartbeat, getJobOverview, queryDataAsOf, isDataAsOfFresh, resolveDataAsOf, expectedDataDate,
+  listJobSlots, collapseIntervalJobSlots, getJobSlot, validateJobSlot, heartbeat, getJobOverview, queryDataAsOf, isDataAsOfFresh, resolveDataAsOf, expectedDataDate,
   isSlotDayAllowed, isWeekday, previousDate, resolveScheduleForDate,
   scheduledDependenciesFor,
   previousTradingDateOf, resolveScheduleTargetTradeDate,

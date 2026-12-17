@@ -61,17 +61,33 @@ def extract_one(url):
     ))
     floor_price = float(floor_matches[-1].group(1)) if floor_matches else None
     if floor_price is None:
-        twenty_day = list(re.finditer(r"股东大会召开前二十个交易日公司股票交易均价为(\d+(?:\.\d+)?)元/股", text))
-        previous_day = list(re.finditer(r"股东大会召开前(?:一|一个)交易日公司股票交易均价为(\d+(?:\.\d+)?)元/股", text))
+        twenty_day = list(re.finditer(
+            r"股东(?:大)?会召开日?前(?:20|二十)个交易日(?:内)?公司股票交易均价(?:为)?(\d+(?:\.\d+)?)元/股",
+            text,
+        ))
+        previous_day = list(re.finditer(
+            r"(?:股东(?:大)?会召开日?)?前(?:1|一|一个)交易日(?:内)?公司股票交易均价(?:为)?(\d+(?:\.\d+)?)元/股",
+            text,
+        ))
         values = [float(matches[-1].group(1)) for matches in (twenty_day, previous_day) if matches]
         floor_price = max(values) if values else None
+    meeting_matches = list(re.finditer(
+        r"(?:于|在)?" + DATE_PATTERN + r"(?:召开|举行).{0,35}?股东(?:大)?会",
+        text,
+    ))
+    proposal_matches = list(re.finditer(
+        DATE_PATTERN + r"(?:召开)?.{0,25}?董事会.{0,45}?(?:提议|审议通过).{0,20}?向下修正",
+        text,
+    ))
     return {
         "source_url": url,
         "price_before": price_before,
         "price_after": price_after,
         "change_date": date_text(effective) if effective else None,
+        "meeting_date": date_text(meeting_matches[-1]) if meeting_matches else None,
+        "proposal_date": date_text(proposal_matches[-1]) if proposal_matches else None,
         "revision_floor_price": floor_price,
-        "parser_version": "3",
+        "parser_version": "4",
     }
 
 

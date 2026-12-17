@@ -43,19 +43,85 @@ async function finishJobRun(id, ok, detail) {
   );
 }
 
+const FREQUENT_COLLAPSIBLE_RUN_JOBS = new Set(['site_analytics_rollup']);
+
+function cnDayOfTimestamp(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts).slice(0, 10);
+  const shanghai = new Date(d.getTime() + 8 * 3600000);
+  return shanghai.toISOString().slice(0, 10);
+}
+
+function cnClockOfTimestamp(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const shanghai = new Date(d.getTime() + 8 * 3600000);
+  return shanghai.toISOString().slice(11, 16);
+}
+
+function collapseFrequentJobRuns(rows) {
+  const result = [];
+  const groups = new Map();
+  for (const row of rows) {
+    const day = cnDayOfTimestamp(row.started_at || row.finished_at);
+    const collapsible = FREQUENT_COLLAPSIBLE_RUN_JOBS.has(String(row.job || ''))
+      && String(row.status || '') === 'done'
+      && day !== '';
+    if (!collapsible) {
+      result.push(row);
+      continue;
+    }
+    const key = `${row.job}|${day}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { items: [], placeholderIndex: result.length, day };
+      groups.set(key, group);
+      result.push(null);
+    }
+    group.items.push(row);
+  }
+  for (const group of groups.values()) {
+    const items = group.items;
+    const latest = items[0];
+    if (items.length === 1) {
+      result[group.placeholderIndex] = latest;
+      continue;
+    }
+    const earliest = items[items.length - 1];
+    const startClock = cnClockOfTimestamp(earliest.started_at);
+    const endClock = cnClockOfTimestamp(latest.started_at || latest.finished_at);
+    const latestDetail = String(latest.detail || '').trim();
+    const summaryPrefix = startClock && endClock
+      ? `当日合并 ${items.length} 次成功执行（${startClock} - ${endClock}）`
+      : `当日合并 ${items.length} 次成功执行`;
+    result[group.placeholderIndex] = {
+      ...latest,
+      collapsed_count: items.length,
+      collapsed_date: group.day,
+      first_started_at: earliest.started_at,
+      detail: latestDetail ? `${summaryPrefix}；最新：${latestDetail}` : summaryPrefix,
+    };
+  }
+  return result.filter(Boolean);
+}
+
 // ====== 管理后台：定时任务执行记录（监控用）======
 // 返回最近若干条执行记录 + 每个任务的最近一次状态汇总
 async function adminJobRuns(limit = 50) {
   const lim = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+  const fetchLim = Math.min(Math.max(lim * 4, 200), 400);
   const recent = await pool.query(
     'SELECT id, job, status, started_at, finished_at, detail, slot_id, attempt_no, trigger_type, worker_id, heartbeat_at, error_code, error_type, external_call_count, external_sources, datasets FROM job_runs ORDER BY id DESC LIMIT $1',
-    [lim]
+    [fetchLim]
   );
   const summary = await pool.query(
     'SELECT DISTINCT ON (job) job, status, started_at, finished_at, detail, slot_id, attempt_no, trigger_type FROM job_runs ORDER BY job, id DESC'
   );
+  const sanitizedRecent = recent.rows.map(row => ({ ...row, detail: sanitizeJobError(row.detail || '', 4000) }));
   return {
-    recent: recent.rows.map(row => ({ ...row, detail: sanitizeJobError(row.detail || '', 4000) })),
+    recent: collapseFrequentJobRuns(sanitizedRecent).slice(0, lim),
     summary: summary.rows.map(row => ({ ...row, detail: sanitizeJobError(row.detail || '', 4000) })),
   };
 }
@@ -126,6 +192,7 @@ module.exports = {
   startJobRun,
   finishJobRun,
   adminJobRuns,
+  collapseFrequentJobRuns,
   adminOverview,
   DEFAULT_ADMIN_PERMISSIONS,
 };

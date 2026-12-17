@@ -58,29 +58,84 @@ var ANALYTICS_ERROR_LABELS = {
   TIMEOUT: '请求超时', BUDGET_WAIT: '预算等待'
 };
 var ANALYTICS_DATASET_LABELS = {
-  bond_daily: '可转债日行情', bond_master: '可转债主档', bond_safety_snapshot: '可转债安全性快照', bond_valuation: '可转债估值',
-  bond_revision_motive: '可转债下修动机', bond_redemption: '可转债强赎进度',
-  stock_adj_factor: '股票复权因子', stock_daily: 'A股日行情', stock_valuation: 'A股估值指标', daily_basic: '股票每日指标',
-  hk_stock_daily: '港股日行情', hk_stock_valuation: '港股估值指标', hk_financial_statements: '港股财务报表',
-  hk_trade_calendar: '港交所交易日历', hk_trade_rules: '港股每手交易规则',
-  pb_projection: '市净率月度汇总', hk_pb_projection: '港股市净率月度汇总',
-  stock_selection_daily_cn: 'A股日度选股', stock_selection_daily_hk: '港股日度选股',
-  stock_selection_weekly_cn: 'A股周度选股', stock_selection_weekly_hk: '港股周度选股',
+  account_cash_income: '账户分红与现金收益',
+  account_daily_prices: '账户持仓每日行情',
+  account_snapshot: '账户持仓估值快照',
+  arbitrage: '套利数据',
+  arbitrage_cases: '套利机会案件',
+  bond_analysis_inputs: '可转债分析输入资料',
+  bond_analysis_snapshot: '可转债分析快照',
+  bond_announcement_facts: '可转债公告事实',
+  bond_daily: '可转债日行情',
+  bond_issuance_events: '可转债发行与上市事件',
+  bond_listing_liquidity: '可转债上市流动性',
+  bond_master: '可转债主档',
+  bond_motive_inputs: '可转债下修动机输入',
+  bond_motive_scores: '可转债下修动机评分',
+  bond_redemption: '可转债强赎进度',
+  bond_redemption_events: '可转债强赎事件',
+  bond_revision_motive: '可转债下修动机',
+  bond_safety_snapshot: '可转债安全性快照',
+  bond_valuation: '可转债估值',
+  cb_basic: '可转债基础资料',
+  cb_daily: '可转债日行情',
+  company_events: '公司事件',
+  conversion_price_announcements: '转股价公告',
+  daily_basic: '股票每日指标',
+  financial: '财务数据',
+  financial_statements: '财务报表',
+  hk_financial_statements: '港股财务报表',
+  hk_fx_rate: '港币兑人民币汇率',
+  hk_ipo: '港股新股数据',
+  hk_ipo_facts: '港股打新基础事实',
+  hk_ipo_subscription_signals: '港股打新申购信号',
+  hk_pb_projection: '港股市净率月度汇总',
+  hk_stock_daily: '港股日行情',
+  hk_stock_valuation: '港股估值指标',
+  hk_trade_calendar: '港交所交易日历',
+  hk_trade_rules: '港股每手交易规则',
+  index_daily: '市场指数行情',
+  ipo_calendar: '打新日历',
+  ipo_history: '新股发行历史',
+  market_volatility: '股市周期指标',
+  nav_snapshot: '账户净值汇总快照',
+  nav_snapshot_account: '单账户净值快照',
+  pb_projection: '市净率月度汇总',
+  position_close_bars_cn: 'A股持仓收盘行情',
+  position_close_bars_hk: '港股持仓收盘行情',
+  positions: '持仓数据',
+  repo_daily_rates: '国债逆回购日利率',
+  stock_adj_factor: '股票复权因子',
   stock_analysis_snapshot: '个股深度分析快照',
-  ipo_calendar: '打新日历', ipo_history: '新股发行历史', hk_ipo: '港股新股数据',
-  market_volatility: '股市周期指标', index_daily: '市场指数行情',
-  financial: '财务数据', financial_statements: '财务报表', company_events: '公司事件', cb_basic: '可转债基础资料',
-  cb_daily: '可转债日行情', conversion_price_announcements: '转股价公告', arbitrage: '套利数据', positions: '持仓数据'
+  stock_basic: '上市公司基础信息',
+  stock_cash_dividend_facts: '股票现金分红事实',
+  stock_daily: 'A股日行情',
+  stock_financial_reports: 'A股财务报表',
+  stock_selection_daily_cn: 'A股日度选股',
+  stock_selection_daily_hk: '港股日度选股',
+  stock_selection_inputs_cn: 'A股选股输入数据',
+  stock_selection_snapshot_hk: '港股选股快照',
+  stock_selection_weekly_cn: 'A股周度选股',
+  stock_selection_weekly_hk: '港股周度选股',
+  stock_suspend_calendar: 'A股停复牌日历',
+  stock_swap_settlements: '吸收合并换股结算',
+  stock_valuation: 'A股估值指标',
+  trade_calendar: '交易所交易日历',
 };
 var ANALYTICS_SCOPE_LABELS = {
-  global: '全局', CN: 'A股', HK: '港股', US: '美股', A: 'A股', H: '港股',
+  global: '全市场/全站', GLOBAL: '全市场/全站',
+  CN: 'A股', HK: '港股', US: '美股', A: 'A股', H: '港股',
   site_analytics: '网站统计', convertible_bond_valuation: '可转债估值', stock_analysis: '股票分析',
-  bond_daily: '可转债行情', stock_daily: '股票行情', selection: '股票筛选'
+  bond_daily: '可转债行情', stock_daily: '股票行情', selection: '股票筛选',
+  arbitrage_hkex: '港交所套利公告', arbitrage_sse: '上交所套利公告', arbitrage_szse: '深交所套利公告',
+  convertible_bond_announcement_history: '可转债公告历史', convertible_bond_universe: '可转债主档与日线',
 };
 var ANALYTICS_SOURCE_LABELS = {
   tushare: '外部主行情源', tushare_backup: '外部备用行情源', tencent: '实时行情源', cninfo: '巨潮公告源',
-  hkex: '港交所披露易', lixinger: '理杏仁估值源',
-  szse: '深交所', sse: '上交所', 'exchange-rate': '汇率接口', 'stock-analysis': '股票分析数据'
+  hkex: '港交所披露易', lixinger: '理杏仁估值源', lixinger_official: '理杏仁官方源',
+  szse: '深交所', sse: '上交所', bse: '北交所', chinabond: '中债估值源', hsi_official: '恒生指数官网',
+  eastmoney: '东方财富行情源', sina: '新浪行情源', calculated: '站内计算派生',
+  'exchange-rate': '汇率接口', 'stock-analysis': '股票分析数据'
 };
 var ANALYTICS_API_LABELS = {
   '*': '全部接口', daily_basic: '股票每日指标接口', pro_bar: '历史行情接口', rt_min: '实时行情接口',
@@ -178,6 +233,41 @@ function analyticsCatalogLabel(category, value, fallbackMap, fallback) {
     if (mapped && mapped !== '其他项' && mapped !== '--') return mapped;
   }
   return analyticsLabel(fallbackMap || {}, value, fallback || '其他项');
+}
+
+function analyticsDecodeText(value) {
+  var text = String(value == null ? '' : value).trim();
+  if (!text) return '';
+  if (text.indexOf('%') >= 0) {
+    try { return decodeURIComponent(text); } catch (_) {}
+  }
+  return text;
+}
+
+function analyticsScopeLabel(value) {
+  var raw = String(value == null ? '' : value).trim();
+  if (!raw) return '--';
+  if (Object.prototype.hasOwnProperty.call(ANALYTICS_SCOPE_LABELS, raw)) return ANALYTICS_SCOPE_LABELS[raw];
+  var upper = raw.toUpperCase();
+  if (Object.prototype.hasOwnProperty.call(ANALYTICS_SCOPE_LABELS, upper)) return ANALYTICS_SCOPE_LABELS[upper];
+  if (raw.indexOf('account:') === 0) {
+    var rest = raw.slice('account:'.length);
+    var colonIdx = rest.indexOf(':');
+    if (colonIdx > 0) {
+      var owner = analyticsDecodeText(rest.slice(0, colonIdx));
+      var accountName = analyticsDecodeText(rest.slice(colonIdx + 1));
+      if (accountName) return '账户：' + accountName + (owner ? '（' + owner + '）' : '');
+    }
+    if (/^[0-9a-f]{16,}$/i.test(rest)) return '单账户（编号 ' + rest.slice(0, 8) + '）';
+    return '账户：' + analyticsDecodeText(rest);
+  }
+  if (raw.indexOf('source:') === 0) {
+    var src = raw.slice('source:'.length);
+    return '数据源：' + analyticsLabel(ANALYTICS_SOURCE_LABELS, src, src);
+  }
+  if (raw.indexOf('cash_dividend:') === 0) return '标的分红（' + raw.slice('cash_dividend:'.length) + '）';
+  if (/^(?:stock|bond|instrument):/i.test(raw)) return '单只标的（' + analyticsDecodeText(raw.split(':').slice(1).join(':')) + '）';
+  return analyticsDecodeText(raw);
 }
 
 function analyticsRangeLabel(value) {
@@ -983,7 +1073,7 @@ function analyticsHealthHtml(data) {
   });
   return '<div class="analytics-meta">统计范围：' + analyticsEsc(analyticsRangeLabel(data.range)) + ' · ' + analyticsCoverage(data) + '</div><div class="analytics-grid-2">' + analyticsSection('采集配置', analyticsTable(['项目', '状态'], configRows)) + analyticsSection('事件数据', analyticsTable(['项目', '数值'], eventRows)) + '</div>' +
     analyticsSection('运行采样覆盖与依赖', analyticsTable(['项目', '数值'], coverageRows)) +
-    analyticsSection('金融数据分区', analyticsTable(['数据集', '范围', '最早日期', '最新日期', '状态', '最新分区行数'], (data.datasets || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_DATASET_LABELS, x.dataset_code, '其他数据集')), analyticsEsc(analyticsLabel(ANALYTICS_SCOPE_LABELS, x.scope_key, '其他范围')), analyticsEsc(x.earliest_data_as_of || '--'), analyticsEsc(x.latest_data_as_of || x.data_as_of || x.partition_key || '--'), x.is_stale ? '陈旧：' + analyticsEsc(x.stale_reason) : '正常', analyticsNum(x.row_count)]; }))) +
+    analyticsSection('金融数据分区', analyticsTable(['数据集', '范围', '最早日期', '最新日期', '状态', '最新分区行数'], (data.datasets || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_DATASET_LABELS, x.dataset_code, x.dataset_code || '未知数据集')), analyticsEsc(analyticsScopeLabel(x.scope_key)), analyticsEsc(x.earliest_data_as_of || '--'), analyticsEsc(x.latest_data_as_of || x.data_as_of || x.partition_key || '--'), x.is_stale ? '陈旧：' + analyticsEsc(x.stale_reason) : '正常', analyticsNum(x.row_count)]; }))) +
     '<div class="analytics-grid-2">' + analyticsSection('质量问题', analyticsTable(['数据集', '状态', '级别', '数量'], (data.quality || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_DATASET_LABELS, x.dataset_code, '其他数据集')), analyticsEsc(analyticsLabel(ANALYTICS_QUALITY_STATUS_LABELS, x.status, analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态'))), analyticsEsc(analyticsLabel(ANALYTICS_SEVERITY_LABELS, x.severity, '其他级别')), analyticsNum(x.count)]; }))) + analyticsSection('任务槽位', analyticsTable(['状态', '数量'], (data.jobs || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态')), analyticsNum(x.count)]; }))) + '</div>' +
     '<div class="analytics-grid-2">' + analyticsSection('待处理告警', analyticsTable(['状态', '级别', '数量'], (data.alerts || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态')), analyticsEsc(analyticsLabel(ANALYTICS_SEVERITY_LABELS, x.severity, '其他级别')), analyticsNum(x.count)]; }))) + analyticsSection('预算预警（当前窗口，使用率≥80%）', analyticsTable(['来源', '接口', '凭据', '窗口', '预算上限', '已消耗', '剩余', '使用率', '风险'], budgetRows, '当前没有达到预警阈值的预算')) + '</div>' +
     analyticsSection('当前已触发的接口保护（暂停请求）', analyticsTable(['来源', '接口', '状态', '预计恢复', '触发原因'], circuitRows, '当前没有触发接口保护')) +

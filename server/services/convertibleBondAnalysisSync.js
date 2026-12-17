@@ -217,7 +217,9 @@ async function saveAnnouncementHistories(client, instrumentId, events, profile, 
       await repository.insert_fundamental_convertible_bond_price_changes([instrumentId, announced, changeDate, finite(detail.price_before), finite(detail.price_after), title, eventSourceId,
           JSON.stringify(Object.assign({}, event, {
             revision_floor_price: finite(detail.revision_floor_price),
-            price_change_parser_version: detail.parser_version || '3',
+            proposal_date: isoDate(detail.proposal_date) || null,
+            meeting_date: isoDate(detail.meeting_date) || null,
+            price_change_parser_version: detail.parser_version || '4',
           }))], client);
     }
   }

@@ -126,7 +126,7 @@ const delistedMixedCloseValuation = {
 assert.strictEqual(context.valuationOnlyCloseUpdates(delistedMixedCloseValuation), true,
   '含可信退市固定价的正常收盘更新中必须识别为仅收盘更新');
 assert.strictEqual(context.valuationCloseNoteText(delistedMixedCloseValuation),
-  '今日收盘价更新中，暂按最近收盘价展示，合计与比例未计算');
+  '今日收盘价更新中，暂按最近收盘价计算，仅供参考');
 assert.ok(context.valuationCloseNoteIconHtml(delistedMixedCloseValuation).includes('stat-note-tip app-help'));
 
 // 2026-11-22（#42）：有价格但资格不可信时按类别和证券代码说明，逐只使用自己的价格日与预期收盘日。

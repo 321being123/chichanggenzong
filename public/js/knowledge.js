@@ -1184,11 +1184,10 @@ function ksMountToolbarControls(host) {
     rightSlot.className = 'se-tb-right ks-editor-tb-right';
     toolbar.appendChild(rightSlot);
   }
-  var modeSwitch = ksEl('ks-mode-switch');
   var moreWrap = ksEl('ks-studio-more-wrap');
   var moreMenu = ksEl('ks-studio-more-menu');
   var dock = ksEl('ks-editor-tools-dock');
-  if (modeSwitch && modeSwitch.parentElement !== rightSlot) rightSlot.appendChild(modeSwitch);
+  if (moreMenu && moreWrap && moreMenu.parentElement !== moreWrap) moreWrap.appendChild(moreMenu);
   if (moreWrap && moreWrap.parentElement !== rightSlot) rightSlot.appendChild(moreWrap);
   if (moreMenu && seHost && moreMenu.parentElement !== seHost) seHost.appendChild(moreMenu);
   if (dock) dock.classList.add('hidden');
@@ -1862,6 +1861,7 @@ function initKnowledgeEvents() {
       var btn = e.target.closest('[data-ks-mode]');
       if (!btn || !ksState.editor) return;
       ksState.editor.setMode(btn.getAttribute('data-ks-mode'));
+      ksCloseStudioMoreMenu();
     });
   }
   // 顶栏「更多工具」折叠菜单（#271 收纳次要工具按钮，保持编辑顶栏简洁）

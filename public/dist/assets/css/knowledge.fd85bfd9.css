@@ -1641,6 +1641,20 @@ body.is-editor-fullscreen .ks-page[data-view="edit"] {
   font-size: 12px;
 }
 
+.ks-topbar-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ks-topbar-tool-btn:hover {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  color: var(--ks-primary);
+}
+
 .ks-edit-topbar .ks-back-btn {
   padding-left: 0;
   border-color: transparent;
@@ -2034,19 +2048,23 @@ body.md-lightbox-open { overflow: hidden; }
 .ks-studio-status.is-saving { color: var(--primary, #2563eb); }
 
 .ks-mode-switch {
-  display: inline-flex;
+  display: flex;
   padding: 2px;
   border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 8px;
   background: #f1f5f9;
+  width: 100%;
+  gap: 2px;
 }
 .ks-mode-btn {
-  padding: 4px 10px;
+  flex: 1 1 auto;
+  padding: 4px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: #475569;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 .ks-mode-btn.is-active {
@@ -2235,7 +2253,7 @@ body.is-editor-fullscreen .ks-studio-topbar {
   top: calc(100% + 6px);
   right: 0;
   z-index: 45;
-  min-width: 176px;
+  min-width: 224px;
   padding: 6px;
   border: 1px solid var(--border-default, #e2e8f0);
   border-radius: 10px;
@@ -2261,6 +2279,11 @@ body.is-editor-fullscreen .ks-studio-topbar {
   white-space: nowrap;
   cursor: pointer;
 }
+.ks-more-item[hidden],
+.ks-topbar-tool-btn[hidden] {
+  display: none;
+}
+
 .ks-more-item:hover {
   background: #f1f5f9;
   color: var(--primary, #2563eb);

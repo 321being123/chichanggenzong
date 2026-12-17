@@ -52,7 +52,7 @@ def extract_period(text):
     decision_text = text[section_start:] if section_start >= 0 else text
     duration_pattern = r"未来([一二两三四五六七八九十\d]+)(?:个)?(个月|月|年)内?"
     period_matches = list(re.finditer(
-        duration_pattern + r"(?:即)?[（(]?" + DATE_PATTERN + r".*?至" + DATE_PATTERN,
+        duration_pattern + r"(?:即)?[（(]?" + DATE_PATTERN + r"[^。；]{0,60}?至" + DATE_PATTERN,
         decision_text,
     ))
     period = max(period_matches, key=lambda item: match_date(item, 6), default=None)
@@ -95,7 +95,10 @@ def extract_period(text):
     document_dates = [match_date(item) for item in re.finditer(r"董事会" + DATE_PATTERN + r"(?:日)?$", text)]
     document_date = max(document_dates, default=None)
     no_revision_evidence = bool(re.search(r"(?:不向下修正|不下修|不修正)", decision_text))
-    if not no_revision_evidence:
+    lock_commitment_evidence = no_revision_evidence or bool(
+        re.search(r"(?:不再|亦?不提.{0,5}?出|停止|放弃).{0,20}?(?:向下修正|下修|修正)", decision_text)
+    )
+    if not lock_commitment_evidence:
         return {
             "lock_start_date": None,
             "valid_until": None,

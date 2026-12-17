@@ -781,7 +781,7 @@ async function loadSafety(code) {
 }
 
 async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
-  const [ratings, history, coupons, holdings, standardChanges, revisionEvents] = await Promise.all([
+  const [ratings, history, coupons, holdings, standardChanges, revisionEvents, profileMaturity] = await Promise.all([
     pool.query(`SELECT rating_date::text,announced_at::text,rating_company,rating,rating_outlook,
       (NULLIF(raw_payload->>'outlook_source_url','') IS NULL AND NULLIF(raw_payload->>'outlook_inferred_from_date','') IS NOT NULL) AS outlook_estimated
       FROM fundamental.convertible_bond_ratings WHERE instrument_id=$1 AND rating_date<=$2::date ORDER BY rating_date DESC`, [instrumentId,targetDate]),
@@ -794,11 +794,13 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
     pool.query(`SELECT publish_date,change_date,price_before,price_after,reason,raw_payload->>'source_url' AS source_url
       FROM fundamental.convertible_bond_price_changes WHERE instrument_id=$1 AND change_date<=$2::date AND publish_date<=$2::date
       ORDER BY change_date DESC`,[instrumentId,targetDate]),
-    pool.query(`SELECT event_type,announced_at::text,effective_date::text,price_before,revision_floor_price,price_after,source_url,details
+    pool.query(`SELECT event_type,announced_at::text,effective_date::text,price_before,revision_floor_price,price_after,title,source_url,details
       FROM event.convertible_bond_revision_events WHERE instrument_id=$1 AND announced_at<=$2::date
       ORDER BY announced_at ASC`, [instrumentId, targetDate]),
+    pool.query(`SELECT maturity_date::text FROM fundamental.convertible_bond_profiles WHERE instrument_id=$1 LIMIT 1`, [instrumentId]),
   ]);
   const revRows = revisionEvents.rows || [];
+  const bondMaturityDate = profileMaturity.rows && profileMaturity.rows[0] ? isoDate(profileMaturity.rows[0].maturity_date) : null;
   const changes = history.rows.filter(row => row.fact_type === 'price_change').map(row => ({
     publish_date: row.announced_at, change_date: row.effective_date, price_before: row.price_before,
     price_after: row.price_after, reason: row.summary, source_url: row.source_url,
@@ -821,8 +823,19 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
     }));
   const noRevision = history.rows
     .filter(row => row.fact_type === 'no_revision')
-    .filter(row => /(?:不向下修正|不下修|不修正)/.test(String(row.summary || ''))
-      || Boolean(row.raw_payload && row.raw_payload.no_revision_evidence === true))
+    .filter(row => {
+      const hasNoRevTitle = /(?:不向下修正|不下修|不修正)/.test(String(row.summary || ''));
+      const rp = row.raw_payload || {};
+      if (hasNoRevTitle || rp.no_revision_evidence === true) return true;
+      // 历史旧解析会把下修实施公告的存续期误写为 lock_declared=true 且指向到期日，予以过滤（保留真正含承诺的实施锁定期）
+      const announcedIso = isoDate(row.announced_at);
+      const lockStartIso = isoDate(rp.lock_start_date);
+      const nextIso = isoDate(row.next_eligible_date);
+      const validIso = isoDate(row.valid_until);
+      const pointsToMaturity = Boolean(bondMaturityDate && (nextIso === bondMaturityDate || validIso === bondMaturityDate));
+      const staleLockStart = Boolean(lockStartIso && announcedIso && (new Date(announcedIso) - new Date(lockStartIso)) > 180 * 86400000);
+      return Boolean(rp.lock_declared === true && !pointsToMaturity && !staleLockStart);
+    })
     .map(row => ({
       announced_at: isoDate(row.announced_at), valid_until: isoDate(row.valid_until), next_eligible_date: isoDate(row.next_eligible_date),
       summary: row.summary, source_url: row.source_url,

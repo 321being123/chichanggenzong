@@ -673,10 +673,13 @@ async function main() {
                         next_eligible_date: '2028-11-28',
                         summary: '关于向下修正“宏图转债”转股价格暨转股停牌的公告',
                         source_url: 'https://www.sse.com.cn/rev_jun.pdf',
-                        raw_payload: { lock_declared: true, no_revision_evidence: false },
+                        raw_payload: { lock_declared: true, lock_start_date: '2022-11-28', no_revision_evidence: false },
                       },
                     ],
                   };
+                }
+                if (sql.includes('maturity_date')) {
+                  return { rows: [{ maturity_date: '2028-11-28' }] };
                 }
                 if (sql.includes('event.convertible_bond_revision_events')) {
                   return {

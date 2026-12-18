@@ -2240,7 +2240,9 @@ input[type="search"] {
 .admin-brand {
   height: 44px; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700;
   padding: 18px 18px 18px 34px; border-bottom: 1px solid var(--border-default); letter-spacing: -.01em; color: var(--text-primary);
+  text-decoration: none;
 }
+.admin-brand:hover { color: var(--primary); }
 .admin-brand-logo { flex-shrink: 0; border-radius: var(--r-xs); }
 .admin-brand-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-menu { flex: 1; padding: 10px 10px 10px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }

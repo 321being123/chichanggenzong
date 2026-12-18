@@ -527,6 +527,23 @@ function ssRestoreRowFocus(root, focusedCode, focusedAction, focusedActionFamily
   return false;
 }
 
+function ssExtraPrice(item) {
+  var value = item && item.currentPrice;
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '--';
+  var currency = String((item && item.priceCurrency) || '').toUpperCase();
+  if (typeof fmtMoney === 'function' && currency) return escapeHtml(fmtMoney(Number(value), currency));
+  return escapeHtml(Number(value).toFixed(2));
+}
+function ssExtraPercent(value) {
+  if (value === null || value === undefined || value === '') return '--';
+  var n = Number(value);
+  return Number.isFinite(n) ? escapeHtml(n.toFixed(2) + '%') : '--';
+}
+function ssExtraPbPercentile(value) {
+  if (value === null || value === undefined || value === '') return '--';
+  var n = Number(value);
+  return Number.isFinite(n) ? escapeHtml(n.toFixed(1) + '%') : '--';
+}
 function ssRenderCandidates(state) {
   var root = ssEl('ss-candidates'); if (!root) return; ssCloseMetricTooltip(false); var list = state.candidates || [];
   var oldViewport = root.querySelector('.biz-table-scroll');
@@ -557,6 +574,9 @@ function ssRenderCandidates(state) {
       var surplusPct = gm.surplusRatio === null || gm.surplusRatio === undefined ? '' : '<div class="ss-sub">' + (Number(gm.surplusRatio) * 100).toFixed(1) + '%</div>';
       return '<tr data-ss-code="' + ssEsc(item.code) + '" tabindex="0"><td class="text-right">' + ssEsc(order) + '</td><td><button type="button" class="ss-stock-link" data-ss-analysis="' + ssEsc(item.code) + '">' + ssEsc(item.name || item.code) + '</button><div class="ss-sub">' + ssEsc(item.code) + '</div></td><td>' + industry + '</td>'
         + '<td>' + ssEsc(gm.periodEnd || (item.detail && item.detail.periodEnd) || '--') + '</td>'
+        + '<td class="text-right">' + ssExtraPrice(item) + '</td>'
+        + '<td class="text-right">' + ssExtraPercent(item.roe) + '</td>'
+        + '<td class="text-right">' + ssExtraPercent(item.roa) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.currentAssets) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.currentLiabilities) + '</td>'
         + '<td class="text-right">' + fmtYi(gm.ncav) + '</td>'
@@ -564,6 +584,7 @@ function ssRenderCandidates(state) {
         + '<td class="text-right">' + fmtYi(gm.netNetSurplus) + surplusPct + '</td>'
         + '<td class="text-right">' + mcToNcav + '</td>'
         + '<td class="text-right">' + (item.currentPb === null ? '--' : Number(item.currentPb).toFixed(3)) + '</td>'
+        + '<td class="text-right">' + ssExtraPbPercentile(item.pbPercentile) + '</td>'
         + '<td class="text-right">' + (item.currentPe === null ? '--' : Number(item.currentPe).toFixed(2)) + '</td>'
         + '<td class="text-right">' + (item.dividendYield === null ? '--' : (Number(item.dividendYield) * 100).toFixed(2) + '%') + '</td>'
         + '<td>' + status + (personal ? '<div class="ss-sub">' + personal + '</div>' : '') + ' ' + ssIndustryAction(item) + '</td></tr>';
@@ -571,11 +592,12 @@ function ssRenderCandidates(state) {
     var ratio = item.pbPositiveExtremaRatio === null || item.pbPositiveExtremaRatio === undefined ? '--' : Number(item.pbPositiveExtremaRatio).toFixed(2) + '×';
     var product = item.pbPeProduct === null || item.pbPeProduct === undefined ? '--' : Number(item.pbPeProduct).toFixed(2);
     return '<tr data-ss-code="' + ssEsc(item.code) + '" tabindex="0"><td class="text-right">' + ssEsc(order) + '</td><td><button type="button" class="ss-stock-link" data-ss-analysis="' + ssEsc(item.code) + '">' + ssEsc(item.name || item.code) + '</button><div class="ss-sub">' + ssEsc(item.code) + '</div></td><td>' + industry + '</td>'
-      + '<td class="text-right">' + (item.currentPb === null ? '--' : Number(item.currentPb).toFixed(3)) + '</td><td class="text-right">' + (item.historicalPbMin === null || item.historicalPbMin === undefined ? '--' : Number(item.historicalPbMin).toFixed(3) + ' ~ ' + (item.historicalPbMax === null ? '--' : Number(item.historicalPbMax).toFixed(3))) + '</td><td class="text-right">' + ratio + '</td><td class="text-right">' + (item.currentPe === null ? '--' : Number(item.currentPe).toFixed(2)) + '</td><td class="text-right">' + product + '</td><td class="text-right">' + (item.dividendYield === null ? '--' : (Number(item.dividendYield) * 100).toFixed(2) + '%') + '</td><td class="text-right">' + (item.equityCny === null ? '--' : (Number(item.equityCny) / 1e8).toFixed(1) + ' 亿') + '</td><td class="text-right">' + [item.pbRank, item.peRank, item.dividendRank].map(function (v) { return v === null || v === undefined ? '--' : v; }).join(' / ') + '</td><td class="text-right">' + (item.totalScore === null || item.totalScore === undefined ? '--' : item.totalScore) + '</td><td>' + status + (personal ? '<div class="ss-sub">' + personal + '</div>' : '') + (reasons ? '<div class="ss-sub">' + reasons + '</div>' : '') + '</td><td>' + ssIndustryAction(item) + '</td></tr>';
+      + '<td class="text-right">' + ssExtraPrice(item) + '</td><td class="text-right">' + ssExtraPercent(item.roe) + '</td><td class="text-right">' + ssExtraPercent(item.roa) + '</td>'
+      + '<td class="text-right">' + (item.currentPb === null ? '--' : Number(item.currentPb).toFixed(3)) + '</td><td class="text-right">' + (item.historicalPbMin === null || item.historicalPbMin === undefined ? '--' : Number(item.historicalPbMin).toFixed(3) + ' ~ ' + (item.historicalPbMax === null ? '--' : Number(item.historicalPbMax).toFixed(3))) + '</td><td class="text-right">' + ratio + '</td><td class="text-right">' + ssExtraPbPercentile(item.pbPercentile) + '</td><td class="text-right">' + (item.currentPe === null ? '--' : Number(item.currentPe).toFixed(2)) + '</td><td class="text-right">' + product + '</td><td class="text-right">' + (item.dividendYield === null ? '--' : (Number(item.dividendYield) * 100).toFixed(2) + '%') + '</td><td class="text-right">' + (item.equityCny === null ? '--' : (Number(item.equityCny) / 1e8).toFixed(1) + ' 亿') + '</td><td class="text-right">' + [item.pbRank, item.peRank, item.dividendRank].map(function (v) { return v === null || v === undefined ? '--' : v; }).join(' / ') + '</td><td class="text-right">' + (item.totalScore === null || item.totalScore === undefined ? '--' : item.totalScore) + '</td><td>' + status + (personal ? '<div class="ss-sub">' + personal + '</div>' : '') + (reasons ? '<div class="ss-sub">' + reasons + '</div>' : '') + '</td><td>' + ssIndustryAction(item) + '</td></tr>';
   }).join('');
   var theadHtml = isGraham
-    ? '<tr><th class="text-right">排名</th><th>代码/名称</th><th>行业</th><th>财报期</th><th class="text-right">流动资产合计</th><th class="text-right">流动负债合计</th><th class="text-right">净流动资产(NCAV)</th><th class="text-right">总市值</th><th class="text-right">净流动资产盈余</th><th class="text-right">市值/净流动资产</th><th class="text-right">PB</th><th class="text-right">PE(TTM)</th><th class="text-right">股息率</th><th>状态/操作</th></tr>'
-    : '<tr><th class="text-right">名次</th><th>证券</th><th>' + ssHelp('行业', '按来源批次冻结的分类体系、版本和行业代码识别；缺失时不能按行业排除。') + '</th><th class="text-right">' + ssHelp('PB', '当前来源批次的市净率；缺值显示“—”，不当作 0。') + '</th><th class="text-right">十年 PB 区间</th><th class="text-right">' + ssHelp('正极值比', '最近十年有效正 PB 的最高值 ÷ 最低值；覆盖不足或无有效正值时不评估。') + '</th><th class="text-right">' + ssHelp('PE（TTM）', '滚动十二个月市盈率，按来源批次的财务可见性冻结；亏损/零利润不伪造为低 PE。') + '</th><th class="text-right">' + ssHelp('PB×PE', '仅当 PB 超过阈值且 PE（TTM）为正时计算；直接 PB 阈值通过、PE 缺失、非正或口径不一致时显示“—”，不表示读取失败。') + '</th><th class="text-right">' + ssHelp('股息率', '按来源批次冻结的股息率；缺失显示“—”，不混入另行估算值。') + '</th><th class="text-right">净资产（人民币）</th><th class="text-right">三项名次</th><th class="text-right">总分</th><th>结论</th><th>操作</th></tr>';
+    ? '<tr><th class="text-right">排名</th><th>代码/名称</th><th>行业</th><th class="text-right">' + ssHelp('当前股价', '目标日收盘价；港股按港元显示，A股按人民币显示。') + '</th><th class="text-right">' + ssHelp('ROE', '最新完整年度净资产收益率（归母净利润 ÷ 平均归母净资产，财务指标表口径）；缺失显示“—”。') + '</th><th class="text-right">' + ssHelp('ROA', '最新完整年度总资产收益率（归母净利润 ÷ 平均总资产，财务指标表口径）；缺失显示“—”。') + '</th><th>财报期</th><th class="text-right">流动资产合计</th><th class="text-right">流动负债合计</th><th class="text-right">净流动资产(NCAV)</th><th class="text-right">总市值</th><th class="text-right">净流动资产盈余</th><th class="text-right">市值/净流动资产</th><th class="text-right">PB</th><th class="text-right">' + ssHelp('当前PB近十年百分位', '近十年有效正PB交易日中，PB不高于当前值的交易日占比；越低表示当前PB越接近十年低位。') + '</th><th class="text-right">PE(TTM)</th><th class="text-right">股息率</th><th>状态/操作</th></tr>'
+    : '<tr><th class="text-right">名次</th><th>证券</th><th>' + ssHelp('行业', '按来源批次冻结的分类体系、版本和行业代码识别；缺失时不能按行业排除。') + '</th><th class="text-right">' + ssHelp('当前股价', '目标日收盘价；港股按港元显示，A股按人民币显示。') + '</th><th class="text-right">' + ssHelp('ROE', '最新完整年度净资产收益率（归母净利润 ÷ 平均归母净资产，财务指标表口径）；缺失显示“—”。') + '</th><th class="text-right">' + ssHelp('ROA', '最新完整年度总资产收益率（归母净利润 ÷ 平均总资产，财务指标表口径）；缺失显示“—”。') + '</th><th class="text-right">' + ssHelp('PB', '当前来源批次的市净率；缺值显示“—”，不当作 0。') + '</th><th class="text-right">十年 PB 区间</th><th class="text-right">' + ssHelp('正极值比', '最近十年有效正 PB 的最高值 ÷ 最低值；覆盖不足或无有效正值时不评估。') + '</th><th class="text-right">' + ssHelp('当前PB近十年百分位', '近十年有效正PB交易日中，PB不高于当前值的交易日占比；越低表示当前PB越接近十年低位。') + '</th><th class="text-right">' + ssHelp('PE（TTM）', '滚动十二个月市盈率，按来源批次的财务可见性冻结；亏损/零利润不伪造为低 PE。') + '</th><th class="text-right">' + ssHelp('PB×PE', '仅当 PB 超过阈值且 PE（TTM）为正时计算；直接 PB 阈值通过、PE 缺失、非正或口径不一致时显示“—”，不表示读取失败。') + '</th><th class="text-right">' + ssHelp('股息率', '按来源批次冻结的股息率；缺失显示“—”，不混入另行估算值。') + '</th><th class="text-right">净资产（人民币）</th><th class="text-right">三项名次</th><th class="text-right">总分</th><th>结论</th><th>操作</th></tr>';
   root.innerHTML = '<div class="biz-table-scroll"><table class="biz-table"><thead>' + theadHtml + '</thead><tbody>' + rows + '</tbody></table></div><div class="ss-list-foot">已显示 ' + list.length + ' / ' + state.candidateTotal + ' 只<button class="btn btn-outline btn-sm" id="ss-load-more"' + (list.length >= state.candidateTotal ? ' disabled' : '') + '>加载更多</button></div>';
   var newViewport = root.querySelector('.biz-table-scroll'); if (newViewport && oldScrollLeft !== null) newViewport.scrollLeft = oldScrollLeft;
   if (focusedCode) ssRestoreRowFocus(root, focusedCode, focusedAction, focusedActionFamily, root.querySelector('.ss-list-foot') || ssEl('ss-exclusions') || root);

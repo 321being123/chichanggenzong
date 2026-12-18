@@ -190,7 +190,7 @@ async function select_ops_external_call_budgets(params, client = pool) {
 }
 
 async function select_ops_external_circuits(params, client = pool) {
-  return client.query(`SELECT source, api_name, token_fingerprint, state, recover_at, error_code, last_success_at
+  return client.query(`SELECT source, api_name, token_fingerprint, state, opened_at, recover_at, error_code, error_type, detail, last_success_at
         FROM ops.external_circuits WHERE state='open' ORDER BY recover_at NULLS LAST LIMIT 100`);
 }
 

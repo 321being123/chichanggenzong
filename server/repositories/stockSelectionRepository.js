@@ -3311,10 +3311,63 @@ async function listCandidatesForProjection({ runId, batchSize = 1000 }, tx) {
   return rows;
 }
 
+/**
+ * 候选补充指标（线上反馈 #291）：最新完整年度 ROE/ROA（财务指标表口径）、
+ * 近十年正 PB 交易日分位、目标日前最近收盘价（仅详情缺价时兜底）。
+ * 只读已落库事实，不触发任何外部采集。
+ */
+async function loadCandidateIndicatorAnnual({ instrumentIds, asOfDate }) {
+  if (!instrumentIds.length) return [];
+  const { rows } = await pool.query(`
+    SELECT DISTINCT ON (ci.instrument_id, f.metric_code)
+           ci.instrument_id, f.metric_code, f.numeric_value, r.period_end::text AS period_end
+      FROM core.company_instruments ci
+      JOIN fundamental.financial_reports r ON r.company_id = ci.company_id AND r.report_kind = 'indicator'
+      JOIN fundamental.financial_facts f ON f.report_id = r.report_id AND f.metric_code IN ('roe', 'roa')
+     WHERE ci.instrument_id = ANY($1::bigint[])
+       AND r.period_type = 'annual'
+       AND r.announced_at IS NOT NULL AND r.announced_at < $2::date
+       AND COALESCE(f.unit_code, 'percent') = 'percent'
+     ORDER BY ci.instrument_id, f.metric_code, r.period_end DESC, r.announced_at DESC, r.report_id DESC`,
+  [instrumentIds, asOfDate]);
+  return rows;
+}
+
+async function loadCandidatePbPercentiles({ instrumentIds, currentPbPairs, market, windowStart, asOfDate }) {
+  if (!instrumentIds.length || !currentPbPairs.length) return [];
+  const { rows } = await pool.query(`
+    WITH cur AS (
+      SELECT * FROM unnest($1::bigint[], $2::numeric[]) AS t(instrument_id, current_pb)
+    )
+    SELECT p.instrument_id,
+           COUNT(*) FILTER (WHERE p.pb > 0)::int AS positive_days,
+           COUNT(*) FILTER (WHERE p.pb > 0 AND p.pb <= cur.current_pb)::int AS at_or_below_days
+      FROM analytics.stock_daily_pb_picked p
+      JOIN cur ON cur.instrument_id = p.instrument_id
+     WHERE p.market = $3
+       AND p.trade_date > $4::date AND p.trade_date <= $5::date
+       AND p.pb IS NOT NULL
+     GROUP BY p.instrument_id`,
+  [instrumentIds, currentPbPairs, market, windowStart, asOfDate]);
+  return rows;
+}
+
+async function loadCandidateLatestCloses({ instrumentIds, asOfDate }) {
+  if (!instrumentIds.length) return [];
+  const { rows } = await pool.query(`
+    SELECT DISTINCT ON (instrument_id) instrument_id, close::text AS close, trade_date::text AS trade_date
+      FROM market.daily_bars
+     WHERE instrument_id = ANY($1::bigint[]) AND trade_date <= $2::date
+     ORDER BY instrument_id, trade_date DESC, source_id`,
+  [instrumentIds, asOfDate]);
+  return rows;
+}
+
 module.exports = {
   MARKET_CONFIG, SAFE_FINANCIAL_FACT_SQL,
   loadUniverse, loadPbWindow, loadPbMissingDaysForCodes, loadEquityFacts, loadAnnualProfits, loadDividendWindow,
   loadMemberFundamentals,
+  loadCandidateIndicatorAnnual, loadCandidatePbPercentiles, loadCandidateLatestCloses,
   loadAnnualDividends, loadIndustries, loadFxRatesForPairs, loadFxRatesToCurrency, loadGrahamBalanceFacts, loadMarketValuation, loadLatestMarketValuation, loadCalendar,
   loadCalendarEvidence, findUniverseArtifact, insertUniverseArtifact, loadUniverseRoster, loadTtmInputs,
   loadOpenPrices, loadClosePrices, loadBenchmarkCloses, loadDividendCash, loadDividendEvents, loadBarWindow,

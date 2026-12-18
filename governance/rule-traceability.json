@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-13T21:45:00+08:00",
+  "lastReviewed": "2026-12-18T21:30:00+08:00",
   "rules": [
     {
       "id": "NAV-LEDGER-GENESIS-ANCHOR-001",
@@ -8052,6 +8052,26 @@
       ],
       "owner": "小站运营分析",
       "status": "local_verified"
+    },
+    {
+      "id": "FEEDBACK-REVISION-TYPE-TWO-LABELS-001",
+      "title": "可转债转股价变动类型对下修只允许「下修到底」和「下修不到底」两类：优先按公告下修底价与修正后转股价比较（底价向上取到 0.01 元），底价缺失时回退已实施事件的「是否到底」结论，不得直接显示裸「下修」；历史底价按官方公告原文回填，已有底价不覆盖",
+      "implementation": {
+        "file": "public/js/bond-analysis.js",
+        "symbol": "bondAnalysisRevisionType"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-287-296.test.js",
+          "pattern": "292 转股价变动类型只按底价/是否到底归为「下修到底」「下修不到底」两类"
+        },
+        {
+          "file": "server/test/feedback-online-276-289.test.js",
+          "pattern": "#289 晶澳转债下修底价解析、去重融合与前端精简时间线展示"
+        }
+      ],
+      "owner": "可转债分析",
+      "status": "implemented"
     }
   ]
 }

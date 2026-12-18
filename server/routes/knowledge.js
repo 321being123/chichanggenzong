@@ -595,6 +595,7 @@ router.get('/articles/:id', optionalLogin, asyncHandler(async (req, res) => {
   setAuthVaryCache(req, res);
   try {
     const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(404).json({ error: '文章不存在或未发布' });
     const article = await getRawArticle(id);
     if (!article) return res.status(404).json({ error: '文章不存在或未发布' });
     const username = req.authUser && req.authUser.username;
@@ -942,6 +943,7 @@ router.get('/articles/:id/comments', optionalLogin, asyncHandler(async (req, res
   setAuthVaryCache(req, res);
   try {
     const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(404).json({ error: '文章不存在或未发布' });
     const article = await getRawArticle(id);
     if (!article) return res.status(404).json({ error: '文章不存在或未发布' });
     if (article.status !== 'published') {

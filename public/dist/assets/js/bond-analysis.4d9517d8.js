@@ -243,6 +243,8 @@ function bondAnalysisRevisionType(row) {
   if(/向下修正|下修/.test(reason)||Number.isFinite(before)&&Number.isFinite(after)&&after<before){
     var floorTick=Math.ceil((floor-0.00000001)*100)/100;
     if(Number.isFinite(after)&&Number.isFinite(floor)&&floor>0) return '<span class="bond-analysis-revision-down">'+(Math.abs(after-floorTick)<=0.005?'下修到底':'下修不到底')+'</span>';
+    if(row&&row.reached_floor===true) return '<span class="bond-analysis-revision-down">下修到底</span>';
+    if(row&&row.reached_floor===false) return '<span class="bond-analysis-revision-down">下修不到底</span>';
     return '<span class="bond-analysis-revision-down">下修</span>';
   }
   return '其他';

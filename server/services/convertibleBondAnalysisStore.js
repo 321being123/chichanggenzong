@@ -794,7 +794,7 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
     pool.query(`SELECT publish_date,change_date,price_before,price_after,reason,raw_payload->>'source_url' AS source_url
       FROM fundamental.convertible_bond_price_changes WHERE instrument_id=$1 AND change_date<=$2::date AND publish_date<=$2::date
       ORDER BY change_date DESC`,[instrumentId,targetDate]),
-    pool.query(`SELECT event_type,announced_at::text,effective_date::text,price_before,revision_floor_price,price_after,title,source_url,details
+    pool.query(`SELECT event_type,announced_at::text,effective_date::text,price_before,revision_floor_price,price_after,reached_floor,title,source_url,details
       FROM event.convertible_bond_revision_events WHERE instrument_id=$1 AND announced_at<=$2::date
       ORDER BY announced_at ASC`, [instrumentId, targetDate]),
     pool.query(`SELECT maturity_date::text FROM fundamental.convertible_bond_profiles WHERE instrument_id=$1 LIMIT 1`, [instrumentId]),
@@ -818,6 +818,7 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
       reason: ev.title,
       source_url: ev.source_url,
       revision_floor_price: ev.revision_floor_price,
+      reached_floor: ev.reached_floor === undefined ? null : ev.reached_floor,
       proposal_date: (ev.details && ev.details.price_change && ev.details.price_change.proposal_date) || null,
       meeting_date: (ev.details && ev.details.price_change && ev.details.price_change.meeting_date) || null,
     }));
@@ -879,6 +880,10 @@ async function loadExtraData(instrumentId, targetDate = isoDate(new Date())) {
       revision_floor_price: finite(item.revision_floor_price) != null
         ? item.revision_floor_price
         : (matchedImpl ? matchedImpl.revision_floor_price : null),
+      // 底价缺失时回退已实施事件上的「是否到底」结论，保证下修行仍能归入两类（线上反馈 #292）。
+      reached_floor: item.reached_floor !== undefined && item.reached_floor !== null
+        ? item.reached_floor
+        : (matchedImpl && matchedImpl.reached_floor !== undefined ? matchedImpl.reached_floor : null),
       proposal_date: isoDate(proposalDate),
       meeting_date: isoDate(meetingDate),
     });

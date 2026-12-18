@@ -10,6 +10,17 @@ const service = require('../services/feedbackService');
 
 const router = express.Router();
 
+// 编号参数必须是十进制整数：扫描器请求 /api/feedback/attachments、/api/feedback/attachments/$id
+// 会落到 /:id 并被当成反馈编号去查 bigint，之前直接抛 500（线上反馈 #295）。统一提前回 404。
+router.param('id', function (req, res, next, value) {
+  if (!/^\d{1,18}$/.test(String(value || ''))) return res.status(404).json({ error: '反馈不存在', requestId: req.id });
+  next();
+});
+router.param('attachmentId', function (req, res, next, value) {
+  if (!/^\d{1,18}$/.test(String(value || ''))) return res.status(404).json({ error: '附件不存在', requestId: req.id });
+  next();
+});
+
 // ---------- 上传：内存暂存，原图不落盘 ----------
 const uploader = multer({
   storage: multer.memoryStorage(),

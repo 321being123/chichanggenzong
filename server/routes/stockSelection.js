@@ -318,7 +318,7 @@ router.get('/runs/:id', requireLogin, asyncHandler(async (req, res) => {
 router.get('/runs/:id/candidates', requireLogin, asyncHandler(async (req, res) => {
   const runId = intParam(req.params.id, null);
   if (!runId) return res.status(400).json({ error: '批次编号不合法' });
-  assertRunAccess(req, await service.getRun(runId));
+  const candidateRun = assertRunAccess(req, await service.getRun(runId));
   const limit = intParam(req.query.limit, 50, MAX_PAGE_SIZE) || 50;
   const offset = intParam(req.query.offset, 0);
   const filterStatus = req.query.filterStatus ? String(req.query.filterStatus).toUpperCase() : null;
@@ -327,9 +327,7 @@ router.get('/runs/:id/candidates', requireLogin, asyncHandler(async (req, res) =
   }
   const orderBy = req.query.orderBy === 'code' ? 'code' : 'rank';
   const result = await service.getCandidates({ runId, limit, offset, filterStatus, orderBy });
-  res.json({
-    total: result.total, limit, offset,
-    candidates: result.rows.map(row => ({
+  const candidateEnvelopes = await service.attachCandidateExtras(result.rows.map(row => ({
       instrumentId: Number(row.instrument_id),
       code: row.code,
       name: row.name,
@@ -373,8 +371,8 @@ router.get('/runs/:id/candidates', requireLogin, asyncHandler(async (req, res) =
         gapDays: row.pb_gap_days === undefined ? null : row.pb_gap_days,
         historyYears: row.pb_history_years === undefined || row.pb_history_years === null ? null : Number(row.pb_history_years),
       },
-    })),
-  });
+    })), { market: candidateRun.market, asOfDate: candidateRun.as_of_date_text || candidateRun.as_of_date });
+  res.json({ total: result.total, limit, offset, candidates: candidateEnvelopes });
 }));
 
 router.get('/runs/:id/portfolio', requireLogin, asyncHandler(async (req, res) => {

@@ -143,6 +143,59 @@ var ANALYTICS_API_LABELS = {
   cb_daily: '可转债行情接口', cb_basic: '可转债主档接口', new_share: '新股发行接口',
   us_tycr: '美债收益率接口', exchange_announcements: '交易所公告接口'
 };
+var ANALYTICS_LIXINGER_ENDPOINT_LABELS = {
+  'cn.company.candlestick': 'A股公司K线（股价）',
+  'hk.company.candlestick': '港股公司K线（股价）',
+  'cn.company.fundamental.non_financial': 'A股非金融公司财务指标',
+  'cn.company.fs.non_financial': 'A股非金融公司三大报表',
+  'cn.company.dividend': 'A股公司分红',
+  'macro.money-supply': '宏观货币供应'
+};
+var ANALYTICS_SOURCE_PREFIX_LABELS = {
+  lixinger_official: '理杏仁官方源',
+  lixinger: '理杏仁估值源',
+  tushare: '外部主行情源',
+  tushare_backup: '外部备用行情源'
+};
+
+function analyticsLixingerEndpointLabel(endpoint) {
+  var key = String(endpoint || '').trim();
+  if (!key) return '';
+  if (Object.prototype.hasOwnProperty.call(ANALYTICS_LIXINGER_ENDPOINT_LABELS, key)) return ANALYTICS_LIXINGER_ENDPOINT_LABELS[key];
+  if (/\.candlestick$/i.test(key)) return '公司K线（股价）行情';
+  if (/\.dividend$/i.test(key)) return '公司分红数据';
+  if (/\.fs\./i.test(key)) return '公司财务报表';
+  if (/\.fundamental\./i.test(key)) return '公司财务指标';
+  if (/^macro\./i.test(key)) return '宏观经济数据';
+  return '理杏仁官方接口';
+}
+
+// 接口保护的来源与接口：来源可能带「lixinger_official:具体接口」后缀，
+// 拆成中文来源 + 具体接口，不再统一落成「其他来源 / 全部接口」。
+function analyticsCircuitSourceAndApi(row) {
+  var rawSource = String(row && row.source || '').trim();
+  if (!rawSource) return ['--', '--'];
+  if (rawSource.indexOf('lixinger_official:') === 0) {
+    var endpoint = rawSource.slice('lixinger_official:'.length);
+    return ['理杏仁官方源', analyticsLixingerEndpointLabel(endpoint)];
+  }
+  var colon = rawSource.indexOf(':');
+  if (colon > 0) {
+    var prefix = rawSource.slice(0, colon);
+    var rest = rawSource.slice(colon + 1);
+    if (ANALYTICS_SOURCE_PREFIX_LABELS[prefix]) {
+      return [ANALYTICS_SOURCE_PREFIX_LABELS[prefix], rest ? analyticsLixingerEndpointLabel(rest) : '全部接口'];
+    }
+  }
+  var sourceText = analyticsLabel(ANALYTICS_SOURCE_LABELS, rawSource,
+    rawSource && /^(test|debug)_guard_/.test(rawSource) ? '测试记录' : '其他来源');
+  var apiRaw = String(row && row.api_name || '').trim();
+  var apiText = (apiRaw && apiRaw !== '*')
+    ? analyticsLabel(ANALYTICS_API_LABELS, apiRaw, '其他接口')
+    : '全部接口';
+  return [sourceText, apiText];
+}
+
 var ANALYTICS_CREDENTIAL_LABELS = { primary: '主密钥', backup: '备用密钥', anonymous: '公共通道', legacy: '旧版凭据' };
 var ANALYTICS_WINDOW_LABELS = { minute: '分钟', day: '日' };
 var ANALYTICS_ROUTE_LABELS = {
@@ -274,34 +327,53 @@ function analyticsRangeLabel(value) {
   return analyticsLabel({ today: '今天', yesterday: '昨天', '7d': '近7天', '30d': '近30天', '90d': '近90天', custom: '自定义区间' }, value, '当前范围');
 }
 
+// 路由列只展示中文业务含义，不把 /api/... 原始路径暴露给页面（线上反馈 #293）。
 function analyticsRouteLabel(value) {
   var route = String(value == null ? '' : value).trim();
   if (!route) return '--';
   if (Object.prototype.hasOwnProperty.call(ANALYTICS_ROUTE_LABELS, route)) return ANALYTICS_ROUTE_LABELS[route];
-  if (/^\/s\/security\//.test(route)) return '证券分析公开分享页（' + route + '）';
+  if (/^\/s\/security\//.test(route)) return '证券分析公开分享页';
   var stripped = route.indexOf('/api/admin/') === 0 ? route.slice('/api/admin'.length)
     : (route.indexOf('/api/') === 0 ? route.slice('/api'.length) : route);
   if (Object.prototype.hasOwnProperty.call(ANALYTICS_ENDPOINT_LABELS, stripped)) {
-    return ANALYTICS_ENDPOINT_LABELS[stripped] + '（' + route + '）';
+    return ANALYTICS_ENDPOINT_LABELS[stripped];
   }
-  if (/^\/nav\/(?::date|\d{4}-\d{2}-\d{2}|import)/.test(stripped)) return '账户净值记录接口（' + route + '）';
-  if (/^\/data\//.test(stripped)) return '账户持仓与交易数据接口（' + route + '）';
-  if (/^\/articles\/[^/]+\/comments/.test(stripped)) return '投资笔记评论接口（' + route + '）';
-  if (/^\/articles\/[^/]+/.test(stripped)) return '投资笔记文章详情接口（' + route + '）';
-  if (/^\/attachments\/[^/]+/.test(stripped)) return '受控附件读取接口（' + route + '）';
-  if (/^\/knowledge\/share\//.test(stripped)) return '投资笔记公开分享数据接口（' + route + '）';
+  if (/^\/notifications\/unread-count$/.test(stripped)) return '消息未读数接口';
+  if (/^\/notifications\/[^/]+\/read$/.test(stripped)) return '消息标记已读接口';
+  if (/^\/arbitrage\/unread-count$/.test(stripped)) return '套利机会未读数接口';
+  if (/^\/feedback\/attachments\/[^/]+/.test(stripped)) return '反馈截图读取接口';
+  if (/^\/feedback\/[^/]+\/attachments/.test(stripped)) return '反馈截图管理接口';
+  if (/^\/feedback\/[^/]+\/verify$/.test(stripped)) return '反馈完成确认接口';
+  if (/^\/feedback\/[^/]+\/events$/.test(stripped)) return '反馈处理记录接口';
+  if (/^\/feedback\/[^/]+\/comments$/.test(stripped)) return '反馈回复接口';
+  if (/^\/feedback\/[^/]+$/.test(stripped)) return '反馈详情接口';
+  if (/^\/profile\/display$/.test(stripped)) return '个人显示设置接口';
+  if (/^\/research\/entries/.test(stripped)) return '私人研究记录接口';
+  if (/^\/courses\/my-homeworks/.test(stripped)) return '我的课程作业接口';
+  if (/^\/knowledge\/attachments\/[^/]+/.test(stripped)) return '受控附件读取接口';
+  if (/^\/knowledge\/link-targets$/.test(stripped)) return '投资笔记链接目标接口';
+  if (/^\/knowledge\/my-readonly-drafts$/.test(stripped)) return '我的只读草稿接口';
+  if (/^\/nav\/(?::date|\d{4}-\d{2}-\d{2}|import)/.test(stripped)) return '账户净值记录接口';
+  if (/^\/data\//.test(stripped)) return '账户持仓与交易数据接口';
+  if (/^\/articles\/[^/]+\/comments/.test(stripped)) return '投资笔记评论接口';
+  if (/^\/articles\/[^/]+/.test(stripped)) return '投资笔记文章详情接口';
+  if (/^\/attachments\/[^/]+/.test(stripped)) return '受控附件读取接口';
+  if (/^\/knowledge\/share\//.test(stripped)) return '投资笔记公开分享数据接口';
+  if (/^\/stock-selection\/runs\/[^/]+\/candidates/.test(stripped)) return '选股批次候选列表接口';
+  if (/^\/stock-selection\/runs\/[^/]+/.test(stripped)) return '选股批次详情接口';
+  if (/^\/stock-selection\/screen\/stocks\//.test(stripped)) return '单只股票选股详情接口';
   if (/^\/(?:stock-analysis|bond-analysis|security-hub)\//.test(stripped) || /^\/(?::code|\d{5}\.HK|\d{6}(?:\.(?:SH|SZ|BJ))?)(?:\/|$)/i.test(stripped)) {
-    return '证券分析与财报数据接口（' + route + '）';
+    return '证券分析与财报数据接口';
   }
-  if (/^\/analytics\//.test(stripped)) return '后台运营分析接口（' + route + '）';
-  if (/^\/jobs\//.test(stripped)) return '后台任务调度接口（' + route + '）';
-  if (/^\/membership\//.test(stripped)) return '会员管理接口（' + route + '）';
-  if (route.indexOf('/api/admin/') === 0) return '后台管理接口（' + route + '）';
-  if (route.indexOf('/api/') === 0) return '业务接口（' + route + '）';
-  if (/\.(?:php|sql|env|zip|tar|gz|bak|yml|yaml|ini|log|msi)$/i.test(route) || /^\/(?:\.env|\.git|wp-|actuator\/|vendor\/|xampp\/)/i.test(route)) {
-    return '无效扫描探测请求（' + route + '）';
+  if (/^\/analytics\//.test(stripped)) return '后台运营分析接口';
+  if (/^\/jobs\//.test(stripped)) return '后台任务调度接口';
+  if (/^\/membership\//.test(stripped)) return '会员管理接口';
+  if (route.indexOf('/api/admin/') === 0) return '后台管理接口';
+  if (route.indexOf('/api/') === 0) return '业务接口';
+  if (/\.(?:php|sql|env|zip|tar|gz|bak|yml|yaml|ini|log|msi)$/i.test(route) || /^\/(?:\.env|\.git|wp-|actuator\/|vendor\/|xampp\/)/.test(route)) {
+    return '无效扫描探测请求';
   }
-  return '其他页面或路径（' + route + '）';
+  return '其他页面或路径';
 }
 function analyticsBudgetRisk(value) {
   var percent = Number(value);
@@ -324,11 +396,17 @@ function analyticsEsc(value) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
+// 系统健康里的计数固定用普通千分位，不跟随个人中心的「金额万分位」显示设置（线上反馈 #295）。
 function analyticsNum(value) {
   var n = Number(value);
   if (!Number.isFinite(n)) return '--';
-  if (typeof fmtGroupedNumber === 'function') return fmtGroupedNumber(n, 2, { trimZeros: true });
-  return String(Math.round(n * 100) / 100);
+  var rounded = Math.round(n * 100) / 100;
+  var text = String(rounded);
+  var sign = '';
+  if (text.charAt(0) === '-') { sign = '-'; text = text.slice(1); }
+  var parts = text.split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return sign + parts.join('.');
 }
 function analyticsDurationText(sec) {
   var n = Number(sec);
@@ -1066,24 +1144,33 @@ function analyticsHealthHtml(data) {
   var budgetRows = (data.budgets || []).map(function (x) {
     var percent = x.usage_percent == null ? Number(x.budget_limit) ? Number(x.call_count || 0) * 100 / Number(x.budget_limit) : NaN : Number(x.usage_percent);
     var remaining = x.remaining == null ? Math.max(Number(x.budget_limit || 0) - Number(x.call_count || 0), 0) : x.remaining;
-    return [analyticsEsc(analyticsLabel(ANALYTICS_SOURCE_LABELS, x.source, x.source && /^(test|debug)_guard_/.test(x.source) ? '测试记录' : '其他来源')), analyticsEsc(analyticsLabel(ANALYTICS_API_LABELS, x.api_name, '其他接口')), analyticsEsc(analyticsLabel(ANALYTICS_CREDENTIAL_LABELS, x.credential_profile, '其他凭据')), analyticsEsc(analyticsLabel(ANALYTICS_WINDOW_LABELS, x.window_type, '其他周期') + '/' + x.window_key), analyticsNum(x.budget_limit), analyticsNum(x.call_count), analyticsNum(remaining), Number.isFinite(percent) ? percent.toFixed(1) + '%' : '--', analyticsBudgetRisk(percent)];
+    var sourceApi = analyticsCircuitSourceAndApi(x);
+    return [analyticsEsc(sourceApi[0]), analyticsEsc(sourceApi[1]), analyticsEsc(analyticsLabel(ANALYTICS_CREDENTIAL_LABELS, x.credential_profile, '其他凭据')), analyticsEsc(analyticsLabel(ANALYTICS_WINDOW_LABELS, x.window_type, '其他周期') + '/' + x.window_key), analyticsNum(x.budget_limit), analyticsNum(x.call_count), analyticsNum(remaining), Number.isFinite(percent) ? percent.toFixed(1) + '%' : '--', analyticsBudgetRisk(percent)];
   });
   var circuitRows = (data.circuits || []).map(function (x) {
-    return [analyticsEsc(analyticsLabel(ANALYTICS_SOURCE_LABELS, x.source, x.source && /^(test|debug)_guard_/.test(x.source) ? '测试记录' : '其他来源')), analyticsEsc(analyticsLabel(ANALYTICS_API_LABELS, x.api_name, '其他接口')), analyticsCircuitStatus(x), analyticsCircuitRecovery(x), analyticsEsc(analyticsLabel(ANALYTICS_ERROR_LABELS, x.error_code, '上游接口异常'))];
+    var sourceApi = analyticsCircuitSourceAndApi(x);
+    var scope = String(x.api_name || '') === '*'
+      ? '该来源的全部接口曾暂停请求；到达恢复时间后，下次调用会自动探测，成功即恢复'
+      : '仅影响这个具体接口；到达恢复时间后，下次调用会自动探测，成功即恢复';
+    var detail = String(x.detail == null ? '' : x.detail).trim();
+    return [analyticsEsc(sourceApi[0]), analyticsEsc(sourceApi[1]), analyticsCircuitStatus(x), analyticsDate(x.opened_at), analyticsCircuitRecovery(x), analyticsEsc(analyticsLabel(ANALYTICS_ERROR_LABELS, x.error_code, '上游接口异常')), analyticsEsc(detail || '--'), analyticsEsc(scope)];
   });
   return '<div class="analytics-meta">统计范围：' + analyticsEsc(analyticsRangeLabel(data.range)) + ' · ' + analyticsCoverage(data) + '</div><div class="analytics-grid-2">' + analyticsSection('采集配置', analyticsTable(['项目', '状态'], configRows)) + analyticsSection('事件数据', analyticsTable(['项目', '数值'], eventRows)) + '</div>' +
     analyticsSection('运行采样覆盖与依赖', analyticsTable(['项目', '数值'], coverageRows)) +
     analyticsSection('金融数据分区', analyticsTable(['数据集', '范围', '最早日期', '最新日期', '状态', '最新分区行数'], (data.datasets || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_DATASET_LABELS, x.dataset_code, '其他数据集')), analyticsEsc(analyticsScopeLabel(x.scope_key)), analyticsEsc(x.earliest_data_as_of || '--'), analyticsEsc(x.latest_data_as_of || x.data_as_of || x.partition_key || '--'), x.is_stale ? '陈旧：' + analyticsEsc(x.stale_reason) : '正常', analyticsNum(x.row_count)]; }))) +
     '<div class="analytics-grid-2">' + analyticsSection('质量问题', analyticsTable(['数据集', '状态', '级别', '数量'], (data.quality || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_DATASET_LABELS, x.dataset_code, '其他数据集')), analyticsEsc(analyticsLabel(ANALYTICS_QUALITY_STATUS_LABELS, x.status, analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态'))), analyticsEsc(analyticsLabel(ANALYTICS_SEVERITY_LABELS, x.severity, '其他级别')), analyticsNum(x.count)]; }))) + analyticsSection('任务槽位', analyticsTable(['状态', '数量'], (data.jobs || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态')), analyticsNum(x.count)]; }))) + '</div>' +
     '<div class="analytics-grid-2">' + analyticsSection('待处理告警', analyticsTable(['状态', '级别', '数量'], (data.alerts || []).map(function (x) { return [analyticsEsc(analyticsLabel(ANALYTICS_STATUS_LABELS, x.status, '其他状态')), analyticsEsc(analyticsLabel(ANALYTICS_SEVERITY_LABELS, x.severity, '其他级别')), analyticsNum(x.count)]; }))) + analyticsSection('预算预警（当前窗口，使用率≥80%）', analyticsTable(['来源', '接口', '凭据', '窗口', '预算上限', '已消耗', '剩余', '使用率', '风险'], budgetRows, '当前没有达到预警阈值的预算')) + '</div>' +
-    analyticsSection('当前已触发的接口保护（暂停请求）', analyticsTable(['来源', '接口', '状态', '预计恢复', '触发原因'], circuitRows, '当前没有触发接口保护')) +
+    analyticsSection('当前已触发的接口保护（暂停请求）', analyticsTable(['来源', '接口', '状态', '触发时间', '预计恢复', '触发原因', '触发详情', '影响范围'], circuitRows, '当前没有触发接口保护')) +
     '<details class="analytics-legend-details"><summary>查看指标口径与预算保护说明</summary><div class="analytics-legend-body">' +
     analyticsSection('预算与接口保护指标说明', analyticsTable(['指标', '含义'], [
       ['预算上限', '当前来源、接口、凭据在该分钟或当天允许的最大外部调用次数。'],
       ['已消耗', '当前预算窗口已经使用的外部调用次数。'],
       ['剩余', '预算上限减去已消耗，最低显示为 0；为 0 表示当前窗口已用尽。'],
       ['使用率/风险', '达到 80% 列入预警，达到 90% 标记高风险，达到 100% 表示已用尽。'],
-      ['接口保护（熔断）', '上游限流、额度用尽、认证失败等异常触发保护后，系统会暂时停止继续请求。']
+      ['接口保护（熔断）', '某个外部接口连续报错（限流、额度用尽、参数或权限异常）时，系统暂时停止再请求它，避免拖慢全站；表中只列出还没恢复的记录。'],
+      ['触发时间 / 预计恢复', '触发时间是系统第一次暂停该接口的时间；预计恢复是允许再次试探的时间。到达时间后，下次真正调用该接口会自动试一次，成功就自动解除保护；如果此后一直没有调用，记录会一直留到下次调用。'],
+      ['触发原因', '额度已用尽 = 上游明确提示该接口当前周期额度用完；访问频率过高 = 上游限流；认证失败/权限不足 = 凭据或接口权限异常；网络错误/请求超时 = 上游没有正常响应。'],
+      ['触发详情 / 影响范围', '触发详情是上游返回的原始说明；影响范围只限这一行写明的来源和接口，其他来源和接口不受影响，也不会让全站停摆。']
     ])) +
     analyticsSection('数据健康指标说明', analyticsTable(['指标', '含义'], [
       ['事件数', '选定时间范围内收到的匿名统计事件总量，不等于访问人数。'],

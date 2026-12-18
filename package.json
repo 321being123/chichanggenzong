@@ -1,7 +1,7 @@
 {
   "name": "portfolio-server",
-  "version": "0.9.6.50",
-  "appVersion": "0.9.6.50",
+  "version": "0.9.6.51",
+  "appVersion": "0.9.6.51",
   "description": "存在小站 - 后端服务",
   "main": "server.js",
   "scripts": {

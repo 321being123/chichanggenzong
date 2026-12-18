@@ -86,13 +86,16 @@ async function applyExtracted(item) {
         WHERE source_url = $1 AND event_type = 'implemented' AND revision_floor_price IS NULL`,
       [item.source_url, floor, floorReached(item.price_after, floor), JSON.stringify(priceChange)]
     );
+    // analytics.convertible_bond_announcement_history 是跨表 UNION 视图，不可直接 UPDATE；
+    // price_change 事实的底座是 fundamental.convertible_bond_price_changes，
+    // 其来源链接放在 raw_payload.url / raw_payload.source_url。
     const history = await client.query(
-      `UPDATE analytics.convertible_bond_announcement_history
+      `UPDATE fundamental.convertible_bond_price_changes
           SET raw_payload = COALESCE(raw_payload, '{}'::jsonb)
                 || jsonb_build_object('revision_floor_price', $2::numeric)
                 || CASE WHEN $3::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('proposal_date', $3::text) END
                 || CASE WHEN $4::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('meeting_date', $4::text) END
-        WHERE source_url = $1 AND fact_type = 'price_change'
+        WHERE COALESCE(raw_payload->>'url', raw_payload->>'source_url', '') = $1
           AND COALESCE((raw_payload->>'revision_floor_price')::numeric, 0) <= 0`,
       [item.source_url, floor, item.proposal_date || null, item.meeting_date || null]
     );

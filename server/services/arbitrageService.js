@@ -3,6 +3,7 @@
 const { pool } = require('../db');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
 const { readDisplayRealtimeQuotes } = require('../dataAccess/marketDatasets');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 const parser = require('./arbitrageParser');
 const repository = require('../repositories/arbitrageServiceRepository.js');
 const {
@@ -80,7 +81,8 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
     const currentPrice = tQuote ? Number(tQuote.price) : null;
     const refPrice = refQuote ? Number(refQuote.price) : null;
     const rightsPrice = rightsQuote ? Number(rightsQuote.price) : null;
-    const changePct = tQuote ? Number(tQuote.change) : null;
+    const targetTodayChange = tQuote ? todayChangeOf(tQuote) : null;
+    const changePct = targetTodayChange == null ? null : Number(targetTodayChange);
     const quoteTime = tQuote ? tQuote.quote_time : null;
 
     const swapEligible = isSwapEligible(r);
@@ -177,7 +179,7 @@ async function getArbitrageDetail(caseId, username = null) {
     ref_name: cleanSecurityText(c.ref_name),
     rights_name: cleanSecurityText(c.rights_name),
     currentPrice,
-    changePct: targetQuote ? Number(targetQuote.change) : null,
+    changePct: todayChangeOf(targetQuote) == null ? null : Number(todayChangeOf(targetQuote)),
     refPrice: refQuote ? Number(refQuote.price) : null,
     rightsPrice: rightsQuote ? Number(rightsQuote.price) : null,
     quoteTime: targetQuote ? targetQuote.quote_time : null,

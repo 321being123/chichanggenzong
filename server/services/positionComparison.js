@@ -10,6 +10,7 @@ const { pool } = require('../db/connection');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
 const { readDisplayRealtimeQuotes } = require('../dataAccess/marketDatasets');
 const { todayCN, pickMatchedQuote } = require('./market');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 const positionComparisonRepository = require('../repositories/positionComparisonDataRepository.js');
 const { listBenchmarks, loadEffectivePositions } = positionComparisonRepository;
 
@@ -92,7 +93,7 @@ async function estimatePositions(positions, cashInfo, quotes, hkRate) {
       subtype: classifyCode.normalizeSubtype(p.subtype) || '',
       quantity: p.quantity,
       price,
-      change: q && q.change != null ? q.change : null,
+      change: todayChangeOf(q),
       quoteTime: q ? q.quote_time : null,
       quoteSource: q ? q.source : null,
       marketValue,

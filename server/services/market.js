@@ -20,6 +20,7 @@ function readCachedBondQuotes(codes) {
   return require('../dataAccess/marketDatasets').readCachedRealtimeQuotes(canonical);
 }
 const classifyCode = require('../../public/js/code-classify');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 
 // 通用 HTTPS GET（支持 gbk 解码）：网络请求统一走 marketHttpSource 适配器。
 const { httpsGet } = require('./marketHttpSource');
@@ -216,7 +217,7 @@ async function fetchQuoteByCode(code) {
     try {
       const quotes = await (isConvertibleBondCode(c) ? readCachedBondQuotes([c]) : fetchQuotes([c]));
       const quote = pickMatchedQuote(quotes, c, tsCode);
-      return quote ? { price: quote.price, name: quote.name || normalizeCode(c), code: normalizeCode(c), change: quote.change, quote_time: quote.quote_time, source: quote.source } : null;
+      return quote ? { price: quote.price, name: quote.name || normalizeCode(c), code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source } : null;
     } catch (_) {
       return null;
     }
@@ -231,7 +232,7 @@ async function fetchQuoteByCode(code) {
     // 腾讯限流、熔断或临时网络失败时继续走 Tushare 日线回退。
   }
   if (liveQuote) {
-    return { price: liveQuote.price, name: liveQuote.name || c, code: normalizeCode(c), change: liveQuote.change, quote_time: liveQuote.quote_time, source: liveQuote.source };
+    return { price: liveQuote.price, name: liveQuote.name || c, code: normalizeCode(c), change: todayChangeOf(liveQuote), quote_time: liveQuote.quote_time, source: liveQuote.source };
   }
 
   // 腾讯临时不可用时，保留原 Tushare 日线回退；辅助数据失败不阻断请求。
@@ -242,7 +243,8 @@ async function fetchQuoteByCode(code) {
   const d = daily.get(tsCode);
   const name = names.get(tsCode) || '';
   if (d && d.close != null && !isNaN(d.close)) {
-    return { price: d.close, name, code: c, change: (d.pct_chg != null && !isNaN(d.pct_chg)) ? d.pct_chg : null,
+    const dailyChange = d.pct_chg != null && !isNaN(d.pct_chg) ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }) : null;
+    return { price: d.close, name, code: c, change: dailyChange,
       quote_time: d.quote_time || null, source: 'tushare_daily' };
   }
   // 有名称但无价格（停牌/数据延迟）：尝试腾讯 fallback
@@ -250,7 +252,7 @@ async function fetchQuoteByCode(code) {
     try {
       const quotes = await fetchQuotes([c]);
       const quote = pickMatchedQuote(quotes, c, tsCode);
-      if (quote) return { price: quote.price, name: name || quote.name || c, code: normalizeCode(c), change: quote.change, quote_time: quote.quote_time, source: quote.source };
+      if (quote) return { price: quote.price, name: name || quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
     } catch (_) {}
     // fallback 也拿不到价格：仅返回名称（供前端自动填充）
     return { price: null, name, code: c, change: null };
@@ -259,7 +261,7 @@ async function fetchQuoteByCode(code) {
   try {
     const quotes = await fetchQuotes([c]);
     const quote = quotes.get(normalizeCode(c));
-    if (quote) return { price: quote.price, name: quote.name || c, code: normalizeCode(c), change: quote.change, quote_time: quote.quote_time, source: quote.source };
+    if (quote) return { price: quote.price, name: quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
   } catch (_) {}
   return null;
 }
@@ -283,12 +285,17 @@ async function fetchQuotesByCodes(codes, options = {}) {
     fetchQuotes(stockCodes.concat(fundCodes, liveBondCodes, hkCodes), options).catch(() => new Map()),
     readCachedBondQuotes(bondCodes).catch(() => new Map()),
   ]);
+  const today = todayCN();
   stockCodes.forEach(c => {
     const ts = toTsCode(c);
     const d = daily.get(ts);
     const quote = pickMatchedQuote(tencent, c, ts);
     const price = quote ? quote.price : (d ? d.close : null);
-    const change = quote && quote.change != null ? quote.change : (d ? d.pct_chg : null);
+    // 今日涨跌取自实际报价日期：昨日行情被重新抓取或日线缓存跨日时不得冒充今日涨跌。
+    const quoteChange = quote ? todayChangeOf(quote, today) : null;
+    const dailyChange = d && d.pct_chg != null && !isNaN(d.pct_chg)
+      ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }, today) : null;
+    const change = quoteChange != null ? quoteChange : dailyChange;
     result[c] = {
       price: price != null && !isNaN(price) ? price : null,
       name: names.get(ts) || (quote && quote.name) || '', code: c,
@@ -300,9 +307,8 @@ async function fetchQuotesByCodes(codes, options = {}) {
   fundCodes.concat(bondCodes, hkCodes).forEach(c => {
     const ts = toTsCode(c);
     const quote = pickMatchedQuote(tencent, c, ts) || cachedBonds.get(ts);
-    const staleCachedBond = !!(quote && options.force !== true && cachedBonds.has(ts) && quoteDateCN(quote.quote_time) !== todayCN());
     result[c] = quote ? {
-      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: staleCachedBond ? null : quote.change,
+      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote, today),
       quote_time: quote.quote_time, source: quote.source,
     } : { price: null, name: '', code: c, change: null };
   });

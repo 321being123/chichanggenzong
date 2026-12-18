@@ -13,6 +13,7 @@ const { tushareQuery } = require('../services/tushare');
 const { tsRows, normDate } = require('../services/tushareFormat');
 const marketSource = require('../services/marketVolatilitySource');
 const official = require('./adapters/lixingerDatasetAdapter');
+const { withQuoteFreshness } = require('../domain/quoteFreshness');
 
 // 中止类错误码与适配层保持单一来源（验收 V-01）：原来这里只有三种控制码，
 // 适配层新增的 CANCELLED / DEADLINE_EXCEEDED / 权限类被当成"可回退故障"吞掉，
@@ -224,7 +225,7 @@ async function readCachedRealtimeQuotes(codes) {
   const quotes = new Map();
   for (const row of rows) {
     const key = `${row.code}.${String(row.market).toUpperCase()}`;
-    if (!quotes.has(key)) quotes.set(key, row);
+    if (!quotes.has(key)) quotes.set(key, withQuoteFreshness(row));
   }
   return quotes;
 }
@@ -240,9 +241,12 @@ async function readRealtimeQuotes({ codes = [], businessDate = null, force = fal
   // 指定业务日的任务沿用腾讯证据合同，禁止把其他来源写成腾讯收盘价。
   merged.hkPolicy = merged.businessDate ? null : require('./hkStockQuotes');
   const quotes = await require('../services/tencentQuote').fetchTencentQuotes(list, merged);
-  // 统一给每个报价打来源标记：上层按来源落库时用它查来源 id，不再自己写死来源名。
+  // 统一给每个报价打来源标记与报价日期/今日涨跌字段：上层不再各自判断报价是否属于当日。
   for (const [key, value] of quotes) {
-    if (value && !value.source_code) quotes.set(key, { ...value, source_code: value.source || 'tencent' });
+    if (!value) continue;
+    const enriched = withQuoteFreshness(value, merged.businessDate);
+    if (!enriched.source_code) enriched.source_code = enriched.source || 'tencent';
+    quotes.set(key, enriched);
   }
   return quotes;
 }

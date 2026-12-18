@@ -2,6 +2,7 @@ const https = require('https');
 const { loadCache, saveCache } = require('../repositories/tencentQuoteCacheRepository');
 const { withExternalCallGuard } = require('./externalCallGuard');
 const classifyCode = require('../../public/js/code-classify');
+const { withQuoteFreshness } = require('../domain/quoteFreshness');
 const {
   resolveCanonicalCode,
   resolveInstrument,
@@ -313,8 +314,10 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   const codeCount = new Map();
   for (const item of descriptors) codeCount.set(item.code, (codeCount.get(item.code) || 0) + 1);
   descriptors.forEach(item => {
-    const quote = fresh.get(item.symbol) || fresh.get(item.symbol.toLowerCase());
-    if (quote && quote.price > 0) {
+    const rawQuote = fresh.get(item.symbol) || fresh.get(item.symbol.toLowerCase());
+    if (rawQuote && rawQuote.price > 0) {
+      // 统一标注报价日期与今日涨跌：报价日期不是参照业务日（默认今天）时 todayChange 为 null。
+      const quote = withQuoteFreshness(rawQuote, options.businessDate);
       const keys = quoteLookupKeys(item);
       // 同一裸代码命中多个市场/身份（如 000001.SZ 与 000001.SH）时只保留标准键，
       // 禁止裸代码键按写入先后归属其中一只证券。

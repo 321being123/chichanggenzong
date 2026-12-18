@@ -11,6 +11,7 @@ const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess,
   recordQualityIssue, resolveQualityIssue } = require('./datasetCursors');
 const { getLatestCallState } = require('./convertibleBondRedemptionService');
 const { normalizeBondRating } = require('../domain/bondRating');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 const { ANNOUNCEMENT_OVERLAP_DAYS, DAILY_FIELDS, FORMULA_VERSION, accruedPutPrice, addDays, addYears, annualizedRedemptionYield, annualizedVolatility, blackScholesConvertible, cashflowsToDate, couponRowsFromClause, creditDiscountRate, currentInterestYear, currentPutPeriod, derivedDividendYield, earliestPutDate, estimatePutTimeline, fallbackPe, finite, futureTradeCalendar, hasNetAssetFloorClause, instrumentStatus, isoDate, nextPutPeriod, normalizeBondCode, normalizePriceChange, normalizePriceChanges, parseCouponRates, parseMoney, parseTriggerRatio, parseWindow, presentValue, pricePairFromReason, putOpportunityState, remainingYears, resetWindowState, revisionDecision, simplifyClause, termsHash, triggerProgress, yieldToMaturity, yuanToHundredMillion } = require('./convertibleBondAnalysisCore.js');
 const { announcementSourceKey, backfillMissingRatings, ensureStockUniverse, extractNoRevisionPeriods, extractPriceChangeDetails, incrementalStart, isFullReport, latestFinancial, latestFullReport, latestProspectus, loadCachedAnalysisHistory, loadCachedStockValuations, loadExtraData, loadNoRevisionCache, loadPriceChangeCache, loadProspectusCache, loadSafety, loadTrackedDelistedStocks, mergeDailyRows, pythonCandidates, reportPeriod, revisionEventDecision, savePriceChanges, saveProspectusDetails, saveRatingHistory, saveRatingOutlooks, saveReportFundHolding, saveRevisionEvents, sourceIds, syncTrackedStockLifecycle } = require('./convertibleBondAnalysisStore.js');
 const { activeProfile, addTradingDays, announcementDateWindows, backfillBondFirstDayPerformance, backfillBondIssueResults, backfillBondListingLiquidity, backfillCycleGaps, backfillUnderlyingStockMarket, bondGapQueueHash, buildBondGapQueue, classifyBondObjectStatus, collectConvertibleBondAnnouncementMarket, fetchTargetedBondDaily, getRecentOpenDays, isTencentBondWindow, isUnderlyingStockListed, latestFullBondDaily, latestTradeDates, readBondGapQueue, relevantConvertibleBondAnnouncements, resolveConvertibleBondSymbolicLocks, saveAnnouncementHistories, syncConvertibleBondAnnouncementHistories, syncConvertibleBondUniverse, syncConvertibleBondUniverseWithBackfill, writeBondGapQueue } = require('./convertibleBondAnalysisSync.js');
@@ -168,8 +169,8 @@ async function assembleConvertibleBondAnalysis({ tsCode, stockCode, profile, ids
     stock_name: profile.stk_short_name, as_of: isoDate(latestBond.trade_date), refreshed_at: new Date().toISOString(),
     delist_date: isoDate(profile.delist_date),
     is_delisted: Boolean(profile.delist_date && isoDate(profile.delist_date) <= isoDate(new Date())),
-    quote: { bond_price: bondPrice, bond_change_pct: synchronizedLive ? finite(liveBond.change) : finite(latestBond.pct_chg),
-      stock_price: stockPrice, stock_change_pct: synchronizedLive ? finite(liveStock.change) : null,
+    quote: { bond_price: bondPrice, bond_change_pct: synchronizedLive ? finite(todayChangeOf(liveBond)) : finite(latestBond.pct_chg),
+      stock_price: stockPrice, stock_change_pct: synchronizedLive ? finite(todayChangeOf(liveStock)) : null,
       quote_time: synchronizedLive ? liveBond.quote_time : `${isoDate(latestBond.trade_date)}T15:00:00+08:00`,
       source: synchronizedLive ? 'tencent' : 'tushare_close', synchronized: !quotePairMismatched },
     basic: {

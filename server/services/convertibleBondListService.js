@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
 const { readBondQuoteSnapshot, selectBondMarketQuote, stockMarketCode } = require('./convertibleBondQuotes');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 const { getLatestReadablePartition } = require('./datasetPartitions');
 const { getLatestCallStateMap } = require('./convertibleBondRedemptionService');
 const txControl = require('../repositories/transactionControl');
@@ -46,7 +47,7 @@ function withIntradayQuotes(row, quotes) {
   const conversionValue = stockPrice > 0 && convPrice > 0
     ? stockPrice / convPrice * 100 : numberOrNull(row.conversion_value);
   const rawPayload = { ...(row.raw_payload || {}) };
-  if (bondQuote && numberOrNull(bondQuote.change) != null) rawPayload.pct_chg = numberOrNull(bondQuote.change);
+  if (bondQuote && numberOrNull(todayChangeOf(bondQuote)) != null) rawPayload.pct_chg = numberOrNull(todayChangeOf(bondQuote));
   return {
     row: {
       ...row,
@@ -444,8 +445,10 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     const dataStatus = metric.data_status === 'not_calculated' ? 'not_calculated' : missing.length ? 'partial' : 'complete';
     const diagnostics = { ...rawDiagnostics, missing };
     const bondCode = normalizeBondCode(row.canonical_code) || row.canonical_code;
-    const stockChange = live && live.stockQuote && numberOrNull(live.stockQuote.change) != null
-      ? numberOrNull(live.stockQuote.change) / 100
+    const liveStockChange = live && live.stockQuote ? numberOrNull(todayChangeOf(live.stockQuote)) : null;
+    const liveBondChange = live && live.bondQuote ? numberOrNull(todayChangeOf(live.bondQuote)) : null;
+    const stockChange = liveStockChange != null
+      ? liveStockChange / 100
       : numberOrNull(sourceRow.stock_close) != null && numberOrNull(sourceRow.stock_prev_close) > 0
         ? numberOrNull(sourceRow.stock_close) / numberOrNull(sourceRow.stock_prev_close) - 1 : null;
     const rawPct = sourceRow.raw_payload && numberOrNull(sourceRow.raw_payload.pct_chg);
@@ -457,8 +460,8 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
       stock_market_quote: live?.stockQuote || null,
       instrument_id: row.instrument_id, bond_code: bondCode && bondCode.split('.')[0], ts_code: bondCode,
       bond_name: row.bond_short_name || row.instrument_name || bondCode,
-      price: numberOrNull(sourceRow.close), change_pct: live && live.bondQuote && numberOrNull(live.bondQuote.change) != null
-        ? numberOrNull(live.bondQuote.change) / 100 : rawPct == null ? null : rawPct / 100,
+      price: numberOrNull(sourceRow.close), change_pct: liveBondChange != null
+        ? liveBondChange / 100 : rawPct == null ? null : rawPct / 100,
       stock_name: row.stock_name || row.stk_short_name || '', stock_code: row.stock_code || '',
       stock_price: numberOrNull(sourceRow.stock_close), stock_change_pct: stockChange, stock_pb: numberOrNull(row.stock_pb),
       convert_price: numberOrNull(row.current_conv_price), conversion_value: numberOrNull(sourceRow.conversion_value),

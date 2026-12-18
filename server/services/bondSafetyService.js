@@ -1,6 +1,7 @@
 const { pool, tryClaimJob, releaseJob, startJobRun, finishJobRun } = require('../db');
 const { attachBondMarketQuotes } = require('./convertibleBondQuotes');
 const { evaluateBondSafety } = require('./bondSafety');
+const { todayChangeOf } = require('../domain/quoteFreshness');
 const { fetchBondSafetySource, isConfigured } = require('./bondSafetyFetcher');
 const bondSafetyServiceRepository = require('../repositories/bondSafetyServiceRepository.js');
 const { getLatestSnapshot: getLatestSnapshotBase, getPreviousPublishedSnapshot, saveSnapshot } = bondSafetyServiceRepository;
@@ -76,7 +77,7 @@ async function getLatestSnapshot(options = {}) {
       ? stockQuote.price / Number(row.convert_price) * 100 : Number(row.convert_value);
     const premium = price > 0 && conversionValue > 0 ? (price / conversionValue - 1) * 100 : null;
     return { ...row, bond_price: price > 0 ? price : null,
-      change_pct: quote ? quote.change : row.change_pct,
+      change_pct: quote ? todayChangeOf(quote) : row.change_pct,
       convert_value: conversionValue > 0 ? conversionValue : null,
       convert_premium: premium, double_low: premium == null ? null : price + premium };
   }) };

@@ -76,7 +76,7 @@ async function run() {
     global.fetch = (url, ...rest) => {
       if (!/^https:\/\/(stock\.xueqiu\.com|hq\.sinajs\.cn)\//.test(String(url))) return originalFetch(url, ...rest);
       return new Promise(resolve => httpStub(url, {}, res => {
-        res.on('data', body => resolve(new Response(body, { status: res.statusCode })));
+        res.on('data', body => resolve(new globalThis.Response(body, { status: res.statusCode })));
       }));
     };
     mock.timers.enable({ apis: ['Date'], now: Date.parse(at('10:06:00')) });

@@ -246,6 +246,8 @@ async function main() {
     try {
       const win = env.window;
       const doc = env.document;
+      // utils.js 的 todayCN() 会覆盖 globals 注入，这里显式固定参照日，避免测试随真实日期漂移。
+      win.todayCN = () => '2026-12-17';
       if (!win.AppTooltip) doc.dispatchEvent(new win.Event('DOMContentLoaded', { bubbles: true }));
       const sample = {
         cash: 100000,

@@ -79,7 +79,8 @@ async function main() {
     // 2026-11-15 统一估值合同：浏览器收盘写入收口，旧接口返回 409 且不写任何日价。
     assert.ok(accountsRoute.includes('DAILY_PRICE_WRITE_RETIRED'), '关闭浏览器收盘写入时必须返回明确的状态码与提示');
     assert.ok(!accountsRoute.includes('saveDailyPrices(req.session.user'), '旧收盘写接口不得再写 daily_prices');
-    assert.ok(accountsRoute.includes('isCnTradingDate(todayCN())'), '休市日不应读取并展示最近交易日涨跌');
+    assert.ok(accountsRoute.includes('positionChangeMarketsForToday(todayCN())'), '涨跌按内地与香港各自交易日分别判断，休市市场不得展示最近交易日涨跌');
+    assert.ok(!accountsRoute.includes('isCnTradingDate(todayCN())'), '不得再以单一内地交易日跳过全部持仓涨跌');
   });
 
   console.log('\n通过 ' + passed + ' 项');

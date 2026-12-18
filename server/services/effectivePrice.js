@@ -132,7 +132,7 @@ function exchangeOfLabel(value) {
   if (['sh', 'sse', 'shse', '沪市', '上交所', '上海证券交易所', 'kcb', '科创板'].includes(text)) return 'sh';
   if (['sz', 'szse', '深市', '深交所', '深圳证券交易所'].includes(text)) return 'sz';
   if (['bj', 'bse', '京市', '北交所', '北京证券交易所'].includes(text)) return 'bj';
-  if (['hk', 'hkex', '港股', '港交所', '香港交易所', '香港联合交易所'].includes(text)) return 'hk';
+  if (['hk', 'hkex', 'sehk', '港股', '港交所', '香港交易所', '香港联合交易所'].includes(text)) return 'hk';
   return null;
 }
 
@@ -195,6 +195,37 @@ function subjectExchangeOf(subject) {
   return exchangeOfCodeShape(subject && subject.code, subject && subject.name);
 }
 
+function exchangeFromCanonicalSuffix(canonicalCode) {
+  const match = String(canonicalCode || '').trim().toUpperCase().match(/\.(SH|SZ|BJ|HK)$/);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function exchangeFromIdentifierValue(value) {
+  const text = String(value || '').trim().toUpperCase();
+  const prefix = text.match(/^(SH|SZ|BJ|HK)(?=\d)/);
+  if (prefix) return prefix[1].toLowerCase();
+  const suffix = text.match(/\.(SH|SZ|BJ|HK)$/);
+  if (suffix) return suffix[1].toLowerCase();
+  return null;
+}
+
+// 主档交易所列可能被历史错误写入（2026-12-18 生产实测 49 只港股 .HK 被登记为 SZSE）。
+// 身份交易所必须综合规范代码后缀、市场列、币种与供应商代码映射交叉核对，单一字段不裁决；
+// 证据冲突且无法裁决时返回 null，让候选保持无法确认而不是猜成另一只证券。
+function resolveInstrumentExchange(row, identifiers) {
+  const scores = new Map();
+  const add = (ex, weight) => { if (ex) scores.set(ex, (scores.get(ex) || 0) + weight); };
+  add(exchangeFromCanonicalSuffix(row && row.canonical_code), 4);
+  add(exchangeOfLabel(row && row.market), 2);
+  add(String(row && row.currency_code || '').trim().toUpperCase() === 'HKD' ? 'hk' : null, 2);
+  for (const item of identifiers || []) add(exchangeFromIdentifierValue(item.value), 2);
+  add(exchangeOfLabel(row && row.exchange_code), 1);
+  if (!scores.size) return null;
+  const ranked = [...scores.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length > 1 && ranked[0][1] === ranked[1][1]) return null;
+  return ranked[0][0];
+}
+
 function buildInstrumentIndex(rows) {
   const byId = new Map();
   for (const row of rows || []) {
@@ -207,9 +238,15 @@ function buildInstrumentIndex(rows) {
         canonicalCode: String(row.canonical_code || '').trim().toUpperCase(),
         name: String(row.name || ''),
         assetClass: String(row.asset_class || '').trim().toLowerCase(),
-        exchange: exchangeOfLabel(row.exchange_code) || exchangeOfLabel(row.market),
+        exchange: null,
         digits: String(row.canonical_code || '').replace(/\D/g, ''),
         identifiers: [],
+        evidenceRow: {
+          canonical_code: row.canonical_code,
+          market: row.market,
+          exchange_code: row.exchange_code,
+          currency_code: row.currency_code,
+        },
       };
       byId.set(id, inst);
     }
@@ -221,7 +258,12 @@ function buildInstrumentIndex(rows) {
       });
     }
   }
-  return [...byId.values()];
+  const instruments = [...byId.values()];
+  for (const inst of instruments) {
+    inst.exchange = resolveInstrumentExchange(inst.evidenceRow, inst.identifiers);
+    delete inst.evidenceRow;
+  }
+  return instruments;
 }
 
 function resolveSubjectIdentity(subject, instruments) {

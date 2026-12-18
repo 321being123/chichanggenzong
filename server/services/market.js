@@ -2,7 +2,7 @@
 const { pool } = require('../db/connection');
 const CoreDate = require('../../public/shared/core-date.js');
 const { tushareQuery } = require('./tushare');
-const { isCnTradingDate, getMarketState } = require('./marketState');
+const { isCnTradingDate, getMarketState, shanghaiDateTime } = require('./marketState');
 const repository = require('../repositories/marketRepository.js');
 const {
   isConvertibleBondCode,
@@ -318,10 +318,36 @@ function todayCN() {
   return CoreDate.todayInZone('Asia/Shanghai');
 }
 
+// 今日涨跌的展示市场范围：A 股与港股各按自己的交易日历分别判定，
+// 内地休市、香港开市时仍取港股行情；香港日历缺失（unknown）不算开市，不把未知状态当交易日。
+async function positionChangeMarketsForToday(date, now = new Date()) {
+  const cn = isCnTradingDate(date);
+  let hk = false;
+  try {
+    const clock = shanghaiDateTime(now).time;
+    const state = await getMarketState({ market: 'HK', businessDate: date, time: clock });
+    hk = Boolean(state && state.status === 'open');
+  } catch (_) {
+    hk = false;
+  }
+  return { CN: Boolean(cn), HK: hk };
+}
+
+// 持仓所属市场（.HK 后缀、5 位港股代码、港股 market/subtype 或港币报价均属港股）。
+function holdingMarketOf(position) {
+  if (!position) return 'CN';
+  const code = String(position.code || '').trim();
+  if (/\.HK$/i.test(code) || /^\d{5}$/.test(code)) return 'HK';
+  if (classifyCode.isHkMarketOrSubtype(position)) return 'HK';
+  if (String(position.quoteCurrency || position.quote_currency || '').toUpperCase() === 'HKD') return 'HK';
+  return 'CN';
+}
+
 module.exports = {
   httpsGet, tushareQuery, tsRows, toTsCode,
   ensureTsNames, ensureTsDaily, ensureTsRealtime,
   withSingleFlight, NEG_TTL_MS,
   fetchQuoteByCode, fetchQuotesByCodes, pickMatchedQuote, tsDateStr, normDate, todayCN,
   quoteDateCN, isCnTradingDate, validateDailyPriceBatch, normalizeDailyQuoteRow,
+  positionChangeMarketsForToday, holdingMarketOf,
 };

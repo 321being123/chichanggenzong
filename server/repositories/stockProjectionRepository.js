@@ -22,7 +22,10 @@ async function ensureMaster(client, tsCode, sources, metadata) {
     legacy = current ? { ...current, industry: current.data?.industry || '' } : null;
   }
   if (!legacy) throw new Error(`缺少证券基础资料：${tsCode}`);
-  const raw = legacy.data || {}, exchange = tsCode.endsWith('.SH') ? 'SSE' : tsCode.endsWith('.BJ') ? 'BSE' : 'SZSE';
+  // 交易所必须随规范代码后缀走：.HK 是港交所，不能落到深交所默认分支。
+  const raw = legacy.data || {}, exchange = tsCode.endsWith('.SH') ? 'SSE'
+    : tsCode.endsWith('.BJ') ? 'BSE'
+    : tsCode.endsWith('.HK') ? 'HKEX' : 'SZSE';
   const currency = tsCode.endsWith('.HK') ? 'HKD' : 'CNY', assetClass='stock';
   const marketCode = (legacy.market === 'CN' || legacy.market === 'HK') ? legacy.market : (tsCode.endsWith('.HK') ? 'HK' : 'CN');
   const master = await ensureInstrumentIdentity({ canonicalCode: tsCode, name: legacy.name || '', assetClass, market: marketCode, exchangeCode: exchange, currencyCode: currency, listDate: asDate(legacy.list_date), status: 'listed', rawData: raw, companyName: legacy.name || tsCode }, client.query.bind(client));

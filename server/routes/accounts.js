@@ -14,7 +14,7 @@ const { buildPositionExport } = require('../services/positionExport');
 const { withTransaction } = require('../db/transaction');
 const accountsRepository = require('../repositories/accountsRepository');
 const navImportRepository = require('../repositories/navImportRepository');
-const { fetchQuotesByCodes, todayCN, isCnTradingDate, toTsCode } = require('../services/market');
+const { fetchQuotesByCodes, todayCN, toTsCode, positionChangeMarketsForToday, holdingMarketOf } = require('../services/market');
 const { recomputeNav, ensureTradeClosePrice } = require('../jobs/replayNav');
 const { getValuationByCodes } = require('../services/convertibleBondValuationService');
 const { applyPrivateCache } = require('../middleware/publicCache');
@@ -392,14 +392,19 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
   if (result.positions && result.positions.length > 0) {
     result.changes = {};
     const codes = result.positions.map(p => p.code).filter(Boolean);
-    // 休市日不读取并展示最近交易日涨跌，避免把旧行情误标成“今日涨跌”。
-    if (isCnTradingDate(todayCN())) {
+    // 按各市场自身交易日历分别取涨跌：内地休市、香港开市时仍取港股行情；
+    // 休市市场不展示其最近交易日涨跌，避免把旧行情误标成“今日涨跌”。
+    const changeMarkets = await positionChangeMarketsForToday(todayCN());
+    if (changeMarkets.CN || changeMarkets.HK) {
       // 所有持仓一次批量取行情，避免按证券逐只访问上游。
       try {
         const quotes = await fetchQuotesByCodes(codes);
-        codes.forEach(code => {
-          const q = quotes[code];
-          if (q && q.change != null) result.changes[code] = q.change;
+        result.positions.forEach(p => {
+          if (!p || !p.code) return;
+          const market = holdingMarketOf(p);
+          if (!changeMarkets[market]) return;
+          const q = quotes[p.code];
+          if (q && q.change != null) result.changes[p.code] = q.change;
         });
       } catch (e) {}
     }

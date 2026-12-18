@@ -409,11 +409,6 @@ router.get('/jobs/data-quality', requirePermission('jobs.read'), asyncHandler(as
     throw err;
   }
 }));
-// P2 行情来源监控（只读汇总，复用行情缓存与外部接口熔断证据）
-router.get('/jobs/quote-sources', requirePermission('jobs.read'), asyncHandler(async (req, res) => {
-  const quoteSourceMonitorService = require('../application/quoteSourceMonitorService');
-  res.json(await quoteSourceMonitorService.getQuoteSourceMonitor());
-}));
 router.get('/jobs/health', asyncHandler(async (req, res) => {
   const overview = await getJobOverview();
   res.json({ ok: Boolean(overview.health && overview.health.schedulerOnline), ...overview.health, today: overview.today });

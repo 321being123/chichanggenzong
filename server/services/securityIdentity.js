@@ -620,12 +620,26 @@ function isCleanSecurityName(value) {
   return Boolean(name) && name.length <= 20 && !DIRTY_NAME_CHARS.test(name);
 }
 
+// 主档交易所按规范代码后缀归一：.HK 永远是港交所，传入冲突值（历史错误或上游字段）
+// 不写入主档；其它市场无后缀时保留调用方给出的交易所。
+const EXCHANGE_BY_CANONICAL_SUFFIX = { SH: 'SSE', SZ: 'SZSE', BJ: 'BSE', HK: 'HKEX' };
+const EXCHANGE_CODE_ALIASES = { SEHK: 'HKEX', HK: 'HKEX', SSE: 'SSE', SHSE: 'SSE', SZSE: 'SZSE', BSE: 'BSE', BJ: 'BSE' };
+
+function normalizeInstrumentExchangeCode(canonicalCode, market, exchangeCode) {
+  const suffix = (String(canonicalCode || '').trim().toUpperCase().match(/\.(SH|SZ|BJ|HK)$/) || [])[1];
+  if (suffix) return EXCHANGE_BY_CANONICAL_SUFFIX[suffix];
+  if (String(market || '').trim().toUpperCase() === 'HK') return 'HKEX';
+  const text = String(exchangeCode || '').trim();
+  return EXCHANGE_CODE_ALIASES[text.toUpperCase()] || text;
+}
+
 // 统一主档写入口：所有新增证券先写 core.instruments，再写供应商映射及公司-证券关系。
 // executor 可传事务 client.query，保证主档、公司和映射同一事务提交。
 async function ensureInstrumentIdentity({ canonicalCode, name = '', assetClass = 'stock', market = 'CN', exchangeCode = '', currencyCode = 'CNY', listDate = null, status = 'listed', rawData = {}, companyName = null, relationType = 'issued_by', identifiers = [] } = {}, executor) {
   const canonical = canonicalizeSecurityCode(canonicalCode, assetClass);
   if (!canonical) throw new Error('证券主档缺少 canonicalCode');
   const safeName = isCleanSecurityName(name) ? String(name).trim() : '';
+  const safeExchangeCode = normalizeInstrumentExchangeCode(canonical, market, exchangeCode);
   const query = executor || pool.query.bind(pool);
   const instrumentResult = await query(
     `INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,currency_code,list_date,status,raw_data)
@@ -645,7 +659,7 @@ async function ensureInstrumentIdentity({ canonicalCode, name = '', assetClass =
               END,
        raw_data=core.instruments.raw_data || EXCLUDED.raw_data,updated_at=now()
      RETURNING instrument_id,canonical_code,name`,
-    [canonical, safeName, assetClass, market, exchangeCode, currencyCode, listDate || null, status, JSON.stringify(rawData || {})]
+    [canonical, safeName, assetClass, market, safeExchangeCode, currencyCode, listDate || null, status, JSON.stringify(rawData || {})]
   );
   const instrument = instrumentResult.rows[0];
   if (!instrument) throw new Error(`证券主档写入失败：${canonical}`);

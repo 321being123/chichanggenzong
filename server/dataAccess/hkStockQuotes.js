@@ -1,6 +1,7 @@
 'use strict';
 
-// 这里只接收已由身份服务确定的港股个股，供应商前缀不进入主档或缓存键。
+// 接收已由统一主档确定身份的港股个股/三个港股指数及 A 股个股/常见境内指数；
+// 供应商前缀不进入主档或缓存键，普通读取仅按缺口补取，未准入品种不改来源。
 const { withExternalCallGuard } = require('../services/externalCallGuard');
 const { saveCache } = require('../repositories/tencentQuoteCacheRepository');
 const { todayInZone } = require('../../public/shared/core-date');
@@ -12,29 +13,57 @@ function number(value) {
   return Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
+function xueqiuRequestSymbol(symbol) {
+  const code = String(symbol || '').slice(2);
+  return /^\d{5}$/.test(code) ? code : String(symbol || '').toUpperCase();
+}
+
+function xueqiuCanonicalSymbol(raw) {
+  const text = String(raw || '').trim();
+  if (/^\d{5}$/.test(text)) return 'hk' + text;
+  if (/^HK\d{5}$/i.test(text)) return 'hk' + text.slice(2);
+  if (/^HK[A-Z]+$/i.test(text)) return 'hk' + text.slice(2).toUpperCase();
+  if (/^(SH|SZ|BJ)\d{6}$/i.test(text)) return text.slice(0, 2).toLowerCase() + text.slice(2);
+  return null;
+}
+
+function sinaRequestSymbol(symbol) {
+  return /^hk/.test(symbol) ? 'rt_' + symbol : symbol;
+}
+
 const providers = [
   {
     source: 'xueqiu',
     url: symbols => 'https://stock.xueqiu.com/v5/stock/realtime/quotec.json?symbol=' +
-      symbols.map(s => s.slice(2)).join(','),
+      symbols.map(xueqiuRequestSymbol).join(','),
     referer: 'https://xueqiu.com/', encoding: 'utf8',
     parse(text, add) {
       for (const row of JSON.parse(text).data || []) {
+        const symbol = xueqiuCanonicalSymbol(row.symbol);
         const time = number(row.timestamp);
-        if (time >= 1e12 && time <= Date.now()) {
-          add('hk' + row.symbol, row.name, row.current, row.percent, new Date(time).toISOString());
+        if (symbol && time >= 1e12 && time <= Date.now()) {
+          add(symbol, row.name, row.current, row.percent, new Date(time).toISOString());
         }
       }
     },
   },
   {
     source: 'sina',
-    url: symbols => 'https://hq.sinajs.cn/list=' + symbols.map(s => 'rt_' + s).join(','),
+    url: symbols => 'https://hq.sinajs.cn/list=' + symbols.map(sinaRequestSymbol).join(','),
     referer: 'https://finance.sina.com.cn/', encoding: 'gbk',
     parse(text, add) {
-      for (const [, symbol, data] of text.matchAll(/var hq_str_rt_(hk\d{5})="([^"]*)"/g)) {
+      for (const [, symbol, data] of text.matchAll(/var hq_str_rt_(hk[0-9A-Za-z]+)="([^"]*)"/g)) {
         const p = data.split(',');
         add(symbol, p[1], p[6], p[8], parseQuoteTime(p[17] + ' ' + p[18]));
+      }
+      for (const [, symbol, data] of text.matchAll(/var hq_str_((?:sh|sz|bj)[0-9]{6})="([^"]*)"/g)) {
+        const p = data.split(',');
+        const price = number(p[3]);
+        const prevClose = number(p[2]);
+        const pct = price != null && prevClose != null && prevClose > 0
+          ? Number((((price - prevClose) / prevClose) * 100).toFixed(2))
+          : null;
+        add(symbol, p[0], price, pct, parseQuoteTime(p[30] + ' ' + p[31]));
       }
     },
   },
@@ -64,7 +93,8 @@ async function supplement(provider, symbols, day) {
         const time = Date.parse(quote_time);
         if (!symbols.includes(symbol) || !(price > 0) || !(time <= Date.now())) return;
         if (rows.has(symbol) && Date.parse(rows.get(symbol).quote_time) >= time) return;
-        rows.set(symbol, { source, symbol, code: symbol.slice(2), market: 'hk',
+        rows.set(symbol, { source, symbol, code: symbol.slice(2),
+          market: /^hk/.test(symbol) ? 'hk' : symbol.slice(0, 2),
           name: name || '', price, change: number(pct), quote_time });
       });
       return rows;

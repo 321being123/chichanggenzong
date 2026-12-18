@@ -9,7 +9,8 @@ async function loadCache(symbols, sources = [SOURCE]) {
       `SELECT DISTINCT ON (symbol) symbol, source, code, market, name, price, change_pct, quote_time, fetched_at
          FROM market_quote_cache WHERE source = ANY($1::text[]) AND symbol = ANY($2::text[])
           AND ((source = 'tencent' AND symbol !~ '^hk[0-9]{5}$') OR
-               (symbol ~ '^hk[0-9]{5}$' AND market = 'hk' AND symbol = 'hk' || code
+               ((symbol ~ '^hk[0-9]{5}$' OR symbol IN ('hkHSI','hkHSCEI','hkHSTECH') OR symbol ~ '^(sh|sz|bj)[0-9]{6}$')
+                AND market = left(symbol, 2) AND symbol = left(symbol, 2) || code
                 AND price > 0 AND quote_time <= now()))
         ORDER BY symbol, quote_time DESC NULLS LAST, fetched_at DESC, source`,
       [sources, symbols]

@@ -31,7 +31,10 @@ function describeTencentCode(rawCode) {
     market = info && info.market === 'kcb' ? 'sh' : (info && info.market) || '';
   }
   if (!['sh', 'sz', 'bj', 'hk'].includes(market)) return null;
-  const normalized = market === 'hk' ? code.padStart(5, '0') : code.padStart(6, '0');
+  // 港股字母指数（HSI/HSCEI/HSTECH）不是五码规则的数字证券，不能 padStart 成 00HSI。
+  const normalized = market === 'hk'
+    ? (/^\d+$/.test(code) ? code.padStart(5, '0') : code.toUpperCase())
+    : code.padStart(6, '0');
   return { code: normalized, market, symbol: market + normalized };
 }
 
@@ -54,18 +57,23 @@ function parseQuoteTime(value) {
   if (/^\d{14}$/.test(text)) {
     return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}+08:00`;
   }
-  const hk = text.match(/^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+  const hk = text.match(/^(\d{4})[-/](\d{2})[-/](\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
   return hk ? `${hk[1]}-${hk[2]}-${hk[3]}T${hk[4]}:${hk[5]}:${hk[6]}+08:00` : null;
 }
 
 const isHkStock = symbol => /^hk\d{5}$/.test(symbol);
+// 仅这三个港股指数使用实时前缀 r_hk 与备源；其他港股字母代码不因本规则改变来源。
+const HK_INDEX_QUOTE_SYMBOLS = new Set(['hkHSI', 'hkHSCEI', 'hkHSTECH']);
+const isHkIndexSymbol = symbol => HK_INDEX_QUOTE_SYMBOLS.has(String(symbol || ''));
+const isHkRealtimeSymbol = symbol => isHkStock(symbol) || isHkIndexSymbol(symbol);
 
 function normalizeTencentSymbol(rawSymbol) {
   const s = String(rawSymbol || '').trim();
-  if (/^r_hk\d{5}$/i.test(s)) return s.slice(2).toLowerCase();
-  const hkAlpha = s.match(/^hk([a-zA-Z]+)$/i);
+  const stripped = /^r_/i.test(s) ? s.slice(2) : s;
+  const hkAlpha = stripped.match(/^hk([a-zA-Z]+)$/i);
   if (hkAlpha) return 'hk' + hkAlpha[1].toUpperCase();
-  return s.toLowerCase();
+  if (/^r_hk\d{5}$/i.test(s)) return s.slice(2).toLowerCase();
+  return stripped.toLowerCase();
 }
 
 const INDEX_QUOTE_DESCRIPTORS = new Map([
@@ -91,6 +99,27 @@ const INDEX_QUOTE_DESCRIPTORS = new Map([
   ['HSTECH', { code: 'HSTECH', market: 'hk', symbol: 'hkHSTECH' }],
 ]);
 
+// 常见指数 7 个境内指数的实时代码白名单（与常见指数目录一致）。
+const CN_INDEX_QUOTE_SYMBOLS = new Set([...INDEX_QUOTE_DESCRIPTORS.values()]
+  .filter(item => ['sh', 'sz', 'bj'].includes(item.market))
+  .map(item => item.symbol));
+
+// 备源只准入 A 股个股（沪深北/科创板/创业板）与常见境内指数；转债、基金等品种尚未逐源实测，不改来源。
+function isCnStockSymbol(symbol) {
+  const match = /^(sh|sz|bj)(\d{6})$/.exec(String(symbol || ''));
+  if (!match) return false;
+  const info = classifyCode(match[2]) || {};
+  if (info.subtype !== '股票') return false;
+  const classifiedMarket = info.market === 'kcb' ? 'sh' : info.market;
+  return classifiedMarket === match[1];
+}
+function isCnFallbackSymbol(symbol) {
+  return CN_INDEX_QUOTE_SYMBOLS.has(symbol) || isCnStockSymbol(symbol);
+}
+function isFallbackSymbol(symbol) {
+  return isHkRealtimeSymbol(symbol) || isCnFallbackSymbol(symbol);
+}
+
 const _inflightBatches = new Map();
 
 function parseTencentQuoteText(text) {
@@ -103,11 +132,12 @@ function parseTencentQuoteText(text) {
     const price = Number(parts[3]);
     if (!Number.isFinite(price) || price <= 0) continue;
     const quote_time = parseQuoteTime(parts[30]);
-    // 报价时刻必须可解析且不来自未来；数字代码还须与返回行真实代码一致，拒绝错码行。
+    // 报价时刻必须可解析且不来自未来；代码还须与返回行真实代码一致，拒绝错码行。
     const quoteTimeMs = Date.parse(quote_time || '');
     if (!Number.isFinite(quoteTimeMs) || quoteTimeMs > Date.now()) continue;
-    if (/^(sh|sz|bj|hk)\d+$/i.test(symbol) && parts[2] !== symbol.slice(2)) continue;
-    if (isHkStock(symbol)) {
+    const matchedCode = /^(sh|sz|bj|hk)\d+$/i.test(symbol) || /^hk[a-zA-Z]+$/.test(symbol);
+    if (matchedCode && String(parts[2] || '').toUpperCase() !== symbol.slice(2).toUpperCase()) continue;
+    if (isHkRealtimeSymbol(symbol)) {
       if (quotes.has(symbol) && Date.parse(quotes.get(symbol).quote_time) >= Date.parse(quote_time)) continue;
     }
     const prevClose = parts[4] === '' || parts[4] == null ? null : Number(parts[4]);
@@ -215,8 +245,9 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   const descriptors = Array.from(new Map(resolved.filter(Boolean).map(item => [item.symbol, item])).values());
   if (!descriptors.length) return new Map();
   const symbols = descriptors.map(item => item.symbol);
-  const hk = symbols.some(isHkStock) && options.hkPolicy;
-  const cached = await loadCache(symbols, hk ? hk.sources : undefined);
+  const fallbackPolicy = options.hkPolicy;
+  const fallback = symbols.some(isFallbackSymbol) && fallbackPolicy;
+  const cached = await loadCache(symbols, fallback ? fallbackPolicy.sources : undefined);
   const ttlMs = Math.max(1000, Number(options.ttlMs || process.env.TENCENT_QUOTE_TTL_MS) || DEFAULT_TTL_MS);
   const force = options.force === true;
   // cacheOnly：只读已落库的最后成功报价，零外采（休市时页面展示最近收盘用）。
@@ -228,12 +259,16 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   });
   const fresh = new Map(cached);
 
-  // r_ 仅用于个股传输。业务日任务同时核对普通腾讯报价，缓存仍按同一个 hk##### 保存。
+  // r_ 用于港股个股与三个白名单港股指数。业务日任务同时核对普通腾讯报价，缓存仍按同一 symbol 保存。
   const dual = options.businessDate && staleSymbols.some(isHkStock);
   const limit = dual ? MAX_BATCH_SIZE / 2 : MAX_BATCH_SIZE;
   for (let start = 0; start < staleSymbols.length; start += limit) {
     const batch = staleSymbols.slice(start, start + limit);
-    const wire = batch.flatMap(s => !isHkStock(s) ? [s] : dual ? ['r_' + s, s] : ['r_' + s]);
+    const wire = batch.flatMap(s => {
+      if (isHkIndexSymbol(s)) return ['r_' + s];
+      if (!isHkStock(s)) return [s];
+      return dual ? ['r_' + s, s] : ['r_' + s];
+    });
     const flightKey = (force ? 'F:' : 'N:') + [...wire].sort().join(',');
     let received = new Map();
     let blocked;
@@ -262,16 +297,16 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
       if (['CANCELLED', 'DEADLINE_EXCEEDED', 'JOB_BUDGET_EXCEEDED'].includes(error?.code)) throw error;
       // 使用数据库中的最后成功值；没有缓存的代码由调用方判定为失败。
     }
-    const hkBatch = hk ? batch.filter(isHkStock) : [];
-    if (blocked && !hkBatch.length) throw blocked;
+    const fallbackBatch = fallback ? batch.filter(isFallbackSymbol) : [];
+    if (blocked && !fallbackBatch.length) throw blocked;
     const merge = rows => rows.forEach((quote, symbol) => {
       const previousTime = new Date(fresh.get(symbol)?.quote_time).getTime();
       if (!Number.isFinite(previousTime) || Date.parse(quote.quote_time) >= previousTime) fresh.set(symbol, quote);
     });
     merge(received);
-    if (hkBatch.length) {
-      await hk.fill({ symbols: hkBatch, received, fresh, merge, force });
-      if (blocked && hkBatch.every(s => !fresh.has(s))) throw blocked;
+    if (fallbackBatch.length) {
+      await fallbackPolicy.fill({ symbols: fallbackBatch, received, fresh, merge, force });
+      if (blocked && fallbackBatch.every(s => !fresh.has(s))) throw blocked;
     }
   }
 

@@ -546,7 +546,7 @@
       "role": "data_adapter",
       "batch": 4,
       "status": "registered",
-      "note": "港股个股批量报价备源适配与归一化，沿用 readRealtimeQuotes 入口"
+      "note": "港股个股/三个港股指数与 A 股个股/常见境内指数批量报价备源适配与归一化，沿用 readRealtimeQuotes 入口"
     },
     {
       "path": "server/services/tencentQuote.js",

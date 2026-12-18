@@ -7,11 +7,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
 const express = require('express');
 const { JSDOM } = require('jsdom');
 const { bootFrontendEnv, withExpressBridge } = require('./helpers/regression-harness');
 
 const ROOT = path.join(__dirname, '..', '..');
+
+function findPython() {
+  const candidates = [
+    process.env.PYTHON, process.env.IPO_PYTHON_PATH,
+    path.join(ROOT, 'ipo-report', 'venv', 'bin', 'python'), path.join(ROOT, 'ipo-report', 'venv', 'Scripts', 'python.exe'),
+    path.join(ROOT, 'venv', 'bin', 'python'), path.join(ROOT, 'venv', 'Scripts', 'python.exe'),
+    'python3', 'python',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    try { execFileSync(bin, ['-c', 'import fitz'], { stdio: 'pipe' }); return bin; } catch (_) {}
+  }
+  throw new Error('未找到可用的 Python（需要 PyMuPDF）');
+}
+
+function extractFloorWithPython(text) {
+  const py = findPython();
+  const out = execFileSync(py, ['-c', `import json, sys; sys.path.insert(0, 'server/scripts'); import extractConvertibleBondPriceChange as m; print(json.dumps(m.extract_floor_price(sys.stdin.read())))`], {
+    cwd: ROOT, input: text, encoding: 'utf8',
+  });
+  return JSON.parse(out);
+}
 
 test('#296 后台左上角「存在小站·后台」是可点击链接，指向前台首页', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
@@ -210,4 +232,15 @@ test('#291 候选补充指标服务按已落库事实补齐当前页字段', asy
     repo.loadCandidatePbPercentiles = originals.loadCandidatePbPercentiles;
     repo.loadCandidateLatestCloses = originals.loadCandidateLatestCloses;
   }
+});
+
+test('292 下修底价提取兼容「人民币」「A股」「前一个交易日」等公告写法，并拒绝把非底价数字当底价', () => {
+  const dongya = '2024年第一次临时股东大会召开日前二十个交易日公司A股股票交易均价为20.51元/股，召开日前一个交易日公司A股股票交易均价为20.53元/股，故本次修正后“东亚转债”的转股价格应不低于20.53元/股';
+  assert.equal(extractFloorWithPython(dongya), 20.53);
+  const monaLisa = '股东大会召开日前20个交易日公司股票交易均价为人民币8.75元/股，股东大会召开日前一个交易日的公司股票交易均价为人民币8.60元/股，修正后的转股价格应不低于本次股东大会召开日前20个交易日本公司股票交易均价和前一交易日均价之间的较高者';
+  assert.equal(extractFloorWithPython(monaLisa), 8.75);
+  const hongtu = '本次修正后“宏图转债”转股价格应不低于5.2507元/股，根据《募集说明书》的相关条款及公司授权，公司董事会同意将转股价格向下修正为5.26元/股';
+  assert.equal(extractFloorWithPython(hongtu), 5.2507);
+  const noFloor = '修正后的转股价格应不低于本次股东大会召开日前二十个交易日公司股票交易均价和前一交易日公司股票交易均价之间的较高者，具体价格以后续公告为准';
+  assert.equal(extractFloorWithPython(noFloor), null, '没有给出数字底价时不得瞎猜');
 });

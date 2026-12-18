@@ -18,6 +18,34 @@ def date_text(match):
     return f"{int(match.group(1)):04d}-{int(match.group(2)):02d}-{int(match.group(3)):02d}"
 
 
+
+FLOOR_DIRECT_PATTERN = re.compile(
+    r"(?:修正|调整)后(?:的)?[^。；]{0,30}?转股价格(?:应|将)?(?:不低于|不得低于)(?:人民币)?(\d+(?:\.\d+)?)元/股"
+)
+FLOOR_TWENTY_DAY_PATTERN = re.compile(
+    r"股东(?:大)?会召开日?前(?:20|二十)个交易日内?(?:的)?(?:本)?公司(?:A股|H股)?股票交易均价(?:为)?(?:人民币)?(\d+(?:\.\d+)?)元/股"
+)
+FLOOR_PREVIOUS_DAY_PATTERN = re.compile(
+    r"(?:股东(?:大)?会召开日?)?前(?:1|一个|一)交易日内?(?:的)?(?:本)?公司(?:A股|H股)?股票交易均价(?:为)?(?:人民币)?(\d+(?:\.\d+)?)元/股"
+)
+
+
+def extract_floor_price(text):
+    """从下修实施公告正文提取「修正后转股价不得低于」的底价。
+
+    1) 公告直接写出「修正后……转股价格应不低于 X 元/股」时取 X；
+    2) 否则取「股东大会召开日前 20 个交易日 / 前 1 个交易日公司（A股）股票交易均价」较高者。
+    兼容「为人民币X元/股」「前一个交易日」「本次修正后“XX转债”的转股价格」等常见写法。
+    """
+    floor_matches = list(FLOOR_DIRECT_PATTERN.finditer(text))
+    floor_price = float(floor_matches[-1].group(1)) if floor_matches else None
+    if floor_price is None:
+        twenty_day = list(FLOOR_TWENTY_DAY_PATTERN.finditer(text))
+        previous_day = list(FLOOR_PREVIOUS_DAY_PATTERN.finditer(text))
+        values = [float(matches[-1].group(1)) for matches in (twenty_day, previous_day) if matches]
+        floor_price = max(values) if values else None
+    return floor_price
+
 def extract_one(url):
     if not (url.startswith("https://static.cninfo.com.cn/")
             or url.startswith("https://www.sse.com.cn/")
@@ -55,22 +83,7 @@ def extract_one(url):
         text,
     ))
     effective = effective_matches[-1] if effective_matches else None
-    floor_matches = list(re.finditer(
-        r"(?:修正|调整)后的.{0,30}?转股价格(?:应|将)?不低于(?:人民币)?(\d+(?:\.\d+)?)元/股",
-        text,
-    ))
-    floor_price = float(floor_matches[-1].group(1)) if floor_matches else None
-    if floor_price is None:
-        twenty_day = list(re.finditer(
-            r"股东(?:大)?会召开日?前(?:20|二十)个交易日(?:内)?公司股票交易均价(?:为)?(\d+(?:\.\d+)?)元/股",
-            text,
-        ))
-        previous_day = list(re.finditer(
-            r"(?:股东(?:大)?会召开日?)?前(?:1|一|一个)交易日(?:内)?公司股票交易均价(?:为)?(\d+(?:\.\d+)?)元/股",
-            text,
-        ))
-        values = [float(matches[-1].group(1)) for matches in (twenty_day, previous_day) if matches]
-        floor_price = max(values) if values else None
+    floor_price = extract_floor_price(text)
     meeting_matches = list(re.finditer(
         r"(?:于|在)?" + DATE_PATTERN + r"(?:召开|举行).{0,35}?股东(?:大)?会",
         text,

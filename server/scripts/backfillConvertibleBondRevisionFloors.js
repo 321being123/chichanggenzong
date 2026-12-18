@@ -61,7 +61,10 @@ function floorReached(priceAfter, floor) {
 
 async function applyExtracted(item) {
   const floor = finite(item.revision_floor_price);
+  const after = finite(item.price_after);
   if (floor === null || floor <= 0) return { floorUpdated: 0, historyUpdated: 0 };
+  // 规则上修正后的转股价不得低于下修底价；底价高于新转股价说明解析串到了别的条款，宁可不写也不误判。
+  if (after !== null && floor > after + 0.0001) return { floorUpdated: 0, historyUpdated: 0, discarded: true };
   const priceChange = {
     price_before: finite(item.price_before),
     price_after: finite(item.price_after),
@@ -131,7 +134,14 @@ async function main() {
     for (const row of chunk) {
       const item = byUrl.get(row.url);
       const floor = item ? finite(item.revision_floor_price) : null;
-      if (!item || floor === null || floor <= 0) { unresolved++; continue; }
+      const after = item ? finite(item.price_after) : null;
+      if (!item || floor === null || floor <= 0 || (after !== null && floor > after + 0.0001)) {
+        unresolved++;
+        if (item && floor !== null && after !== null && floor > after + 0.0001) {
+          console.log(`  跳过可疑底价 ${floor} > 现价 ${after} | ${row.url}`);
+        }
+        continue;
+      }
       extractedCount++;
       console.log(`  底价 ${floor} | 现价 ${item.price_after} | 到底=${floorReached(item.price_after, floor)} | ${row.url}`);
       if (APPLY) {

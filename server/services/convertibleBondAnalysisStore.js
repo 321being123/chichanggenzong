@@ -256,6 +256,14 @@ function revisionEventDecision(title) {
   return null;
 }
 
+// 下修底价常见 4 位小数（如 5.2507），修正后转股价按 0.01 元向上取整后比较，与页面口径一致。
+function revisionReachedFloor(priceAfter, floor) {
+  const after = finite(priceAfter), floorValue = finite(floor);
+  if (after === null || floorValue === null || floorValue <= 0) return null;
+  const floorTick = Math.ceil((floorValue - 0.00000001) * 100) / 100;
+  return Math.abs(after - floorTick) <= 0.005;
+}
+
 function announcementSourceKey(event) {
   const source = String(event && event.source || 'official').toLowerCase();
   const number = event && (event.source_number || event.announcement_number || event.announcement_id);
@@ -291,7 +299,7 @@ async function saveRevisionEvents(client, instrumentId, announcements, priceChan
          summary=EXCLUDED.summary,source_number=EXCLUDED.source_number,title=EXCLUDED.title,parse_status=EXCLUDED.parse_status,
          parser_version=EXCLUDED.parser_version,details=EXCLUDED.details,raw_payload=EXCLUDED.raw_payload,updated_at=now()` ,
       [instrumentId, eventType, isoDate(event.event_date), isoDate(detail.change_date), before, floor, after,
-        after != null && floor != null ? Math.abs(after - floor) <= 0.005 : null, event.title || '', eventSourceId, sourceKey,
+        revisionReachedFloor(after, floor), event.title || '', eventSourceId, sourceKey,
         event.source_number || '', event.url || '', event.title || '', eventType === 'implemented' && after == null ? 'partial' : 'complete',
         JSON.stringify(Object.assign({}, event, { price_change: detail })), JSON.stringify(event)]
     );

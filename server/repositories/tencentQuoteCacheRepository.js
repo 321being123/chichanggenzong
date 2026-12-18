@@ -2,13 +2,17 @@ const { pool } = require('../db/connection');
 
 const SOURCE = 'tencent';
 
-async function loadCache(symbols) {
+async function loadCache(symbols, sources = [SOURCE]) {
   if (!symbols.length) return new Map();
   try {
     const { rows } = await pool.query(
-      `SELECT symbol, code, market, name, price, change_pct, quote_time, fetched_at
-         FROM market_quote_cache WHERE source = $1 AND symbol = ANY($2::text[])`,
-      [SOURCE, symbols]
+      `SELECT DISTINCT ON (symbol) symbol, source, code, market, name, price, change_pct, quote_time, fetched_at
+         FROM market_quote_cache WHERE source = ANY($1::text[]) AND symbol = ANY($2::text[])
+          AND ((source = 'tencent' AND symbol !~ '^hk[0-9]{5}$') OR
+               (symbol ~ '^hk[0-9]{5}$' AND market = 'hk' AND symbol = 'hk' || code
+                AND price > 0 AND quote_time <= now()))
+        ORDER BY symbol, quote_time DESC NULLS LAST, fetched_at DESC, source`,
+      [sources, symbols]
     );
     return new Map(rows.map(row => [row.symbol, {
       symbol: row.symbol,
@@ -19,7 +23,7 @@ async function loadCache(symbols) {
       change: row.change_pct == null ? null : Number(row.change_pct),
       quote_time: row.quote_time,
       fetched_at: row.fetched_at,
-      source: SOURCE,
+      source: row.source,
       cached: true,
     }]));
   } catch (_) {
@@ -40,7 +44,7 @@ async function saveCache(quotes) {
       chunk.forEach((row, index) => {
         const base = index * 8;
         values.push(`($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8})`);
-        params.push(row.symbol, SOURCE, row.code, row.market, row.name || '', row.price, row.change, row.quote_time);
+        params.push(row.symbol, row.source || SOURCE, row.code, row.market, row.name || '', row.price, row.change, row.quote_time);
       });
       await pool.query(
         `INSERT INTO market_quote_cache

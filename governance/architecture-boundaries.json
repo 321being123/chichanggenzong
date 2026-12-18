@@ -542,6 +542,13 @@
       "note": "理杏仁官方开放平台唯一外采入口：协议、Guard、原始留证；接口白名单在 dataAccess/lixingerCatalog"
     },
     {
+      "path": "server/dataAccess/hkStockQuotes.js",
+      "role": "data_adapter",
+      "batch": 4,
+      "status": "registered",
+      "note": "港股个股批量报价备源适配与归一化，沿用 readRealtimeQuotes 入口"
+    },
+    {
       "path": "server/services/tencentQuote.js",
       "role": "data_adapter",
       "batch": 1,

@@ -231,6 +231,8 @@ async function readRealtimeQuotes({ codes = [], businessDate = null, force = fal
   if (force) merged.force = true;
   if (cacheOnly) merged.cacheOnly = true;
   if (ttlMs) merged.ttlMs = ttlMs;
+  // 指定业务日的任务沿用腾讯证据合同，禁止把其他来源写成腾讯收盘价。
+  merged.hkPolicy = merged.businessDate ? null : require('./hkStockQuotes');
   const quotes = await require('../services/tencentQuote').fetchTencentQuotes(list, merged);
   // 统一给每个报价打来源标记：上层按来源落库时用它查来源 id，不再自己写死来源名。
   for (const [key, value] of quotes) {

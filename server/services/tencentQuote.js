@@ -58,8 +58,11 @@ function parseQuoteTime(value) {
   return hk ? `${hk[1]}-${hk[2]}-${hk[3]}T${hk[4]}:${hk[5]}:${hk[6]}+08:00` : null;
 }
 
+const isHkStock = symbol => /^hk\d{5}$/.test(symbol);
+
 function normalizeTencentSymbol(rawSymbol) {
   const s = String(rawSymbol || '').trim();
+  if (/^r_hk\d{5}$/i.test(s)) return s.slice(2).toLowerCase();
   const hkAlpha = s.match(/^hk([a-zA-Z]+)$/i);
   if (hkAlpha) return 'hk' + hkAlpha[1].toUpperCase();
   return s.toLowerCase();
@@ -99,6 +102,11 @@ function parseTencentQuoteText(text) {
     const parts = match[2].split('~');
     const price = Number(parts[3]);
     if (!Number.isFinite(price) || price <= 0) continue;
+    const quote_time = parseQuoteTime(parts[30]);
+    if (isHkStock(symbol)) {
+      if (parts[2] !== symbol.slice(2) || !(Date.parse(quote_time) <= Date.now())) continue;
+      if (quotes.has(symbol) && Date.parse(quotes.get(symbol).quote_time) >= Date.parse(quote_time)) continue;
+    }
     const prevClose = parts[4] === '' || parts[4] == null ? null : Number(parts[4]);
     const change = parts[32] === '' || parts[32] == null ? null : Number(parts[32]);
     const described = describeTencentCode(symbol);
@@ -110,7 +118,7 @@ function parseTencentQuoteText(text) {
       price,
       prev_close: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : null,
       change: Number.isFinite(change) ? change : null,
-      quote_time: parseQuoteTime(parts[30]),
+      quote_time,
       source: SOURCE,
     });
   }
@@ -204,7 +212,8 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   const descriptors = Array.from(new Map(resolved.filter(Boolean).map(item => [item.symbol, item])).values());
   if (!descriptors.length) return new Map();
   const symbols = descriptors.map(item => item.symbol);
-  const cached = await loadCache(symbols);
+  const hk = symbols.some(isHkStock) && options.hkPolicy;
+  const cached = await loadCache(symbols, hk ? hk.sources : undefined);
   const ttlMs = Math.max(1000, Number(options.ttlMs || process.env.TENCENT_QUOTE_TTL_MS) || DEFAULT_TTL_MS);
   const force = options.force === true;
   // cacheOnly：只读已落库的最后成功报价，零外采（休市时页面展示最近收盘用）。
@@ -216,20 +225,27 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   });
   const fresh = new Map(cached);
 
-  for (let start = 0; start < staleSymbols.length; start += MAX_BATCH_SIZE) {
-    const batch = staleSymbols.slice(start, start + MAX_BATCH_SIZE);
-    const flightKey = (force ? 'F:' : 'N:') + [...batch].sort().join(',');
+  // r_ 仅用于个股传输。业务日任务同时核对普通腾讯报价，缓存仍按同一个 hk##### 保存。
+  const dual = options.businessDate && staleSymbols.some(isHkStock);
+  const limit = dual ? MAX_BATCH_SIZE / 2 : MAX_BATCH_SIZE;
+  for (let start = 0; start < staleSymbols.length; start += limit) {
+    const batch = staleSymbols.slice(start, start + limit);
+    const wire = batch.flatMap(s => !isHkStock(s) ? [s] : dual ? ['r_' + s, s] : ['r_' + s]);
+    const flightKey = (force ? 'F:' : 'N:') + [...wire].sort().join(',');
+    let received = new Map();
+    let blocked;
     try {
       let reqPromise = _inflightBatches.get(flightKey);
       if (!reqPromise) {
         reqPromise = (async () => {
           const text = await withExternalCallGuard(
             SOURCE,
-            `quote:${batch.join(',')}`,
+            `quote:${wire.join(',')}`,
             options.businessDate || process.env.JOB_BUSINESS_DATE,
-            () => requestText('https://qt.gtimg.cn/q=' + batch.join(','))
+            () => requestText('https://qt.gtimg.cn/q=' + wire.join(','))
           );
           const received = parseTencentQuoteText(text);
+          for (const symbol of received.keys()) if (!batch.includes(symbol)) received.delete(symbol);
           await saveCache(received);
           return received;
         })().finally(() => {
@@ -237,15 +253,22 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
         });
         _inflightBatches.set(flightKey, reqPromise);
       }
-      const received = await reqPromise;
-      received.forEach((quote, symbol) => {
-        const previous = fresh.get(symbol);
-        const previousTime = previous && Date.parse(previous.quote_time);
-        if (!Number.isFinite(previousTime) || Date.parse(quote.quote_time) >= previousTime) fresh.set(symbol, quote);
-      });
+      received = await reqPromise;
     } catch (error) {
-      if (error && ['RATE_LIMIT', 'QUOTA_EXHAUSTED', 'CIRCUIT_OPEN', 'DATASET_LOCKED'].includes(error.code)) throw error;
+      if (['RATE_LIMIT', 'QUOTA_EXHAUSTED', 'CIRCUIT_OPEN', 'DATASET_LOCKED'].includes(error?.code)) blocked = error;
+      if (['CANCELLED', 'DEADLINE_EXCEEDED', 'JOB_BUDGET_EXCEEDED'].includes(error?.code)) throw error;
       // 使用数据库中的最后成功值；没有缓存的代码由调用方判定为失败。
+    }
+    const hkBatch = hk ? batch.filter(isHkStock) : [];
+    if (blocked && !hkBatch.length) throw blocked;
+    const merge = rows => rows.forEach((quote, symbol) => {
+      const previousTime = new Date(fresh.get(symbol)?.quote_time).getTime();
+      if (!Number.isFinite(previousTime) || Date.parse(quote.quote_time) >= previousTime) fresh.set(symbol, quote);
+    });
+    merge(received);
+    if (hkBatch.length) {
+      await hk.fill({ symbols: hkBatch, received, fresh, merge, force });
+      if (blocked && hkBatch.every(s => !fresh.has(s))) throw blocked;
     }
   }
 

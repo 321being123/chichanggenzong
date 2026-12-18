@@ -241,6 +241,10 @@ test('292 下修底价提取兼容「人民币」「A股」「前一个交易日
   assert.equal(extractFloorWithPython(monaLisa), 8.75);
   const hongtu = '本次修正后“宏图转债”转股价格应不低于5.2507元/股，根据《募集说明书》的相关条款及公司授权，公司董事会同意将转股价格向下修正为5.26元/股';
   assert.equal(extractFloorWithPython(hongtu), 5.2507);
+  const yuxing = '本次修正后的转股价格不低于公司2026年第三次临时股东会召开日前二十个交易日公司股票交易均价（5.85元/股），不低于公司2026年第三次临时股东会召开日前一个交易日的公司股票交易均价（6.44元/股）';
+  assert.equal(extractFloorWithPython(yuxing), 6.44, '括号内均价写法必须识别');
+  const caitong = '公司2025年第一次临时股东大会召开前30个交易日公司股票交易均价为7.6325元/股，前20个交易日公司股票交易均价为7.6995元/股，前1个交易日公司股票交易均价为7.8249元/股，公司最近一期经审计的每股净资产为7.73元';
+  assert.equal(extractFloorWithPython(caitong), 7.8249, '30日/20日/1日均价与每股净资产取最高');
   const noFloor = '修正后的转股价格应不低于本次股东大会召开日前二十个交易日公司股票交易均价和前一交易日公司股票交易均价之间的较高者，具体价格以后续公告为准';
   assert.equal(extractFloorWithPython(noFloor), null, '没有给出数字底价时不得瞎猜');
 });

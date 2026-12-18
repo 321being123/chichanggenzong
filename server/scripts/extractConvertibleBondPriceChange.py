@@ -20,30 +20,39 @@ def date_text(match):
 
 
 FLOOR_DIRECT_PATTERN = re.compile(
-    r"(?:修正|调整)后(?:的)?[^。；]{0,30}?转股价格(?:应|将)?(?:不低于|不得低于)(?:人民币)?(\d+(?:\.\d+)?)元/股"
+    r"(?:修正|调整)后(?:的)?[^。；]{0,30}?(?:转股)?价格(?:应|将)?(?:不低于|不得低于)(?:人民币)?(\d+(?:\.\d+)?)元/股"
 )
-FLOOR_TWENTY_DAY_PATTERN = re.compile(
-    r"股东(?:大)?会召开日?前(?:20|二十)个交易日内?(?:的)?(?:本)?公司(?:A股|H股)?股票交易均价(?:为)?(?:人民币)?(\d+(?:\.\d+)?)元/股"
-)
-FLOOR_PREVIOUS_DAY_PATTERN = re.compile(
-    r"(?:股东(?:大)?会召开日?)?前(?:1|一个|一)交易日内?(?:的)?(?:本)?公司(?:A股|H股)?股票交易均价(?:为)?(?:人民币)?(\d+(?:\.\d+)?)元/股"
+FLOOR_AVERAGE_PREFIX = r"(?:股东(?:大)?会召开日?)?前(?:{days})个交易日内?(?:的)?(?:本)?(?:公司)?(?:A股|H股)?股票交易均价(?:为)?(?:[（(]即?)?(?:人民币)?(\d+(?:\.\d+)?)元/股"
+FLOOR_THIRTY_DAY_PATTERN = re.compile(FLOOR_AVERAGE_PREFIX.replace("{days}", "30|三十"))
+FLOOR_TWENTY_DAY_PATTERN = re.compile(FLOOR_AVERAGE_PREFIX.replace("{days}", "20|二十"))
+FLOOR_PREVIOUS_DAY_PATTERN = re.compile(FLOOR_AVERAGE_PREFIX.replace("{days}", "1|一个|一"))
+FLOOR_NET_ASSET_PATTERN = re.compile(
+    r"每股净资产(?:值)?(?:为|为人民币|为)?[（(]?(?:人民币)?(\d+(?:\.\d+)?)元"
 )
 
 
 def extract_floor_price(text):
     """从下修实施公告正文提取「修正后转股价不得低于」的底价。
 
-    1) 公告直接写出「修正后……转股价格应不低于 X 元/股」时取 X；
-    2) 否则取「股东大会召开日前 20 个交易日 / 前 1 个交易日公司（A股）股票交易均价」较高者。
-    兼容「为人民币X元/股」「前一个交易日」「本次修正后“XX转债”的转股价格」等常见写法。
+    1) 公告直接写出「本次修正后……价格应不低于 X 元/股」时取 X；
+    2) 否则取「股东大会召开日前 30 / 20 / 1 个交易日（公司 A 股）股票交易均价」中最高者；
+       条款同时要求不得低于最近一期经审计每股净资产、且公告给出该数值时，再与净资产取较高者。
+    兼容「为人民币X元/股」「A股」「前一个交易日」「（即X元/股）」「的股票交易均价」以及省略「公司/转股」等写法。
     """
     floor_matches = list(FLOOR_DIRECT_PATTERN.finditer(text))
     floor_price = float(floor_matches[-1].group(1)) if floor_matches else None
     if floor_price is None:
-        twenty_day = list(FLOOR_TWENTY_DAY_PATTERN.finditer(text))
-        previous_day = list(FLOOR_PREVIOUS_DAY_PATTERN.finditer(text))
-        values = [float(matches[-1].group(1)) for matches in (twenty_day, previous_day) if matches]
-        floor_price = max(values) if values else None
+        values = []
+        for pattern in (FLOOR_THIRTY_DAY_PATTERN, FLOOR_TWENTY_DAY_PATTERN, FLOOR_PREVIOUS_DAY_PATTERN):
+            matches = list(pattern.finditer(text))
+            if matches:
+                values.append(float(matches[-1].group(1)))
+        if values:
+            net_asset = list(FLOOR_NET_ASSET_PATTERN.finditer(text))
+            requires_net_asset = bool(re.search(r"(?:不低于|不得低于)[^。；]{0,40}每股净资产", text))
+            if net_asset and requires_net_asset:
+                values.append(float(net_asset[-1].group(1)))
+            floor_price = max(values)
     return floor_price
 
 def extract_one(url):

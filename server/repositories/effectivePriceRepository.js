@@ -51,6 +51,27 @@ async function listQuoteCacheCandidates(params, client = pool) {
   );
 }
 
+// 统一证券主档身份候选（含供应商映射）：选价前先确认真实证券身份，
+// 避免同码股票与指数（如 000001.SZ / 000001.SH）共用行情缓存时串价。
+async function listInstrumentIdentityCandidates(params, client = pool) {
+  const [digitsList, canonicalCodes, asOf] = params;
+  return client.query(
+    `SELECT i.instrument_id, i.canonical_code, i.name, i.asset_class, i.market,
+            i.exchange_code, i.currency_code,
+            d.source_code, x.identifier_type, x.identifier_value
+       FROM core.instruments i
+       LEFT JOIN core.instrument_identifiers x
+              ON x.instrument_id = i.instrument_id
+             AND (x.valid_from IS NULL OR x.valid_from <= $3::date)
+             AND (x.valid_to IS NULL OR x.valid_to >= $3::date)
+       LEFT JOIN ops.data_sources d ON d.source_id = x.source_id
+      WHERE regexp_replace(i.canonical_code, '\\D', '', 'g') = ANY($1::text[])
+         OR upper(i.canonical_code) = ANY($2::text[])
+      ORDER BY i.instrument_id, d.source_code, x.identifier_type, x.identifier_value`,
+    [digitsList, canonicalCodes, asOf]
+  );
+}
+
 // 兼容持仓价：仅作为无任何行情证据时的“未核实参考价”，不构成正常证券估值权威。
 async function listPositionPriceCache(params, client = pool) {
   const [username, accountName, codes] = params;
@@ -251,6 +272,7 @@ module.exports = {
   listRecentDailyPriceCandidates,
   listCloseJobStatuses,
   listQuoteCacheCandidates,
+  listInstrumentIdentityCandidates,
   listPositionPriceCache,
   selectAccountId,
   inspectSuspensionInterval,

@@ -123,6 +123,224 @@ function normalizeMarket(value) {
   return null;
 }
 
+// ---------- 行情报价身份核对（P0 同码证券隔离） ----------
+// 交易所级别标签（sh/sz/bj/hk）与 CN/HK 市场代码是两层语义：
+// CN 市场下 000001.SZ（股票）与 000001.SH（指数）同码，必须用交易所 + 主档身份区分。
+function exchangeOfLabel(value) {
+  const text = String(value == null ? '' : value).trim().toLowerCase();
+  if (!text) return null;
+  if (['sh', 'sse', 'shse', '沪市', '上交所', '上海证券交易所', 'kcb', '科创板'].includes(text)) return 'sh';
+  if (['sz', 'szse', '深市', '深交所', '深圳证券交易所'].includes(text)) return 'sz';
+  if (['bj', 'bse', '京市', '北交所', '北京证券交易所'].includes(text)) return 'bj';
+  if (['hk', 'hkex', '港股', '港交所', '香港交易所', '香港联合交易所'].includes(text)) return 'hk';
+  return null;
+}
+
+function exchangeTokenOfCode(rawCode) {
+  const text = String(rawCode == null ? '' : rawCode).trim().toUpperCase();
+  const suffix = text.match(/\.(SH|SZ|BJ|HK)$/);
+  if (suffix) return suffix[1].toLowerCase();
+  const prefix = text.match(/^(SH|SZ|BJ|HK)(?=\d)/);
+  if (prefix) return prefix[1].toLowerCase();
+  return null;
+}
+
+function stripExchangeAffix(rawCode) {
+  return String(rawCode == null ? '' : rawCode).trim()
+    .replace(/\.(SH|SZ|BJ|HK|US)$/i, '')
+    .replace(/^(SH|SZ|BJ|HK|US)(?=\d)/i, '');
+}
+
+function exchangeOfCodeShape(rawCode, rawName) {
+  const info = classifyCode(stripExchangeAffix(rawCode), rawName) || {};
+  const market = String(info.market || '').toLowerCase();
+  if (market === 'sh' || market === 'kcb') return 'sh';
+  if (['sz', 'bj', 'hk'].includes(market)) return market;
+  return null;
+}
+
+function normalizedNameKey(value) {
+  return String(value == null ? '' : value).trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function assetClassHintOf(subject) {
+  const declared = String(subject && subject.assetClass || '').trim().toLowerCase();
+  if (declared) return declared;
+  const subtype = String(subject && subject.subtype || '').trim();
+  if (subtype === '股票') return 'stock';
+  if (subtype === '可转债') return 'convertible_bond';
+  if (subtype === 'ETF' || subtype === 'LOF' || subtype === '债券基金') return 'fund';
+  if (subtype === '信用债') return 'bond';
+  if (subtype === '指数') return 'index';
+  return null;
+}
+
+function assetClassAllowed(assetClass, hint) {
+  if (!hint) return true;
+  const value = String(assetClass || '').trim().toLowerCase();
+  if (hint === 'convertible_bond') return value === 'convertible_bond';
+  if (hint === 'index') return value === 'index';
+  if (hint === 'stock') return !['index', 'convertible_bond'].includes(value);
+  if (hint === 'fund') return value !== 'index' && value !== 'convertible_bond';
+  if (hint === 'bond') return value !== 'index';
+  return true;
+}
+
+function subjectExchangeOf(subject) {
+  const token = exchangeTokenOfCode(subject && subject.code);
+  if (token) return token;
+  const rawMarket = subject && subject.sourceMarket !== undefined ? subject.sourceMarket : subject && subject.market;
+  const marketHint = exchangeOfLabel(rawMarket) || exchangeOfLabel(subject && subject.subtype);
+  if (marketHint) return marketHint;
+  return exchangeOfCodeShape(subject && subject.code, subject && subject.name);
+}
+
+function buildInstrumentIndex(rows) {
+  const byId = new Map();
+  for (const row of rows || []) {
+    if (!row || row.instrument_id == null) continue;
+    const id = String(row.instrument_id);
+    let inst = byId.get(id);
+    if (!inst) {
+      inst = {
+        instrumentId: row.instrument_id,
+        canonicalCode: String(row.canonical_code || '').trim().toUpperCase(),
+        name: String(row.name || ''),
+        assetClass: String(row.asset_class || '').trim().toLowerCase(),
+        exchange: exchangeOfLabel(row.exchange_code) || exchangeOfLabel(row.market),
+        digits: String(row.canonical_code || '').replace(/\D/g, ''),
+        identifiers: [],
+      };
+      byId.set(id, inst);
+    }
+    if (row.identifier_value && row.source_code) {
+      inst.identifiers.push({
+        source: String(row.source_code || '').trim().toLowerCase(),
+        type: String(row.identifier_type || '').trim(),
+        value: String(row.identifier_value || '').trim(),
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+function resolveSubjectIdentity(subject, instruments) {
+  const rawCode = String(subject && subject.code || '').trim();
+  const digits = rawCode.replace(/\D/g, '');
+  if (!digits) return null;
+  const market = normalizeMarket(subject && subject.market);
+  const variants = new Set([digits]);
+  if (market === 'HK') {
+    if (digits.length === 5) variants.add(digits.padStart(6, '0'));
+    if (digits.length === 6 && digits.startsWith('0')) variants.add(digits.slice(-5));
+  }
+  const exchange = subjectExchangeOf(subject);
+  const assetHint = assetClassHintOf(subject);
+  const candidates = instruments.filter(inst => variants.has(inst.digits));
+  if (!candidates.length) {
+    if (!exchange) return { unresolved: true, exchange: null, assetClass: assetHint, identifiers: [], digits };
+    return { instrumentId: null, canonicalCode: null, exchange, assetClass: assetHint, identifiers: [], digits, verified: false };
+  }
+  let matched = candidates;
+  if (exchange) matched = matched.filter(inst => inst.exchange === exchange);
+  if (assetHint) matched = matched.filter(inst => assetClassAllowed(inst.assetClass, assetHint));
+  if (matched.length > 1) {
+    const nameKey = normalizedNameKey(subject && subject.name);
+    if (nameKey) {
+      const byName = matched.filter(inst => normalizedNameKey(inst.name) === nameKey);
+      if (byName.length) matched = byName;
+    }
+  }
+  if (matched.length === 1) {
+    const inst = matched[0];
+    return {
+      instrumentId: inst.instrumentId, canonicalCode: inst.canonicalCode,
+      exchange: inst.exchange || exchange, assetClass: inst.assetClass || assetHint,
+      identifiers: inst.identifiers, digits: inst.digits || digits, verified: true,
+    };
+  }
+  // 主档存在同码候选但无法唯一确认（或提示与主档冲突）：停止采用行情缓存，避免猜成指数或其他证券。
+  return { unresolved: true, instrumentId: null, canonicalCode: null, exchange, assetClass: assetHint, identifiers: [], digits };
+}
+
+function identityExpectedSymbols(identity, source) {
+  const result = new Set();
+  const sourceKey = String(source || '').trim().toLowerCase();
+  if (!sourceKey) return result;
+  const identSource = sourceKey.startsWith('tushare') ? 'tushare' : sourceKey;
+  for (const item of identity.identifiers || []) {
+    if (String(item.source || '').trim().toLowerCase() === identSource) {
+      result.add(String(item.value || '').trim().toUpperCase());
+    }
+  }
+  if (result.size || !identity.exchange) return result;
+  const digits = String(identity.digits || '');
+  if (!digits) return result;
+  const exchange = identity.exchange;
+  if (identSource === 'tushare') {
+    result.add(`${digits}.${exchange.toUpperCase()}`);
+  } else if (['tencent', 'sina', 'xueqiu'].includes(identSource)) {
+    const normalized = exchange === 'hk' ? digits.slice(-5).padStart(5, '0') : digits.padStart(6, '0');
+    result.add(`${exchange}${normalized}`.toUpperCase());
+  }
+  return result;
+}
+
+function exchangeOfQuoteRow(row) {
+  const label = exchangeOfLabel(row && row.market);
+  if (label) return label;
+  const symbolToken = exchangeTokenOfCode(row && row.symbol);
+  if (symbolToken) return symbolToken;
+  const market = String(row && row.market || '').trim().toUpperCase();
+  if (market === 'HK') return 'hk';
+  return exchangeOfCodeShape(row && row.code, row && row.name);
+}
+
+function cacheRowMatchesIdentity(row, identity, market) {
+  if (!identity || identity.unresolved) return false;
+  const rowExchange = exchangeOfQuoteRow(row);
+  if (identity.exchange && rowExchange && identity.exchange !== rowExchange) return false;
+  if (identity.exchange && !rowExchange) return false;
+  const symbol = String(row && row.symbol || '').trim();
+  if (symbol) {
+    const expected = identityExpectedSymbols(identity, row.source);
+    if (expected.size && !expected.has(symbol.toUpperCase())) return false;
+  }
+  return normalizeMarket(row && row.market) === market;
+}
+
+async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
+  const map = new Map();
+  if (!subjects.length) return map;
+  let instruments = [];
+  if (query) {
+    const digits = new Set();
+    const canonicalCodes = new Set();
+    for (const subject of subjects) {
+      const code = String(subject && subject.code || '').trim();
+      const rawDigits = code.replace(/\D/g, '');
+      if (!rawDigits) continue;
+      digits.add(rawDigits);
+      if (normalizeMarket(subject.market) === 'HK') {
+        if (rawDigits.length === 5) digits.add(rawDigits.padStart(6, '0'));
+        if (rawDigits.length === 6 && rawDigits.startsWith('0')) digits.add(rawDigits.slice(-5));
+      }
+      if (/^\d{5,6}\.(SH|SZ|BJ|HK)$/.test(code.toUpperCase())) canonicalCodes.add(code.toUpperCase());
+    }
+    if (digits.size || canonicalCodes.size) {
+      const res = await repository.listInstrumentIdentityCandidates(
+        [[...digits], [...canonicalCodes], asOf], clientLike);
+      instruments = buildInstrumentIndex(res && res.rows);
+    }
+  }
+  for (const subject of subjects) {
+    const key = priceKey(subject.market, subject.code);
+    if (!key) continue;
+    map.set(key, resolveSubjectIdentity(subject, instruments));
+  }
+  return map;
+}
+
 function marketOf(code, subtype, quoteCurrency, explicitMarket) {
   const fromExplicit = normalizeMarket(explicitMarket);
   if (fromExplicit) return fromExplicit;
@@ -257,14 +475,16 @@ async function resolveEffectivePrices(options = {}) {
     }
   }
 
+  // 仓储层接受外层事务连接；调用方传入的是 SQL 执行器，这里包一层保持同一事务快照。
+  const clientLike = query ? { query } : undefined;
+  const identityByKey = await loadSubjectIdentities(subjects, asOf, query, clientLike);
+
   const lookupCodes = new Set();
   for (const subject of subjects) {
     codeVariants(subject.code, subject.market === 'HK').forEach(code => lookupCodes.add(code));
   }
   const lookupList = [...lookupCodes];
 
-  // 仓储层接受外层事务连接；调用方传入的是 SQL 执行器，这里包一层保持同一事务快照。
-  const clientLike = query ? { query } : undefined;
   const closeJobCodes = [...new Set(subjects
     .filter(subject => phaseByMarket.get(subject.market) === 'after_close' && previousCloseByMarket.get(subject.market))
     .map(closeJobCodeFor).filter(Boolean))];
@@ -312,6 +532,7 @@ async function resolveEffectivePrices(options = {}) {
     const resolved = resolveOne({
       code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
       sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants,
+      identity: identityByKey.get(priceKey(market, code)) || null,
       phase: phaseByMarket.get(market) || 'historical',
       previousCloseDate: closeJobCode ? previousCloseByMarket.get(market) : null,
       closeJobStatus: closeJobStatuses.get(closeJobCode),
@@ -397,9 +618,10 @@ function dedupeSubjects(subjects) {
     const code = String(subject && subject.code || '').trim();
     if (!code) continue;
     // 键必须带市场：6 位 A 股与补零同形港股是两只证券，不能合成一只。
+    const sourceMarket = subject.market;
     const market = normalizeMarket(subject.market) || marketOf(code, subject.subtype, subject.quoteCurrency);
     const key = priceKey(market, code);
-    if (!seen.has(key)) seen.set(key, { ...subject, code, market });
+    if (!seen.has(key)) seen.set(key, { ...subject, code, market, sourceMarket });
   }
   return [...seen.values()];
 }
@@ -430,15 +652,17 @@ function buildRevision({ username, accountName, mode, asOf, prices, policy }) {
 // 单只证券的取价判定：按合同 8.3 的时段表给出价格类型，缺证据时明确缺失原因。
 function resolveOne(context) {
   const { code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
-    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, phase, previousCloseDate, closeJobStatus } = context;
+    sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, identity,
+    phase, previousCloseDate, closeJobStatus } = context;
   const currency = isHk ? 'HKD' : 'CNY';
   const empty = reason => ({ missing: { code, market, currency, expectedCloseDate, reason }, conflict: null });
 
   const shared = sharedRows.filter(row => variants.includes(String(row.code))).map(normalizeDailyRow);
   const derived = ownPrivateRows.filter(row => variants.includes(String(row.code))).map(normalizeDailyRow);
 
+  // 行情缓存必须通过证券身份核对：同码股票与指数（000001.SZ / 000001.SH）只认各自映射。
   const marketCacheRows = cacheRows.filter(row =>
-    variants.includes(String(row.code)) && normalizeMarket(row.market) === market);
+    variants.includes(String(row.code)) && cacheRowMatchesIdentity(row, identity, market));
   const marketPositionRows = positionRows.filter(row =>
     variants.includes(String(row.code)) && positionMarketOf(row) === market);
   // 明确退市债已没有后续行情：账户里保留的最后退市价是当前估值的唯一有效依据。
@@ -478,8 +702,7 @@ function resolveOne(context) {
   const intraday = phase === 'in_session' || phase === 'break';
   if (!selected && mode === 'current' && marketState && marketState.status === 'open' && intraday) {
     // 只接受来源报价时刻落在当日、且报价时间不晚于估值截止的实时候选。
-    const todayCache = cacheRows
-      .filter(row => variants.includes(String(row.code)) && normalizeMarket(row.market) === market)
+    const todayCache = marketCacheRows
       .filter(row => row.price > 0)
       .filter(row => dateKey(row.quote_time) === asOf)
       .filter(row => !row.quote_time || new Date(row.quote_time).getTime() <= nowAt.getTime())

@@ -103,8 +103,11 @@ function parseTencentQuoteText(text) {
     const price = Number(parts[3]);
     if (!Number.isFinite(price) || price <= 0) continue;
     const quote_time = parseQuoteTime(parts[30]);
+    // 报价时刻必须可解析且不来自未来；数字代码还须与返回行真实代码一致，拒绝错码行。
+    const quoteTimeMs = Date.parse(quote_time || '');
+    if (!Number.isFinite(quoteTimeMs) || quoteTimeMs > Date.now()) continue;
+    if (/^(sh|sz|bj|hk)\d+$/i.test(symbol) && parts[2] !== symbol.slice(2)) continue;
     if (isHkStock(symbol)) {
-      if (parts[2] !== symbol.slice(2) || !(Date.parse(quote_time) <= Date.now())) continue;
       if (quotes.has(symbol) && Date.parse(quotes.get(symbol).quote_time) >= Date.parse(quote_time)) continue;
     }
     const prevClose = parts[4] === '' || parts[4] == null ? null : Number(parts[4]);
@@ -273,10 +276,15 @@ async function fetchTencentQuotes(rawCodes, options = {}) {
   }
 
   const result = new Map();
+  const codeCount = new Map();
+  for (const item of descriptors) codeCount.set(item.code, (codeCount.get(item.code) || 0) + 1);
   descriptors.forEach(item => {
     const quote = fresh.get(item.symbol) || fresh.get(item.symbol.toLowerCase());
     if (quote && quote.price > 0) {
-      quoteLookupKeys(item).forEach(key => result.set(key, quote));
+      const keys = quoteLookupKeys(item);
+      // 同一裸代码命中多个市场/身份（如 000001.SZ 与 000001.SH）时只保留标准键，
+      // 禁止裸代码键按写入先后归属其中一只证券。
+      (codeCount.get(item.code) > 1 ? keys.slice(1) : keys).forEach(key => result.set(key, quote));
     }
   });
   return result;

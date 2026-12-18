@@ -15,7 +15,7 @@ const CLOSE_DATE = '2026-09-24';
 const EARLIER_DATE = '2026-09-23';
 const WEEKEND = '2026-09-27';
 
-function fakeQuery({ daily = [], cache = [], positions = [], closeJobs = {} } = {}) {
+function fakeQuery({ daily = [], cache = [], positions = [], closeJobs = {}, instruments = [] } = {}) {
   return async (sql, params = []) => {
     if (/FROM daily_prices/.test(sql)) {
       const [, codes, upperDate] = params;
@@ -47,6 +47,7 @@ function fakeQuery({ daily = [], cache = [], positions = [], closeJobs = {} } = 
       }) };
     }
     if (/FROM market_quote_cache/.test(sql)) return { rows: cache };
+    if (/FROM core\.instruments/.test(sql)) return { rows: instruments };
     if (/FROM ops\.job_schedule_slots/.test(sql)) {
       assert.match(params[0], /^\d{4}-\d{2}-\d{2}$/);
       return { rows: params[1].filter(code => closeJobs[code]).map(code => ({ job_code: code, status: closeJobs[code] })) };

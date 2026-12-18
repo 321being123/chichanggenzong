@@ -218,9 +218,15 @@ async function readConvertibleBondQuotes({ tradeDate, codes = null, fields } = {
 async function readCachedRealtimeQuotes(codes) {
   const bareCodes = [...new Set(codes.filter(Boolean).map(code => String(code).split('.')[0]))];
   if (!bareCodes.length) return new Map();
+  // 转债/基金页面复用统一行情缓存：腾讯与已实测备源（雪球/新浪）都算可用来源，按同一证券报价时刻取最新。
   const { rows } = await require('../repositories/effectivePriceRepository')
-    .listQuoteCacheCandidates([bareCodes, ['tencent']]);
-  return new Map(rows.map(row => [`${row.code}.${String(row.market).toUpperCase()}`, row]));
+    .listQuoteCacheCandidates([bareCodes, null]);
+  const quotes = new Map();
+  for (const row of rows) {
+    const key = `${row.code}.${String(row.market).toUpperCase()}`;
+    if (!quotes.has(key)) quotes.set(key, row);
+  }
+  return quotes;
 }
 
 async function readRealtimeQuotes({ codes = [], businessDate = null, force = false, ttlMs = null, cacheOnly = false, options = {} } = {}) {

@@ -46,7 +46,7 @@ async function listQuoteCacheCandidates(params, client = pool) {
        FROM market_quote_cache
       WHERE code = ANY($1::text[])
         AND ($2::text[] IS NULL OR source = ANY($2::text[]))
-      ORDER BY code, fetched_at DESC`,
+      ORDER BY code, market, quote_time DESC NULLS LAST, fetched_at DESC, source`,
     [codes, sources]
   );
 }

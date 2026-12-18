@@ -104,17 +104,16 @@ const CN_INDEX_QUOTE_SYMBOLS = new Set([...INDEX_QUOTE_DESCRIPTORS.values()]
   .filter(item => ['sh', 'sz', 'bj'].includes(item.market))
   .map(item => item.symbol));
 
-// 备源只准入 A 股个股（沪深北/科创板/创业板）与常见境内指数；转债、基金等品种尚未逐源实测，不改来源。
-function isCnStockSymbol(symbol) {
+// 备源准入：A 股个股（沪深北/科创板/创业板）、常见境内指数、可转债及场内基金（ETF/LOF/REITs）。
+// 转债与基金已三源实测：价格单位与精度一致，停牌转债的新浪零值由正价过滤拒绝；信用债等未准入品种不改来源。
+function isCnFallbackSymbol(symbol) {
+  if (CN_INDEX_QUOTE_SYMBOLS.has(symbol)) return true;
   const match = /^(sh|sz|bj)(\d{6})$/.exec(String(symbol || ''));
   if (!match) return false;
   const info = classifyCode(match[2]) || {};
-  if (info.subtype !== '股票') return false;
   const classifiedMarket = info.market === 'kcb' ? 'sh' : info.market;
-  return classifiedMarket === match[1];
-}
-function isCnFallbackSymbol(symbol) {
-  return CN_INDEX_QUOTE_SYMBOLS.has(symbol) || isCnStockSymbol(symbol);
+  if (classifiedMarket !== match[1]) return false;
+  return info.subtype === '股票' || info.subtype === '可转债' || info.subtype === 'ETF';
 }
 function isFallbackSymbol(symbol) {
   return isHkRealtimeSymbol(symbol) || isCnFallbackSymbol(symbol);

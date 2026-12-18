@@ -52,7 +52,8 @@ async function saveCache(quotes) {
            (symbol, source, code, market, name, price, change_pct, quote_time)
          VALUES ${values.join(',')}
          ON CONFLICT (symbol, source) DO UPDATE SET
-           code=EXCLUDED.code, market=EXCLUDED.market, name=EXCLUDED.name,
+           code=EXCLUDED.code, market=EXCLUDED.market,
+           name=COALESCE(NULLIF(EXCLUDED.name, ''), market_quote_cache.name),
            price=EXCLUDED.price, change_pct=EXCLUDED.change_pct,
            quote_time=EXCLUDED.quote_time, fetched_at=now()
          WHERE market_quote_cache.quote_time IS NULL

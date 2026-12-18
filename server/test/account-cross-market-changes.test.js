@@ -54,7 +54,10 @@ async function run() {
     const { isCnTradingDate } = require('../services/market');
     const unknownDate = '2026-08-03';
     assert.equal(isCnTradingDate(unknownDate), true, '2026-08-03 应为 A 股交易日');
-    assert.ok(savedCalendar.some(row => row.trade_date === unknownDate), '测试库应有 2026-08-03 港股日历行');
+    // CI 空库没有真实港股日历样本：测试自备该日开市行再删除，避免依赖业务库存量数据。
+    await upsertCalendar(unknownDate, true, { is_open: true, session_type: 'full_day', close_time: '16:10' });
+    const unknownRow = await pool.query("SELECT 1 FROM market.trade_calendar WHERE exchange='HKEX' AND trade_date=$1::date", [unknownDate]);
+    assert.ok(unknownRow.rows.length, '测试应已准备 2026-08-03 港股日历行');
     await pool.query("DELETE FROM market.trade_calendar WHERE exchange='HKEX' AND trade_date=$1::date", [unknownDate]);
     assert.deepStrictEqual(await positionChangeMarketsForToday(unknownDate, new Date()),
       { CN: true, HK: false }, '香港交易日历缺失按未知处理，不得当成开市');

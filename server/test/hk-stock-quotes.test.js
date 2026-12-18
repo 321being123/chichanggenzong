@@ -74,6 +74,19 @@ async function run() {
     };
     mock.timers.enable({ apis: ['Date'], now: Date.parse(at('10:06:00')) });
     await db.query("INSERT INTO market.trade_calendar(exchange,trade_date,is_open,source_code) VALUES('HKEX',$1,true,'test') ON CONFLICT(exchange,trade_date) DO UPDATE SET is_open=true,raw_payload='{}'", [date]);
+    // CI 空库没有业务库的证券主档样本：测试自备本轮涉及的最小主档（事务内回滚，不污染业务库）。
+    for (const [canonical, name, assetClass, market, exchange, currency] of [
+      ['000700.SZ', '模塑科技', 'stock', 'CN', 'SZSE', 'CNY'],
+      ['00598.HK', '中国外运', 'stock', 'HK', 'HKEX', 'HKD'],
+      ['00700.HK', '腾讯控股', 'stock', 'HK', 'HKEX', 'HKD'],
+      ['00762.HK', '中国联通', 'stock', 'HK', 'HKEX', 'HKD'],
+      ['HSI.HK', '恒生指数', 'index', 'HK', 'HKEX', 'HKD'],
+    ]) {
+      await db.query(
+        `INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,currency_code,status)
+         VALUES($1,$2,$3,$4,$5,$6,'listed') ON CONFLICT(canonical_code) DO NOTHING`,
+        [canonical, name, assetClass, market, exchange, currency]);
+    }
     const parsed = parseTencentQuoteText(line('r_hk00700', '00700', 345, '10:03:00'));
     assert.equal(parsed.get('hk00700')?.market, 'hk', '实时前缀必须归回标准港股身份');
     const who = 'hk_q_' + process.pid;

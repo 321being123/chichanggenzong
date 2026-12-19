@@ -331,10 +331,17 @@ router.put('/categories/:id', requireLogin, requireCategoryOwner, asyncHandler(a
 }));
 
 router.post('/categories/:id/move', requireLogin, requireCategoryOwner, asyncHandler(async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const parentId = req.body.parent_id ? parseInt(req.body.parent_id, 10) : null;
-  const beforeId = req.body.before_id ? parseInt(req.body.before_id, 10) : null;
-  if ((parentId !== null && !Number.isInteger(parentId)) || (beforeId !== null && !Number.isInteger(beforeId))) {
+  const id = /^\d{1,18}$/.test(String(req.params.id || '')) ? Number(req.params.id) : NaN;
+  const parseOptionalId = value => {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'boolean' || typeof value === 'object') return NaN;
+    const text = String(value).trim();
+    if (!/^\d{1,18}$/.test(text)) return NaN;
+    return Number(text);
+  };
+  const parentId = parseOptionalId(req.body && req.body.parent_id);
+  const beforeId = parseOptionalId(req.body && req.body.before_id);
+  if (!Number.isInteger(id) || (parentId !== null && !Number.isInteger(parentId)) || (beforeId !== null && !Number.isInteger(beforeId))) {
     return res.status(400).json({ error: '移动参数无效' });
   }
 
@@ -394,6 +401,7 @@ router.post('/categories/:id/move', requireLogin, requireCategoryOwner, asyncHan
   } catch (e) {
     await txControl.rollback(client).catch(() => {});
     if (/uq_cat_parent_name/.test(e.message || '')) return res.status(400).json({ error: '目标位置已有同名分类' });
+    console.error('[knowledge] 移动分类失败:', { id, code: e && e.code, message: e && e.message });
     res.status(500).json({ error: '移动分类失败' });
   } finally {
     client.release();

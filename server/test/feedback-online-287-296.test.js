@@ -118,25 +118,33 @@ test('#294 接口保护表拆出来源与具体接口，并补齐触发时间/�
   }
 });
 
-test('#295 系统健康计数固定千分位，不因个人中心「万分位」设置变成 11,1527', () => {
+test('#295 系统健康计数跟随个人中心千分位/万分位设置（#295 打回修订）', () => {
   const env = bootFrontendEnv({
     html: '<!DOCTYPE html><html><body></body></html>',
     scripts: ['js/utils.js', 'shared/analytics-catalog.js', 'js/admin-analytics.js'],
   });
   try {
     env.window.setAmountGroupSize(4);
-    assert.equal(env.window.analyticsNum(111527), '111,527');
-    assert.equal(env.window.analyticsNum(8101), '8,101');
+    assert.equal(env.window.analyticsNum(111527), '11,1527', '万分位设置下应按 4 位分组');
+    assert.equal(env.window.analyticsNum(8101), '8101');
     assert.equal(env.window.analyticsNum(29), '29');
-    const html = env.window.analyticsRuntimeHtml({
+    const html4 = env.window.analyticsRuntimeHtml({
       range: '30d',
       coverage: { status: 'complete' },
       dependency: {},
       rows: [],
+      errorRoutes: [{ layer: 'app', route_key: '/api/stock-selection/runs/:id/candidates', status_5xx: 2, first_at: '2026-11-28T09:10:00Z', last_at: '2026-11-28T10:00:00Z' }],
       summary: [{ layer: 'app', request_count: 111527, status_429: 8, status_5xx: 29, p50_ms: 50, p95_ms: 750, slow_requests: 4896 }],
     });
-    assert.ok(html.includes('111,527'), '运行汇总请求数应为 111,527');
-    assert.ok(!html.includes('11,1527'), '不得再出现万分位分组');
+    assert.ok(html4.includes('11,1527'), '万分位设置下运行汇总请求数应为 11,1527');
+    assert.ok(html4.includes('服务报错按接口汇总') && html4.includes('选股批次候选列表接口') && html4.includes('2026-11-28 17:10'), '健康页必须按接口列出报错次数与发生时间');
+    env.window.setAmountGroupSize(3);
+    assert.equal(env.window.analyticsNum(111527), '111,527', '切回千分位后应按 3 位分组');
+    const html3 = env.window.analyticsRuntimeHtml({
+      range: '30d', coverage: { status: 'complete' }, dependency: {}, rows: [],
+      summary: [{ layer: 'app', request_count: 111527, status_429: 8, status_5xx: 29, p50_ms: 50, p95_ms: 750, slow_requests: 4896 }],
+    });
+    assert.ok(html3.includes('111,527') && !html3.includes('11,1527'), '千分位设置下不得再出现万分位分组');
   } finally {
     env.close();
   }

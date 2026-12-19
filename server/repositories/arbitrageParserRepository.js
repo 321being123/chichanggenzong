@@ -258,11 +258,16 @@ async function rewriteArbitrageCaseTerms(patch, client = pool) {
   const confidenceIdx = params.length;
   params.push(patch.caseId);
   const caseIdx = params.length;
+  const termsChangedSql = TERMS_COLUMNS.map((column, index) => `${column} IS DISTINCT FROM $${index + 1}`)
+    .concat(`reference_instrument_id IS DISTINCT FROM $${refIdx}`, `rights_instrument_id IS DISTINCT FROM $${rightsIdx}`)
+    .join(' OR ');
   return client.query(`
     UPDATE event.arbitrage_cases SET ${sets.join(',')},
       reference_instrument_id=$${refIdx},rights_instrument_id=$${rightsIdx},
       parse_status=$${statusIdx},parser_version=$${versionIdx},terms_confidence=$${confidenceIdx},
-      review_status='approved',terms_updated_at=now(),updated_at=now()
+      review_status='approved',
+      terms_updated_at=CASE WHEN (${termsChangedSql}) THEN now() ELSE terms_updated_at END,
+      updated_at=now()
     WHERE case_id=$${caseIdx}
   `, params);
 }

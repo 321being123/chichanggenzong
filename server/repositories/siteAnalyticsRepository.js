@@ -133,6 +133,16 @@ async function select_ops_site_runtime_minute_1(params, client = pool) {
         FROM ops.site_runtime_minute WHERE bucket_start >= $1 AND bucket_start < $2 GROUP BY layer ORDER BY layer`, params);
 }
 
+// 服务报错按接口汇总（线上反馈 #295）：用于解释"为什么有报错"及发生时间，不合并不同服务层。
+async function select_ops_site_runtime_error_routes(params, client = pool) {
+  return client.query(`SELECT layer, route_key, SUM(status_5xx)::bigint AS status_5xx,
+        MIN(bucket_start) AS first_at, MAX(bucket_start) AS last_at
+        FROM ops.site_runtime_minute
+        WHERE bucket_start >= $1 AND bucket_start < $2 AND status_5xx > 0
+        GROUP BY layer, route_key
+        ORDER BY status_5xx DESC, layer ASC, route_key ASC LIMIT 50`, params);
+}
+
 async function select_platform_config(params, client = pool) {
   return client.query(`SELECT key, value FROM platform_config WHERE key IN ('site_analytics_enabled_at')`);
 }
@@ -429,6 +439,7 @@ module.exports = {
   select_ops_alert_notifications,
   select_ops_site_runtime_minute,
   select_ops_site_runtime_minute_1,
+  select_ops_site_runtime_error_routes,
   select_platform_config,
   select_ops_site_events,
   select_ops_site_runtime_minute_2,

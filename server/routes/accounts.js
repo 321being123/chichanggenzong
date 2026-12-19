@@ -727,7 +727,10 @@ router.patch('/positions/prices', requireLogin, asyncHandler(assertOwnership), r
 
 // 2-4 持仓资料修改：PATCH /api/positions/:id/meta
 // body={ name?, type?, subtype?, note? }
-router.patch('/positions/:id/meta', requireLogin, asyncHandler(assertOwnership), requireVersion, rateLimit({ prefix: 'save', windowMs: 60000, max: 30, getKey: (r) => r.session.user || r.ip, message: '保存过于频繁，请稍后再试' }), asyncHandler(async (req, res) => {
+router.patch('/positions/:id/meta', function validatePositionId(req, res, next) {
+  if (!/^\d{1,18}$/.test(String(req.params.id || ''))) return res.status(400).json({ error: '持仓编号无效' });
+  next();
+}, requireLogin, asyncHandler(assertOwnership), requireVersion, rateLimit({ prefix: 'save', windowMs: 60000, max: 30, getKey: (r) => r.session.user || r.ip, message: '保存过于频繁，请稍后再试' }), asyncHandler(async (req, res) => {
   const posId = req.params.id;
   if (!posId) return res.status(400).json({ error: '缺少 position id' });
   const accountName = req.body.account;

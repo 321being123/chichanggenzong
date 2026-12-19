@@ -907,9 +907,10 @@ async function getRuntime(query = {}) {
   const scope = parseAnalyticsRange(query);
   const cacheKey = `runtime:${scope.range}`;
   return cacheGet(cacheKey, RUNTIME_CACHE_TTL, async () => {
-    const [detailResult, summaryResult] = await Promise.all([
+    const [detailResult, summaryResult, errorRouteResult] = await Promise.all([
       repository.select_ops_site_runtime_minute([scope.start, scope.end]),
-      repository.select_ops_site_runtime_minute_1([scope.start, scope.end])
+      repository.select_ops_site_runtime_minute_1([scope.start, scope.end]),
+      repository.select_ops_site_runtime_error_routes([scope.start, scope.end])
     ]);
     const rows = detailResult.rows;
     const enriched = rows.map(row => ({
@@ -936,6 +937,7 @@ async function getRuntime(query = {}) {
       timezone: 'Asia/Shanghai',
       rows: numberRows(enriched),
       summary: numberRows(summary),
+      errorRoutes: numberRows(errorRouteResult.rows),
       dependency: await getDependencyHealth(),
       process: { rss_mb: Math.round(process.memoryUsage().rss / 1024 / 1024), load_1m: Number(os.loadavg()[0] || 0).toFixed(2) },
       coverage: { status: !rows.length ? 'no_sample' : totalRows > rows.length ? 'partial' : 'complete', rowCount: totalRows }

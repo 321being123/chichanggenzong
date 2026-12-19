@@ -3434,6 +3434,7 @@ async function screenStocksRealtime(input = {}, options = {}) {
   const entry = load.entry;
   const portfolio = portfolioOfEntry(entry, exclusion, positionRatio);
   await enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate });
+  await attachCandidateExtras(portfolio.members || [], { market: entry.market, asOfDate: entry.asOfDate || asOfDate });
   const page = paginateScreenEntry(entry, {
     limit: input.limit === undefined ? 50 : input.limit,
     offset: input.offset === undefined ? 0 : input.offset,
@@ -3770,7 +3771,7 @@ async function getPortfolio(runId, options = {}) {
       version: row.version || null,
       affectedCount: Number(row.affected_count || 0),
     })),
-    members: members.map(member => {
+    members: await attachCandidateExtras(members.map(member => {
       const fundamental = memberFundamentals.get(String(member.company_id)) || {};
       return {
         instrumentId: Number(member.instrument_id),
@@ -3810,7 +3811,7 @@ async function getPortfolio(runId, options = {}) {
           ? null : Number(member.pb_positive_extrema_ratio),
         ttmProfitStatus: member.ttm_profit_status || null,
       };
-    }),
+    }), { market: run.market, asOfDate: run.as_of_date_text }),
     industryBreakdown,
   };
 }

@@ -396,17 +396,12 @@ function analyticsEsc(value) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
-// 系统健康里的计数固定用普通千分位，不跟随个人中心的「金额万分位」显示设置（线上反馈 #295）。
+// 系统健康里的计数跟随个人中心「金额显示设置」（千分位/万分位），不写死分组位数（线上反馈 #295）。
 function analyticsNum(value) {
   var n = Number(value);
   if (!Number.isFinite(n)) return '--';
-  var rounded = Math.round(n * 100) / 100;
-  var text = String(rounded);
-  var sign = '';
-  if (text.charAt(0) === '-') { sign = '-'; text = text.slice(1); }
-  var parts = text.split('.');
-  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return sign + parts.join('.');
+  if (typeof fmtGroupedNumber === 'function') return fmtGroupedNumber(n, 2, { trimZeros: true });
+  return String(Math.round(n * 100) / 100);
 }
 function analyticsDurationText(sec) {
   var n = Number(sec);
@@ -1127,8 +1122,13 @@ function analyticsRuntimeHtml(data) {
   var summary = (data.summary || []).map(function (r) {
     return [analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsNum(r.request_count), analyticsNum(r.status_429), analyticsNum(r.status_5xx), r.p50_ms == null ? '--' : analyticsNum(r.p50_ms), r.p95_ms == null ? '--' : analyticsNum(r.p95_ms), analyticsNum(r.slow_requests)];
   });
+  // 服务报错按接口汇总（线上反馈 #295）：直接回答"为什么有报错、集中在哪个接口/什么时间"。
+  var errorRouteRows = (data.errorRoutes || []).map(function (r) {
+    return [analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsEsc(analyticsRouteLabel(r.route_key)), analyticsNum(r.status_5xx), analyticsDate(r.first_at), analyticsDate(r.last_at)];
+  });
   return '<div class="analytics-meta">统计范围：' + analyticsEsc(analyticsRangeLabel(data.range)) + ' · ' + analyticsCoverage(data) + ' · <span class="analytics-dependency">' + analyticsEsc(depText) + '；主程序内存：' + analyticsNum(data.process && data.process.rss_mb) + ' 兆</span></div>' +
     analyticsSection('区间运行汇总（应用层与网关层分开列示，不合并相加）', analyticsTable(['服务层', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数'], summary, '暂无运行采样')) +
+    analyticsSection('服务报错按接口汇总', analyticsTable(['服务层', '路由描述', '服务报错数', '最早发生', '最近发生'], errorRouteRows, '当前范围内没有服务报错')) +
     analyticsSection('分钟运行采样', analyticsTable(['时间', '服务层', '路由描述', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数', '覆盖状态'], rows, '暂无运行采样'));
 }
 
@@ -1184,7 +1184,8 @@ function analyticsHealthHtml(data) {
       ['质量问题/告警数量', '当前仍记录的异常或待处理事项数量，不是访问量。'],
       ['预算调用/上限', '当前周期已使用的外部接口调用次数与保护上限。'],
       ['常规耗时 / 慢请求耗时线', '常规耗时是一半请求不超过的响应时间；慢请求耗时线是 95% 请求不超过的响应时间，单位为毫秒。'],
-      ['访问过快拦截 / 服务报错', '分别表示因请求过密被限流拦截的请求数，以及服务器异常响应的请求数。']
+      ['访问过快拦截 / 服务报错', '访问过快拦截是因请求过密被限流拦截（HTTP 429）的请求数；服务报错是服务器异常响应（HTTP 5xx）的请求数，不等于用户数，也不代表当前仍在出错。'],
+      ['服务报错按接口汇总', '把选定时间内（含已修复的历史记录）的 5xx 按接口归到一行，给出次数、最早和最近发生时间；常见来源为接口查询超时、非法地址探测或数据缺失导致的代码异常，可据此逐项定位。']
     ])) +
     '</div></details>';
 }

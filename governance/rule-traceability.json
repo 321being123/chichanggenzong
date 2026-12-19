@@ -591,6 +591,46 @@
       "status": "verified"
     },
     {
+      "id": "ARBITRAGE-TERMINAL-001",
+      "title": "套利终态识别覆盖港股繁体公告的计划生效/撤销上市/支付注销价/失效，条款无变化不刷新更新时间",
+      "implementation": {
+        "file": "server/services/arbitrageAnnouncementSync.js",
+        "symbol": "detectUpdate"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-291-298.test.js",
+          "pattern": "#297 繁体私有化终态"
+        },
+        {
+          "file": "server/test/feedback-online-291-298.test.js",
+          "pattern": "#297 套利解析器支持繁体中文公告"
+        }
+      ],
+      "owner": "套利机会",
+      "status": "verified"
+    },
+    {
+      "id": "HK-DIVIDEND-MULTI-001",
+      "title": "港股同财年同公告日同除净日多笔分红按金额与方案原文区分，不再互相覆盖",
+      "implementation": {
+        "file": "server/dataAccess/adapters/lixingerDatasetAdapter.js",
+        "symbol": "mapHkDividendRows"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-291-298.test.js",
+          "pattern": "#298 港股同财年同公告日同除净日的多笔分红不再互相覆盖"
+        },
+        {
+          "file": "server/test/feedback-online-291-298.test.js",
+          "pattern": "#298 港股分红来源键包含金额，同日两笔不会撞唯一键"
+        }
+      ],
+      "owner": "套利机会",
+      "status": "verified"
+    },
+    {
       "id": "ARBITRAGE-PRICE-001",
       "title": "现金退出单价禁止由收购总价款或千分位数字前段构造",
       "implementation": {

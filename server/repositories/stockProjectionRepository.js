@@ -492,7 +492,20 @@ function officialDividendSourceKey(row, fallbackCode = '') {
   const payDate = asDate(row.pay_date);
   const recordDate = asDate(row.record_date);
   const eventDate = exDate || (payDate && recordDate ? `${payDate}:${recordDate}` : (payDate || recordDate || ''));
-  return `${code}:${period}:${ann}:${eventDate}`;
+  const base = `${code}:${period}:${ann}:${eventDate}`;
+  // 线上反馈 #298：港股同财年、同公告日、同除净日可能有多笔不同金额的分红（如特别股息 + 末期息），
+  // 仅用日期做来源键会在落库时互相覆盖，必须把每股金额与总额一起纳入事件身份；
+  // A 股沿用原键格式，避免无谓历史键迁移。
+  if (/\.HK$/i.test(String(code))) {
+    const cash = finite(row.cash_div_tax);
+    const amount = finite(row.total_cash_amount);
+    if (cash != null || amount != null) {
+      const cashKey = cash == null ? '' : String(Number(cash.toFixed(8)));
+      const amountKey = amount == null ? '' : String(Number(amount.toFixed(4)));
+      return `${base}:${cashKey}:${amountKey}`;
+    }
+  }
+  return base;
 }
 
 // 备源（默认来源）分红和业绩预告原先用「整条报文哈希」当 source_key：
@@ -558,8 +571,10 @@ function legacyOfficialDividendSourceKeys(row = {}, fallbackId = '', fallbackCod
   const exDate = asDate(row.ex_date);
   const payDate = asDate(row.pay_date);
   const recordDate = asDate(row.record_date);
+  // #298：港股来源键加入金额后，旧版「按除净日建键」的 4 段键也必须进入可升级旧键清单，
+  // 否则重采会另插新键并留下旧行重复。
   const fallbackEventDates = exDate
-    ? [...new Set([payDate && recordDate ? `${payDate}:${recordDate}` : '', payDate, recordDate].filter(Boolean))]
+    ? [...new Set([exDate, payDate && recordDate ? `${payDate}:${recordDate}` : '', payDate, recordDate].filter(Boolean))]
     : (payDate ? [...new Set([payDate, recordDate].filter(Boolean))] : []);
   const keys = [];
   for (const code of codes) {
@@ -770,6 +785,8 @@ async function resolveAndUpgradeDividendSourceKey(client, { instrumentId, source
                 AND (($5::date IS NOT NULL AND pay_date IS NOT DISTINCT FROM $6::date AND ($7::date IS NULL OR record_date IS NULL OR record_date = $7::date))
                   OR ($6::date IS NOT NULL AND pay_date IS NULL AND record_date = $7::date)
                   OR ($5::date IS NULL AND pay_date IS NOT NULL AND pay_date = $6::date AND ($7::date IS NULL OR record_date IS NULL OR record_date = $7::date)))))
+          AND (total_cash_amount IS NULL OR $8::numeric IS NULL OR abs(total_cash_amount - $8::numeric) < 1e-6)
+          AND (cash_per_share_pre_tax IS NULL OR $9::numeric IS NULL OR abs(cash_per_share_pre_tax - $9::numeric) < 1e-6)
         ORDER BY (ex_date IS NOT NULL) DESC, (pay_date IS NOT NULL) DESC, action_id ASC
         LIMIT 1
         FOR UPDATE
@@ -782,7 +799,8 @@ async function resolveAndUpgradeDividendSourceKey(client, { instrumentId, source
           SELECT 1 FROM fundamental.corporate_actions dup
            WHERE dup.source_id=$3 AND dup.source_key=$1
         )`,
-    [newKey, instrumentId, sourceId, legacyList, exDate || null, payDate || null, recordDate || null],
+    [newKey, instrumentId, sourceId, legacyList, exDate || null, payDate || null, recordDate || null,
+      totalAmount == null ? null : totalAmount, cashPerShare == null ? null : cashPerShare],
   );
   await client.query(
     `DELETE FROM fundamental.corporate_actions
@@ -793,11 +811,14 @@ async function resolveAndUpgradeDividendSourceKey(client, { instrumentId, source
               AND (($4::date IS NOT NULL AND pay_date IS NOT DISTINCT FROM $5::date AND ($6::date IS NULL OR record_date IS NULL OR record_date = $6::date))
                 OR ($5::date IS NOT NULL AND pay_date IS NULL AND record_date = $6::date)
                 OR ($4::date IS NULL AND pay_date IS NOT NULL AND pay_date = $5::date AND ($6::date IS NULL OR record_date IS NULL OR record_date = $6::date)))))
+        AND (total_cash_amount IS NULL OR $8::numeric IS NULL OR abs(total_cash_amount - $8::numeric) < 1e-6)
+        AND (cash_per_share_pre_tax IS NULL OR $9::numeric IS NULL OR abs(cash_per_share_pre_tax - $9::numeric) < 1e-6)
         AND EXISTS (
           SELECT 1 FROM fundamental.corporate_actions keep
            WHERE keep.source_id=$2 AND keep.source_key=$7
         )`,
-    [instrumentId, sourceId, legacyList, exDate || null, payDate || null, recordDate || null, newKey],
+    [instrumentId, sourceId, legacyList, exDate || null, payDate || null, recordDate || null, newKey,
+      totalAmount == null ? null : totalAmount, cashPerShare == null ? null : cashPerShare],
   );
   return { effectiveKey: newKey, skipWrite: false };
 }

@@ -29,6 +29,9 @@
     var cumulativeRatio=(totalProfit===null||totalProfit===0||totalDividend===null)?null:totalDividend/totalProfit;
     function summary(){return '<div class="stock-analysis-period-summary"><div><span>筛选区间</span><strong>'+escapeHtml(displayDate(startKey))+' 至 '+escapeHtml(displayDate(endKey))+'</strong></div><div><span>累计分红金额（'+escapeHtml(chartCurrency)+'）</span><strong>'+escapeHtml(amountLabel(totalDividend))+'</strong></div><div><span>归母净利润合计（'+escapeHtml(chartCurrency)+'）</span><strong>'+escapeHtml(amountLabel(totalProfit))+'</strong></div><div><span>累计分红率</span><strong>'+escapeHtml(stockAnalysisPercent(cumulativeRatio))+'</strong></div></div>';}
     function historyTable(){
+      var historyCode=String((window.stockAnalysisState&&stockAnalysisState.data&&stockAnalysisState.data.ts_code)||'');
+      var historyIsHk=/\.HK$/i.test(historyCode);
+      var hkFieldTitle=historyIsHk?' title="港股分红接口未提供送股、转增与股权登记日"':'';
       var historyByYear={};history.forEach(function(r){(historyByYear[r.year]||(historyByYear[r.year]=[])).push(r);});
       var tableRows=[];rows.slice().reverse().forEach(function(yearRow){
         var records=historyByYear[yearRow.year]||[];
@@ -70,7 +73,8 @@
       function reportPeriod(v){if(!v)return '--';var m=String(v).slice(4,8),q=m==='0331'?'Q1':m==='0630'?'Q2':m==='0930'?'Q3':m==='1231'?'Q4':'';return String(v).slice(0,4)+(q?'-'+q:'');}
       var body=tableRows.map(function(r){var annual='';if(!shown[r.year]){shown[r.year]=true;annual='<td rowspan="'+counts[r.year]+'" class="stock-analysis-history-annual">'+escapeHtml(stockAnalysisPercent(r.annual_payout_ratio))+'</td>';}
         return '<tr class="'+(r.no_dividend?'stock-analysis-no-dividend':'')+'"><td>'+escapeHtml(displayDate(r.ann_date))+'</td><td>'+escapeHtml(perTen(r.stk_bo_rate))+'</td><td>'+escapeHtml(perTen(r.stk_co_rate))+'</td><td>'+escapeHtml(perTen(r.cash_div))+escapeHtml(chartCurrencyName)+'</td><td>'+escapeHtml(displayDate(r.record_date))+'</td><td>'+escapeHtml(displayDate(r.ex_date))+'</td><td>'+escapeHtml(r.div_proc||'--')+'</td><td>'+escapeHtml(reportPeriod(r.end_date))+'</td><td>'+escapeHtml(amountLabel(amountValue(r.amount)))+'</td><td>'+escapeHtml(amountLabel(amountValue(r.profit)))+'</td><td>'+escapeHtml(stockAnalysisPercent(r.payout_ratio))+'</td>'+annual+'</tr>';}).join('');
-      return '<h4 class="stock-analysis-history-title">历史分红记录</h4><div class="biz-table-scroll stock-analysis-history-wrap"><table class="biz-table stock-analysis-table stock-analysis-history"><thead><tr><th rowspan="2">公告日期</th><th colspan="3">分红方案（每10股）</th><th rowspan="2">股权登记日</th><th rowspan="2">除权除息日</th><th rowspan="2">状态</th><th rowspan="2">财报时间</th><th rowspan="2">分红总金额</th><th rowspan="2">归母净利润</th><th rowspan="2">分红率</th><th rowspan="2">年度分红率</th></tr><tr><th>送股</th><th>转增</th><th>分红</th></tr></thead><tbody>'+body+'</tbody></table></div>';
+      var hkNote=historyIsHk?'<div class="stock-analysis-history-note">港股分红接口未提供送股、转增与股权登记日，对应列以“--”显示；分红金额与除净日来自官方接口。</div>':'';
+      return '<h4 class="stock-analysis-history-title">历史分红记录</h4>'+hkNote+'<div class="biz-table-scroll stock-analysis-history-wrap"><table class="biz-table stock-analysis-table stock-analysis-history"><thead><tr><th rowspan="2">公告日期</th><th colspan="3">分红方案（每10股）</th><th rowspan="2"'+hkFieldTitle+'>股权登记日</th><th rowspan="2">除权除息日</th><th rowspan="2">状态</th><th rowspan="2">财报时间</th><th rowspan="2">分红总金额</th><th rowspan="2">归母净利润</th><th rowspan="2">分红率</th><th rowspan="2">年度分红率</th></tr><tr><th'+hkFieldTitle+'>送股</th><th'+hkFieldTitle+'>转增</th><th>分红</th></tr></thead><tbody>'+body+'</tbody></table></div>';
     }
     function bindFilters(){
       DateRangeControl.bind(el,{id:'stock-analysis-dividend-range',onChange:function(nextRange){renderStabilityChart(s,nextRange);}});

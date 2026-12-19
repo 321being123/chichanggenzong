@@ -949,6 +949,52 @@ async function resolveFinancialReports({ tsCode, startDate, endDate, kinds = ['i
 }
 
 // 分红：官方 cn/company/dividend → 现有 stock_dividends 形状（cash_div_tax 为每股税前，已对过真值 28.02423）。
+// 港股分红行映射与去重（线上反馈 #298）：同财年/同公告日/同除净日可能有多笔
+// （如特别股息 + 末期息），去重键必须包含每股金额、总额与方案原文，否则后一笔覆盖前一笔。
+function mapHkDividendRows(rows, tsCode) {
+  const unique = new Map();
+  let incompleteReason = null;
+  for (const row of rows || []) {
+    const cash = numberOrNull(row.dividend);
+    const amount = numberOrNull(row.dividendAmount);
+    const fsEnd = isoDate(row.fsEndDate);
+    if (!fsEnd) {
+      if ((cash !== null && cash > 0) || (amount !== null && amount > 0)) {
+        incompleteReason = 'missing_fiscal_year';
+      }
+      continue;
+    }
+    const exDate = isoDate(row.exDate);
+    const mappedRow = {
+      ts_code: tsCode,
+      end_date: fsEnd,
+      ann_date: isoDate(row.date),
+      imp_ann_date: isoDate(row.date),
+      div_proc: exDate ? '实施' : (cash !== null && cash > 0 ? '预案' : '实施'),
+      cash_div_tax: cash,
+      cash_div: null,
+      stk_bo_rate: numberOrNull(row.bonusSharesFromProfit),
+      stk_co_rate: numberOrNull(row.bonusSharesFromCapitalReserve),
+      record_date: isoDate(row.registerDate),
+      ex_date: exDate,
+      pay_date: isoDate(row.paymentDate),
+      total_cash_amount: amount,
+      currency: row.currency || 'HKD',
+      content: row.content || null,
+      source_code: SOURCE,
+    };
+    unique.set(
+      `${mappedRow.end_date}:${mappedRow.ann_date || ''}:${mappedRow.ex_date || `${mappedRow.pay_date || ''}:${mappedRow.record_date || ''}`}:${mappedRow.div_proc}:${mappedRow.cash_div_tax == null ? '' : mappedRow.cash_div_tax}:${mappedRow.total_cash_amount == null ? '' : mappedRow.total_cash_amount}:${mappedRow.content || ''}`,
+      mappedRow
+    );
+  }
+  const outRows = [...unique.values()];
+  if (incompleteReason) {
+    Object.defineProperty(outRows, '__incompleteCoverage', { value: incompleteReason, enumerable: false });
+  }
+  return outRows;
+}
+
 async function resolveDividendRows({ tsCode, startDate, endDate, options = {} } = {}) {
   const code = stockCodeOf(tsCode);
   const start = dashDate(startDate), end = dashDate(endDate);
@@ -960,46 +1006,7 @@ async function resolveDividendRows({ tsCode, startDate, endDate, options = {} } 
     // 港股分红接口没有"进度"字段：按是否已定除净日推断实施状态。
     // dividend=0 的行（官方明确"无股息截至期末…"）落成 cash=0 的实施记录，
     // 这正好是年度异常需要的"该财年确实零分红"证据，而不是补 0 猜测。
-    const unique = new Map();
-    let incompleteReason = null;
-    for (const row of result.rows) {
-      const cash = numberOrNull(row.dividend);
-      const amount = numberOrNull(row.dividendAmount);
-      const fsEnd = isoDate(row.fsEndDate);
-      if (!fsEnd) {
-        if ((cash !== null && cash > 0) || (amount !== null && amount > 0)) {
-          incompleteReason = 'missing_fiscal_year';
-        }
-        continue;
-      }
-      const exDate = isoDate(row.exDate);
-      const mappedRow = {
-        ts_code: tsCode,
-        end_date: fsEnd,
-        ann_date: isoDate(row.date),
-        imp_ann_date: isoDate(row.date),
-        div_proc: exDate ? '实施' : (cash !== null && cash > 0 ? '预案' : '实施'),
-        cash_div_tax: cash,
-        cash_div: null,
-        stk_bo_rate: numberOrNull(row.bonusSharesFromProfit),
-        stk_co_rate: numberOrNull(row.bonusSharesFromCapitalReserve),
-        record_date: isoDate(row.registerDate),
-        ex_date: exDate,
-        pay_date: isoDate(row.paymentDate),
-        total_cash_amount: amount,
-        currency: row.currency || 'HKD',
-        source_code: SOURCE,
-      };
-      unique.set(
-        `${mappedRow.end_date}:${mappedRow.ann_date || ''}:${mappedRow.ex_date || `${mappedRow.pay_date || ''}:${mappedRow.record_date || ''}`}:${mappedRow.div_proc}`,
-        mappedRow
-      );
-    }
-    const outRows = [...unique.values()];
-    if (incompleteReason) {
-      Object.defineProperty(outRows, '__incompleteCoverage', { value: incompleteReason, enumerable: false });
-    }
-    return outRows;
+    return mapHkDividendRows(result.rows, tsCode);
   }
   const mapped = result.rows.map(row => {
     const cashRaw = numberOrNull(row.dividend);
@@ -1376,6 +1383,7 @@ module.exports = {
   officialStockCode,
   resolveAnnualNetProfits,
   resolveDividendRows,
+  mapHkDividendRows,
   resolveFinancialReports,
   resolveIndexDaily,
   resolveIndustryRows,

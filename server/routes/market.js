@@ -34,24 +34,34 @@ router.get('/market-state', requireLogin, asyncHandler(async (req, res) => {
 
 // 普通读取走最近有效缓存；港股交易时段的持仓刷新才显式请求实时汇率。
 const { getCurrentFxRate, ensureRealtimeHkRate, isHkTradingTime } = require('../jobs/hkRate');
+const { waitWithBudget, createInFlightMerger } = require('../services/interactiveBudget');
+// 交互等待预算：实时汇率超过该时长仍未确认就先返回最近确认值，并标明更新中；共享请求继续执行，不因单个请求超时取消。
+const HK_RATE_INTERACTIVE_WAIT_MS = Math.min(Math.max(Number(process.env.HK_RATE_INTERACTIVE_WAIT_MS) || 1500, 100), 10000);
+const hkRateInflight = createInFlightMerger();
 router.get('/hkrate', requireLogin, asyncHandler(async (req, res) => {
   const realtimeRequested = String(req.query.realtime || '') === '1';
   if (realtimeRequested && await isHkTradingTime(new Date(), { allowUnknown: true })) {
-    try {
-      const snapshot = await ensureRealtimeHkRate();
+    const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    const outcome = await waitWithBudget(
+      hkRateInflight.run(`HKD:CNY:realtime:${shanghaiDay}`, () => ensureRealtimeHkRate()),
+      HK_RATE_INTERACTIVE_WAIT_MS
+    );
+    if (outcome.value && outcome.value.rate > 0) {
       return res.json({
-        rate: snapshot.rate || 0.868,
+        rate: outcome.value.rate,
         source: 'realtime_cache',
         realtime: true,
-        rateDate: snapshot.rateDate || null,
-        fetchedAt: snapshot.fetchedAt || null,
+        updating: false,
+        rateDate: outcome.value.rateDate || null,
+        fetchedAt: outcome.value.fetchedAt || null,
       });
-    } catch (error) {
-      // 实时源失败时仍返回最近有效汇率，不能让一次外部抖动阻断估值。
     }
+    // 未在交互预算内确认或实时源失败：立即返回最近确认值并标明是否仍在后台更新，不能阻断估值与页面刷新。
+    const cached = await getCurrentFxRate();
+    return res.json({ rate: cached || 0.868, source: 'global_cache', realtime: false, updating: outcome.pending === true });
   }
   const rate = await getCurrentFxRate();
-  res.json({ rate: rate || 0.868, source: 'global_cache', realtime: false });
+  res.json({ rate: rate || 0.868, source: 'global_cache', realtime: false, updating: false });
 }));
 
 // 指数K线数据代理（多源：A股三指数走新浪，恒生走腾讯 web.ifzq 历史日K）

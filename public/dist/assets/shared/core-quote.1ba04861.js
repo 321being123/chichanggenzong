@@ -81,6 +81,27 @@ async function fetchHKRate(realtime) {
   return null;
 }
 
+// 交互等待预算：汇率等待超时只解除阻塞并返回最近确认值，不取消底层请求、不伪造新汇率。
+function waitWithClientBudget(promise, budgetMs) {
+  return new Promise(function (resolve) {
+    var done = false;
+    var timer = setTimeout(function () {
+      if (!done) { done = true; resolve({ value: null, pending: true }); }
+    }, budgetMs);
+    promise.then(function (value) {
+      if (done) return;
+      done = true;
+      if (typeof clearTimeout === 'function') clearTimeout(timer);
+      resolve({ value: value == null ? null : value, pending: false });
+    }, function () {
+      if (done) return;
+      done = true;
+      if (typeof clearTimeout === 'function') clearTimeout(timer);
+      resolve({ value: null, pending: false });
+    });
+  });
+}
+
 // 页面内所有账户共用一次汇率快照，避免切换账户时各自使用不同的账户旧汇率。
 var unifiedHkRate = null;
 var unifiedHkRatePromise = null;
@@ -139,6 +160,11 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   let ok = 0, reused = 0, fail = 0;
   var reusedCodes = new Set();
   // 统一估值后总资产只由服务端计算：刷新过程不再维护“刷新前系统持仓值”这类本地基准。
+  // 12.3 A：港股交易时段刷新时，汇率读取与批量行情并行启动，不再串在行情之后阻塞；
+  // 交互最多等待 1.5 秒，超时先用最近确认值并提示“汇率更新中”。
+  var hasHK = requestedPositions.some(function (p) { return marketForPosition(p) === 'HK'; });
+  var realtimeHk = hasHK && typeof isHkRealtimeRefreshAllowed === 'function' && isHkRealtimeRefreshAllowed();
+  var hkRatePromise = fetchHKRate(realtimeHk).catch(function () { return null; });
 
   // 批量拉取行情（A股走Tushare实时，港股走腾讯）
   // 页面刷新只允许一次批量请求；批量异常时最多再做一次同样的批量重试，
@@ -163,13 +189,18 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     Object.keys(retryQuotes).forEach(function (code) { allQuotes[code] = retryQuotes[code]; });
   }
 
-  // 港股交易时段请求实时汇率；非交易时段只读最近一次已落库值。
-  var hasHK = requestedPositions.some(function (p) { return marketForPosition(p) === 'HK'; });
-  var hkRate = await fetchHKRate(hasHK && typeof isHkRealtimeRefreshAllowed === 'function' && isHkRealtimeRefreshAllowed());
+  // 港股交易时段请求实时汇率；非交易时段只读最近一次已落库值。汇率请求与批量行情并行，交互等待有上限。
+  var hkRateOutcome = await waitWithClientBudget(hkRatePromise, 1500);
   if (!current()) return { ok: false, stale: true };
+  var hkRate = hkRateOutcome.value;
   if (!hkRate || hkRate <= 0) hkRate = (Number(data.hkRate) > 0 ? Number(data.hkRate) : 0.868);
-  unifiedHkRate = hkRate;
-  unifiedHkRatePromise = Promise.resolve(hkRate);
+  if (!hkRateOutcome.pending) {
+    unifiedHkRate = hkRate;
+    unifiedHkRatePromise = Promise.resolve(hkRate);
+  } else {
+    showToast('汇率更新中，暂用最近确认值');
+    if (hkRate > 0 && unifiedHkRate == null) unifiedHkRate = hkRate;
+  }
   data.hkRate = hkRate; // 全局汇率，供 getMarketValue 使用
   
   // 并发请求，每次10只

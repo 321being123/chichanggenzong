@@ -93,6 +93,8 @@
     telemetry_init: { name: 'telemetry_init', label: '统计初始化', clientAllowed: true, serverOnly: false, isEffectiveActive: false, isKeySuccess: false },
     feature_action: { name: 'feature_action', label: '功能交互动作', clientAllowed: true, serverOnly: false, isEffectiveActive: true, isKeySuccess: false },
     feature_result: { name: 'feature_result', label: '业务结果确认', clientAllowed: false, serverOnly: true, isEffectiveActive: true, isKeySuccess: true },
+    // 12.2 客户端相对耗时：仅上报分档（档位白名单见服务端 sanitizeProperties），不参与有效活跃或成功统计。
+    perf_timing: { name: 'perf_timing', label: '页面操作分档耗时', clientAllowed: true, serverOnly: false, isEffectiveActive: false, isKeySuccess: false },
   });
 
   var ACTIONS = Object.freeze({

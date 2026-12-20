@@ -83,6 +83,23 @@
     return params.length ? '?' + params.join('&') : '';
   }
 
+  // 12.2 客户端分档计时：仅记录从提交到响应/渲染的相对耗时，由 telemetry 转成档位上送，不阻断提交。
+  function perfClock() {
+    return (window.performance && typeof window.performance.now === 'function') ? window.performance.now() : Date.now();
+  }
+
+  function reportFeedbackPerf(startedAt, requestedAt, respondedAt, renderedAt, form) {
+    try {
+      var telemetry = window.SiteTelemetry;
+      if (!telemetry || typeof telemetry.trackPerf !== 'function') return;
+      telemetry.trackPerf('feedback_submit', {
+        click_to_request: requestedAt - startedAt,
+        request_to_response: respondedAt - requestedAt,
+        response_to_render: renderedAt - respondedAt,
+      }, { page_key: 'feedback.list', module: 'feedback', entry: (form && form.source === 'fab') ? 'fab' : 'page' });
+    } catch (_) { /* 计时失败不影响提交结果 */ }
+  }
+
   // ---------- 列表（全部 / 我的） ----------
   async function loadList() {
     if (!window.feedbackPaintListPrepare()) return;
@@ -189,6 +206,7 @@
     }
     window.feedbackBeginSubmit();
     form.submitting = true;
+    var perfStart = perfClock();
     try {
       if (form.mode === 'reopen') {
         await requestJson('/api/feedback/' + encodeURIComponent(form.id) + '/reopen-edit', {
@@ -231,10 +249,13 @@
         body.append('accountOwner', accountContext.owner);
       }
       form.files.forEach(function (f) { body.append('images', f); });
+      var perfRequested = perfClock();
       var created = await requestJson('/api/feedback', { method: 'POST', body: body });
+      var perfResponded = perfClock();
       var fromFab = form.source === 'fab';
       window.feedbackCloseForm(true);
       window.feedbackToast('已提交，感谢反馈');
+      reportFeedbackPerf(perfStart, perfRequested, perfResponded, perfClock(), form);
       // 全局悬浮入口提交后停留当前页；反馈栏目内提交则落到「全部反馈」并打开新记录
       if (fromFab) return;
       // 不走 switchFeedbackSub（那里会清空 detailId）

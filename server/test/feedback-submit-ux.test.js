@@ -12,8 +12,12 @@ function boot() {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/?main=knowledge', runScripts: 'outside-only' });
   const w = dom.window;
   const calls = [];
+  const perfCalls = [];
   w.username = 'alice';
   w.escapeHtml = (s) => String(s);
+  w.SiteTelemetry = {
+    trackPerf: function (flow, timings, options) { perfCalls.push({ flow: flow, timings: timings, options: options }); return { flow: flow }; },
+  };
   w.__nextRequest = () => Promise.resolve({ ok: true, status: 201, payload: { id: 1, revision: 1 } });
   w.siteApi = {
     request: function (url, options) {
@@ -23,7 +27,7 @@ function boot() {
   };
   w.eval(source('public/js/presenters/feedback-presenter.js'));
   w.eval(source('public/js/feedback.js'));
-  return { dom: dom, w: w, calls: calls };
+  return { dom: dom, w: w, calls: calls, perfCalls: perfCalls };
 }
 
 function openAndFill(w) {
@@ -68,7 +72,7 @@ function openAndFill(w) {
 
   // C. 提交中锁定并显示真实阶段；超时保留表单、结果待确认、同一提交编号重试不重复下单
   {
-    const { w, calls } = boot();
+    const { w, calls, perfCalls } = boot();
     const doc = openAndFill(w);
     let resolveFirst = null;
     w.__nextRequest = function () { return new Promise(function (resolve) { resolveFirst = resolve; }); };
@@ -99,6 +103,13 @@ function openAndFill(w) {
     assert.ok(retryBody && typeof retryBody.get === 'function', '新反馈必须以 multipart 提交');
     assert.strictEqual(retryBody.get('clientRequestId'), firstRequestId, '重试必须沿用同一提交编号，不得更换导致重复记录');
     assert.strictEqual(w.document.getElementById('fb-form-overlay'), null, '提交成功后才关闭并清空表单');
+    assert.strictEqual(perfCalls.length, 1, '提交成功应上报一条客户端分档耗时');
+    assert.strictEqual(perfCalls[0].flow, 'feedback_submit');
+    assert.strictEqual(typeof perfCalls[0].timings.click_to_request, 'number', '点击到发出耗时应为数值交给遥测分档');
+    assert.strictEqual(typeof perfCalls[0].timings.request_to_response, 'number', '请求到响应耗时应为数值交给遥测分档');
+    assert.strictEqual(typeof perfCalls[0].timings.response_to_render, 'number', '响应到界面确认耗时应为数值交给遥测分档');
+    assert.strictEqual(perfCalls[0].options.page_key, 'feedback.list');
+    assert.strictEqual(perfCalls[0].options.entry, 'fab', '悬浮入口与栏目入口需区分');
   }
 
   console.log('feedback-submit-ux: 图片准备锁定、提交阶段、超时待确认与幂等重试通过');

@@ -71,7 +71,46 @@
   var FALLBACK_ALLOWED = {
     page_view: true, engagement: true, detail_open: true, filter_apply: true,
     register_view: true, register_submit: true, telemetry_init: true, feature_action: true,
+    perf_timing: true,
   };
+
+  // 12.2 客户端相对耗时：仅上报分档，不传原始毫秒或页面明细；沿用既有统计同意、退出与限流。
+  var PERF_FLOWS = { feedback_submit: true, holdings_refresh: true };
+  var PERF_STAGES = ['click_to_request', 'request_to_response', 'response_to_render', 'render_to_confirm'];
+
+  function perfBucket(ms) {
+    var value = Number(ms);
+    if (!isFinite(value) || value < 0) return '';
+    if (value < 100) return '0_100';
+    if (value < 300) return '100_300';
+    if (value < 1000) return '300_1000';
+    if (value < 3000) return '1000_3000';
+    if (value < 10000) return '3000_10000';
+    return '10000_plus';
+  }
+
+  function buildPerfProperties(flow, timings) {
+    if (!PERF_FLOWS[flow] || !timings || typeof timings !== 'object') return null;
+    var props = { flow: flow };
+    var any = false;
+    for (var i = 0; i < PERF_STAGES.length; i += 1) {
+      var name = PERF_STAGES[i];
+      var bucket = perfBucket(timings[name]);
+      if (bucket) { props[name] = bucket; any = true; }
+    }
+    return any ? props : null;
+  }
+
+  function trackPerf(flow, timings, options) {
+    try {
+      var props = buildPerfProperties(flow, timings);
+      if (!props || disabled()) return null;
+      var opts = options || {};
+      enqueueEvent('perf_timing', opts.page_key || currentPage || 'home', opts.module || currentFeature || '',
+        opts.entry || 'timing', props, {});
+      return props;
+    } catch (_) { return null; }
+  }
 
   var PAGE_LOCATION_MAP = {
     '/': 'home', '/index.html': 'home', '/login.html': 'login', '/join.html': 'membership.join',
@@ -753,6 +792,9 @@
     },
     trackDetail: trackDetail,
     trackAction: trackAction,
+    trackPerf: trackPerf,
+    perfBucket: perfBucket,
+    buildPerfProperties: buildPerfProperties,
     scheduleForegroundAction: function (delayMs, actionKey, data, guardFn) {
       return setTimeout(function () {
         if (!disabled() && isForegroundFocused() && (!guardFn || guardFn())) {

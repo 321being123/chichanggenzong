@@ -28,6 +28,10 @@ const SERVER_ONLY_EVENTS = new Set(
 const PAGE_KEYS = new Set(Object.keys(Catalog.PAGES));
 const SAFE_VALUE_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 const BOT_UA_RE = /\b(bot|spider|crawler|curl|wget|python-requests|go-http-client|headlesschrome|playwright|puppeteer|lighthouse|uptime-kuma)\b/i;
+// 12.2 客户端相对耗时字段白名单（档位集合与前端 telemetry.perfBucket 保持一致，不存毫秒原值）。
+const PERF_TIMING_FLOWS = new Set(['feedback_submit', 'holdings_refresh']);
+const PERF_TIMING_STAGES = ['click_to_request', 'request_to_response', 'response_to_render', 'render_to_confirm'];
+const PERF_TIMING_BUCKETS = new Set(['0_100', '100_300', '300_1000', '1000_3000', '3000_10000', '10000_plus']);
 
 const memoryCache = new Map();
 const appRuntimeBuckets = new Map();
@@ -329,6 +333,13 @@ function sanitizeProperties(eventName, input) {
     put('entry_source', safeValue(source.entry_source));
     put('progress_mode', safeValue(source.progress_mode));
     if (['0', '1_10', '11_50', '51_200', '200_plus'].includes(source.count_bucket)) put('count_bucket', source.count_bucket);
+  }
+  // 12.2 客户端相对耗时：只收白名单流程与档位，绝不保存毫秒原值或页面明细。
+  if (eventName === 'perf_timing') {
+    if (PERF_TIMING_FLOWS.has(source.flow)) put('flow', source.flow);
+    PERF_TIMING_STAGES.forEach((key) => {
+      if (PERF_TIMING_BUCKETS.has(source[key])) put(key, source[key]);
+    });
   }
   if (Buffer.byteLength(JSON.stringify(output), 'utf8') > PROPERTY_MAX_BYTES) return null;
   return output;

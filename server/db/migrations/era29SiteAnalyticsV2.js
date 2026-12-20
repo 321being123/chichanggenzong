@@ -162,6 +162,23 @@ async function migration260SiteAnalyticsV2() {
   `);
 }
 
+// 迁移 261：客户端相对耗时事件 perf_timing（12.2）。仅放宽事件名白名单，不改列或索引。
+async function migration261SitePerfTimingEvent() {
+  await pool.query(`
+    DO $$ BEGIN
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'site_events_event_name_check') THEN
+        ALTER TABLE ops.site_events DROP CONSTRAINT site_events_event_name_check;
+      END IF;
+      ALTER TABLE ops.site_events ADD CONSTRAINT site_events_event_name_check CHECK (event_name IN (
+        'page_view','engagement','detail_open','filter_apply','register_view',
+        'register_submit','register_success','watchlist_add_success','import_result','telemetry_init',
+        'feature_action','feature_result','perf_timing'
+      ));
+    END $$;
+  `);
+}
+
 module.exports = {
   migration260SiteAnalyticsV2,
+  migration261SitePerfTimingEvent,
 };

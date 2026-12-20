@@ -302,6 +302,7 @@ const MIGRATIONS = [
   { version: '258_article_category_manual_sort', up: () => require('./migrations/era28OpenKnowledgeApi').migration258ArticleCategoryManualSort(pool) },
   { version: '259_financial_statement_fields_20261214', up: () => require('./migrations/era11FinancialStatements').migration259FinancialStatementFields20261214(pool) },
   { version: '260_site_analytics_v2', up: () => require('./migrations/era29SiteAnalyticsV2').migration260SiteAnalyticsV2() },
+  { version: '261_site_perf_timing_event', up: () => require('./migrations/era29SiteAnalyticsV2').migration261SitePerfTimingEvent() },
 ];
 
 async function ensureMigrationsTable() {

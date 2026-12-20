@@ -643,11 +643,50 @@ function bucketStart(date = new Date()) {
   return value;
 }
 
+// 运行时长互斥分桶：100 毫秒到 1 秒保留原有细桶，1 秒以上细分到 1/2/3/5/10/30 秒，
+// 用于区分 2 秒与 20 秒级慢请求；历史数据只有粗桶 gte1000，读取时单列，不再新写入。
+const DURATION_BUCKETS = Object.freeze([
+  { key: 'lt100', upperMs: 100, estimateMs: 50, slow: false },
+  { key: 'ms100_499', upperMs: 500, estimateMs: 250, slow: false },
+  { key: 'ms500_999', upperMs: 1000, estimateMs: 750, slow: false },
+  { key: 'ms1000_1999', upperMs: 2000, estimateMs: 1500, slow: true },
+  { key: 'ms2000_2999', upperMs: 3000, estimateMs: 2500, slow: true },
+  { key: 'ms3000_4999', upperMs: 5000, estimateMs: 4000, slow: true },
+  { key: 'ms5000_9999', upperMs: 10000, estimateMs: 7500, slow: true },
+  { key: 'ms10000_29999', upperMs: 30000, estimateMs: 20000, slow: true },
+  { key: 'gte30000', upperMs: Infinity, estimateMs: 30000, slow: true },
+]);
+const LEGACY_DURATION_BUCKET_KEY = 'gte1000';
+
+function emptyDurationBuckets() {
+  const buckets = {};
+  DURATION_BUCKETS.forEach(item => { buckets[item.key] = 0; });
+  return buckets;
+}
+
+function durationBucketKey(durationMs) {
+  const value = Math.max(Number(durationMs) || 0, 0);
+  for (const item of DURATION_BUCKETS) {
+    if (value < item.upperMs) return item.key;
+  }
+  return DURATION_BUCKETS[DURATION_BUCKETS.length - 1].key;
+}
+
+// 慢请求数（≥1 秒）= 所有 1 秒以上互斥桶之和 + 历史粗桶 gte1000（历史数据无法细分，单列相加）。
+function countSlowRequests(buckets) {
+  const source = (buckets && typeof buckets === 'object') ? buckets : {};
+  let count = Number(source[LEGACY_DURATION_BUCKET_KEY]) || 0;
+  DURATION_BUCKETS.forEach(item => {
+    if (item.slow) count += Number(source[item.key]) || 0;
+  });
+  return count;
+}
+
 function runtimeBucket(key, bucket, routeKey, sampleType = 'request') {
   let item = appRuntimeBuckets.get(key);
   if (!item) {
     item = { layer: 'app', bucketStart: bucket, routeKey, requestKind: 'unknown', requestCount: 0,
-      status2xx: 0, status3xx: 0, status4xx: 0, status5xx: 0, durationBuckets: { lt100: 0, ms100_499: 0, ms500_999: 0, gte1000: 0 },
+      status2xx: 0, status3xx: 0, status4xx: 0, status5xx: 0, durationBuckets: emptyDurationBuckets(),
       status429: 0,
       bytesSent: 0, errorCount: 0, sampleType, coverageStatus: 'complete', eventLoopP50Ms: null, eventLoopP95Ms: null, eventLoopMaxMs: null };
     appRuntimeBuckets.set(key, item);
@@ -707,10 +746,8 @@ function recordAppRequest(req, res, startedAt) {
   else if (status >= 400 && status < 500) item.status4xx++;
   else if (status >= 500) { item.status5xx++; item.errorCount++; }
   const duration = Math.max(Date.now() - Number(startedAt || Date.now()), 0);
-  if (duration < 100) item.durationBuckets.lt100++;
-  else if (duration < 500) item.durationBuckets.ms100_499++;
-  else if (duration < 1000) item.durationBuckets.ms500_999++;
-  else item.durationBuckets.gte1000++;
+  const bucketKey = durationBucketKey(duration);
+  item.durationBuckets[bucketKey] = (Number(item.durationBuckets[bucketKey]) || 0) + 1;
   return { routeKey: item.routeKey, requestKind: item.requestKind };
 }
 
@@ -779,7 +816,12 @@ function percentileFromBuckets(value, percentile) {
   let buckets = value;
   if (typeof buckets === 'string') { try { buckets = JSON.parse(buckets); } catch (_) { buckets = {}; } }
   buckets = buckets && typeof buckets === 'object' ? buckets : {};
-  const limits = [['lt100', 50], ['ms100_499', 250], ['ms500_999', 750], ['gte1000', 1000]];
+  // 历史粗桶 gte1000 按 ≥1 秒下界单列，排在新细桶之前，不再新写入。
+  const limits = [
+    ['lt100', 50], ['ms100_499', 250], ['ms500_999', 750], ['gte1000', 1000],
+    ['ms1000_1999', 1500], ['ms2000_2999', 2500], ['ms3000_4999', 4000], ['ms5000_9999', 7500],
+    ['ms10000_29999', 20000], ['gte30000', 30000],
+  ];
   const total = limits.reduce((sum, item) => sum + (Number(buckets[item[0]]) || 0), 0);
   if (!total) return null;
   const target = total * percentile;
@@ -917,21 +959,32 @@ async function getRuntime(query = {}) {
       ...row,
       p50_ms: percentileFromBuckets(row.duration_buckets, 0.5),
       p95_ms: percentileFromBuckets(row.duration_buckets, 0.95),
-      slow_requests: Number(row.duration_buckets && row.duration_buckets.gte1000) || 0
+      slow_requests: countSlowRequests(row.duration_buckets)
     }));
     const summary = summaryResult.rows.map(row => {
       const durationBuckets = {
         lt100: Number(row.duration_lt100) || 0,
         ms100_499: Number(row.duration_ms100_499) || 0,
         ms500_999: Number(row.duration_ms500_999) || 0,
+        ms1000_1999: Number(row.duration_ms1000_1999) || 0,
+        ms2000_2999: Number(row.duration_ms2000_2999) || 0,
+        ms3000_4999: Number(row.duration_ms3000_4999) || 0,
+        ms5000_9999: Number(row.duration_ms5000_9999) || 0,
+        ms10000_29999: Number(row.duration_ms10000_29999) || 0,
+        gte30000: Number(row.duration_gte30000) || 0,
         gte1000: Number(row.duration_gte1000) || 0,
       };
       return { ...row, duration_buckets: durationBuckets,
         p50_ms: percentileFromBuckets(durationBuckets, 0.5),
         p95_ms: percentileFromBuckets(durationBuckets, 0.95),
-        slow_requests: durationBuckets.gte1000 };
+        slow_requests: countSlowRequests(durationBuckets),
+        sample_rows: Number(row.sample_rows) || 0,
+        partial_rows: Number(row.partial_rows) || 0,
+      };
     });
     const totalRows = Number(rows[0] && rows[0].total_rows) || 0;
+    let appVersion = '';
+    try { appVersion = require('../../package.json').appVersion || ''; } catch (_) {}
     return {
       range: scope.range,
       timezone: 'Asia/Shanghai',
@@ -939,7 +992,7 @@ async function getRuntime(query = {}) {
       summary: numberRows(summary),
       errorRoutes: numberRows(errorRouteResult.rows),
       dependency: await getDependencyHealth(),
-      process: { rss_mb: Math.round(process.memoryUsage().rss / 1024 / 1024), load_1m: Number(os.loadavg()[0] || 0).toFixed(2) },
+      process: { rss_mb: Math.round(process.memoryUsage().rss / 1024 / 1024), load_1m: Number(os.loadavg()[0] || 0).toFixed(2), version: appVersion },
       coverage: { status: !rows.length ? 'no_sample' : totalRows > rows.length ? 'partial' : 'complete', rowCount: totalRows }
     };
   });
@@ -1056,4 +1109,5 @@ module.exports = {
   flushRuntimeMinute, writeRuntimeRows, getOverview, getTraffic, getBehavior, getRuntime, getDataHealth,
   getConfigStatus, getDependencyHealth, purgeAnalyticsData, normalizedRoute, parseCookie,
   cacheGet, invalidateAnalyticsCache, numberRows,
+  DURATION_BUCKETS, emptyDurationBuckets, durationBucketKey, countSlowRequests,
 };

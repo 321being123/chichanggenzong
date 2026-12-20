@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { withTransaction } = require('../db/transaction');
 const nginxCursorRepository = require('../repositories/nginxCursorRepository');
-const { writeRuntimeRows, normalizedRoute } = require('./siteAnalytics');
+const { writeRuntimeRows, normalizedRoute, emptyDurationBuckets, durationBucketKey } = require('./siteAnalytics');
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_LINES = 5000;
@@ -21,11 +21,8 @@ function parseNginxLine(line) {
   if (!routeKey && /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|map)$/i.test(requestUrl)) routeKey = '__static__';
   if (!routeKey) return null;
   const durationMs = Math.max(Number(match[5]) * 1000, 0);
-  const durationBuckets = { lt100: 0, ms100_499: 0, ms500_999: 0, gte1000: 0 };
-  if (durationMs < 100) durationBuckets.lt100 = 1;
-  else if (durationMs < 500) durationBuckets.ms100_499 = 1;
-  else if (durationMs < 1000) durationBuckets.ms500_999 = 1;
-  else durationBuckets.gte1000 = 1;
+  const durationBuckets = emptyDurationBuckets();
+  durationBuckets[durationBucketKey(durationMs)] = 1;
   const status = Number(match[4]);
   return {
     at, routeKey, requestKind: requestUrl.startsWith('/api/') ? 'api' : (routeKey === '__static__' ? 'static' : 'page'),
@@ -45,7 +42,7 @@ function addRow(map, parsed) {
   if (!row) {
     row = { layer: 'nginx', bucketStart: bucket, routeKey: parsed.routeKey, requestKind: parsed.requestKind,
       requestCount: 0, status2xx: 0, status3xx: 0, status4xx: 0, status429: 0, status5xx: 0,
-      durationBuckets: { lt100: 0, ms100_499: 0, ms500_999: 0, gte1000: 0 }, bytesSent: 0, errorCount: 0,
+      durationBuckets: emptyDurationBuckets(), bytesSent: 0, errorCount: 0,
       sampleType: 'access_log', coverageStatus: 'complete' };
     map.set(key, row);
   }

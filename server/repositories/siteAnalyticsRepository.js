@@ -129,7 +129,15 @@ async function select_ops_site_runtime_minute_1(params, client = pool) {
         SUM(COALESCE((duration_buckets->>'lt100')::bigint,0))::bigint AS duration_lt100,
         SUM(COALESCE((duration_buckets->>'ms100_499')::bigint,0))::bigint AS duration_ms100_499,
         SUM(COALESCE((duration_buckets->>'ms500_999')::bigint,0))::bigint AS duration_ms500_999,
-        SUM(COALESCE((duration_buckets->>'gte1000')::bigint,0))::bigint AS duration_gte1000
+        SUM(COALESCE((duration_buckets->>'ms1000_1999')::bigint,0))::bigint AS duration_ms1000_1999,
+        SUM(COALESCE((duration_buckets->>'ms2000_2999')::bigint,0))::bigint AS duration_ms2000_2999,
+        SUM(COALESCE((duration_buckets->>'ms3000_4999')::bigint,0))::bigint AS duration_ms3000_4999,
+        SUM(COALESCE((duration_buckets->>'ms5000_9999')::bigint,0))::bigint AS duration_ms5000_9999,
+        SUM(COALESCE((duration_buckets->>'ms10000_29999')::bigint,0))::bigint AS duration_ms10000_29999,
+        SUM(COALESCE((duration_buckets->>'gte30000')::bigint,0))::bigint AS duration_gte30000,
+        SUM(COALESCE((duration_buckets->>'gte1000')::bigint,0))::bigint AS duration_gte1000,
+        COUNT(*)::int AS sample_rows,
+        COUNT(*) FILTER (WHERE coverage_status = 'partial')::int AS partial_rows
         FROM ops.site_runtime_minute WHERE bucket_start >= $1 AND bucket_start < $2 GROUP BY layer ORDER BY layer`, params);
 }
 

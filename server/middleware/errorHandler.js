@@ -25,9 +25,22 @@ const eventLoopSampleTimer = setInterval(() => {
 }, 60000);
 eventLoopSampleTimer.unref();
 
-// 请求 ID：便于跨日志关联一次请求（支持上游透传 X-Request-Id）
+// 请求 ID：便于跨日志关联一次请求。
+// 只采信本机反向代理（Nginx 127.0.0.1 → 3000）传入的 32 位十六进制请求号（$request_id）；
+// 直连、非回环来源或格式异常一律重新生成，避免客户端伪造请求号污染日志关联。
+const PROXY_REQUEST_ID_PATTERN = /^[0-9a-f]{32}$/;
+function isLoopbackAddress(value) {
+  const address = String(value || '').trim();
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+function resolveRequestId(req) {
+  const incoming = String((req && req.headers && req.headers['x-request-id']) || '').trim().toLowerCase();
+  const remoteAddress = req && req.socket && req.socket.remoteAddress;
+  if (incoming && isLoopbackAddress(remoteAddress) && PROXY_REQUEST_ID_PATTERN.test(incoming)) return incoming;
+  return crypto.randomUUID();
+}
 function requestId(req, res, next) {
-  req.id = req.headers['x-request-id'] || crypto.randomUUID();
+  req.id = resolveRequestId(req);
   res.setHeader('X-Request-Id', req.id);
   // 审查 R-4：错误响应统一附带 requestId（与中央 errorHandler 同口径），
   // 路由内自行返回的 { error } 不再缺请求号，排障不用再猜对应哪条访问日志。

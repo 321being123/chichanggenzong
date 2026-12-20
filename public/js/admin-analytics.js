@@ -1113,21 +1113,38 @@ function analyticsBindPanelEvents(panel) {
   }
 }
 
+function analyticsSlowBucketText(buckets) {
+  var b = buckets || {};
+  var parts = [
+    '1–2秒 ' + analyticsNum(b.ms1000_1999),
+    '2–3秒 ' + analyticsNum(b.ms2000_2999),
+    '3–5秒 ' + analyticsNum(b.ms3000_4999),
+    '5–10秒 ' + analyticsNum(b.ms5000_9999),
+    '10–30秒 ' + analyticsNum(b.ms10000_29999),
+    '30秒以上 ' + analyticsNum(b.gte30000)
+  ];
+  if (Number(b.gte1000) > 0) parts.push('历史粗桶（≥1秒，不可细分）' + analyticsNum(b.gte1000));
+  return parts.join('；');
+}
+
 function analyticsRuntimeHtml(data) {
   var dependency = data.dependency || {}, db = dependency.database || {}, dep = dependency.redis || {}, worker = dependency.worker || {};
+  var versionText = data.process && data.process.version ? '；服务版本：' + analyticsEsc(data.process.version) : '';
   var depText = (db.status === 'ok' ? '数据库正常' : '数据库异常：' + (db.reason || '未知')) + '；' + (dep.status === 'ok' ? '高速缓存服务正常' : dep.status === 'not_configured' ? '高速缓存服务未启用（可选）' : '高速缓存服务异常：' + (dep.reason || '未知')) + '；后台任务进程：' + (worker.reason || analyticsLabel(ANALYTICS_STATUS_LABELS, worker.status, '未知'));
   var rows = (data.rows || []).slice(0, 200).map(function (r) {
     return [analyticsDate(r.bucket_start), analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsEsc(analyticsRouteLabel(r.route_key)), analyticsNum(r.request_count), analyticsNum(r.status_429), analyticsNum(r.status_5xx), r.p50_ms == null ? '--' : analyticsNum(r.p50_ms), r.p95_ms == null ? '--' : analyticsNum(r.p95_ms), analyticsNum(r.slow_requests), analyticsEsc(analyticsLabel(ANALYTICS_COVERAGE_LABELS, r.coverage_status, '未知'))];
   });
   var summary = (data.summary || []).map(function (r) {
-    return [analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsNum(r.request_count), analyticsNum(r.status_429), analyticsNum(r.status_5xx), r.p50_ms == null ? '--' : analyticsNum(r.p50_ms), r.p95_ms == null ? '--' : analyticsNum(r.p95_ms), analyticsNum(r.slow_requests)];
+    var sampleRows = Number(r.sample_rows) || 0;
+    var missingRate = sampleRows ? ((Number(r.partial_rows) || 0) * 100 / sampleRows).toFixed(1) + '%' : '--';
+    return [analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsNum(r.request_count), analyticsNum(r.status_429), analyticsNum(r.status_5xx), r.p50_ms == null ? '--' : analyticsNum(r.p50_ms), r.p95_ms == null ? '--' : analyticsNum(r.p95_ms), analyticsNum(r.slow_requests), analyticsSlowBucketText(r.duration_buckets), analyticsNum(sampleRows), missingRate];
   });
   // 服务报错按接口汇总（线上反馈 #295）：直接回答"为什么有报错、集中在哪个接口/什么时间"。
   var errorRouteRows = (data.errorRoutes || []).map(function (r) {
     return [analyticsEsc(analyticsLabel(ANALYTICS_LAYER_LABELS, r.layer, '其他层')), analyticsEsc(analyticsRouteLabel(r.route_key)), analyticsNum(r.status_5xx), analyticsDate(r.first_at), analyticsDate(r.last_at)];
   });
-  return '<div class="analytics-meta">统计范围：' + analyticsEsc(analyticsRangeLabel(data.range)) + ' · ' + analyticsCoverage(data) + ' · <span class="analytics-dependency">' + analyticsEsc(depText) + '；主程序内存：' + analyticsNum(data.process && data.process.rss_mb) + ' 兆</span></div>' +
-    analyticsSection('区间运行汇总（应用层与网关层分开列示，不合并相加）', analyticsTable(['服务层', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数'], summary, '暂无运行采样')) +
+  return '<div class="analytics-meta">统计范围：' + analyticsEsc(analyticsRangeLabel(data.range)) + ' · ' + analyticsCoverage(data) + ' · <span class="analytics-dependency">' + analyticsEsc(depText) + '；主程序内存：' + analyticsNum(data.process && data.process.rss_mb) + ' 兆' + versionText + '</span></div>' +
+    analyticsSection('区间运行汇总（应用层与网关层分开列示，不合并相加）', analyticsTable(['服务层', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数（≥1秒）', '慢请求分布（互斥，上界1/2/3/5/10/30秒）', '样本行数', '样本缺失率'], summary, '暂无运行采样')) +
     analyticsSection('服务报错按接口汇总', analyticsTable(['服务层', '路由描述', '服务报错数', '最早发生', '最近发生'], errorRouteRows, '当前范围内没有服务报错')) +
     analyticsSection('分钟运行采样', analyticsTable(['时间', '服务层', '路由描述', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数', '覆盖状态'], rows, '暂无运行采样'));
 }
@@ -1184,6 +1201,8 @@ function analyticsHealthHtml(data) {
       ['质量问题/告警数量', '当前仍记录的异常或待处理事项数量，不是访问量。'],
       ['预算调用/上限', '当前周期已使用的外部接口调用次数与保护上限。'],
       ['常规耗时 / 慢请求耗时线', '常规耗时是一半请求不超过的响应时间；慢请求耗时线是 95% 请求不超过的响应时间，单位为毫秒。'],
+      ['慢请求数（≥1秒）/ 慢请求分布', '慢请求数把 1 秒及以上的请求合并计数；慢请求分布再把它们按 1–2、2–3、3–5、5–10、10–30、30 秒以上互斥区间分别计数，区间上界就是每段的最大耗时。旧采样只有“≥1秒”粗桶，无法再细分，单列显示，不和新细桶混算。'],
+      ['样本行数 / 样本缺失率', '样本行数是该服务层在统计范围内实际落库的分钟采样行数；样本缺失率是其中解析不完整（漏行）的占比，数值越高说明该层采样有缺口，耗时结论要打折看。'],
       ['访问过快拦截 / 服务报错', '访问过快拦截是因请求过密被限流拦截（HTTP 429）的请求数；服务报错是服务器异常响应（HTTP 5xx）的请求数，不等于用户数，也不代表当前仍在出错。'],
       ['服务报错按接口汇总', '把选定时间内（含已修复的历史记录）的 5xx 按接口归到一行，给出次数、最早和最近发生时间；常见来源为接口查询超时、非法地址探测或数据缺失导致的代码异常，可据此逐项定位。']
     ])) +

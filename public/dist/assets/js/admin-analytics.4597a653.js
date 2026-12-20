@@ -1149,6 +1149,38 @@ function analyticsRuntimeHtml(data) {
     analyticsSection('分钟运行采样', analyticsTable(['时间', '服务层', '路由描述', '请求数', '访问过快拦截', '服务报错', '常规耗时（中位数，毫秒）', '慢请求耗时线（95%内，毫秒）', '慢请求数', '覆盖状态'], rows, '暂无运行采样'));
 }
 
+// 网关日志采集覆盖缺口（12.2）：未配置、不可读、首次从尾部开始、轮转/截断、解析不完整都要能直接看出，而不是只显示“已建立”。
+function analyticsNginxCollectStateText(config, cursor) {
+  if (!config || !config.nginxConfigured) return '未配置：应用未设置网关日志路径，本层暂无采样';
+  if (!cursor) return '未建立：尚未读取过网关日志';
+  var payload = cursor.cursor_payload || {};
+  var labels = {
+    ok: '正常读取',
+    partial: '部分日志行无法解析（覆盖不完整）',
+    rotated_gap: '日志已轮转或被截断，旧文件尾部未核对',
+    initialized_at_tail: '首次从文件尾部开始，历史日志未采集',
+    waiting_for_line: '等待完整日志行',
+    unavailable: '日志不可读：' + (payload.statusError || cursor.last_error || '原因未知'),
+    not_configured: '未配置'
+  };
+  var key = payload.status || '';
+  var text = labels[key] || (cursor.last_error ? '异常：' + cursor.last_error : '已建立（状态未知）');
+  if (key !== 'unavailable' && cursor.last_error) text += '；提示：' + cursor.last_error;
+  return text;
+}
+
+function analyticsNginxProgressText(cursor) {
+  if (!cursor) return '—';
+  var payload = cursor.cursor_payload || {};
+  var parts = [];
+  if (payload.generation != null) parts.push('轮转代数 ' + Number(payload.generation));
+  if (payload.offset != null) parts.push('已读字节 ' + analyticsNum(payload.offset));
+  if (payload.lastReadAt) parts.push('最近读取 ' + analyticsDate(payload.lastReadAt));
+  if (payload.statusAt) parts.push('状态更新 ' + analyticsDate(payload.statusAt));
+  if (payload.lastParseFailures) parts.push('上次无法解析 ' + Number(payload.lastParseFailures) + ' 行');
+  return parts.length ? parts.join(' · ') : '—';
+}
+
 function analyticsHealthHtml(data) {
   var e = data.events || {}, r = data.runtime || {}, c = data.config || {};
   var configRows = [['统计开关', c.enabled ? '开启' : '关闭'], ['匿名密钥', c.secretConfigured ? '已配置' : '未配置'], ['保留天数', c.retentionDays + ' 天'], ['网关日志采集', c.nginxConfigured ? '已配置' : '未配置'], ['启用时间', analyticsDate(c.enabledAt)]];
@@ -1156,8 +1188,14 @@ function analyticsHealthHtml(data) {
   var dep = data.dependency || {};
   var dependencyRows = [['数据库', dep.database && analyticsLabel(ANALYTICS_STATUS_LABELS, dep.database.status, '未知'), dep.database && dep.database.reason], ['高速缓存服务', dep.redis && analyticsLabel(ANALYTICS_STATUS_LABELS, dep.redis.status, '未知'), dep.redis && dep.redis.reason], ['后台任务进程', dep.worker && analyticsLabel(ANALYTICS_STATUS_LABELS, dep.worker.status, '未知'), dep.worker && dep.worker.reason]];
   var nginxCursor = data.nginxCursor;
-  var nginxStatus = nginxCursor ? (nginxCursor.last_error ? '异常：' + nginxCursor.last_error : '已建立') : '未建立';
-  var coverageRows = [['采样行数', analyticsNum(r.row_count)], ['最近分钟', analyticsDate(r.last_bucket)], ['网关日志读取进度', analyticsEsc(nginxStatus)]].concat(dependencyRows.map(function (x) { return [x[0], analyticsEsc(x[1] || '--') + (x[2] ? ('（' + analyticsEsc(x[2]) + '）') : '')]; }));
+  var nginxStatus = analyticsNginxCollectStateText(c, nginxCursor);
+  var coverageRows = [
+    ['采样行数', analyticsNum(r.row_count)],
+    ['最近分钟', analyticsDate(r.last_bucket)],
+    ['网关日志采集配置', c.nginxConfigured ? '已配置' : '未配置（本层无采样，不能据此判断网关耗时）'],
+    ['网关日志读取状态', analyticsEsc(nginxStatus)],
+    ['网关日志读取进度', analyticsEsc(analyticsNginxProgressText(nginxCursor))]
+  ].concat(dependencyRows.map(function (x) { return [x[0], analyticsEsc(x[1] || '--') + (x[2] ? ('（' + analyticsEsc(x[2]) + '）') : '')]; }));
   var budgetRows = (data.budgets || []).map(function (x) {
     var percent = x.usage_percent == null ? Number(x.budget_limit) ? Number(x.call_count || 0) * 100 / Number(x.budget_limit) : NaN : Number(x.usage_percent);
     var remaining = x.remaining == null ? Math.max(Number(x.budget_limit || 0) - Number(x.call_count || 0), 0) : x.remaining;

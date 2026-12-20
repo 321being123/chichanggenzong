@@ -65,12 +65,27 @@ function extractCompleteLines(text) {
   return { lineMatches, selectedText: lineMatches.slice(0, MAX_LINES).join('') };
 }
 
+// 覆盖缺口可见化（12.2）：把采集状态并入 cursor_payload，供健康页与排查直接看到未配置/不可读/首次尾部/轮转/解析失败；
+// 写入失败只降级观测，不影响返回状态或业务。
+async function recordStatus(patch) {
+  try {
+    await withTransaction(client => nginxCursorRepository.mergeCursorStatus(client, SCOPE_KEY, DATASET_CODE, patch));
+  } catch (error) {
+    console.warn('[site-analytics] Nginx 采集状态记录失败:', error.message);
+  }
+}
+
+function statusPayload(status, extra) {
+  return Object.assign({ status, statusAt: new Date().toISOString() }, extra || {});
+}
+
 async function collectNginxRuntime() {
   const filePath = String(process.env.NGINX_ACCESS_LOG_PATH || '').trim();
   if (!filePath) return { status: 'not_configured', processed: 0 };
   let stat;
   try { stat = fs.statSync(filePath); } catch (error) {
     console.warn('[site-analytics] Nginx 日志不可用:', error.message);
+    await recordStatus(statusPayload('unavailable', { statusError: String(error.message || '').slice(0, 160) }));
     return { status: 'unavailable', processed: 0, error: error.message };
   }
   const identity = fileIdentity(filePath, stat);
@@ -80,13 +95,15 @@ async function collectNginxRuntime() {
   let generation = Number(previous.generation) || 0;
   let cursorWarning = '';
   if (!previous.fileIdentity) {
-    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE, { fileIdentity: identity, offset: stat.size, generation }));
+    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
+      statusPayload('initialized_at_tail', { fileIdentity: identity, offset: stat.size, generation })));
     return { status: 'initialized_at_tail', processed: 0, offset: stat.size };
   }
   if (previous.fileIdentity && previous.fileIdentity !== identity) { offset = 0; generation++; cursorWarning = '日志文件已轮转，旧文件尾部未核对'; }
   if (stat.size < offset) { offset = 0; generation++; cursorWarning = '日志文件被截断，已从新位置继续'; }
   if (stat.size === offset) {
-    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE, { fileIdentity: identity, offset, generation }, cursorWarning));
+    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
+      statusPayload(cursorWarning ? 'rotated_gap' : 'ok', { fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString() }), cursorWarning));
     return { status: 'ok', processed: 0, offset };
   }
   const readLength = Math.min(MAX_BYTES, stat.size - offset);
@@ -97,7 +114,9 @@ async function collectNginxRuntime() {
   const text = buffer.subarray(0, bytesRead).toString('utf8');
   const extracted = extractCompleteLines(text);
   if (!extracted.lineMatches.length) {
-    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE, { fileIdentity: identity, offset, generation }, cursorWarning || '日志尚未形成完整行'));
+    await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
+      statusPayload('waiting_for_line', { fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString() }),
+      cursorWarning || '日志尚未形成完整行'));
     return { status: 'waiting_for_line', processed: 0, offset };
   }
   const selectedText = extracted.selectedText;
@@ -114,7 +133,10 @@ async function collectNginxRuntime() {
   }
   if (parseFailures) rows.forEach(row => { row.coverageStatus = 'partial'; });
   if (parseFailures) cursorWarning = [cursorWarning, `有${parseFailures}行日志无法解析`].filter(Boolean).join('；');
-  const payload = { fileIdentity: identity, offset: endOffset, generation, lastReadAt: new Date().toISOString() };
+  const payload = statusPayload(parseFailures ? 'partial' : 'ok', {
+    fileIdentity: identity, offset: endOffset, generation, lastReadAt: new Date().toISOString(),
+    lastParseFailures: parseFailures,
+  });
   await withTransaction(async client => {
     await writeRuntimeRows([...rows.values()].map(row => ({ ...row,
       batchId: `nginx:${generation}:${offset}-${endOffset}:${row.bucketStart.toISOString()}:${row.routeKey}`,
@@ -125,4 +147,4 @@ async function collectNginxRuntime() {
   return { status: 'ok', processed, rows: rows.size, offset: endOffset };
 }
 
-module.exports = { parseNginxLine, collectNginxRuntime, extractCompleteLines };
+module.exports = { parseNginxLine, collectNginxRuntime, extractCompleteLines, statusPayload };

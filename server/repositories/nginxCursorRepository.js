@@ -11,4 +11,14 @@ async function saveCursor(client, scopeKey, datasetCode, payload, lastError = ''
   [scopeKey, datasetCode, lastError, JSON.stringify(payload)]);
 }
 
-module.exports = { loadCursor, saveCursor };
+// 仅合并采集状态字段到 cursor_payload，不触碰 last_success_date、不覆盖已读偏移。
+async function mergeCursorStatus(client, scopeKey, datasetCode, patch) {
+  await client.query(`INSERT INTO ops.sync_cursors(scope_key,dataset_code,last_attempt_at,last_error,cursor_payload)
+    VALUES ($1,$2,now(),'',$3::jsonb)
+    ON CONFLICT(scope_key,dataset_code) DO UPDATE SET last_attempt_at=now(),
+      cursor_payload = COALESCE(ops.sync_cursors.cursor_payload,'{}'::jsonb) || EXCLUDED.cursor_payload,
+      updated_at=now()`,
+  [scopeKey, datasetCode, JSON.stringify(patch || {})]);
+}
+
+module.exports = { loadCursor, saveCursor, mergeCursorStatus };

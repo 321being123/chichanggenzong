@@ -10,6 +10,7 @@ const accessControl = require('./services/accessControl');
 const { ensureAiModelsInit } = require('./services/aiModels');
 const { redirectUnauthenticated, csrfMiddleware, securityHeaders } = require('./middleware/security');
 const { requestId, accessLog, errorHandler } = require('./middleware/errorHandler');
+const requestTiming = require('./services/requestTiming');
 const { guardSensitiveSession } = require('./middleware/sessionStoreGuard');
 const { versionedStaticPages } = require('./middleware/versionedStaticPages');
 const { getDependencyHealth } = require('./services/siteAnalytics');
@@ -56,6 +57,8 @@ app.disable('x-powered-by');
 // 不接受任意跳数，避免客户端伪造转发头绕过限流/IP 识别。
 app.set('trust proxy', process.env.TRUST_PROXY === 'loopback' ? 'loopback' : false);
 
+// 请求内分段计时（单调时钟）：在一切中间件之前开启，供访问日志只对慢请求输出阶段摘要。
+app.use(requestTiming.begin);
 // 统计接口单独限制请求体，不能因为它是公开入口而继承 15MB 的业务上传上限。
 app.use(function telemetryBodyLimit(req, res, next) {
   if (req.method === 'POST' && req.path === '/api/telemetry/events' && Number(req.headers['content-length'] || 0) > 32 * 1024) {
@@ -132,13 +135,21 @@ async function start() {
   app.use(guardSensitiveSession);
 
   // 会话中间件依赖异步初始化的 redis.store（无 Redis 时为 undefined → 内存存储，与现状一致）
-  app.use(session({
+  const sessionMiddleware = session({
     secret: SECRET,
     store: redis.store,
     resave: false,
     saveUninitialized: false,
     cookie: { maxAge: 7 * 24 * 60 * 60 * 1000, httpOnly: true, sameSite: 'lax', secure: 'auto' }
-  }));
+  });
+  // 单独累计会话读取耗时：只读取请求上下文，不改变会话语义。
+  app.use(function timedSession(req, res, next) {
+    const started = requestTiming.nowMs();
+    sessionMiddleware(req, res, function (err) {
+      requestTiming.addSince('session', started);
+      next(err);
+    });
+  });
 
   // 未登录跳转
   app.use(redirectUnauthenticated);

@@ -518,6 +518,7 @@
       accountContext: mode === 'create' ? holdingsAccountContext() : null,
       files: [],
       previews: [],
+      preparing: 0,
       requestId: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('fb-' + Date.now() + '-' + Math.random().toString(16).slice(2)),
       submitting: false,
     };
@@ -551,13 +552,15 @@
         // 用 label 关联文件域：不依赖脚本 click()，手机与内嵌浏览器同样能唤起选择器
         + '<label class="fb-img-btn" for="fb-form-files">选择本地图片</label>'
         + '<button type="button" class="fb-img-btn" data-fb-act="paste-hint">点击这里聚焦，然后粘贴上传图片</button>'
-        + '<span class="fb-img-limit">（最多3张图片）</span></div>'
+        + '<span class="fb-img-limit">（最多3张图片）</span>'
+        + '<span class="fb-img-limit" id="fb-img-status" role="status"></span></div>'
         + '<input type="file" id="fb-form-files" class="fb-file-input" accept="image/png,image/jpeg,image/webp" multiple>'
         + '<div class="fb-thumbs" id="fb-form-thumbs"></div></div>'
         + '<div class="fb-field fb-field--row"><span class="fb-label">可见范围</span><div class="fb-radio-row">'
         + '<label><input type="radio" name="fb-visibility" value="public" checked>公开</label>'
         + '<label><input type="radio" name="fb-visibility" value="private">仅本人和管理员</label></div></div>'
         : '')
+      + '<p class="fb-upload-tip" id="fb-form-notice" role="status" hidden></p>'
       + '<div class="fb-form-actions">'
       + '<button type="button" class="btn btn-outline" data-fb-act="close-form">取消</button>'
       + '<button type="button" class="btn btn-primary" id="fb-form-submit" data-fb-act="submit-form">' + (reopening ? '提交打回修订' : (editing ? '保存' : '提交')) + '</button>'
@@ -596,23 +599,55 @@
     }).join('');
   }
 
+  // 12.2 反馈提交体验：选图压缩期间显示准备状态并禁止提交；文案只描述真实阶段，不伪造百分比。
+  function feedbackIsPreparing() {
+    return !!(state.form && Number(state.form.preparing) > 0);
+  }
+
+  function setPreparingStatus() {
+    var status = byId('fb-img-status');
+    if (status) status.textContent = feedbackIsPreparing() ? ' 图片处理中（压缩为 WebP），请稍候…' : '';
+    var form = state.form;
+    var btn = byId('fb-form-submit');
+    if (!form || !btn || form.submitting) return;
+    var base = form.mode === 'reopen' ? '提交打回修订' : (form.mode === 'edit' ? '保存' : '提交');
+    var preparing = feedbackIsPreparing();
+    btn.disabled = preparing;
+    btn.textContent = preparing ? '图片准备中…' : base;
+  }
+
+  function feedbackShowSubmitNotice(text) {
+    var notice = byId('fb-form-notice');
+    if (!notice) return;
+    var value = String(text || '').trim();
+    notice.hidden = !value;
+    notice.textContent = value;
+  }
+
   async function addFiles(picked) {
     if (!state.form || !picked.length) return;
     var form = state.form;
-    var remain = MAX_IMAGES - state.form.files.length;
+    var remain = MAX_IMAGES - form.files.length;
     if (remain <= 0) { toast('最多 3 张截图'); return; }
     if (picked.length > remain) { toast('最多 3 张截图，已只处理前 ' + remain + ' 张'); picked = picked.slice(0, remain); }
-    for (var i = 0; i < picked.length; i++) {
-      try {
-        var compressed = await compressImage(picked[i]);
-        if (state.form !== form) return;
-        state.form.files.push(compressed);
-        state.form.previews.push(URL.createObjectURL(compressed));
-      } catch (err) {
-        toast(err.message || '图片处理失败');
+    form.preparing = Number(form.preparing || 0) + 1;
+    setPreparingStatus();
+    try {
+      for (var i = 0; i < picked.length; i++) {
+        try {
+          var compressed = await compressImage(picked[i]);
+          if (state.form !== form) return;
+          form.files.push(compressed);
+          form.previews.push(URL.createObjectURL(compressed));
+          renderThumbs();
+        } catch (err) {
+          toast(err.message || '图片处理失败');
+        }
       }
+    } finally {
+      form.preparing = Math.max(Number(form.preparing || 0) - 1, 0);
+      if (state.form === form) setPreparingStatus();
     }
-    renderThumbs();
     var armed = document.querySelector('[data-fb-act="paste-hint"].is-armed');
     if (armed) armed.classList.remove('is-armed');
   }
@@ -639,12 +674,17 @@
 
   function feedbackBeginSubmit() {
     var btn = byId('fb-form-submit');
-    if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+    if (btn) { btn.disabled = true; btn.textContent = '正在发送…'; }
+    feedbackShowSubmitNotice('');
   }
 
   function feedbackEndSubmit(form) {
     var btn = byId('fb-form-submit');
-    if (btn) { btn.disabled = false; btn.textContent = form.mode === 'reopen' ? '提交打回修订' : (form.mode === 'edit' ? '保存' : '提交'); }
+    if (!btn) return;
+    var base = form.mode === 'reopen' ? '提交打回修订' : (form.mode === 'edit' ? '保存' : '提交');
+    var preparing = Number(form.preparing) > 0;
+    btn.disabled = preparing;
+    btn.textContent = preparing ? '图片准备中…' : base;
   }
 
   function feedbackReadVisibility() {
@@ -902,6 +942,8 @@
   window.feedbackFormMatchesSession = feedbackFormMatchesSession;
   window.feedbackBeginSubmit = feedbackBeginSubmit;
   window.feedbackEndSubmit = feedbackEndSubmit;
+  window.feedbackIsPreparing = feedbackIsPreparing;
+  window.feedbackShowSubmitNotice = feedbackShowSubmitNotice;
   window.feedbackReadVisibility = feedbackReadVisibility;
   window.feedbackOpenEditForm = feedbackOpenEditForm;
   window.feedbackOpenReopenForm = feedbackOpenReopenForm;

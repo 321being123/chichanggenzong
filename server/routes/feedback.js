@@ -7,6 +7,7 @@ const multer = require('multer');
 const rateLimit = require('../middleware/rateLimit');
 const { requireLogin, optionalLogin, isAdminIdentity } = require('../middleware/auth');
 const service = require('../services/feedbackService');
+const requestTiming = require('../services/requestTiming');
 
 const router = express.Router();
 
@@ -44,6 +45,15 @@ function uploadMiddleware(req, res, next) {
       return res.status(413).json({ error: '提交内容过大，请精简文字或减少图片', requestId: req.id });
     }
     return res.status(400).json({ error: '上传内容无法解析', requestId: req.id });
+  });
+}
+
+// 上传中间件分段计时（12.2）：只累计 multipart 解码耗时，计时失败不影响上传。
+function timedUpload(req, res, next) {
+  const started = requestTiming.nowMs();
+  uploadMiddleware(req, res, function (err) {
+    requestTiming.addSince('multipart', started);
+    next(err);
   });
 }
 
@@ -137,7 +147,7 @@ router.get('/:id', optionalLogin, asyncHandler(async function (req, res) {
   res.json(await service.detail(req.params.id, actor));
 }));
 
-router.post('/', requireLogin, createLimiter, uploadMiddleware, requestBytesGuard, asyncHandler(async function (req, res) {
+router.post('/', requireLogin, createLimiter, timedUpload, requestBytesGuard, asyncHandler(async function (req, res) {
   const actor = service.actorFromRequest(req);
   const body = req.body || {};
   const result = await service.createFeedback(actor, {
@@ -217,7 +227,7 @@ router.get('/:id/events', optionalLogin, asyncHandler(async function (req, res) 
 }));
 
 // ===== 附件增删与历史读取 =====
-router.post('/:id/attachments', requireLogin, uploadMiddleware, requestBytesGuard, asyncHandler(async function (req, res) {
+router.post('/:id/attachments', requireLogin, timedUpload, requestBytesGuard, asyncHandler(async function (req, res) {
   const actor = service.actorFromRequest(req);
   const body = req.body || {};
   const result = await service.addAttachments(req.params.id, actor, req.files, body.expectedRevision, body.clientRequestId);

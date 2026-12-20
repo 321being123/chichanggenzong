@@ -13,6 +13,7 @@ const txControl = require('../repositories/transactionControl');
 const feedbackTodo = require('./feedbackTodo');
 const repository = require('../repositories/feedbackServiceRepository.js');
 const accountsRepository = require('../repositories/accountsRepository');
+const requestTiming = require('./requestTiming');
 
 // ---------- 常量 ----------
 const TYPES = ['bug', 'improvement', 'feature'];
@@ -319,6 +320,16 @@ function writeEncodedFiles(encoded) {
   }
   return written;
 }
+// 请求内分段计时（12.2）：仅在有请求上下文时累计图片重编码与写盘耗时，不改变调用结果。
+async function timedEncodeImages(files) {
+  const started = requestTiming.nowMs();
+  try { return await encodeImages(files); } finally { requestTiming.addSince('imageEncode', started); }
+}
+function timedWriteEncodedFiles(encoded) {
+  const started = requestTiming.nowMs();
+  try { return writeEncodedFiles(encoded); } finally { requestTiming.addSince('imageWrite', started); }
+}
+
 function removeFiles(written) {
   (written || []).forEach(function (w) { try { fs.unlinkSync(w.full); } catch (e) { /* 结果未知，运维检查会兜底 */ } });
 }
@@ -344,7 +355,7 @@ async function createFeedback(actor, input, files) {
   const holdingsContext = /^\/\?main=holdings(?:&|$)/.test(pagePath)
     && !!accountName && !!accountOwner && accountOwner === actor.username;
 
-  const encoded = await encodeImages(files);
+  const encoded = await timedEncodeImages(files);
   // 保持旧客户端的摘要结构。新请求绑定打开表单时的账户查找键，改名或删除不影响相同请求重试。
   const hashParts = {
     title: title, description: description, type: type, visibility: visibility,
@@ -382,7 +393,7 @@ async function createFeedback(actor, input, files) {
       clientRequestId: clientRequestId, requestHash: requestHash,
       internalAccountId: internalAccountId,
     });
-    written = writeEncodedFiles(encoded);
+    written = timedWriteEncodedFiles(encoded);
     for (let i = 0; i < written.length; i++) {
       await store.insertAttachment(client, {
         feedbackId: created.id, uploaderUsername: actor.username, storageKey: written[i].key,
@@ -933,7 +944,7 @@ async function moderateComment(id, commentId, actor, action, reason) {
 // ---------- 附件 ----------
 async function addAttachments(id, actor, files, expectedRevision, clientRequestId) {
   if (!actor.username) throw createError(401, '请先登录');
-  const encoded = await encodeImages(files);
+  const encoded = await timedEncodeImages(files);
   if (!encoded.length) throw createError(400, '没有收到图片');
   const requestHash = hashRequest({ feedbackId: id, images: encoded.map(function (e) { return e.sha256; }) });
   const client = await pool.connect();
@@ -961,7 +972,7 @@ async function addAttachments(id, actor, files, expectedRevision, clientRequestI
     if (active + encoded.length > MAX_IMAGES) {
       throw createError(400, '最多保留 3 张截图，请先移除旧图');
     }
-    written = writeEncodedFiles(encoded);
+    written = timedWriteEncodedFiles(encoded);
     const ids = [];
     for (let i = 0; i < written.length; i++) {
       const row = await store.insertAttachment(client, {

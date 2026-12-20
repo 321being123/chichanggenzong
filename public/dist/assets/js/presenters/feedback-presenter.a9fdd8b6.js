@@ -66,6 +66,8 @@
       var msg = (res.payload && res.payload.error) || ('请求失败（' + res.status + '）');
       var err = new Error(msg);
       err.status = res.status;
+      err.errorCode = res.errorCode || '';
+      err.timedOut = res.timedOut === true;
       throw err;
     }
     return res.payload || {};
@@ -181,6 +183,10 @@
     if (!title.trim()) { window.feedbackToast('请填写标题'); return; }
     if (!description.trim()) { window.feedbackToast('请填写描述'); return; }
     if (form.mode === 'reopen' && !reason.trim()) { window.feedbackToast('请填写打回修订说明'); return; }
+    if (window.feedbackIsPreparing && window.feedbackIsPreparing()) {
+      window.feedbackToast('图片还在准备中，请稍候再提交');
+      return;
+    }
     window.feedbackBeginSubmit();
     form.submitting = true;
     try {
@@ -240,7 +246,17 @@
     } catch (err) {
       window.feedbackEndSubmit(form);
       form.submitting = false;
-      window.feedbackToast(err.message || '提交失败，请重试');
+      // 超时不代表没提交成功：保持同一提交编号，提示先核对结果，不自动重发。
+      if (err && (err.timedOut || err.errorCode === 'TIMEOUT')) {
+        if (window.feedbackShowSubmitNotice) {
+          window.feedbackShowSubmitNotice('请求超时，结果待确认：请先刷新列表或到「我的反馈」核对是否已出现，再决定是否重试；重试会沿用本次提交编号，不会重复记录。');
+        }
+        window.feedbackToast('请求超时，结果待确认（不会重复提交）');
+        return;
+      }
+      var message = (err && err.message) || '提交失败，请重试';
+      if (window.feedbackShowSubmitNotice) window.feedbackShowSubmitNotice(message);
+      window.feedbackToast(message);
     }
   }
 

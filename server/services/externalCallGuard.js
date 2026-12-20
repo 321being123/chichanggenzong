@@ -2,6 +2,7 @@
 // 预算与熔断分表，且熔断绑定不可逆 Token 指纹，多个 Worker 共用同一状态。
 const crypto = require('crypto');
 const os = require('os');
+const requestTiming = require('./requestTiming');
 let pool = null;
 function getPool() {
   if (!pool) pool = require('../db/connection').pool;
@@ -378,6 +379,7 @@ async function withExternalCallGuard(source, dataset, businessDate, fn, circuitS
     try {
       // 内部最小间隔/并发占用只等待数据库给出的恢复时间；不执行请求、开熔断或猜测额度。
       // 真实接口分钟/日额度仍交给任务持久化等待，任务超时由现有 Runner 兜底。
+      const guardWaitStarted = requestTiming.current() ? requestTiming.nowMs() : null;
       while (!guardResult) {
         try {
           guardResult = await consumeExternalCall(source, dataset, lock.client, guardOptions.circuitSource, guardOptions);
@@ -388,7 +390,10 @@ async function withExternalCallGuard(source, dataset, businessDate, fn, circuitS
           await new Promise(resolve => setTimeout(resolve, Math.max(recoverAt - Date.now(), 1)));
         }
       }
+      if (guardWaitStarted !== null) requestTiming.addSince('guardWait', guardWaitStarted);
+      const sourceStarted = requestTiming.current() ? requestTiming.nowMs() : null;
       const result = await fn(lock.client, guardResult);
+      if (sourceStarted !== null) requestTiming.addSince('source', sourceStarted);
       // 恢复探测成功后立即关闭对应熔断；否则下一次同来源请求会继续被旧熔断拦截。
       if (guardResult && guardResult.probeToken) {
         await closeExternalCircuit(

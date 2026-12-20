@@ -55,19 +55,29 @@ function requestId(req, res, next) {
   next();
 }
 
-// 结构化访问日志：记录方法、路径、状态码、耗时；失败时保留原因
+// 结构化访问日志：记录方法、路径、状态码、耗时；耗时 >=1 秒时附带请求内分段计时（单调时钟累计）；
+// 失败时保留原因
+const requestTiming = require('../services/requestTiming');
+const REQUEST_TIMING_DETAIL_MS = String(process.env.REQUEST_TIMING_DETAIL_MS || '').trim() !== ''
+  && Number.isFinite(Number(process.env.REQUEST_TIMING_DETAIL_MS))
+  ? Math.max(Number(process.env.REQUEST_TIMING_DETAIL_MS), 0) : 1000;
 function accessLog(req, res, next) {
   const start = Date.now();
   res.on('finish', () => {
+    const timing = requestTiming.summary(req.timing);
     const line = {
       ts: new Date().toISOString(),
       rid: req.id,
       method: req.method,
       path: req.path,
       status: res.statusCode,
-      durMs: Date.now() - start,
+      durMs: timing ? timing.totalMs : Date.now() - start,
       ip: req.ip
     };
+    if (timing) {
+      line.aborted = timing.aborted;
+      if (timing.totalMs >= REQUEST_TIMING_DETAIL_MS) line.phases = timing.phases;
+    }
     if (res.statusCode >= 500) console.error('[access]', JSON.stringify(line));
     else console.log('[access]', JSON.stringify(line));
     try { require('../services/siteAnalytics').recordAppRequest(req, res, start); } catch (_) {}

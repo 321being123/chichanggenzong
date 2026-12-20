@@ -81,4 +81,42 @@ if (pool && typeof pool.on === 'function') {
   });
 }
 
+// 请求内分段计时（12.2）：包装连接池查询与取连接，仅当存在请求上下文时累计「db（含连接池等待）」与「dbWait」；
+// 无请求上下文、回调式调用或计时异常时走原实现，不改变任何查询、事务或错误语义。
+const requestTiming = require('../services/requestTiming');
+const originalPoolQuery = pool.query.bind(pool);
+pool.query = function timedPoolQuery(...args) {
+  const started = requestTiming.current() ? requestTiming.nowMs() : null;
+  const result = originalPoolQuery(...args);
+  if (started === null || !result || typeof result.then !== 'function') return result;
+  return result.then(
+    (value) => { requestTiming.addSince('db', started); return value; },
+    (error) => { requestTiming.addSince('db', started); throw error; }
+  );
+};
+function instrumentTimedClient(client) {
+  if (!client || client.__requestTimingWrapped || typeof client.query !== 'function') return client;
+  const originalClientQuery = client.query.bind(client);
+  client.query = function timedClientQuery(...args) {
+    const started = requestTiming.current() ? requestTiming.nowMs() : null;
+    const result = originalClientQuery(...args);
+    if (started === null || !result || typeof result.then !== 'function') return result;
+    return result.then(
+      (value) => { requestTiming.addSince('db', started); return value; },
+      (error) => { requestTiming.addSince('db', started); throw error; }
+    );
+  };
+  try { client.__requestTimingWrapped = true; } catch (_) {}
+  return client;
+}
+const originalPoolConnect = pool.connect.bind(pool);
+pool.connect = function timedPoolConnect(...args) {
+  if (typeof args[0] === 'function' || requestTiming.current() === null) return originalPoolConnect(...args);
+  const started = requestTiming.nowMs();
+  return originalPoolConnect(...args).then((client) => {
+    requestTiming.addSince('dbWait', started);
+    return instrumentTimedClient(client);
+  });
+};
+
 module.exports = { pool, crypto, fs, path, DATA_DIR, DEFAULT_FEE_SETTINGS };

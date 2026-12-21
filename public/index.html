@@ -2292,7 +2292,8 @@ async function loadHoldingsData(accountName) {
       delete received.summary;
       if (data && data._fullDataLoaded === true) {
         // F-10：版本号与已有交易/净值快照不一致时不得把新版本配旧明细，直接改为完整读取保证一致性。
-        var sameSnapshot = data.version === received.version && data.posVersion === received.posVersion
+        var sameSnapshot = data._navHistoryNeedsReload !== true
+          && data.version === received.version && data.posVersion === received.posVersion
           && data.tradeVersion === received.tradeVersion && data.navVersion === received.navVersion
           && data.cashflowVersion === received.cashflowVersion;
         if (!sameSnapshot) {

@@ -429,12 +429,23 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
         var reloadFn = typeof loadHoldingsData === 'function' ? loadHoldingsData
           : (typeof loadData === 'function' ? loadData : null);
         if (reloadFn) {
-          Promise.resolve(reloadFn(currentAccount)).then(function () {
+          var targetAccount = currentAccount;
+          var inflightOwner = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+          // F-03（第五轮）：若当前已有在途持仓读取（它可能基于旧汇率或旧缓存生成了旧估值），
+          // 必须等它结束后再发起一次新的读取，不能复用已经生成的旧估值；随后重绘确保卡片使用服务端确认结果。
+          var pendingHoldings = (typeof _holdingsInflight !== 'undefined' && _holdingsInflight
+            && _holdingsInflight.account === targetAccount && _holdingsInflight.owner === inflightOwner)
+            ? Promise.resolve(_holdingsInflight.promise).catch(function () {})
+            : Promise.resolve();
+          pendingHoldings.then(function () {
+            if (!isHoldingsRefreshScopeSameAccount(scope)) return null;
+            return Promise.resolve(reloadFn(currentAccount));
+          }).then(function () {
             if (!isHoldingsRefreshScopeSameAccount(scope)) return;
             if (typeof data !== 'undefined' && data) data.hkRateUpdating = false;
             if (typeof renderAll === 'function') renderAll();
             if (typeof renderStats === 'function') renderStats();
-            renderReturnsChart();
+            if (typeof renderReturnsChart === 'function') renderReturnsChart();
           }).catch(function () {});
         }
       });

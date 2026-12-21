@@ -14,6 +14,8 @@ const codeEnd = index.indexOf('// 阶段二局部接口公用：从 API 返回�
 assert.ok(codeStart > 0 && codeEnd > codeStart, 'index.html 账户函数区必须存在');
 const accountCode = index.slice(codeStart, codeEnd);
 const quoteCode = fs.readFileSync(path.join(root, 'public/shared/core-quote.js'), 'utf8');
+const returnsSource = fs.readFileSync(path.join(root, 'public/shared/core-returns.js'), 'utf8');
+const returnsCode = returnsSource.slice(returnsSource.indexOf('function applyNavReceiptRow'), returnsSource.indexOf('function renderReturnsStats()'));
 
 const TODAY = '2026-12-21';
 
@@ -34,6 +36,7 @@ async function boot(options) {
   let navCalls = 0;
   let renderCalls = 0;
   let renderStatsCalls = 0;
+  const renderTotals = [];
   const ctx = {
     console, Promise, Set, Map, Date,
     setTimeout: (fn, ms) => (Number(ms) >= 3000 ? 0 : setTimeout(fn, ms)),
@@ -57,10 +60,11 @@ async function boot(options) {
     getSystemPositionValue: () => 0,
     applyAuthoritativeMarketDelta: () => {},
     calcSummary: () => ({ total: 10 }),
-    renderAll: () => { renderCalls++; },
+    renderAll: () => { renderCalls++; renderTotals.push(Number(ctx.TOTAL_ASSET)); },
     renderStats: () => { renderStatsCalls++; },
     renderReturnsChart: () => {},
     recordNav: async () => { navCalls++; },
+    _isFiniteNumber: (v) => typeof v === 'number' && Number.isFinite(v),
     navCalls: () => navCalls,
     renderCalls: () => renderCalls,
     renderStatsCalls: () => renderStatsCalls,
@@ -75,6 +79,7 @@ async function boot(options) {
     hkRate: opt.hkRate || (async () => ({ ok: true, payload: { rate: 0.91, rateDate: TODAY, confirmed: true, stale: false } })),
   };
   ctx.window.siteApi = {
+    requestRaw: opt.requestRaw || (async () => ({ error: 'not configured', status: 0 })),
     fetchResponse: async (url) => {
       ctx.requests.push(url);
       if (opt.fetchResponse) {
@@ -105,7 +110,8 @@ async function boot(options) {
   vm.createContext(ctx);
   vm.runInContext(accountCode, ctx);
   vm.runInContext(quoteCode, ctx);
-  return { ctx, state, toasts };
+  if (opt.withReturns) vm.runInContext(returnsCode, ctx);
+  return { ctx, state, toasts, renderTotals };
 }
 
 (async () => {
@@ -278,5 +284,172 @@ async function boot(options) {
     assert.strictEqual(ctx.unifiedHkSnapshot.rateDate, '2026-12-19');
   }
 
-  console.log('performance-round3-combined: 回退失败中止保存、双读取失败禁止保存、自身保存后精简刷新与汇率快照整体采纳通过');
+  // 6. 第五轮：其他窗口补录历史净值后，精简回执不能把历史净值版本错误标成已同步；下一次刷新必须补读完整历史
+  for (const delivery of ['normal', 'offline']) {
+    let fullCalls = 0;
+    const initialFull = {
+      positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [{ id: 't-old' }],
+      navHistory: [{ date: '2026-12-20', nav: 100, totalAsset: 1000 }], cashFlows: [], version: 8,
+      posVersion: 1, tradeVersion: 1, navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+    };
+    const updatedFull = Object.assign({}, initialFull, {
+      version: 9, navVersion: 7, totalAsset: 1010,
+      navHistory: [
+        { date: '2026-12-19', nav: 99, totalAsset: 990 },
+        { date: '2026-12-20', nav: 100, totalAsset: 1000 },
+        { date: '2026-12-21', nav: 101, totalAsset: 1010 },
+      ],
+    });
+    let issuedToken = '';
+    const { ctx, toasts } = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: initialFull.positions, version: 9, posVersion: 1, tradeVersion: 1,
+            navVersion: 7, cashflowVersion: 1, totalAsset: 1010, valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0) {
+          fullCalls++;
+          return { ok: true, status: 200, json: async () => (fullCalls === 1 ? initialFull : updatedFull) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        if (url.indexOf('/api/nav/') >= 0) {
+          issuedToken = JSON.parse(opts.body).receiptToken;
+          if (delivery === 'offline') return { error: '网络异常', status: 0 };
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'saved', date: TODAY,
+            versions: { version: 9, navVersion: 7, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+            row: { date: TODAY, nav: 101, totalAsset: 1010, diagnostics: { receiptToken: issuedToken } },
+            totalAssetComplete: true, performanceHistory: [{ date: TODAY, nav: 101 }],
+          } }) } };
+        }
+        if (url.indexOf('/api/accounts/') >= 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'present', versions: { version: 9, navVersion: 7 },
+            row: { date: TODAY, nav: 101, totalAsset: 1010, diagnostics: { receiptToken: issuedToken } },
+          } }) } };
+        }
+        return { error: 'unexpected', status: 0 };
+      },
+    });
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.navHistory.length, 1);
+    await ctx.recordNav();
+    assert.strictEqual(ctx.data._navHistoryNeedsReload, true, delivery + '：历史净值版本一次跳超过 1 必须标记需要补读');
+    const merged = await ctx.loadHoldingsData('A');
+    assert.strictEqual(fullCalls, 2, delivery + '：检测到历史净值需补读必须回退完整账户读取');
+    assert.strictEqual(merged.navHistory.length, 3, delivery + '：补读后页面必须拿到其他窗口补录的历史净值');
+    assert.ok(merged.navHistory.some((n) => n.date === '2026-12-19'));
+    assert.ok(!merged._navHistoryNeedsReload, delivery + '：补读成功后清除待补读标记');
+  }
+
+  // 6b. 单窗口正常保存（navVersion 只增 1）不得触发历史补读，保留正常刷新的精简合并优化
+  {
+    let fullCalls = 0;
+    const initialFull = {
+      positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [{ id: 't-old' }],
+      navHistory: [{ date: '2026-12-20', nav: 100, totalAsset: 1000 }], cashFlows: [], version: 8,
+      posVersion: 1, tradeVersion: 1, navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+    };
+    const { ctx } = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: initialFull.positions, version: 9, posVersion: 1, tradeVersion: 1,
+            navVersion: 6, cashflowVersion: 1, totalAsset: 1010, valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0) {
+          fullCalls++;
+          return { ok: true, status: 200, json: async () => initialFull };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        const token = JSON.parse(opts.body).receiptToken;
+        return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+          status: 'saved', date: TODAY, versions: { version: 9, navVersion: 6, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+          row: { date: TODAY, nav: 101, totalAsset: 1010, diagnostics: { receiptToken: token } }, totalAssetComplete: true,
+        } }) } };
+      },
+    });
+    await ctx.loadData('A');
+    await ctx.recordNav();
+    assert.strictEqual(ctx.data._navHistoryNeedsReload, undefined, '单窗口正常保存不得标记历史需要补读');
+    const merged = await ctx.loadHoldingsData('A');
+    assert.strictEqual(fullCalls, 1, '单窗口正常保存后刷新仍应走持仓精简合并，不额外完整读取');
+    assert.strictEqual(merged.navHistory.length, 2);
+  }
+
+  // 7. 第五轮：汇率迟到时补读必须等旧在途结束再重新读取，并在净值保存后重绘总资产卡片
+  {
+    let holdingsCalls = 0;
+    let rateResolve;
+    const { ctx, renderTotals } = await boot({
+      withReturns: true,
+      data: { positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+        trades: [], navHistory: [], cashFlows: [], hkRate: 0.98, hkRateDate: TODAY,
+        hkRateFetchedAt: TODAY + 'T01:00:00Z', hkRateConfirmed: true, version: 7, posVersion: 1,
+        tradeVersion: 1, navVersion: 4, cashflowVersion: 1, totalAsset: 217.6, _fullDataLoaded: false },
+      hkRate: () => new Promise((resolve) => {
+        rateResolve = () => resolve({ ok: true, payload: { rate: 0.99, rateDate: TODAY, fetchedAt: TODAY + 'T02:00:00Z', confirmed: true, stale: false } });
+        setTimeout(() => { if (rateResolve) rateResolve(); }, 1650);
+      }),
+      quotes: async () => ({ ok: true, payload: { '00700': { price: 22, name: '港股', change: 0.1, quote_time: TODAY + 'T15:00:00+08:00' } } }),
+      fetchResponse: async (url, state, c) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          holdingsCalls++;
+          const attempt = holdingsCalls;
+          if (attempt === 1) {
+            return await new Promise((resolve) => setTimeout(() => resolve({ ok: true, status: 200, json: async () => ({
+              positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+              version: c.data.version || 7, posVersion: 1, tradeVersion: 1, navVersion: c.data.navVersion || 4, cashflowVersion: 1,
+              totalAsset: 217.6, hkRate: 0.98, hkRateDate: TODAY, hkRateFetchedAt: TODAY + 'T01:00:00Z',
+              hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+            }) }), 350));
+          }
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+            version: c.data.version || 8, posVersion: 1, tradeVersion: 1, navVersion: c.data.navVersion || 5, cashflowVersion: 1,
+            totalAsset: 218.8, hkRate: 0.99, hkRateDate: TODAY, hkRateFetchedAt: TODAY + 'T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+            trades: [], navHistory: [], cashFlows: [], version: 8, posVersion: 1, tradeVersion: 1, navVersion: 5,
+            cashflowVersion: 1, totalAsset: 218.8, hkRate: 0.99, hkRateDate: TODAY, hkRateFetchedAt: TODAY + 'T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        const token = JSON.parse(opts.body).receiptToken;
+        return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+          status: 'saved', date: TODAY, versions: { version: 8, navVersion: 5, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+          row: { date: TODAY, nav: 109.4, totalAsset: 218.8, diagnostics: { receiptToken: token } }, totalAssetComplete: true,
+        } }) } };
+      },
+    });
+    // 初始化数据为完整对象（按真实启动路径绑定已加载账户）
+    ctx.data._fullDataLoaded = true;
+    ctx.data._fullAccount = 'A';
+    ctx.data._fullOwner = 'u|i';
+    ctx.dataVersion = 7; ctx.dataNavVersion = 4;
+    await ctx.refreshAllPrices();
+    await new Promise((r) => setTimeout(r, 800));
+    assert.ok(holdingsCalls >= 2, '汇率迟到后必须重新发起一次持仓读取，不能复用旧估值（实际 ' + holdingsCalls + ' 次）');
+    assert.strictEqual(ctx.data.totalAsset, 218.8, '页面内存总资产必须更新为服务端确认的新估值');
+    assert.strictEqual(ctx.TOTAL_ASSET, 218.8, '页面总资产卡片取值必须与服务端确认结果一致');
+    assert.strictEqual(renderTotals[renderTotals.length - 1], 218.8, '最终一次绘制必须是新总资产，不能停留在旧金额');
+  }
+
+  console.log('performance-round3-combined: 回退失败中止保存、双读取失败禁止保存、历史净值补读、汇率迟到补读与卡片重绘通过');
 })().catch((err) => { console.error(err && err.stack || err); process.exit(1); });

@@ -530,19 +530,20 @@ async function resolveEffectivePrices(options = {}) {
   const closeJobCodes = [...new Set(subjects
     .filter(subject => phaseByMarket.get(subject.market) === 'after_close' && previousCloseByMarket.get(subject.market))
     .map(closeJobCodeFor).filter(Boolean))];
-  const [dailyRes, cacheRes, positionRes, closeJobRes] = await Promise.all([
-    query
-      ? repository.listRecentDailyPriceCandidates(
-          [username, lookupList, asOf, PRIVATE_SOURCES, RECENT_DATE_WINDOW], clientLike)
-      : { rows: [] },
-    mode === 'current'
-      ? repository.listQuoteCacheCandidates([lookupList, options.quoteSources || null], clientLike)
-      : { rows: [] },
-    mode === 'current' && accountName
-      ? repository.listPositionPriceCache([username, accountName, lookupList], clientLike)
-      : { rows: [] },
-    closeJobCodes.length ? repository.listCloseJobStatuses([asOf, closeJobCodes], clientLike) : { rows: [] },
-  ]);
+  // 同一事务连接上顺序执行（避免 node-postgres 在同一连接并发 query 的弃用行为与事务快照风险）。
+  const dailyRes = query
+    ? await repository.listRecentDailyPriceCandidates(
+        [username, lookupList, asOf, PRIVATE_SOURCES, RECENT_DATE_WINDOW], clientLike)
+    : { rows: [] };
+  const cacheRes = mode === 'current'
+    ? await repository.listQuoteCacheCandidates([lookupList, options.quoteSources || null], clientLike)
+    : { rows: [] };
+  const positionRes = mode === 'current' && accountName
+    ? await repository.listPositionPriceCache([username, accountName, lookupList], clientLike)
+    : { rows: [] };
+  const closeJobRes = closeJobCodes.length
+    ? await repository.listCloseJobStatuses([asOf, closeJobCodes], clientLike)
+    : { rows: [] };
   const closeJobStatuses = new Map(closeJobRes.rows.map(row => [row.job_code, row.status]));
 
   const dailyRows = dailyRes.rows || [];

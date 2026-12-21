@@ -409,13 +409,12 @@ async function computeNavHistoryTotals(username, accountName, data, query = pool
   // 休市快照可能依赖更早的收盘，查询下界从实际需要的日期计算。
   const lowerBound = pairs.reduce((earliest, pair) => pair.date < earliest ? pair.date : earliest,
     basePending[0].date);
-  const [ownResult, priorResult, sharedResult] = await Promise.all([
-    layerRepository.listOwnPricesInRange(query, [username, accountName, lowerBound, maxNavDate]),
-    layerRepository.listOwnConfirmedBefore(query, [username, accountName, lowerBound]),
-    pairs.length
-      ? layerRepository.listSharedConfirmedAt(query, [username, accountName, JSON.stringify(pairs), PRIVATE_SOURCES])
-      : { rows: [] },
-  ]);
+  // 同一事务连接顺序查询，避免同连接并发 query 的弃用行为与事务快照风险。
+  const ownResult = await layerRepository.listOwnPricesInRange(query, [username, accountName, lowerBound, maxNavDate]);
+  const priorResult = await layerRepository.listOwnConfirmedBefore(query, [username, accountName, lowerBound]);
+  const sharedResult = pairs.length
+    ? await layerRepository.listSharedConfirmedAt(query, [username, accountName, JSON.stringify(pairs), PRIVATE_SOURCES])
+    : { rows: [] };
   // 先按「市场|代码 → 日期」归组，再用共享的单日选价函数择优/判冲突；
   // 不再在游标里重复实现同日质量偏好。
   const grouped = new Map();
@@ -747,20 +746,18 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   const ownPairList = [...ownPairs.values()];
   const priorList = [...priorPairs.values()];
   const localRefList = [...localRefPairs.values()];
-  const [ownPricesResult, sharedPricesResult, priorResult, localRefResult] = await Promise.all([
-    ownPairList.length
-      ? layerRepository.listOwnPricesAt(query, [username, accountName, JSON.stringify(ownPairList)])
-      : { rows: [] },
-    pairs.length
-      ? layerRepository.listSharedConfirmedAt(query, [username, accountName, JSON.stringify(pairs), PRIVATE_SOURCES])
-      : { rows: [] },
-    priorList.length
-      ? layerRepository.listOwnConfirmedBeforePairs(query, [username, accountName, JSON.stringify(priorList)])
-      : { rows: [] },
-    localRefList.length
-      ? layerRepository.listOwnLatestBeforePairs(query, [username, accountName, JSON.stringify(localRefList)])
-      : { rows: [] },
-  ]);
+  const ownPricesResult = ownPairList.length
+    ? await layerRepository.listOwnPricesAt(query, [username, accountName, JSON.stringify(ownPairList)])
+    : { rows: [] };
+  const sharedPricesResult = pairs.length
+    ? await layerRepository.listSharedConfirmedAt(query, [username, accountName, JSON.stringify(pairs), PRIVATE_SOURCES])
+    : { rows: [] };
+  const priorResult = priorList.length
+    ? await layerRepository.listOwnConfirmedBeforePairs(query, [username, accountName, JSON.stringify(priorList)])
+    : { rows: [] };
+  const localRefResult = localRefList.length
+    ? await layerRepository.listOwnLatestBeforePairs(query, [username, accountName, JSON.stringify(localRefList)])
+    : { rows: [] };
   const anchorByKey = new Map();
   if (importedAnchorDate) {
     for (const row of ownPricesResult.rows) {

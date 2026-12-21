@@ -225,6 +225,26 @@ function applyNavReceiptRow(dataObj, row) {
   dataObj.navHistory = hist;
 }
 
+// 精简回执只包含当天净值行；若净值版本一次跳了不止 1（说明其他窗口补录/修改了历史净值或并发改写了净值），
+// 必须标记历史净值需要补读，下一次持仓精简读取会回退完整加载，避免版本号同步后一直复用缺行的旧历史。
+function markNavHistoryStaleIfVersionJump(previousNavVersion, nextNavVersion) {
+  if (!data || data._fullDataLoaded !== true) return;
+  var next = Number(nextNavVersion);
+  if (!Number.isFinite(next)) return;
+  var prev = Number(previousNavVersion);
+  if (!Number.isFinite(prev)) prev = 0;
+  if (next !== prev + 1) data._navHistoryNeedsReload = true;
+}
+
+// 净值保存回执应用后重新绘制总资产等视图，保证页面卡片与服务端确认结果一致（保存可能基于更新的汇率/估值完成）。
+function rerenderAfterNavReceipt() {
+  try {
+    if (typeof renderAll === 'function') renderAll();
+    if (typeof renderStats === 'function') renderStats();
+    if (typeof renderReturnsChart === 'function') renderReturnsChart();
+  } catch (_) {}
+}
+
 function navReceiptTokenOf(row) {
   var d = row && row.diagnostics;
   if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { d = null; } }
@@ -268,12 +288,15 @@ async function recordNav(retried, receiptToken) {
             var rowIsToday = !!(rec.row && String(rec.row.date || '').slice(0, 10) === today);
             var sameOperation = rowIsToday && navReceiptTokenOf(rec.row) === opToken;
             if (sameOperation) {
+              var prevOfflineNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
               syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
               applyNavReceiptRow(data, rec.row);
+              if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion);
               if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                 data.totalAsset = Number(rec.row.totalAsset);
                 if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
               }
+              rerenderAfterNavReceipt();
               showToast('网络中断，已核对本次今日净值已保存');
             } else {
               showToast('网络中断，无法确认本次保存结果，请稍后刷新核对（当前显示不变）');
@@ -322,7 +345,11 @@ async function recordNav(retried, receiptToken) {
         showToast('保存结果待核对：回执不属于本次操作，请刷新核对（当前页面数据未改动）');
         return;
       }
+      var prevCompactNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
       if (rc.versions) syncDataVersions(rc.versions, { syncData: true, scope: 'nav' });
+      if (rc.status === 'saved' && rc.versions) {
+        markNavHistoryStaleIfVersionJump(prevCompactNavVersion, rc.versions.navVersion);
+      }
       if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
       if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
       if (rc.row) applyNavReceiptRow(data, rc.row);
@@ -341,6 +368,8 @@ async function recordNav(retried, receiptToken) {
           : (data.totalAssetPartial != null ? Number(data.totalAssetPartial) : null);
         if (_isFiniteNumber(_syncReceipt)) TOTAL_ASSET = _syncReceipt;
       }
+      // 净值保存完成后的确认结果（含服务端按最新汇率计算的资产）必须立即反映到页面卡片。
+      if (rc.status !== 'skipped_protected') rerenderAfterNavReceipt();
       return;
     }
     if (_j2.data) {
@@ -362,6 +391,7 @@ async function recordNav(retried, receiptToken) {
       }
       if (_j2.data.navAttribution) data.navAttribution = _j2.data.navAttribution;
       if (_j2.data.totalAssetSource) data.totalAssetSource = _j2.data.totalAssetSource;
+      rerenderAfterNavReceipt();
     }
   } catch (error) { console.warn('recordNav PUT failed:', error); }
 }

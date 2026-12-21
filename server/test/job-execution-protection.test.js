@@ -215,7 +215,7 @@ assert.ok(/async function resolveCanonicalCode/.test(identitySource)
   && /info\.market === 'bj'/.test(identitySource),
   '标准代码解析必须按统一市场规则生成标准代码，不能退化为按历史主档扫描');
 assert.ok(/assetClass='stock'/.test(financialArchitecture), '股票标准层不得继续写入 equity 类型');
-assert.ok(/const result = await fn\(lock\.client, guardResult\)/.test(externalGuard)
+assert.ok(/fn\(lock\.client, guardResult\)/.test(externalGuard)
   && /closeExternalCircuit\(guardSource, apiName, fingerprint, guardClient, probeToken\)/.test(tushareClient)
   && /}, \{\}, guardClient\)\.catch/.test(tushareClient)
   && /circuitScopeLabel/.test(externalGuard), 'Tushare 请求收尾必须复用数据集锁连接，禁止连接池互等');

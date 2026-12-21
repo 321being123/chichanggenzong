@@ -13,6 +13,7 @@ const { isCnTradingDate, invalidateMarketStateCache } = require('../services/mar
 const USER = 'valuation_total_contract';
 const ACCOUNT = '估值口径账户';
 let ACCOUNT_ID = null;
+let sharedPriceBackup = [];
 
 function cnDate(value) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(value);
@@ -88,6 +89,12 @@ async function seedDelisted(fixedPrice, legacyDailyPrice) {
 async function main() {
   await cleanup();
   ACCOUNT_ID = crypto.createHash('sha256').update(USER + '\n' + ACCOUNT).digest('hex');
+  // 测试库可能带有其他账户写入的共享行情（daily_prices 按市场共享），会让“无价格证据”场景误取到价格。
+  // 暂时移除本测试证券的共享行并在结束时恢复，避免影响其他回归。
+  sharedPriceBackup = (await pool.query(
+    `SELECT * FROM daily_prices WHERE code IN ('600000','404002') AND username <> $1`, [USER])).rows;
+  await pool.query(
+    `DELETE FROM daily_prices WHERE code IN ('600000','404002') AND username <> $1`, [USER]);
   invalidateMarketStateCache();
   await pool.query(
     `INSERT INTO users (username,password,accounts,role,status) VALUES ($1,'x',$2,'user','active')`,
@@ -315,6 +322,14 @@ async function main() {
 main()
   .catch(error => { console.error(error); process.exitCode = 1; })
   .finally(async () => {
+    try {
+      if (sharedPriceBackup.length) {
+        await pool.query(
+          `INSERT INTO daily_prices SELECT * FROM json_populate_recordset(NULL::daily_prices, $1::json) ON CONFLICT DO NOTHING`,
+          [JSON.stringify(sharedPriceBackup)]
+        );
+      }
+    } catch (_) { /* 恢复共享行情失败不掩盖原结论 */ }
     try { await cleanup(); } catch (_) { /* 清理失败不掩盖原结论 */ }
     await pool.end().catch(() => {});
   });

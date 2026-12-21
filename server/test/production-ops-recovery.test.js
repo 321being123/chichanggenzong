@@ -12,7 +12,7 @@ const { buildDatasetDiagnosticAlerts, datasetPartitionKeyForSlot } = require('..
 
 (async () => {
   const guardPath = require.resolve('../services/externalCallGuard');
-  const guardContext = vm.createContext({ require, module: { exports: {} }, exports: {}, process, console, setTimeout, Buffer });
+  const guardContext = vm.createContext({ require: name => name === './requestTiming' ? require('../services/requestTiming') : require(name), module: { exports: {} }, exports: {}, process, console, setTimeout, Buffer });
   vm.runInContext(fs.readFileSync(guardPath, 'utf8'), guardContext);
   vm.runInContext("acquireExternalDatasetLock=async()=>({client:{}});releaseExternalDatasetLock=releaseExternalCallSlot=async()=>{};globalThis.requests=0;globalThis.circuits=0;openExternalCircuit=async()=>{globalThis.circuits++}", guardContext);
   for (const window of ['interval', 'concurrency']) {

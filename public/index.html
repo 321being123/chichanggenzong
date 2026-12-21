@@ -2197,7 +2197,6 @@ async function loadData(accountName, options) {
   dataNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
   dataCashVersion = (data && typeof data.cashflowVersion === 'number') ? data.cashflowVersion : 0;
   if (!data.cashFlows) data.cashFlows = [];
-  if (!data.hkRate) data.hkRate = 0.868; // 默认汇率
   if (typeof adoptServerHkSnapshot === 'function') {
     // F-03（第四轮）：完整账户响应自带服务端汇率快照（数值/日期/抓取时间/来源/确认状态），
     // 必须整体比较采纳，绝不能让旧的统一汇率缓存覆盖服务端已用于计算总资产的新汇率。
@@ -2219,6 +2218,7 @@ async function loadData(accountName, options) {
       }
     }
   }
+  if (!data.hkRate) data.hkRate = 0.868; // 默认汇率（须在共享汇率回退之后，避免占位默认值挡住回退结果）
   if (!data.cashType) data.cashType = '现金';
   if (!data.cashSubtype) data.cashSubtype = '现金';
   if (!data.valuation_map) data.valuation_map = {}; // 可转债估值对照表（缺失则渲染为 —）

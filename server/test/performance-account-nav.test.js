@@ -18,6 +18,7 @@ const A = '持仓投影账户';
 const B = '净值回执账户';
 const C = '无基准账户';
 let server = null;
+let futureFxBackup = [];
 
 function acctId(name) {
   return crypto.createHash('sha256').update(U + '\n' + name).digest('hex');
@@ -37,6 +38,14 @@ async function cleanup() {
     await cleanup();
     await pool.query('DELETE FROM market.fx_rates WHERE base_currency=$1 AND quote_currency=$2 AND rate_date=$3::date',
       ['HKD', 'CNY', '2026-09-24']);
+    // 测试把业务时间固定在 2026-09-24，但数据库 CURRENT_DATE 是真实当天，会取到更晚的真实汇率行；
+    // 暂时移除 2026-09-24 之后的港币人民币汇率并在结束后恢复，让摘要汇率日期断言稳定。
+    futureFxBackup = (await pool.query(
+      `SELECT * FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date > '2026-09-24'::date`
+    )).rows;
+    await pool.query(
+      `DELETE FROM market.fx_rates WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date > '2026-09-24'::date`
+    );
     await pool.query(`INSERT INTO users(username,password,accounts,role,status) VALUES($1,'x',$2,'user','active')`,
       [U, JSON.stringify([A, B, C])]);
     for (const name of [A, B, C]) {
@@ -226,6 +235,14 @@ async function cleanup() {
     console.log('performance-account-nav: 持仓投影、摘要 ETag、精简回执、原因码、操作标识清理与派生计算拆分通过');
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
+    try {
+      if (futureFxBackup.length) {
+        await pool.query(
+          `INSERT INTO market.fx_rates SELECT * FROM json_populate_recordset(NULL::market.fx_rates, $1::json) ON CONFLICT DO NOTHING`,
+          [JSON.stringify(futureFxBackup)]
+        );
+      }
+    } catch (_) { /* 恢复汇率失败不掩盖原结论 */ }
     await pool.end().catch(() => {});
   }
 })().catch(err => { console.error(err && err.stack || err); process.exit(1); });

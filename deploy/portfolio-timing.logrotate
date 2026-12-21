@@ -1,0 +1,14 @@
+# 12.2 全站性能专项：专用计时日志轮转（只含规范化路径/时长/状态/字节，不含查询串与 IP）。
+/var/log/portfolio-timing/access.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 root adm
+    sharedscripts
+    postrotate
+        if [ -s /run/nginx.pid ]; then kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || true; fi
+    endscript
+}

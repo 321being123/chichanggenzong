@@ -969,13 +969,20 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       'ON CONFLICT (username, account_name, nav_date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate',
       [username, accountName, accountId, rec.date, round(rec.nav, 6), round(rec.totalAsset, 2), (rec.invested == null ? null : round(rec.invested, 2)), serverSnapshotAt, (rec.hkRate != null && rec.hkRate > 0) ? round(rec.hkRate, 6) : null]
     );
-    if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')||$4::jsonb
+    // F-11：任何写入都必须先清除上一条操作的 receiptToken，只保留本次操作自己的标识；
+    // 否则别的窗口/后台重算改写过记录后，旧标识仍会让断网核对误认成本次保存成功。
+    if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=((COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')-'receiptToken')||$4::jsonb
       WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
     [username, accountName, rec.date, JSON.stringify(receiptToken ? { homepageBasis, receiptToken } : { homepageBasis })]);
     if (rec.calculationMode === 'manual') await client.query(`UPDATE nav_history SET
-      diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')||$4::jsonb
+      diagnostics=((COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')-'receiptToken')||$4::jsonb
       WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
     [username, accountName, rec.date, JSON.stringify(receiptToken ? { manualNavOverride: true, receiptToken } : { manualNavOverride: true })]);
+    if (!homepageBasis && rec.calculationMode !== 'manual') {
+      await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'receiptToken')||$4::jsonb
+        WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+      [username, accountName, rec.date, JSON.stringify(receiptToken ? { receiptToken } : {})]);
+    }
     if(aRows[0]?.cash_income_policy?.enabled && !isImportWrite) {
       const input=await require('../services/accountCash').loadCashInputs(username,accountName,client);
       const anchor=NavMath.selectCashAnchor(input.navHistory,rec.date);
@@ -1041,6 +1048,14 @@ async function readEffectiveNavHistory(username, accountName) {
   return rows;
 }
 
+// F-11：还原/重放等批量写入不得继承历史操作标识，否则断网核对可能误把旧记录当成本次保存。
+function stripNavReceiptToken(diagnostics) {
+  if (!diagnostics || typeof diagnostics !== 'object') return {};
+  const copy = Object.assign({}, diagnostics);
+  delete copy.receiptToken;
+  return copy;
+}
+
 // 事务内：写 nav_history 表（DELETE+INSERT）+ 提升 nav_version（使其他页面的旧快照不再覆盖）
 // snapshot_at（同日现金流结算边界）随备份/还原保留（验收修复）
 async function writeNavHistoryBoth(client, username, accountName, navs) {
@@ -1070,7 +1085,7 @@ async function writeNavHistoryBoth(client, username, accountName, navs) {
         n.cashCny == null ? null : round(n.cashCny, 2), n.marketValueCny == null ? null : round(n.marketValueCny, 2),
         n.systemMarketValueAtSnapshot == null ? null : round(n.systemMarketValueAtSnapshot, 2), n.brokerFxRate == null ? null : round(n.brokerFxRate, 6),
         n.snapshotSource || 'legacy', Number.isFinite(Number(n.sourcePriority)) ? Number(n.sourcePriority) : 10, n.importBatchId || null,
-        n.calcStatus || 'complete', JSON.stringify(n.diagnostics || {}), n.isLocked === true, n.inputHash || null]
+        n.calcStatus || 'complete', JSON.stringify(stripNavReceiptToken(n.diagnostics)), n.isLocked === true, n.inputHash || null]
     );
   }
   await client.query(

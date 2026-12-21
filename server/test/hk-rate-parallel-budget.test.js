@@ -213,5 +213,26 @@ function buildContext(options) {
     assert.strictEqual(context.data.hkRateDate, TODAY, '汇率日期不得回退');
   }
 
-  console.log('hk-rate-parallel-budget: 汇率并行启动、总预算计时、按需请求、确认状态、迟到不覆盖与持仓失败处理通过');
+  // J. 第三轮：普通确认响应返回更旧日期（stale）也不得覆盖已确认的新汇率，data 与统一缓存必须保持一致
+  {
+    let rateCall = 0;
+    const { context } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => {
+        rateCall++;
+        if (rateCall === 1) {
+          return Promise.resolve({ ok: true, payload: { rate: 0.91, rateDate: TODAY, fetchedAt: TODAY + 'T02:00:00Z', confirmed: true, stale: false } });
+        }
+        return Promise.resolve({ ok: true, payload: { rate: 0.89, rateDate: '2026-12-17', fetchedAt: '2026-12-17T02:00:00Z', confirmed: true, stale: true } });
+      },
+    });
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRate, 0.91);
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRate, 0.91, '普通响应返回旧日期汇率时不得覆盖已确认新汇率');
+    assert.strictEqual(context.data.hkRateDate, TODAY, '汇率日期不得回退');
+    assert.strictEqual(context.unifiedHkRate, 0.91, '统一汇率缓存必须与账户展示汇率一致，不得出现双值');
+  }
+
+  console.log('hk-rate-parallel-budget: 汇率并行启动、总预算计时、按需请求、确认状态、迟到/旧值不覆盖与持仓失败处理通过');
 })().catch((err) => { console.error(err); process.exit(1); });

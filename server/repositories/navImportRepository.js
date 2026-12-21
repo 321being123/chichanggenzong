@@ -168,7 +168,7 @@ async function upsertImportedNav(params, client = pool) {
            hk_rate=EXCLUDED.hk_rate, cash_cny=EXCLUDED.cash_cny, market_value_cny=EXCLUDED.market_value_cny,
            system_market_value_at_snapshot=EXCLUDED.system_market_value_at_snapshot, broker_fx_rate=EXCLUDED.broker_fx_rate,
            snapshot_source='imported', source_priority=100, import_batch_id=EXCLUDED.import_batch_id,
-           calc_status=EXCLUDED.calc_status, diagnostics=EXCLUDED.diagnostics, is_locked=true, input_hash=EXCLUDED.input_hash`,
+           calc_status=EXCLUDED.calc_status, diagnostics=(EXCLUDED.diagnostics - 'receiptToken'), is_locked=true, input_hash=EXCLUDED.input_hash`,
     params,
   );
 }
@@ -282,7 +282,7 @@ async function restoreNavRow(params, client = pool) {
           (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate,
            cash_cny, market_value_cny, system_market_value_at_snapshot, broker_fx_rate,
            snapshot_source, source_priority, import_batch_id, calc_status, diagnostics, is_locked, input_hash)
-         VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, params,
+         VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,($18::jsonb - 'receiptToken'),$19,$20)`, params,
   );
 }
 

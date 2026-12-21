@@ -329,7 +329,10 @@ async function settleCashIncome(username,accountName,{targetDate=CoreDate.todayI
       const value=qualified?Math.round(canonical.nav*1000000)/1000000:Number(nav.nav);
       if(!qualified) navBasisPendingDates.push(nav.date);
       if(!Number.isFinite(value) || value<=0) continue;
-      const diagnostics={...nav.diagnostics,cashIncomeBaseAsset:qualified?round(total-amount):base,cashIncomeApplied:amount,cashIncomeVersion:VERSION,
+      // F-11：现金收益重算会改写净值与总资产，旧的操作标识必须失效，避免断网回执误认成本次保存。
+      const keptDiagnostics={...(nav.diagnostics||{})};
+      delete keptDiagnostics.receiptToken;
+      const diagnostics={...keptDiagnostics,cashIncomeBaseAsset:qualified?round(total-amount):base,cashIncomeApplied:amount,cashIncomeVersion:VERSION,
         cashIncomeIncludesEstimates:true,historicalValuation:qualified?'homepage_asset_basis':'preserved_existing_asset_basis',
         navBasisStatus:qualified?'complete':'missing_nav_basis',...(qualified?{homepageBasis:{...nav.diagnostics?.homepageBasis,...canonical.basis,
           ...(nav.date===CoreDate.todayInZone('Asia/Shanghai')?{

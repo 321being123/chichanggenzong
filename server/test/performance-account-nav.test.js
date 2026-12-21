@@ -79,7 +79,7 @@ async function cleanup() {
       '600000': { change: 0.1, price: 12 }, '00700': { change: 0.2, price: 50 },
     });
     const router = require('../routes/accounts');
-    const { loadAccountDataInSession } = require('../db');
+    const { loadAccountDataInSession, upsertNav, readNavSaveReceipt } = require('../db');
     const app = express();
     app.use(express.json());
     app.use(async (req, res, next) => {
@@ -190,10 +190,30 @@ async function cleanup() {
     } finally { client.release(); }
     console.log('  ✓ 净值写入基础事实读取跳过重复派生计算');
 
+    // 9. F-11：其它写入入口（后台自动保存/手工修改）必须清除旧 receiptToken，断网回执不得误认
+    await pool.query(`UPDATE nav_history SET source_priority=0, is_locked=false, snapshot_source='legacy'
+      WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-24'`, [U, B]);
+    await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system', receiptToken: 'nav-receipt-token-0001' }, null, null, true);
+    let diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
+    assert.strictEqual(diag && diag.receiptToken, 'nav-receipt-token-0001', '本次自动保存后的操作标识应保留');
+    // 后台自动保存/重算不带客户端操作标识：必须清除旧标识
+    await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system' }, null, null, false);
+    diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
+    assert.ok(!diag || diag.receiptToken == null, '后台自动保存/重算后不得保留旧的操作标识');
+    // 前端再次保存带新标识，随后其他窗口手工修改：旧标识同样必须失效
+    await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system', receiptToken: 'nav-receipt-token-0002' }, null, null, true);
+    diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
+    assert.strictEqual(diag && diag.receiptToken, 'nav-receipt-token-0002');
+    await upsertNav(U, B, { date: '2026-09-24', nav: 2.2, totalAsset: 220, invested: 100, hkRate: 1, calculationMode: 'manual' }, null, null, true);
+    diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
+    assert.ok(diag && diag.manualNavOverride === true, '手工修改必须写入 manualNavOverride');
+    assert.ok(diag.receiptToken == null, '手工修改后旧的操作标识不得继续保留');
+    console.log('  ✓ 后台重算与手工修改均清除旧操作标识');
+
     await pool.query('DELETE FROM market.fx_rates WHERE base_currency=$1 AND quote_currency=$2 AND rate_date=$3::date',
       ['HKD', 'CNY', '2026-09-24']);
     await cleanup();
-    console.log('performance-account-nav: 持仓投影、摘要 ETag、精简回执、原因码与派生计算拆分通过');
+    console.log('performance-account-nav: 持仓投影、摘要 ETag、精简回执、原因码、操作标识清理与派生计算拆分通过');
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     await pool.end().catch(() => {});

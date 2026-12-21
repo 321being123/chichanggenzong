@@ -2033,7 +2033,9 @@ async function fetchAccounts() {
 
 // 首页轻量账户摘要：先展示持仓数量/资产卡，完整交易与净值历史按需加载（进入持仓/交易/收益等页面时）。
 var _fullDataAccount = null;
+var _fullDataOwner = null;
 var _fullDataPromise = null;
+var _fullDataInflight = null;
 var summaryLoadSequence = 0;
 async function loadAccountSummary(accountName) {
   var summarySeq = ++summaryLoadSequence;
@@ -2056,7 +2058,9 @@ async function loadAccountSummary(accountName) {
     data = summary;
     data._fullDataLoaded = false;
     _fullDataAccount = null;
+    _fullDataOwner = null;
     _fullDataPromise = null;
+    _fullDataInflight = null;
     data.trades = [];
     data.navHistory = [];
     data.cashFlows = [];
@@ -2076,7 +2080,9 @@ async function loadAccountSummary(accountName) {
     if (!summaryStillCurrent()) return data;
     data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868, _fullDataLoaded: false };
     _fullDataAccount = null;
+    _fullDataOwner = null;
     _fullDataPromise = null;
+    _fullDataInflight = null;
     return data;
   }
 }
@@ -2109,7 +2115,11 @@ async function loadData(accountName, options) {
     if (!received || typeof received !== 'object' || !Array.isArray(received.positions)) {
       throw new Error('账户数据格式错误');
     }
-    if (!currentLoad()) return data;
+    if (!currentLoad()) {
+      // 严格模式调用方（按需完整加载/持仓回退）必须收到“已被取代”的错误，不能把旧账户数据当成新结果。
+      if (strict) { var staleLoad = new Error('账户数据读取已被更新的请求取代'); staleLoad.staleAccountLoad = true; throw staleLoad; }
+      return data;
+    }
     data = received;
     loadSucceeded = true;
     // pg 驱动可能把 numeric 返回为字符串，统一转 number（否则图表 .toFixed 报错 + 保存校验 400）
@@ -2152,9 +2162,13 @@ async function loadData(accountName, options) {
       });
     }
   } catch(e) {
+    // F-10：严格模式始终向调用方报错（包括被更新请求取代），不得把旧数据当成读取成功返回。
+    if (strict) {
+      if (!currentLoad()) { var staleLoadError = new Error('账户数据读取已被更新的请求取代'); staleLoadError.staleAccountLoad = true; throw staleLoadError; }
+      throw e;
+    }
     if (!currentLoad()) return data;
-    // F-10：读取失败不得把空数据当成已加载完整数据；严格模式把错误交给调用方处理并保留现有数据。
-    if (strict) throw e;
+    // F-10：读取失败不得把空数据当成已加载完整数据。
     data = null;
   }
   if (!data) {
@@ -2170,9 +2184,18 @@ async function loadData(accountName, options) {
   if (!data.hkRate) data.hkRate = 0.868; // 默认汇率
   try {
     var sharedHkRate = await fetchUnifiedHKRate();
-    if (!currentLoad()) return data;
+    if (!currentLoad()) {
+      if (strict) { var staleAfterRate = new Error('账户数据读取已被更新的请求取代'); staleAfterRate.staleAccountLoad = true; throw staleAfterRate; }
+      return data;
+    }
     if (sharedHkRate != null && sharedHkRate > 0) data.hkRate = sharedHkRate;
-  } catch (e) { if (!currentLoad()) return data; }
+  } catch (e) {
+    if (e && e.staleAccountLoad) throw e;
+    if (!currentLoad()) {
+      if (strict) { var staleAfterRateErr = new Error('账户数据读取已被更新的请求取代'); staleAfterRateErr.staleAccountLoad = true; throw staleAfterRateErr; }
+      return data;
+    }
+  }
   if (!data.cashType) data.cashType = '现金';
   if (!data.cashSubtype) data.cashSubtype = '现金';
   if (!data.valuation_map) data.valuation_map = {}; // 可转债估值对照表（缺失则渲染为 —）
@@ -2202,7 +2225,18 @@ async function loadData(accountName, options) {
   }
   if (data) {
     data._fullDataLoaded = loadSucceeded === true;
-    if (loadSucceeded) _fullDataAccount = accountName;
+    if (loadSucceeded) {
+      var dataOwner = owner + '|' + identity;
+      data._fullAccount = accountName;
+      data._fullOwner = dataOwner;
+      _fullDataAccount = accountName;
+      _fullDataOwner = dataOwner;
+    } else {
+      delete data._fullAccount;
+      delete data._fullOwner;
+      _fullDataAccount = null;
+      _fullDataOwner = null;
+    }
   }
   return data;
 }
@@ -2240,14 +2274,25 @@ async function loadHoldingsData(accountName) {
         && data.tradeVersion === received.tradeVersion && data.navVersion === received.navVersion
         && data.cashflowVersion === received.cashflowVersion;
       if (!sameSnapshot) {
-        return await loadData(accountName, { strict: true });
+        try {
+          return await loadData(accountName, { strict: true });
+        } catch (fallbackError) {
+          // F-12：回退完整读取失败时 loadData 已递增读取序号，不能把它误判成“过期请求”而返回旧数据继续保存净值。
+          var stillSameAccount = accountName === currentAccount
+            && owner === (typeof username === 'string' ? username : '')
+            && identity === (typeof accountIdentity === 'string' ? accountIdentity : '');
+          if (!stillSameAccount) return data;
+          var fallbackWrapped = fallbackError instanceof Error ? fallbackError : new Error(String(fallbackError));
+          fallbackWrapped.holdingsFallbackFailed = true;
+          throw fallbackWrapped;
+        }
       }
       var preserved = {
         trades: data.trades, navHistory: data.navHistory, cashFlows: data.cashFlows,
         positionSnapshots: data.positionSnapshots, indexHistory: data.indexHistory,
         navAttribution: data.navAttribution, navReturnTotals: data.navReturnTotals,
         performanceHistory: data.performanceHistory, feeSettings: data.feeSettings,
-        _fullDataLoaded: true
+        _fullDataLoaded: true, _fullAccount: data._fullAccount, _fullOwner: data._fullOwner
       };
       data = Object.assign({}, data, received, preserved);
     } else {
@@ -2280,6 +2325,8 @@ async function loadHoldingsData(accountName) {
     }
     return data;
   } catch (e) {
+    // F-12：回退完整读取失败必须原样抛给刷新流程，不能被序列号变化吞掉。
+    if (e && e.holdingsFallbackFailed) throw e;
     if (!currentLoad()) return data;
     // F-12：持仓读取失败必须让刷新流程知道，不能静默当作成功继续保存净值。
     throw e;
@@ -2295,18 +2342,24 @@ async function ensureFullAccountData(accountName) {
   }
   var name = accountName || currentAccount;
   if (!name) return data;
-  if (data && data._fullDataLoaded === true && _fullDataAccount === name && currentAccount === name) return data;
-  if (_fullDataPromise && _fullDataAccount === name) return _fullDataPromise;
-  _fullDataAccount = name;
-  var promise = loadData(name, { strict: true }).then(function (loaded) {
-    if (_fullDataPromise === promise && loaded && loaded._fullDataLoaded === true) return loaded;
+  var who = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  // 只有“当前 data 对象确实是该账户该身份已完整加载的数据”才可直接复用。
+  if (data && data._fullDataLoaded === true && data._fullAccount === name && data._fullOwner === who && currentAccount === name) return data;
+  // 并发合并仅限同一账户、同一登录身份、仍在途的请求；请求结束后立即释放，绝不复用已完成的旧结果。
+  if (_fullDataInflight && _fullDataInflight.account === name && _fullDataInflight.owner === who) return _fullDataInflight.promise;
+  var entry = { account: name, owner: who, promise: null };
+  entry.promise = loadData(name, { strict: true }).then(function (loaded) {
+    if (_fullDataInflight === entry) _fullDataInflight = null;
+    if (loaded && loaded === data && loaded._fullDataLoaded === true
+        && loaded._fullAccount === name && loaded._fullOwner === who
+        && currentAccount === name) return loaded;
     throw new Error('账户数据读取失败');
   }, function (error) {
-    if (_fullDataPromise === promise) { _fullDataPromise = null; _fullDataAccount = null; }
+    if (_fullDataInflight === entry) _fullDataInflight = null;
     throw error;
   });
-  _fullDataPromise = promise;
-  return promise;
+  _fullDataInflight = entry;
+  return entry.promise;
 }
 window.ensureFullAccountData = ensureFullAccountData;
 window.loadHoldingsData = loadHoldingsData;
@@ -2315,13 +2368,16 @@ var dataVersion = 0; // 乐观锁：加载时记下的账户版本号，保存�
 var dataPosVersion = 0, dataTradeVersion = 0, dataNavVersion = 0, dataCashVersion = 0; // 数据集级版本（8.2 并发验收）
 
 // 阶段二局部接口公用：从 API 返回的 data 对象同步版本号（保持内存数据不变，仅更新版本）
-function syncDataVersions(respData) {
+function syncDataVersions(respData, options) {
   if (!respData) return;
-  if (typeof respData.version === 'number') dataVersion = respData.version;
-  if (typeof respData.posVersion === 'number') dataPosVersion = respData.posVersion;
-  if (typeof respData.tradeVersion === 'number') dataTradeVersion = respData.tradeVersion;
-  if (typeof respData.navVersion === 'number') dataNavVersion = respData.navVersion;
-  if (typeof respData.cashflowVersion === 'number') dataCashVersion = respData.cashflowVersion;
+  // 全局版本与当前账户数据对象必须同步更新：只改全局会让下一次持仓精简比对误判为“版本变化”，退化为完整账户读取。
+  // 仅在调用方已同步了对应数据（自身保存回执/完整数据）时传 { syncData: true }，避免把未知并发变更伪装成已同步。
+  var syncData = !!(options && options.syncData === true) && data && typeof data === 'object';
+  if (typeof respData.version === 'number') { dataVersion = respData.version; if (syncData) data.version = respData.version; }
+  if (typeof respData.posVersion === 'number') { dataPosVersion = respData.posVersion; if (syncData) data.posVersion = respData.posVersion; }
+  if (typeof respData.tradeVersion === 'number') { dataTradeVersion = respData.tradeVersion; if (syncData) data.tradeVersion = respData.tradeVersion; }
+  if (typeof respData.navVersion === 'number') { dataNavVersion = respData.navVersion; if (syncData) data.navVersion = respData.navVersion; }
+  if (typeof respData.cashflowVersion === 'number') { dataCashVersion = respData.cashflowVersion; if (syncData) data.cashflowVersion = respData.cashflowVersion; }
 }
 
 // 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据（全量替换 data 并恢复涨跌幅）

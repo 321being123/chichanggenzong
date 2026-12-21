@@ -130,7 +130,8 @@ async function main() {
         DO UPDATE SET source_id=EXCLUDED.source_id, rate=EXCLUDED.rate, fetched_at=EXCLUDED.fetched_at`, [date, SOURCE_ID, rate]);
     }
     for (const change of changes) {
-      await client.query(`UPDATE nav_history SET total_asset=$1, hk_rate=$2
+      await client.query(`UPDATE nav_history SET total_asset=$1, hk_rate=$2,
+        diagnostics = COALESCE(diagnostics,'{}'::jsonb) - 'receiptToken'
         WHERE username=$3 AND account_name=$4 AND nav_date=$5::date`, [change.newTotal, change.newRate, change.username, change.accountName, change.date]);
     }
     // 冲突日期之后的净值链按修复后的前一日总资产重新计算，保持实际现金流边界不变。
@@ -157,7 +158,9 @@ async function main() {
             ? repairedTotals.get(key(username, accountName) + '\n' + row.date)
             : asNumber(row.total_asset);
           const nav = chainNav(previous.nav, previous.total, total, pcf);
-          await client.query('UPDATE nav_history SET nav=$1 WHERE username=$2 AND account_name=$3 AND nav_date=$4::date', [Number(nav.toFixed(6)), username, accountName, row.date]);
+          await client.query(`UPDATE nav_history SET nav=$1,
+            diagnostics = COALESCE(diagnostics,'{}'::jsonb) - 'receiptToken'
+            WHERE username=$2 AND account_name=$3 AND nav_date=$4::date`, [Number(nav.toFixed(6)), username, accountName, row.date]);
           previous = { date: row.date, nav, total };
         }
       }

@@ -8,7 +8,7 @@ const vm = require('vm');
 const index = fs.readFileSync('public/index.html', 'utf8');
 const presenter = fs.readFileSync('public/js/presenters/session-presenter.js', 'utf8');
 const codeStart = index.indexOf('// 首页轻量账户摘要');
-const codeEnd = index.indexOf('var dataVersion = 0; // 乐观锁');
+const codeEnd = index.indexOf('// 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据');
 assert.ok(codeStart > 0 && codeEnd > codeStart, 'index.html 账户读取函数区必须存在');
 const accountCode = index.slice(codeStart, codeEnd);
 // 目标性结构断言：摘要初始化块内不得回头调用 ensureFullAccountData（否则会与等待摘要就绪形成循环等待）。
@@ -45,6 +45,7 @@ function bootAccount(handler) {
 }
 
 const FULL_A = { positions: [{ code: '600000', price: 10, quantity: 100 }], trades: [{ id: 'old-trade' }], navHistory: [], cashFlows: [], version: 1, posVersion: 1, tradeVersion: 1, navVersion: 1, cashflowVersion: 1 };
+const cloneFULL_A = () => Object.assign({}, FULL_A, { positions: FULL_A.positions.map((p) => Object.assign({}, p)), trades: FULL_A.trades.map((t) => Object.assign({}, t)) });
 
 (async () => {
   // 1. F-09：摘要尚未返回时立即进入持仓，两个流程并发完成后仍能发起并完成完整账户读取
@@ -126,6 +127,94 @@ const FULL_A = { positions: [{ code: '600000', price: 10, quantity: 100 }], trad
     assert.strictEqual(fullCalls, 1, '版本变化必须触发完整读取');
     assert.strictEqual(merged.trades[0].id, 'new-trade', '不得保留旧交易却使用新版本号');
     assert.strictEqual(merged.version, 2);
+  }
+
+  // 4b. 第三轮：自身保存同步版本后，连续持仓刷新必须继续走精简合并，不得退化为完整账户读取
+  {
+    const requests = [];
+    const { ctx } = bootAccount(async (url) => {
+      requests.push(url);
+      if (url.indexOf('scope=summary') >= 0) return okResponse({ positions: [], trades: [], navHistory: [], cashFlows: [] });
+      if (url.indexOf('scope=holdings') >= 0) {
+        return okResponse({ positions: [{ code: '600000', price: 12, quantity: 100 }], version: 8, posVersion: 1, tradeVersion: 1,
+          navVersion: 5, cashflowVersion: 1, valuation: { complete: true }, totalAsset: 1200 });
+      }
+      if (url.indexOf('/api/data/A') === 0) {
+        return okResponse(cloneFULL_A());
+      }
+      throw new Error('unexpected ' + url);
+    });
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.version, 1);
+    // 模拟 recordNav 精简回执应用：全局与账户对象版本一起同步
+    ctx.syncDataVersions({ version: 8, posVersion: 1, tradeVersion: 1, navVersion: 5, cashflowVersion: 1 }, { syncData: true });
+    assert.strictEqual(ctx.data.version, 8, '同步版本必须写回当前账户对象');
+    const beforeHoldings = requests.filter(u => u.indexOf('scope=holdings') < 0 && u.indexOf('/api/data/A') === 0).length;
+    const merged = await ctx.loadHoldingsData('A');
+    const fullAfter = requests.filter(u => u.indexOf('scope=holdings') < 0 && u.indexOf('/api/data/A') === 0).length;
+    assert.strictEqual(fullAfter, beforeHoldings, '版本已同步时连续刷新不得额外读取完整账户');
+    assert.strictEqual(merged._fullDataLoaded, true, '合并后仍保持已完整加载状态');
+    assert.strictEqual(merged.trades[0].id, 'old-trade', '已有交易明细必须保留');
+    assert.strictEqual(merged.positions[0].price, 12, '持仓价格必须更新为精简接口返回值');
+  }
+
+  // 4c. 第三轮：版本变化回退完整读取失败（503）必须抛错给刷新流程，不得吞掉错误返回旧数据
+  {
+    let fullFails = false;
+    const { ctx } = bootAccount(async (url) => {
+      if (url.indexOf('scope=summary') >= 0) return okResponse({ positions: [], trades: [], navHistory: [], cashFlows: [] });
+      if (url.indexOf('scope=holdings') >= 0) {
+        return okResponse({ positions: [{ code: '600000', price: 12, quantity: 100 }], version: 9, posVersion: 1, tradeVersion: 2,
+          navVersion: 6, cashflowVersion: 1, valuation: { complete: true } });
+      }
+      if (url.indexOf('/api/data/A') === 0) {
+        return fullFails ? okResponse({ error: '服务暂时不可用' }, 503) : okResponse(cloneFULL_A());
+      }
+      throw new Error('unexpected ' + url);
+    });
+    await ctx.loadData('A');
+    fullFails = true;
+    await assert.rejects(() => ctx.loadHoldingsData('A'), (e) => e && e.holdingsFallbackFailed === true,
+      '回退完整读取失败必须以回退失败标记抛出');
+    assert.strictEqual(ctx.data.version, 1, '读取失败不得替换现有账户数据或伪装成新版本');
+    assert.strictEqual(ctx.data._fullDataLoaded, true);
+  }
+
+  // 4d. 第三轮：请求合并只复用同账户同身份在途请求，完成后释放；失败恢复后重试必须重新请求且不得返回旧账户结果
+  {
+    let failB = true;
+    let bCalls = 0;
+    const gate = deferred();
+    const { ctx, requests } = bootAccount(async (url) => {
+      if (url.indexOf('scope=summary') >= 0) return okResponse({ positions: [], trades: [], navHistory: [], cashFlows: [] });
+      if (url.indexOf('/api/data/A') === 0) return gate.promise;
+      if (url.indexOf('/api/data/B') === 0) {
+        bCalls++;
+        if (failB) return okResponse({ error: '服务不可用' }, 503);
+        return okResponse({ positions: [{ code: '000001', price: 9, quantity: 10 }], trades: [], navHistory: [], cashFlows: [],
+          version: 2, posVersion: 1, tradeVersion: 1, navVersion: 1, cashflowVersion: 1 });
+      }
+      throw new Error('unexpected ' + url);
+    });
+    // A 的同一个在途请求必须合并
+    const pa1 = ctx.ensureFullAccountData('A');
+    const pa2 = ctx.ensureFullAccountData('A');
+    assert.strictEqual(requests.filter(u => u === '/api/data/A').length, 1, '同账户在途请求必须合并为一次');
+    gate.resolve(okResponse(cloneFULL_A()));
+    const [fa1, fa2] = await Promise.all([pa1, pa2]);
+    assert.strictEqual(fa1, fa2);
+    assert.ok(ctx._fullDataInflight === null, '请求完成后在途记录必须释放');
+    // 切到 B 读取失败
+    ctx.currentAccount = 'B';
+    ctx.accountLoadSequence++;
+    await assert.rejects(() => ctx.ensureFullAccountData('B'), /账户数据读取失败/);
+    assert.strictEqual(bCalls, 1);
+    // 恢复后重试 B：必须重新请求，且得到的是 B 的数据而不是先前 A 的结果
+    failB = false;
+    const bLoaded = await ctx.ensureFullAccountData('B');
+    assert.strictEqual(bCalls, 2, '失败恢复后必须重新发起完整账户请求');
+    assert.strictEqual(bLoaded.positions[0].code, '000001', '不得复用其他账户的旧结果');
+    assert.strictEqual(bLoaded._fullAccount, 'B');
   }
 
   // 5. 未读数轮询合并：同身份并发只发一次请求，结束后可再次发起

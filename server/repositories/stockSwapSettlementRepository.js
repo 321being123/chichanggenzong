@@ -253,7 +253,7 @@ async function selectLatestHomepageBasis(username, accountName, client = pool) {
 async function updateHomepageBasis(username, accountName, date, basis, client = pool) {
   await client.query(
     `UPDATE nav_history
-        SET diagnostics = COALESCE(diagnostics, '{}'::jsonb) || jsonb_build_object('homepageBasis', $4::jsonb)
+        SET diagnostics = (COALESCE(diagnostics, '{}'::jsonb) - 'receiptToken') || jsonb_build_object('homepageBasis', $4::jsonb)
       WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
     [username, accountName, date, JSON.stringify(basis)]
   );

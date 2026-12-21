@@ -268,7 +268,7 @@ async function recordNav(retried, receiptToken) {
             var rowIsToday = !!(rec.row && String(rec.row.date || '').slice(0, 10) === today);
             var sameOperation = rowIsToday && navReceiptTokenOf(rec.row) === opToken;
             if (sameOperation) {
-              syncDataVersions(rec.versions || rec);
+              syncDataVersions(rec.versions || rec, { syncData: true });
               applyNavReceiptRow(data, rec.row);
               if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                 data.totalAsset = Number(rec.row.totalAsset);
@@ -314,7 +314,7 @@ async function recordNav(retried, receiptToken) {
     }
     if (_j2.receipt) {
       const rc = _j2.receipt;
-      if (rc.versions) syncDataVersions(rc.versions);
+      if (rc.versions) syncDataVersions(rc.versions, { syncData: true });
       if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
       if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
       if (rc.row) applyNavReceiptRow(data, rc.row);
@@ -336,7 +336,7 @@ async function recordNav(retried, receiptToken) {
       return;
     }
     if (_j2.data) {
-      syncDataVersions(_j2.data);
+      syncDataVersions(_j2.data, { syncData: true });
       data.navHistory = _j2.data.navHistory;
       data.performanceHistory = _j2.data.performanceHistory;
       data.navReturnTotals = _j2.data.navReturnTotals;

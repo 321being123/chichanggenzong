@@ -36,7 +36,10 @@ async function boot(options) {
   let navCalls = 0;
   let renderCalls = 0;
   let renderStatsCalls = 0;
+  let returnsChartCalls = 0;
   const renderTotals = [];
+  const renderStatsSpy = () => { renderStatsCalls++; };
+  const renderReturnsSpy = () => { returnsChartCalls++; };
   const ctx = {
     console, Promise, Set, Map, Date,
     setTimeout: (fn, ms) => (Number(ms) >= 3000 ? 0 : setTimeout(fn, ms)),
@@ -60,14 +63,19 @@ async function boot(options) {
     getSystemPositionValue: () => 0,
     applyAuthoritativeMarketDelta: () => {},
     calcSummary: () => ({ total: 10 }),
-    renderAll: () => { renderCalls++; renderTotals.push(Number(ctx.TOTAL_ASSET)); },
-    renderStats: () => { renderStatsCalls++; },
-    renderReturnsChart: () => {},
+    renderAll: () => {
+      renderCalls++; renderTotals.push(Number(ctx.TOTAL_ASSET));
+      renderStatsSpy();
+      renderReturnsSpy();
+    },
+    renderStats: renderStatsSpy,
+    renderReturnsChart: renderReturnsSpy,
     recordNav: async () => { navCalls++; },
     _isFiniteNumber: (v) => typeof v === 'number' && Number.isFinite(v),
     navCalls: () => navCalls,
     renderCalls: () => renderCalls,
     renderStatsCalls: () => renderStatsCalls,
+    returnsChartCalls: () => returnsChartCalls,
     requests: [],
     document: { getElementById: (id) => (id === 'toast' ? toastEl : { classList: { add() {}, remove() {} } }) },
     generation: 0,
@@ -339,12 +347,19 @@ async function boot(options) {
     await ctx.loadData('A');
     assert.strictEqual(ctx.data.navHistory.length, 1);
     await ctx.recordNav();
-    assert.strictEqual(ctx.data._navHistoryNeedsReload, true, delivery + '：历史净值版本一次跳超过 1 必须标记需要补读');
-    const merged = await ctx.loadHoldingsData('A');
-    assert.strictEqual(fullCalls, 2, delivery + '：检测到历史净值需补读必须回退完整账户读取');
-    assert.strictEqual(merged.navHistory.length, 3, delivery + '：补读后页面必须拿到其他窗口补录的历史净值');
-    assert.ok(merged.navHistory.some((n) => n.date === '2026-12-19'));
-    assert.ok(!merged._navHistoryNeedsReload, delivery + '：补读成功后清除待补读标记');
+    if (delivery === 'offline') {
+      // 断网确认后已立即重读完整账户：历史净值与业绩数据必须当场完整，不再只靠下一次刷新
+      assert.strictEqual(fullCalls, 2, '断网确认保存后应立即补读完整账户同步历史净值与业绩');
+      assert.strictEqual(ctx.data.navHistory.length, 3, '断网确认后页面必须立即拿到其他窗口补录的历史净值');
+      assert.ok(ctx.data.navHistory.some((n) => n.date === '2026-12-19'));
+    } else {
+      assert.strictEqual(ctx.data._navHistoryNeedsReload, true, delivery + '：历史净值版本一次跳超过 1 必须标记需要补读');
+      const merged = await ctx.loadHoldingsData('A');
+      assert.strictEqual(fullCalls, 2, delivery + '：检测到历史净值需补读必须回退完整账户读取');
+      assert.strictEqual(merged.navHistory.length, 3, delivery + '：补读后页面必须拿到其他窗口补录的历史净值');
+      assert.ok(merged.navHistory.some((n) => n.date === '2026-12-19'));
+      assert.ok(!merged._navHistoryNeedsReload, delivery + '：补读成功后清除待补读标记');
+    }
   }
 
   // 6b. 单窗口正常保存（navVersion 只增 1）不得触发历史补读，保留正常刷新的精简合并优化
@@ -451,5 +466,272 @@ async function boot(options) {
     assert.strictEqual(renderTotals[renderTotals.length - 1], 218.8, '最终一次绘制必须是新总资产，不能停留在旧金额');
   }
 
-  console.log('performance-round3-combined: 回退失败中止保存、双读取失败禁止保存、历史净值补读、汇率迟到补读与卡片重绘通过');
+  // 6c. 第五轮补充：受保护券商快照跳过保存时，若净值版本增量不是预期的 0（其他窗口改了历史净值），同样必须标记补读
+  {
+    let fullCalls = 0;
+    const initialFull = {
+      positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [{ id: 't-old' }],
+      navHistory: [{ date: '2026-12-20', nav: 100, totalAsset: 1000 }], cashFlows: [], version: 8,
+      posVersion: 1, tradeVersion: 1, navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+    };
+    const updatedFull = Object.assign({}, initialFull, {
+      version: 9, navVersion: 7,
+      navHistory: [
+        { date: '2026-12-19', nav: 99, totalAsset: 990 },
+        { date: '2026-12-20', nav: 100, totalAsset: 1000 },
+        { date: '2026-12-21', nav: 101, totalAsset: 1010 },
+      ],
+    });
+    let navVersionInReceipt = 7;
+    const cloneFull = (obj) => JSON.parse(JSON.stringify(obj));
+    const { ctx, toasts } = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: initialFull.positions, version: 9, posVersion: 1, tradeVersion: 1,
+            navVersion: 7, cashflowVersion: 1, totalAsset: 1010, valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0) {
+          fullCalls++;
+          return { ok: true, status: 200, json: async () => cloneFull(fullCalls === 1 ? initialFull : updatedFull) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        if (url.indexOf('/api/nav/') >= 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'skipped_protected', date: TODAY,
+            versions: { version: 9, navVersion: navVersionInReceipt, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+            row: { date: TODAY, nav: 109, totalAsset: 1090, isLocked: true },
+            totalAssetComplete: true,
+          } }) } };
+        }
+        return { error: 'unexpected', status: 0 };
+      },
+    });
+    await ctx.loadData('A');
+    await ctx.recordNav();
+    assert.strictEqual(ctx.data._navHistoryNeedsReload, true, '受保护跳过时净值版本增量不为 0 必须标记历史补读');
+    assert.ok(toasts.some((t) => t.indexOf('券商导入快照已锁定') >= 0));
+    const merged = await ctx.loadHoldingsData('A');
+    assert.strictEqual(fullCalls, 2, '受保护跳过后检测到历史变化必须回退完整读取');
+    assert.strictEqual(merged.navHistory.length, 3);
+    assert.ok(merged.navHistory.some((n) => n.date === '2026-12-19'));
+
+    // 无其他窗口修改（受保护跳过增量 0）：不得触发完整补读
+    const clean = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: initialFull.positions, version: 8, posVersion: 1, tradeVersion: 1,
+            navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0) {
+          clean.fullCalls = (clean.fullCalls || 0) + 1;
+          return { ok: true, status: 200, json: async () => cloneFull(initialFull) };
+        }
+        return null;
+      },
+      requestRaw: async (url) => {
+        if (url.indexOf('/api/nav/') >= 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'skipped_protected', date: TODAY, versions: { version: 8, navVersion: 5 },
+            row: { date: TODAY, nav: 100, totalAsset: 1000, isLocked: true }, totalAssetComplete: true,
+          } }) } };
+        }
+        return { error: 'unexpected', status: 0 };
+      },
+    });
+    await clean.ctx.loadData('A');
+    await clean.ctx.recordNav();
+    assert.strictEqual(clean.ctx.data._navHistoryNeedsReload, undefined, '受保护跳过且无并发改动时不得标记补读');
+    const mergedClean = await clean.ctx.loadHoldingsData('A');
+    assert.strictEqual(clean.fullCalls, 1, '受保护跳过且无并发改动仍走精简合并');
+    assert.strictEqual(mergedClean.navHistory.length, 2, '受保护跳过且无并发改动时仅合并精简回执，不触发完整补读');
+  }
+
+  // 8. 第六轮：汇率补读先完成并替换 data 对象后，正在进行的净值保存必须继续处理回执/重试/失败提示，不能被当成过期请求丢弃
+  for (const scenario of ['normal', 'conflict', 'fail503', 'offline']) {
+    let releasePut = null;
+    let putCalls = 0;
+    let summaryCalls = 0;
+    let fullCalls = 0;
+    let issuedToken = '';
+    const initialFull = {
+      positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [{ id: 't-old' }],
+      navHistory: [{ date: '2026-12-20', nav: 100, totalAsset: 1000 }], cashFlows: [], version: 8,
+      posVersion: 1, tradeVersion: 1, navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+      performanceHistory: [{ date: '2026-12-20', nav: 100, totalAsset: 1000 }],
+    };
+    const afterSaveFull = Object.assign({}, initialFull, {
+      version: 9, navVersion: 6, totalAsset: 1005,
+      navHistory: [
+        { date: '2026-12-20', nav: 100, totalAsset: 1000 },
+        { date: TODAY, nav: 101, totalAsset: 1005 },
+      ],
+      performanceHistory: [
+        { date: '2026-12-20', nav: 100, totalAsset: 1000 },
+        { date: TODAY, nav: 101, totalAsset: 1005 },
+      ],
+    });
+    const receiptPayload = () => ({ ok: true, receipt: {
+      status: 'saved', date: TODAY, versions: { version: 9, navVersion: 6, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+      row: { date: TODAY, nav: 101, totalAsset: 1005, diagnostics: { receiptToken: issuedToken } },
+      totalAssetComplete: true, performanceHistory: [{ date: TODAY, nav: 101, totalAsset: 1005 }],
+    } });
+    const { ctx, toasts } = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: initialFull.positions, version: 8, posVersion: 1, tradeVersion: 1,
+            navVersion: 5, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/A') === 0 && url.indexOf('scope=') < 0) {
+          fullCalls++;
+          return { ok: true, status: 200, json: async () => (fullCalls === 1 ? initialFull : afterSaveFull) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        if (url.indexOf('/api/nav/') >= 0) {
+          putCalls++;
+          issuedToken = JSON.parse(opts.body).receiptToken;
+          if (putCalls === 1) {
+            if (scenario === 'normal') return await new Promise((resolve) => { releasePut = () => resolve({ response: { ok: true, status: 200, json: async () => receiptPayload() } }); });
+            if (scenario === 'conflict') return await new Promise((resolve) => { releasePut = () => resolve({ response: { ok: false, status: 409, json: async () => ({ error: '数据已在其他窗口被修改，请刷新页面后重试', code: 'VERSION_CONFLICT' }) } }); });
+            if (scenario === 'fail503') return await new Promise((resolve) => { releasePut = () => resolve({ response: { ok: false, status: 503, json: async () => ({ error: '甲服务暂时不可用' }) } }); });
+            return await new Promise((resolve) => { releasePut = () => resolve({ error: '网络异常', status: 0 }); });
+          }
+          return { response: { ok: true, status: 200, json: async () => receiptPayload() } };
+        }
+        if (url.indexOf('/api/data/A') === 0 && url.indexOf('scope=summary') >= 0) {
+          summaryCalls++;
+          return { response: { ok: true, status: 200, json: async () => ({ version: 9, navVersion: 6 }) } };
+        }
+        if (url.indexOf('/api/accounts/') >= 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'present', versions: { version: 9, navVersion: 6 },
+            row: { date: TODAY, nav: 101, totalAsset: 1005, diagnostics: { receiptToken: issuedToken } },
+          } }) } };
+        }
+        return { error: 'unexpected', status: 0 };
+      },
+    });
+    await ctx.loadData('A');
+    const oldDataRef = ctx.data;
+    const saving = ctx.recordNav();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(releasePut, scenario + '：保存请求应已发出');
+    // 模拟汇率迟到补读先完成：持仓精简合并替换整个 data 对象
+    await ctx.loadHoldingsData('A');
+    assert.notStrictEqual(ctx.data, oldDataRef, scenario + '：补读后 data 对象已替换');
+    releasePut();
+    await saving;
+    if (scenario === 'normal') {
+      assert.strictEqual(putCalls, 1);
+      assert.strictEqual(ctx.data.totalAsset, 1005, '补读先完成时正常保存回执仍必须落到新数据对象');
+      assert.strictEqual(ctx.data.navHistory.length, 2, '补读先完成时正常保存回执必须补充当天净值');
+    } else if (scenario === 'conflict') {
+      assert.strictEqual(summaryCalls, 1, '补读先完成时 409 仍必须同步版本');
+      assert.strictEqual(putCalls, 2, '补读先完成时 409 仍必须重试一次');
+      assert.strictEqual(ctx.data.navHistory.length, 2, '重试成功回执必须落到新数据对象');
+    } else if (scenario === 'fail503') {
+      assert.strictEqual(putCalls, 1);
+      assert.ok(toasts.some((t) => t.indexOf('甲服务暂时不可用') >= 0), '补读先完成时保存失败仍必须提示用户');
+      assert.strictEqual(ctx.data.navHistory.length, 1, '保存失败不得追加当天净值');
+    } else {
+      assert.strictEqual(putCalls, 1);
+      assert.ok(toasts.some((t) => t.indexOf('已核对本次今日净值已保存') >= 0), '补读先完成时断网核对仍必须执行并提示');
+      assert.strictEqual(ctx.data.navHistory.length, 2, '断网核对确认成功后数据必须含当天净值');
+      assert.ok(Array.isArray(ctx.data.performanceHistory) && ctx.data.performanceHistory.length >= 1, '断网核对确认后业绩历史必须同步');
+    }
+  }
+
+  // 9. 第六轮：首次保存后断网核对确认，收益区依赖的业绩历史必须同步（不能只补 navHistory 导致收益区显示无记录）
+  {
+    let fullCalls = 0;
+    let issuedToken = '';
+    const emptyFull = {
+      positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [],
+      navHistory: [], cashFlows: [], performanceHistory: [], version: 1, posVersion: 1, tradeVersion: 1,
+      navVersion: 0, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true },
+    };
+    const savedFull = Object.assign({}, emptyFull, {
+      version: 2, navVersion: 1,
+      navHistory: [{ date: TODAY, nav: 1, totalAsset: 1000 }],
+      performanceHistory: [{ date: TODAY, nav: 1, totalAsset: 1000, dayChange: null, basisStatus: 'complete' }],
+    });
+    const { ctx, toasts } = await boot({
+      withReturns: true,
+      fetchResponse: async (url) => {
+        if (url.indexOf('/api/data/A') === 0 && url.indexOf('scope=') < 0) {
+          fullCalls++;
+          return { ok: true, status: 200, json: async () => (fullCalls === 1 ? emptyFull : savedFull) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        if (url.indexOf('/api/nav/') >= 0) {
+          issuedToken = JSON.parse(opts.body).receiptToken;
+          return { error: '网络异常', status: 0 };
+        }
+        if (url.indexOf('/api/accounts/') >= 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+            status: 'present', versions: { version: 2, navVersion: 1 },
+            row: { date: TODAY, nav: 1, totalAsset: 1000, diagnostics: { receiptToken: issuedToken } },
+          } }) } };
+        }
+        return { error: 'unexpected', status: 0 };
+      },
+    });
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.performanceHistory.length, 0);
+    await ctx.recordNav();
+    assert.ok(toasts.some((t) => t.indexOf('已核对本次今日净值已保存') >= 0));
+    assert.strictEqual(ctx.data.navHistory.length, 1, '断网确认后净值历史必须含当天记录');
+    assert.strictEqual(ctx.data.performanceHistory.length, 1, '断网确认后业绩历史必须同步，不得为 0 条');
+    assert.strictEqual(ctx.data.performanceHistory[0].date, TODAY);
+  }
+
+  // 10. 第六轮：一次普通行情刷新只通过 renderAll 统一绘制，renderStats/renderReturnsChart 不得被重复额外调用
+  {
+    const { ctx, toasts } = await boot({
+      withReturns: true,
+      data: { positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], trades: [], navHistory: [], cashFlows: [],
+        hkRate: 0.9, version: 7, posVersion: 1, tradeVersion: 1, navVersion: 4, cashflowVersion: 1, totalAsset: 1000, valuation: { complete: true } },
+      quotes: async () => ({ ok: true, payload: { '600000': { price: 12, name: '测试股', change: 0.2, quote_time: TODAY + 'T15:00:00+08:00' } } }),
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '600000', price: 12, quantity: 100, subtype: '沪市' }], version: 7, posVersion: 1,
+            tradeVersion: 1, navVersion: 4, cashflowVersion: 1, totalAsset: 1200, valuation: { complete: true },
+          }) };
+        }
+        return null;
+      },
+      requestRaw: async (url, opts) => {
+        const token = JSON.parse(opts.body).receiptToken;
+        return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+          status: 'saved', date: TODAY, versions: { version: 8, navVersion: 5, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
+          row: { date: TODAY, nav: 1.2, totalAsset: 1200, diagnostics: { receiptToken: token } }, totalAssetComplete: true,
+        } }) } };
+      },
+    });
+    ctx.data._fullDataLoaded = true;
+    ctx.data._fullAccount = 'A';
+    ctx.data._fullOwner = 'u|i';
+    ctx.dataVersion = 7; ctx.dataNavVersion = 4;
+    await ctx.refreshAllPrices();
+    assert.ok(ctx.renderStatsCalls() >= 1, '刷新必须绘制统计');
+    assert.ok(ctx.renderStatsCalls() <= 2, '一次刷新加保存回执最多绘制两次统计，不得重复外部调用（实际 ' + ctx.renderStatsCalls() + ' 次）');
+    assert.ok(ctx.returnsChartCalls() <= 2, '一次刷新加保存回执最多绘制两次收益曲线（实际 ' + ctx.returnsChartCalls() + ' 次）');
+  }
+
+  console.log('performance-round3-combined: 回退失败中止保存、双读取失败禁止保存、历史净值补读、汇率迟到补读与卡片重绘、保存不被补读丢弃、断网业绩同步与去重绘制通过');
 })().catch((err) => { console.error(err && err.stack || err); process.exit(1); });

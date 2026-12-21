@@ -443,9 +443,12 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
           }).then(function () {
             if (!isHoldingsRefreshScopeSameAccount(scope)) return;
             if (typeof data !== 'undefined' && data) data.hkRateUpdating = false;
+            // renderAll 已包含统计与收益曲线绘制，存在时只调用一次，避免重复计算。
             if (typeof renderAll === 'function') renderAll();
-            if (typeof renderStats === 'function') renderStats();
-            if (typeof renderReturnsChart === 'function') renderReturnsChart();
+            else {
+              if (typeof renderStats === 'function') renderStats();
+              if (typeof renderReturnsChart === 'function') renderReturnsChart();
+            }
           }).catch(function () {});
         }
       });
@@ -531,9 +534,14 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     || (data.valuation && data.valuation.complete === false
       && Array.isArray(data.valuation.reasonCodes) && data.valuation.reasonCodes.indexOf('fx_rate_fallback') >= 0));
   // 估值确认后先绘制持仓/统计/曲线，再把净值保存作为独立步骤执行，避免净值计算拖住界面更新。
-  if (refreshed && typeof renderAll === 'function') renderAll();
-  if (refreshed && typeof renderStats === 'function') renderStats();
-  renderReturnsChart();
+  // renderAll 内部已负责 renderStats/renderReturnsChart；只有缺少总渲染入口的旧环境才回退单独调用，避免重复绘制。
+  if (refreshed) {
+    if (typeof renderAll === 'function') renderAll();
+    else {
+      if (typeof renderStats === 'function') renderStats();
+      if (typeof renderReturnsChart === 'function') renderReturnsChart();
+    }
+  }
   // 指数对比线由 Worker 的 index_recent 任务增量入库，页面只读取账户数据快照。
   const failedCodes = codes.filter(c => fail > 0 && !validatedPriceQuotes.has(c) && !reusedCodes.has(c));
   if (fxBlocked) {

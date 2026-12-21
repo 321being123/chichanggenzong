@@ -225,21 +225,56 @@ function applyNavReceiptRow(dataObj, row) {
   dataObj.navHistory = hist;
 }
 
-// 精简回执只包含当天净值行；若净值版本一次跳了不止 1（说明其他窗口补录/修改了历史净值或并发改写了净值），
-// 必须标记历史净值需要补读，下一次持仓精简读取会回退完整加载，避免版本号同步后一直复用缺行的旧历史。
-function markNavHistoryStaleIfVersionJump(previousNavVersion, nextNavVersion) {
+// 精简回执只包含当天净值行；按本次操作应有的版本增量判断是否混入其他窗口的历史净值修改：
+// 正常保存应增 1，受保护跳过不写入应增 0；增量不符说明历史净值被并发补录/改写，必须标记下一次刷新补读。
+function markNavHistoryStaleIfVersionJump(previousNavVersion, nextNavVersion, expectedDelta) {
   if (!data || data._fullDataLoaded !== true) return;
   var next = Number(nextNavVersion);
   if (!Number.isFinite(next)) return;
   var prev = Number(previousNavVersion);
   if (!Number.isFinite(prev)) prev = 0;
-  if (next !== prev + 1) data._navHistoryNeedsReload = true;
+  var expected = (typeof expectedDelta === 'number' && Number.isFinite(expectedDelta)) ? expectedDelta : 1;
+  if (next !== prev + expected) data._navHistoryNeedsReload = true;
+}
+
+// 断网核对回执只带当天净值行，没有服务端业绩历史；无法立即重读完整账户时，至少把已确认的当天行补进业绩历史，
+// 保证收益区能显示本次记录（标记待同步，下一次刷新会完整补读）。
+function syncPerformanceHistoryFromReceipt(row) {
+  if (!data || !row || !row.date) return;
+  var day = String(row.date).slice(0, 10);
+  if (!Array.isArray(data.performanceHistory)) {
+    if (Array.isArray(data.navHistory) && data.navHistory.length > 1) {
+      data._navHistoryNeedsReload = true;
+      return;
+    }
+    data.performanceHistory = [];
+  }
+  var exists = data.performanceHistory.some(function (item) {
+    return String(item && item.date || '').slice(0, 10) === day;
+  });
+  if (exists) return;
+  data.performanceHistory.push({
+    date: day,
+    nav: Number(row.nav),
+    totalAsset: row.totalAsset != null ? Number(row.totalAsset) : null,
+    invested: row.invested != null ? Number(row.invested) : null,
+    hkRate: row.hkRate != null ? Number(row.hkRate) : null,
+    dayChange: null,
+    basis: null,
+    basisStatus: 'nav_saved_refresh_pending',
+    recordedNav: Number(row.nav),
+    recordedTotalAsset: row.totalAsset != null ? Number(row.totalAsset) : null,
+    snapshotSource: row.snapshotSource || undefined,
+    snapshot_at: row.snapshot_at || undefined
+  });
+  data.performanceHistory.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
 }
 
 // 净值保存回执应用后重新绘制总资产等视图，保证页面卡片与服务端确认结果一致（保存可能基于更新的汇率/估值完成）。
+// renderAll 内部已经包含 renderStats / renderReturnsChart，存在它时只调用一次，避免重复计算收益曲线。
 function rerenderAfterNavReceipt() {
   try {
-    if (typeof renderAll === 'function') renderAll();
+    if (typeof renderAll === 'function') { renderAll(); return; }
     if (typeof renderStats === 'function') renderStats();
     if (typeof renderReturnsChart === 'function') renderReturnsChart();
   } catch (_) {}
@@ -258,10 +293,11 @@ async function recordNav(retried, receiptToken) {
     : ('nav-' + Date.now() + '-' + Math.random().toString(16).slice(2, 10)));
   const scope = typeof captureSmartImportScope === 'function' ? captureSmartImportScope() : null;
   const account = currentAccount;
-  const accountData = data;
   const user = typeof username === 'string' ? username : '';
   const identity = typeof accountIdentity === 'string' ? accountIdentity : '';
-  const isCurrent = () => currentAccount === account && data === accountData &&
+  // 同一轮刷新里汇率迟到补读/完整补读会按同账户整对象替换 data；保存请求只绑定账户与登录身份，
+  // 不能因同账户数据对象已被刷新替换就丢弃回执/重试/失败提示。
+  const isCurrent = () => currentAccount === account &&
     user === (typeof username === 'string' ? username : '') &&
     identity === (typeof accountIdentity === 'string' ? accountIdentity : '') &&
     (!scope || (typeof isSmartImportScopeCurrent === 'function' && isSmartImportScopeCurrent(scope)));
@@ -291,11 +327,27 @@ async function recordNav(retried, receiptToken) {
               var prevOfflineNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
               syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
               applyNavReceiptRow(data, rec.row);
-              if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion);
+              if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion, 1);
               if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                 data.totalAsset = Number(rec.row.totalAsset);
                 if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
               }
+              // 断网核对回执只含当天净值行；收益区依赖服务端业绩历史，确认保存后按需重读一次完整账户，
+              // 保证净值历史、业绩历史与总资产同时完整。重读失败则保留回执补行并标记下次刷新补读。
+              var reloadedCanonical = false;
+              if (typeof loadData === 'function') {
+                try {
+                  await loadData(account, { strict: true });
+                  if (!isCurrent()) return;
+                  reloadedCanonical = true;
+                } catch (offlineReloadError) {
+                  if (!isCurrent()) return;
+                  if (data) data._navHistoryNeedsReload = true;
+                }
+              } else if (data) {
+                data._navHistoryNeedsReload = true;
+              }
+              if (!reloadedCanonical) syncPerformanceHistoryFromReceipt(rec.row);
               rerenderAfterNavReceipt();
               showToast('网络中断，已核对本次今日净值已保存');
             } else {
@@ -347,8 +399,12 @@ async function recordNav(retried, receiptToken) {
       }
       var prevCompactNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
       if (rc.versions) syncDataVersions(rc.versions, { syncData: true, scope: 'nav' });
-      if (rc.status === 'saved' && rc.versions) {
-        markNavHistoryStaleIfVersionJump(prevCompactNavVersion, rc.versions.navVersion);
+      if (rc.versions) {
+        // 正常保存版本应增 1；受保护跳过不写入应增 0；不符即说明其他窗口改了历史净值，需补读。
+        var expectedNavDelta = rc.status === 'saved' ? 1 : (rc.status === 'skipped_protected' ? 0 : null);
+        if (expectedNavDelta != null) {
+          markNavHistoryStaleIfVersionJump(prevCompactNavVersion, rc.versions.navVersion, expectedNavDelta);
+        }
       }
       if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
       if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;

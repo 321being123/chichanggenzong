@@ -183,5 +183,31 @@ const jsonResponse = (status, body) => ({ response: { ok: status >= 200 && statu
     assert.ok(toasts.some((t) => t.indexOf('无法确认本次保存结果') >= 0), '必须保持待核对提示');
   }
 
-  console.log('nav-compact-receipt-frontend: 精简回执、409 分因、回执归属校验与断网核对不重放通过');
+  // H. 首次保存（无历史净值）断网核对确认：业绩历史也必须补上当天行，收益区不得显示无记录
+  {
+    let issuedToken = '';
+    const { ctx, toasts } = boot(async (url, opts, n) => {
+      if (n === 1) {
+        issuedToken = JSON.parse(opts.body).receiptToken;
+        return { error: '网络异常', status: 0 };
+      }
+      return jsonResponse(200, {
+        ok: true,
+        receipt: {
+          status: 'present', versions: { version: 1, navVersion: 1 },
+          row: { date: TODAY, nav: 1, totalAsset: 1000, diagnostics: { receiptToken: issuedToken } },
+        },
+      });
+    });
+    ctx.data = { navHistory: [], performanceHistory: [], cashFlows: [], totalAssetComplete: true, totalAsset: 1000 };
+    await ctx.recordNav();
+    assert.ok(toasts.some((t) => t.indexOf('已核对本次今日净值已保存') >= 0));
+    assert.strictEqual(ctx.data.navHistory.length, 1, '断网确认后净值历史必须有当天记录');
+    assert.ok(Array.isArray(ctx.data.performanceHistory) && ctx.data.performanceHistory.length === 1,
+      '断网确认后业绩历史必须同步当天记录，不能为 0 条');
+    assert.strictEqual(ctx.data.performanceHistory[0].date, TODAY);
+    assert.strictEqual(ctx.data.performanceHistory[0].nav, 1);
+  }
+
+  console.log('nav-compact-receipt-frontend: 精简回执、409 分因、回执归属校验、断网业绩同步与断网核对不重放通过');
 })().catch(err => { console.error(err && err.stack || err); process.exit(1); });

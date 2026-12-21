@@ -225,6 +225,34 @@ function applyNavReceiptRow(dataObj, row) {
   dataObj.navHistory = hist;
 }
 
+// 第八轮：回执与当前页面状态的先后判断。
+// olderVersion=页面已有更新的保存版本（回执完全过时，禁止回写）；stateStale=同版本下保存期间已有更新的读取落到页面
+// （保存行是已确认历史事实，当前估值与派生业绩以较新读取为准，不能回退）。
+function currentPageDataVersions() {
+  var version = null;
+  var navVersion = null;
+  if (typeof data !== 'undefined' && data && typeof data === 'object') {
+    if (typeof data.version === 'number') version = data.version;
+    if (typeof data.navVersion === 'number') navVersion = data.navVersion;
+  }
+  if (version == null && typeof dataVersion === 'number') version = dataVersion;
+  if (navVersion == null && typeof dataNavVersion === 'number') navVersion = dataNavVersion;
+  return { version: version, navVersion: navVersion };
+}
+
+function navReceiptStaleness(versions, startStateSeq) {
+  if (versions && typeof versions === 'object') {
+    var cur = currentPageDataVersions();
+    if ((typeof versions.version === 'number' && cur.version != null && versions.version < cur.version)
+      || (typeof versions.navVersion === 'number' && cur.navVersion != null && versions.navVersion < cur.navVersion)) {
+      return { stale: true, olderVersion: true };
+    }
+  }
+  var stateChanged = typeof dataStateSeq === 'number' && typeof startStateSeq === 'number'
+    && dataStateSeq !== startStateSeq;
+  return { stale: stateChanged, olderVersion: false };
+}
+
 // 精简回执只包含当天净值行；按本次操作应有的版本增量判断是否混入其他窗口的历史净值修改：
 // 正常保存应增 1，受保护跳过不写入应增 0；增量不符说明历史净值被并发补录/改写，必须标记下一次刷新补读。
 function markNavHistoryStaleIfVersionJump(previousNavVersion, nextNavVersion, expectedDelta) {
@@ -239,35 +267,42 @@ function markNavHistoryStaleIfVersionJump(previousNavVersion, nextNavVersion, ex
 
 // 断网核对回执只带当天净值行，没有服务端业绩历史；无法立即重读完整账户时，至少把已确认的当天行补进业绩历史，
 // 保证收益区能显示本次记录（标记待同步，下一次刷新会完整补读）。
+// 第八轮：当天已有业绩行时不能因“已存在”直接返回；旧行可能来自更早的估值/汇率，必须用本次确认的字段覆盖，
+// 并把依赖服务端重算的字段（日涨跌/基准明细）标为待同步，避免收益区继续显示过期净值。
 function syncPerformanceHistoryFromReceipt(row) {
   if (!data || !row || !row.date) return;
   var day = String(row.date).slice(0, 10);
   if (!Array.isArray(data.performanceHistory)) {
     if (Array.isArray(data.navHistory) && data.navHistory.length > 1) {
       data._navHistoryNeedsReload = true;
+      data._performanceHistoryStale = true;
       return;
     }
     data.performanceHistory = [];
   }
-  var exists = data.performanceHistory.some(function (item) {
-    return String(item && item.date || '').slice(0, 10) === day;
-  });
-  if (exists) return;
-  data.performanceHistory.push({
+  var confirmed = {
     date: day,
-    nav: Number(row.nav),
+    nav: row.nav != null ? Number(row.nav) : null,
     totalAsset: row.totalAsset != null ? Number(row.totalAsset) : null,
     invested: row.invested != null ? Number(row.invested) : null,
     hkRate: row.hkRate != null ? Number(row.hkRate) : null,
     dayChange: null,
     basis: null,
     basisStatus: 'nav_saved_refresh_pending',
-    recordedNav: Number(row.nav),
+    recordedNav: row.nav != null ? Number(row.nav) : null,
     recordedTotalAsset: row.totalAsset != null ? Number(row.totalAsset) : null,
     snapshotSource: row.snapshotSource || undefined,
     snapshot_at: row.snapshot_at || undefined
-  });
+  };
+  var index = -1;
+  for (var i = 0; i < data.performanceHistory.length; i++) {
+    var item = data.performanceHistory[i];
+    if (String(item && item.date || '').slice(0, 10) === day) { index = i; break; }
+  }
+  if (index >= 0) data.performanceHistory[index] = Object.assign({}, data.performanceHistory[index], confirmed);
+  else data.performanceHistory.push(confirmed);
   data.performanceHistory.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+  data._performanceHistoryStale = true;
 }
 
 // 净值保存回执应用后重新绘制总资产等视图，保证页面卡片与服务端确认结果一致（保存可能基于更新的汇率/估值完成）。
@@ -302,6 +337,8 @@ async function recordNav(retried, receiptToken) {
     identity === (typeof accountIdentity === 'string' ? accountIdentity : '') &&
     (!scope || (typeof isSmartImportScopeCurrent === 'function' && isSmartImportScopeCurrent(scope)));
   const today = todayCN();
+  // 第八轮：记录发起保存时的页面数据代次；保存期间若已有更新的账户/持仓/行情读取落到页面，回执不得回退当前估值。
+  var startStateSeq = (typeof dataStateSeq === 'number') ? dataStateSeq : null;
   // 自动净值只提交意图，由服务端在账户锁内按首页资产基准计算；浏览器不写自算NAV。
   try {
     const result = await window.siteApi.requestRaw('/api/nav/' + today + '?version=' + (dataVersion != null ? dataVersion : ''), {
@@ -324,31 +361,44 @@ async function recordNav(retried, receiptToken) {
             var rowIsToday = !!(rec.row && String(rec.row.date || '').slice(0, 10) === today);
             var sameOperation = rowIsToday && navReceiptTokenOf(rec.row) === opToken;
             if (sameOperation) {
-              var prevOfflineNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
-              syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
-              applyNavReceiptRow(data, rec.row);
-              if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion, 1);
-              if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
-                data.totalAsset = Number(rec.row.totalAsset);
-                if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
-              }
-              // 断网核对回执只含当天净值行；收益区依赖服务端业绩历史，确认保存后按需重读一次完整账户，
-              // 保证净值历史、业绩历史与总资产同时完整。重读失败则保留回执补行并标记下次刷新补读。
-              var reloadedCanonical = false;
-              if (typeof loadData === 'function') {
-                try {
-                  await loadData(account, { strict: true });
-                  if (!isCurrent()) return;
-                  reloadedCanonical = true;
-                } catch (offlineReloadError) {
-                  if (!isCurrent()) return;
-                  if (data) data._navHistoryNeedsReload = true;
+              var offlineStale = navReceiptStaleness(rec.versions || rec, startStateSeq);
+              if (!offlineStale.olderVersion) {
+                var prevOfflineNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
+                syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
+                applyNavReceiptRow(data, rec.row);
+                if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion, 1);
+                // 保存期间页面已有更新的估值读取时，当前资产不能被保存快照回退；历史保存行仍按回执合并。
+                if (!offlineStale.stale && data.totalAssetComplete !== false && rec.row.totalAsset != null) {
+                  data.totalAsset = Number(rec.row.totalAsset);
+                  if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
                 }
-              } else if (data) {
-                data._navHistoryNeedsReload = true;
+                if (offlineStale.stale && data) {
+                  data._navHistoryNeedsReload = true;
+                  data._performanceHistoryStale = true;
+                }
+                // 断网核对回执只含当天净值行；收益区依赖服务端业绩历史，确认保存后按需重读一次完整账户，
+                // 保证净值历史、业绩历史与总资产同时完整。重读失败则保留回执补行并标记下次刷新补读。
+                var reloadedCanonical = false;
+                if (typeof loadData === 'function') {
+                  try {
+                    await loadData(account, { strict: true });
+                    if (!isCurrent()) return;
+                    reloadedCanonical = true;
+                  } catch (offlineReloadError) {
+                    if (!isCurrent()) return;
+                    if (data) {
+                      data._navHistoryNeedsReload = true;
+                      data._performanceHistoryStale = true;
+                      if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+                    }
+                  }
+                } else if (data) {
+                  data._navHistoryNeedsReload = true;
+                  data._performanceHistoryStale = true;
+                }
+                if (!reloadedCanonical) syncPerformanceHistoryFromReceipt(rec.row);
+                rerenderAfterNavReceipt();
               }
-              if (!reloadedCanonical) syncPerformanceHistoryFromReceipt(rec.row);
-              rerenderAfterNavReceipt();
               showToast('网络中断，已核对本次今日净值已保存');
             } else {
               showToast('网络中断，无法确认本次保存结果，请稍后刷新核对（当前显示不变）');
@@ -395,6 +445,36 @@ async function recordNav(retried, receiptToken) {
       // 明确按“结果待核对”处理，不应用任何版本/净值/业绩字段，更不能覆盖当前页面数据。
       if (rc.status === 'saved' && rc.row && navReceiptTokenOf(rc.row) !== opToken) {
         showToast('保存结果待核对：回执不属于本次操作，请刷新核对（当前页面数据未改动）');
+        return;
+      }
+      // 第八轮：先判断本回执相对当前页面状态是否已过时，避免迟到的已提交回执把版本/金额/业绩改回旧值。
+      var receiptStale = navReceiptStaleness(rc.versions, startStateSeq);
+      if (receiptStale.olderVersion) return;
+      if (receiptStale.stale) {
+        var prevStateNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
+        if (rc.versions) {
+          syncDataVersions(rc.versions, { syncData: true, scope: 'nav' });
+          var stateExpectedDelta = rc.status === 'saved' ? 1 : (rc.status === 'skipped_protected' ? 0 : null);
+          if (stateExpectedDelta != null) markNavHistoryStaleIfVersionJump(prevStateNavVersion, rc.versions.navVersion, stateExpectedDelta);
+        }
+        // 当日保存行是已确认的历史快照；当前总资产估值、派生业绩以保存期间已落到页面的更新读取为准。
+        if (rc.row) applyNavReceiptRow(data, rc.row);
+        if (rc.status === 'skipped_protected') showToast('券商导入快照已锁定，今日净值未被覆盖');
+        if (data) {
+          data._navHistoryNeedsReload = true;
+          data._performanceHistoryStale = true;
+          if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+        }
+        // 需要时重读权威业绩与最新详情，保证收益区与当前估值一致；失败则保留标记由下次刷新补读。
+        if (typeof loadData === 'function') {
+          try {
+            await loadData(account, { strict: true });
+            if (!isCurrent()) return;
+          } catch (staleReloadError) {
+            if (!isCurrent()) return;
+          }
+        }
+        rerenderAfterNavReceipt();
         return;
       }
       var prevCompactNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;

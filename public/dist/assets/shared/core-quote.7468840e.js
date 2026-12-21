@@ -310,6 +310,15 @@ function isHoldingsRefreshScopeSameAccount(scope) {
     (!scope.generation || (typeof isSmartImportScopeCurrent === 'function' && isSmartImportScopeCurrent(scope.generation)));
 }
 
+// 第八轮：汇率/估值发生更新后，已加载的派生业绩（收益区净值走势等）可能落后于最新汇率，
+// 下一次持仓读取必须回退完整账户拿到服务端重算后的业绩，不能继续保留旧业绩。
+function markDerivedHistoryStaleForValuation() {
+  if (typeof data === 'undefined' || !data) return;
+  var hasDerived = (Array.isArray(data.performanceHistory) && data.performanceHistory.length > 0)
+    || (Array.isArray(data.navHistory) && data.navHistory.length > 0);
+  if (hasDerived) data._performanceHistoryStale = true;
+}
+
 function isHoldingsRefreshScopeCurrent(scope) {
   return !!scope && scope.account === currentAccount && scope.dataRef === data &&
     scope.user === (typeof username === 'string' ? username : '') &&
@@ -426,6 +435,8 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
         // 迟到的旧汇率同样走统一新旧判断，且 data 与统一缓存一并更新。
         if (!applyConfirmedHkRate(late, { seq: rateAttempt, pending: false })) return;
         if (typeof data !== 'undefined' && data) data.hkRateUpdating = false;
+        // 新汇率会改变当前估值与派生业绩：标记业绩需重读，持仓精简读取会回退完整账户同步权威业绩。
+        markDerivedHistoryStaleForValuation();
         var reloadFn = typeof loadHoldingsData === 'function' ? loadHoldingsData
           : (typeof loadData === 'function' ? loadData : null);
         if (reloadFn) {
@@ -439,6 +450,7 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
             : Promise.resolve();
           pendingHoldings.then(function () {
             if (!isHoldingsRefreshScopeSameAccount(scope)) return null;
+            markDerivedHistoryStaleForValuation();
             return Promise.resolve(reloadFn(currentAccount));
           }).then(function () {
             if (!isHoldingsRefreshScopeSameAccount(scope)) return;

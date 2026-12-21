@@ -2037,6 +2037,13 @@ var _fullDataOwner = null;
 var _fullDataPromise = null;
 var _fullDataInflight = null;
 var _holdingsInflight = null;
+// 页面数据状态代次：每次新的账户/摘要/持仓读取真正落到 data 后递增。
+// 在途的净值保存回执若发现代次已变化，说明其保存时快照早于当前估值，不得回退当前资产或业绩。
+var dataStateSeq = 0;
+function markDataStateAdvanced() {
+  dataStateSeq = (Number(dataStateSeq) || 0) + 1;
+  return dataStateSeq;
+}
 var summaryLoadSequence = 0;
 async function loadAccountSummary(accountName) {
   var summarySeq = ++summaryLoadSequence;
@@ -2077,6 +2084,7 @@ async function loadAccountSummary(accountName) {
     });
     if (typeof adoptServerHkSnapshot === 'function') adoptServerHkSnapshot(data);
     if (!data.hkRate) data.hkRate = 0.868;
+    markDataStateAdvanced();
     return data;
   } catch (e) {
     if (!summaryStillCurrent()) return data;
@@ -2247,6 +2255,7 @@ async function loadData(accountName, options) {
       _fullDataOwner = null;
     }
   }
+  markDataStateAdvanced();
   return data;
 }
 
@@ -2293,6 +2302,7 @@ async function loadHoldingsData(accountName) {
       if (data && data._fullDataLoaded === true) {
         // F-10：版本号与已有交易/净值快照不一致时不得把新版本配旧明细，直接改为完整读取保证一致性。
         var sameSnapshot = data._navHistoryNeedsReload !== true
+          && data._performanceHistoryStale !== true
           && data.version === received.version && data.posVersion === received.posVersion
           && data.tradeVersion === received.tradeVersion && data.navVersion === received.navVersion
           && data.cashflowVersion === received.cashflowVersion;
@@ -2346,6 +2356,7 @@ async function loadHoldingsData(accountName) {
           if (p.code && p.price != null && p.price > 0 && priceChangeMap[p.code] === undefined) priceChangeMap[p.code] = null;
         });
       }
+      markDataStateAdvanced();
       return data;
     } catch (e) {
       // F-12：任何失败（包括被更新请求取代）都必须让调用方知道，绝不能再返回旧数据当作读取成功。
@@ -2404,12 +2415,41 @@ function syncDataVersions(respData, options) {
   // 其余数据集版本不得伪装成已同步，否则其他窗口改了交易/现金流/持仓后页面会一直用旧数组却以为版本一致。
   var syncData = !!(options && options.syncData === true) && data && typeof data === 'object';
   var scope = options && options.scope === 'nav' ? 'nav' : 'all';
-  if (typeof respData.version === 'number') { dataVersion = respData.version; if (syncData) data.version = respData.version; }
-  if (typeof respData.navVersion === 'number') { dataNavVersion = respData.navVersion; if (syncData) data.navVersion = respData.navVersion; }
+  // 版本号只增不减：迟到的旧回执/旧响应不得把页面已前进的版本号退回旧值。
+  var maxVersion = function (current, incoming) {
+    if (typeof incoming !== 'number' || !Number.isFinite(incoming)) return current;
+    var cur = Number(current);
+    if (!Number.isFinite(cur)) return incoming;
+    return Math.max(cur, incoming);
+  };
+  if (typeof respData.version === 'number') {
+    var nextVersion = maxVersion(dataVersion, respData.version);
+    if (syncData && typeof data.version === 'number') nextVersion = Math.max(nextVersion, data.version);
+    dataVersion = nextVersion;
+    if (syncData) data.version = nextVersion;
+  }
+  if (typeof respData.navVersion === 'number') {
+    var nextNavVersion = maxVersion(dataNavVersion, respData.navVersion);
+    if (syncData && typeof data.navVersion === 'number') nextNavVersion = Math.max(nextNavVersion, data.navVersion);
+    dataNavVersion = nextNavVersion;
+    if (syncData) data.navVersion = nextNavVersion;
+  }
   if (scope === 'all') {
-    if (typeof respData.posVersion === 'number') { dataPosVersion = respData.posVersion; if (syncData) data.posVersion = respData.posVersion; }
-    if (typeof respData.tradeVersion === 'number') { dataTradeVersion = respData.tradeVersion; if (syncData) data.tradeVersion = respData.tradeVersion; }
-    if (typeof respData.cashflowVersion === 'number') { dataCashVersion = respData.cashflowVersion; if (syncData) data.cashflowVersion = respData.cashflowVersion; }
+    if (typeof respData.posVersion === 'number') {
+      var nextPosVersion = maxVersion(dataPosVersion, respData.posVersion);
+      if (syncData && typeof data.posVersion === 'number') nextPosVersion = Math.max(nextPosVersion, data.posVersion);
+      dataPosVersion = nextPosVersion; if (syncData) data.posVersion = nextPosVersion;
+    }
+    if (typeof respData.tradeVersion === 'number') {
+      var nextTradeVersion = maxVersion(dataTradeVersion, respData.tradeVersion);
+      if (syncData && typeof data.tradeVersion === 'number') nextTradeVersion = Math.max(nextTradeVersion, data.tradeVersion);
+      dataTradeVersion = nextTradeVersion; if (syncData) data.tradeVersion = nextTradeVersion;
+    }
+    if (typeof respData.cashflowVersion === 'number') {
+      var nextCashVersion = maxVersion(dataCashVersion, respData.cashflowVersion);
+      if (syncData && typeof data.cashflowVersion === 'number') nextCashVersion = Math.max(nextCashVersion, data.cashflowVersion);
+      dataCashVersion = nextCashVersion; if (syncData) data.cashflowVersion = nextCashVersion;
+    }
   }
 }
 
@@ -2419,6 +2459,7 @@ function refreshDataFromServer(respData) {
   data = respData;
   syncDataVersions(respData);
   restorePriceChangeMap();
+  markDataStateAdvanced();
 }
 
 // ============== 启动 ==============

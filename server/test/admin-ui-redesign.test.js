@@ -1446,7 +1446,11 @@ async function runCase(name, fn) {
         fetch: bridge.fetch,
       });
       try {
-        await waitForBoot(env);
+        // 概览数据由启动后的异步接口回填，慢机 CI 上 boot 标志可能早于任务健康条渲染完成，等待目标节点出现再断言。
+        await waitForBoot(env, () => {
+          const bar = env.document.querySelector('#view-overview .admin-job-health-bar');
+          return !!(bar && bar.textContent.includes('计划总数'));
+        });
         const { document: doc, window: win } = env;
 
         // --- F-06 核验：左栏健康度汇总 + 总览内直接点开任务详情弹窗 + 右栏完整 8 条审计（失败标红） ---

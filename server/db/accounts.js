@@ -56,11 +56,18 @@ function resolveHkRateEvidence(row) {
   const accountRate = Number(row && row.account_hk_rate);
   const fallback = accountRate > 0 ? accountRate : Number(row && row.hk_rate);
   const confirmed = fxRate > 0;
+  const rawFetchedAt = row && row.fx_fetched_at;
+  let hkRateFetchedAt = null;
+  if (rawFetchedAt) {
+    const fetched = new Date(rawFetchedAt);
+    hkRateFetchedAt = Number.isFinite(fetched.getTime()) ? fetched.toISOString() : String(rawFetchedAt);
+  }
   return {
     hkRate: confirmed ? fxRate : (fallback > 0 ? fallback : 0.868),
     hkRateConfirmed: confirmed,
     hkRateSource: confirmed ? 'market_fx' : 'account_default',
     hkRateDate: (row && row.fx_rate_date) || null,
+    hkRateFetchedAt,
   };
 }
 
@@ -226,11 +233,12 @@ async function loadAccountDataInSession(username, accountName, client, options =
               COALESCE(fx.rate::float8, a.hk_rate::float8) AS hk_rate,
               fx.rate::float8 AS fx_rate,
               fx.rate_date::text AS fx_rate_date,
+              fx.fetched_at AS fx_fetched_at,
               a.hk_rate::float8 AS account_hk_rate,
               a.fee_settings, a.cash_income_policy, a.cash_income_state
          FROM accounts a
          LEFT JOIN LATERAL (
-           SELECT rate, rate_date FROM market.fx_rates
+           SELECT rate, rate_date, fetched_at FROM market.fx_rates
             WHERE base_currency='HKD' AND quote_currency='CNY'
               AND rate_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
             ORDER BY rate_date DESC, fetched_at DESC LIMIT 1
@@ -247,6 +255,7 @@ async function loadAccountDataInSession(username, accountName, client, options =
       result.hkRateConfirmed = hkEvidence.hkRateConfirmed;
       result.hkRateSource = hkEvidence.hkRateSource;
       result.hkRateDate = hkEvidence.hkRateDate;
+      result.hkRateFetchedAt = hkEvidence.hkRateFetchedAt;
       if (am[0].fee_settings && typeof am[0].fee_settings === 'object') result.feeSettings = am[0].fee_settings;
     }
   } catch (e) { console.warn('[loadAccountData] accounts 元数据读取失败:', e.message); }
@@ -375,6 +384,10 @@ async function loadAccountSummaryInSession(username, accountName, client) {
                 WHERE base_currency='HKD' AND quote_currency='CNY'
                   AND rate_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
                 ORDER BY rate_date DESC, fetched_at DESC LIMIT 1) AS fx_rate_date,
+              (SELECT fetched_at FROM market.fx_rates
+                WHERE base_currency='HKD' AND quote_currency='CNY'
+                  AND rate_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+                ORDER BY rate_date DESC, fetched_at DESC LIMIT 1) AS fx_fetched_at,
               a.broker, b.import_unit, a.cash_income_policy, a.cash_income_state
          FROM accounts a LEFT JOIN brokers b ON a.broker=b.code
         WHERE a.username=$1 AND a.account_name=$2`,
@@ -395,6 +408,7 @@ async function loadAccountSummaryInSession(username, accountName, client) {
   const hkRateConfirmed = hkEvidence.hkRateConfirmed;
   const hkRateSource = hkEvidence.hkRateSource;
   const hkRateDate = hkEvidence.hkRateDate;
+  const hkRateFetchedAt = hkEvidence.hkRateFetchedAt;
   const cash = cashState.value;
   const today = CoreDate.todayInZone('Asia/Shanghai');
   const anchor = cashState.anchor;
@@ -419,6 +433,7 @@ async function loadAccountSummaryInSession(username, accountName, client) {
     hkRateConfirmed,
     hkRateSource,
     hkRateDate,
+    hkRateFetchedAt,
     // 与完整读取同一口径：不完整时 totalAsset 为空，部分金额进 totalAssetPartial。
     totalAsset: (isImportDay || valuationResult.valuation.complete)
       ? cash + (isImportDay ? Number(anchor.marketValueCny) : positionValue) : null,
@@ -865,6 +880,34 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
   const client = await pool.connect();
   try {
     await client.query(rec.calculationMode === 'system' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
+    // F-11（第四轮）：精简回执必须在保存事务内快照（版本号 + 本次写入的净值行），
+    // 不能在 COMMIT 后再查询，否则其他窗口/后台任务并发修改时会混入不属于本次提交的数据。
+    const readReceiptInTransaction = async (status) => {
+      const versionResult = await client.query(
+        'SELECT version, pos_version, trade_version, nav_version, cashflow_version FROM account_data WHERE username=$1 AND account_name=$2',
+        [username, accountName]
+      );
+      const rowResult = await client.query(
+        `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav::float8 AS nav, total_asset::float8 AS "totalAsset",
+                invested::float8 AS invested, hk_rate::float8 AS "hkRate", snapshot_at, snapshot_source AS "snapshotSource",
+                source_priority AS "sourcePriority", is_locked AS "isLocked", calc_status AS "calcStatus", diagnostics
+           FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date LIMIT 1`,
+        [username, accountName, rec.date]
+      );
+      const v = versionResult.rows[0] || {};
+      return {
+        status,
+        date: rec.date,
+        versions: {
+          version: Number(v.version) || 0,
+          posVersion: Number(v.pos_version) || 0,
+          tradeVersion: Number(v.trade_version) || 0,
+          navVersion: Number(v.nav_version) || 0,
+          cashflowVersion: Number(v.cashflow_version) || 0,
+        },
+        row: rowResult.rows[0] || null,
+      };
+    };
     if (rec.calculationMode === 'system') {
       if (rec.date > CoreDate.todayInZone('Asia/Shanghai')) {
         const error = new Error('自动净值目标日不能晚于上海当日'); error.status = 400; throw error;
@@ -897,8 +940,9 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     }
     if (!isImportWrite && await protectedRow(rec.date)) {
       // 视为幂等跳过：调用方无需因为行情刷新失败而中断整条刷新链路。
+      const receipt = bumpVersion ? await readReceiptInTransaction('skipped_protected') : null;
       await client.query('COMMIT');
-      return { skipped: true, protected: true };
+      return { skipped: true, protected: true, receipt };
     }
     // 乐观锁（2026-08-04 并发验收）：版本不一致 → 409，防多窗口后写覆盖先写。
     // FOR UPDATE 行锁：两窗口同时记录净值时第一个锁行，第二个阻塞后读到新版本 → 409（2026-08-04 第三轮修复）
@@ -1009,9 +1053,10 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
            DO UPDATE SET nav_version = account_data.nav_version + 1`,
       [username, accountName]
     );
+    const receipt = bumpVersion ? await readReceiptInTransaction('saved') : null;
     await client.query('COMMIT');
-    if (canonicalPerformance || savedNavInfo) {
-      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo };
+    if (canonicalPerformance || savedNavInfo || receipt) {
+      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo, receipt };
     }
   } catch (e) {
     await client.query('ROLLBACK');

@@ -217,6 +217,47 @@ const cloneFULL_A = () => Object.assign({}, FULL_A, { positions: FULL_A.position
     assert.strictEqual(bLoaded._fullAccount, 'B');
   }
 
+  // 4e. 第四轮：净值回执只同步净值版本；其他窗口新增现金流后必须检测到数据集版本不一致并补读完整数据
+  {
+    let fullCalls = 0;
+    let holdingsCalls = 0;
+    let windowBChanged = false;
+    const baseFull = { positions: [{ code: '600000', price: 10, quantity: 100 }], trades: [{ id: 'old-trade' }],
+      navHistory: [], cashFlows: [], version: 7, posVersion: 1, tradeVersion: 1, navVersion: 4, cashflowVersion: 0 };
+    const updatedFull = { positions: [{ code: '600000', price: 12, quantity: 100 }], trades: [{ id: 'old-trade' }],
+      navHistory: [], cashFlows: [{ id: 'cf-new', amount: 20 }], version: 11, posVersion: 1, tradeVersion: 1,
+      navVersion: 5, cashflowVersion: 1, totalAsset: 1200, valuation: { complete: true } };
+    const { ctx } = bootAccount(async (url) => {
+      if (url.indexOf('scope=summary') >= 0) return okResponse({ positions: [], trades: [], navHistory: [], cashFlows: [], version: 10 });
+      if (url.indexOf('scope=holdings') >= 0) {
+        holdingsCalls++;
+        return okResponse({ positions: [{ code: '600000', price: 12, quantity: 100 }], version: 11, posVersion: 1, tradeVersion: 1,
+          navVersion: 5, cashflowVersion: 1, valuation: { complete: true }, totalAsset: 1200 });
+      }
+      if (url.indexOf('/api/data/A') === 0) {
+        fullCalls++;
+        return okResponse(windowBChanged ? updatedFull : baseFull);
+      }
+      throw new Error('unexpected ' + url);
+    });
+    await ctx.loadData('A');
+    assert.deepStrictEqual(ctx.data.cashFlows, []);
+    assert.strictEqual(ctx.data.cashflowVersion, 0);
+    // 模拟其他窗口新增现金流水 + 本窗口 409 后自身净值保存成功：只同步 total/nav 版本，
+    // 未加载的现金流版本必须保持旧值，下一次精简读取才能发现不一致并补读。
+    windowBChanged = true;
+    ctx.syncDataVersions({ version: 11, navVersion: 5, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 }, { syncData: true, scope: 'nav' });
+    assert.strictEqual(ctx.data.version, 11);
+    assert.strictEqual(ctx.data.navVersion, 5);
+    assert.strictEqual(ctx.data.cashflowVersion, 0, '未加载的现金流数据集版本不得被伪装成已同步');
+    const result = await ctx.loadHoldingsData('A');
+    assert.strictEqual(holdingsCalls, 1);
+    assert.strictEqual(fullCalls, 2, '检测到现金流版本变化必须回退完整读取补新数据');
+    assert.strictEqual(result.cashFlows.length, 1, '补读后页面必须拿到新增现金流');
+    assert.strictEqual(result.cashFlows[0].id, 'cf-new');
+    assert.strictEqual(result.cashflowVersion, 1);
+  }
+
   // 5. 未读数轮询合并：同身份并发只发一次请求，结束后可再次发起
   {
     let calls = 0;

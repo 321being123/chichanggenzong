@@ -26,8 +26,9 @@ function fullPayload(version) {
   };
 }
 
-async function boot() {
-  const state = { mode: 'initial', fullRequests: 0, holdingsRequests: 0 };
+async function boot(options) {
+  const opt = options || {};
+  const state = { mode: opt.mode || 'initial', fullRequests: 0, holdingsRequests: 0, holdingsCalls: 0 };
   const toasts = [];
   const toastEl = { textContent: '', classList: { add() { toasts.push(toastEl.textContent); }, remove() {} } };
   let navCalls = 0;
@@ -38,8 +39,8 @@ async function boot() {
     setTimeout: (fn, ms) => (Number(ms) >= 3000 ? 0 : setTimeout(fn, ms)),
     clearTimeout: (handle) => clearTimeout(handle),
     window: {},
-    currentAccount: 'A', username: 'u', accountIdentity: 'i',
-    data: { positions: [], trades: [], navHistory: [], cashFlows: [], hkRate: 0.91, _fullDataLoaded: false },
+    currentAccount: opt.account || 'A', username: 'u', accountIdentity: 'i',
+    data: opt.data || { positions: [], trades: [], navHistory: [], cashFlows: [], hkRate: 0.91, _fullDataLoaded: false },
     TOTAL_ASSET: 0, priceChangeMap: {}, previousPriceMap: {},
     dataVersion: 0, dataPosVersion: 0, dataTradeVersion: 0, dataNavVersion: 0, dataCashVersion: 0,
     api: (p) => p, classifyCode: () => null, restorePriceChangeMap: () => {},
@@ -70,14 +71,19 @@ async function boot() {
   ctx.captureSmartImportScope = () => ({ g: ctx.generation });
   ctx.isSmartImportScopeCurrent = (scope) => scope.g === ctx.generation;
   ctx.window.holdingsQuoteApi = {
-    quotes: async () => ({ ok: true, payload: { '600000': { price: 12, name: '测试股', change: 0.2, quote_time: TODAY + 'T15:00:00+08:00' } } }),
-    hkRate: async () => ({ ok: true, payload: { rate: 0.91, rateDate: TODAY, confirmed: true, stale: false } }),
+    quotes: opt.quotes || (async () => ({ ok: true, payload: { '600000': { price: 12, name: '测试股', change: 0.2, quote_time: TODAY + 'T15:00:00+08:00' } } })),
+    hkRate: opt.hkRate || (async () => ({ ok: true, payload: { rate: 0.91, rateDate: TODAY, confirmed: true, stale: false } })),
   };
   ctx.window.siteApi = {
     fetchResponse: async (url) => {
       ctx.requests.push(url);
+      if (opt.fetchResponse) {
+        const custom = await opt.fetchResponse(url, state, ctx);
+        if (custom) return custom;
+      }
       if (url.indexOf('scope=holdings') >= 0) {
         state.holdingsRequests++;
+        if (url.indexOf('scope=holdings') >= 0) state.holdingsCalls++;
         if (state.mode === 'holdings503') return { ok: false, status: 503, json: async () => ({ error: '服务不可用' }) };
         return { ok: true, status: 200, json: async () => ({
           positions: [{ code: '600000', price: 12, quantity: 100, subtype: '沪市' }],
@@ -142,5 +148,135 @@ async function boot() {
     assert.ok(toasts.some((t) => t.indexOf('行情刷新完成') >= 0));
   }
 
-  console.log('performance-round3-combined: 回退失败中止保存与自身保存后精简刷新合并通过');
+  // 3. 第四轮：汇率迟到触发第二次持仓读取，两次都失败（或重叠失败）时禁止保存净值、禁止提示成功
+  for (const scenario of ['主请求先失败', '补读触发后失败']) {
+    const state = { mode: 'ok' };
+    let rateResolve = null;
+    let holdingsAttempts = 0;
+    const { ctx, toasts } = await boot({
+      data: { positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], trades: [], navHistory: [], cashFlows: [], hkRate: 0.9, _fullDataLoaded: true, _fullAccount: 'A', _fullOwner: 'u|i' },
+      hkRate: () => new Promise((resolve) => {
+        const delay = scenario === '主请求先失败' ? 1750 : 1650;
+        setTimeout(() => resolve({ ok: true, payload: { rate: 0.92, rateDate: TODAY, fetchedAt: TODAY + 'T03:00:00Z', confirmed: true, stale: false } }), delay);
+      }),
+      quotes: async () => ({ ok: true, payload: { '00700': { price: 22, name: '港股', change: 0.1, quote_time: TODAY + 'T15:00:00+08:00' } } }),
+      fetchResponse: async (url) => {
+        if (url.indexOf('scope=holdings') >= 0) {
+          holdingsAttempts++;
+          const failAfter = scenario === '主请求先失败' ? 20 : 300;
+          return await new Promise((resolve) => setTimeout(() => resolve({ ok: false, status: 503, json: async () => ({ error: '服务不可用' }) }), failAfter));
+        }
+        return null;
+      },
+    });
+    // 预置：完整数据已加载（版本一致），避免触发回退完整读取，专注验证“两读都失败”
+    ctx.data.version = 7; ctx.data.navVersion = 4;
+    const result = await ctx.refreshAllPrices();
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(result && result.ok === false, scenario + '：持仓读取失败时刷新必须返回失败，实际 ' + JSON.stringify(result));
+    assert.strictEqual(ctx.navCalls(), 0, scenario + '：读取失败时净值保存 PUT 次数必须为 0');
+    assert.strictEqual(ctx.renderCalls(), 0, scenario + '：失败时不得绘制成功结果');
+    assert.ok(toasts.some((t) => t.indexOf('持仓数据读取失败') >= 0), scenario + '：必须提示持仓读取失败');
+    assert.ok(!toasts.some((t) => t.indexOf('行情刷新完成') >= 0), scenario + '：不得提示行情刷新完成');
+    assert.ok(holdingsAttempts >= 1, scenario + '：必须实际尝试持仓读取');
+  }
+
+  // 4. 第四轮：完整账户加载必须整体采纳服务端汇率快照，不能被旧的统一缓存覆盖，也不能出现日期/数值错配
+  {
+    let fullPayloadData = {
+      positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+      trades: [], navHistory: [], cashFlows: [], version: 3, posVersion: 1, tradeVersion: 1, navVersion: 2, cashflowVersion: 1,
+      totalAsset: 211.6, hkRate: 0.93, hkRateDate: TODAY, hkRateFetchedAt: TODAY + 'T03:00:00Z',
+      hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+    };
+    let fullCalls = 0;
+    const { ctx } = await boot({
+      fetchResponse: async (url) => {
+        if (url.indexOf('/api/data/A') === 0) {
+          fullCalls++;
+          if (fullCalls === 1) {
+            return { ok: true, status: 200, json: async () => Object.assign({}, fullPayloadData, {
+              hkRate: 0.91, hkRateDate: '2026-12-17', hkRateFetchedAt: '2026-12-17T02:00:00Z', totalAsset: 207,
+            }) };
+          }
+          return { ok: true, status: 200, json: async () => Object.assign({}, fullPayloadData) };
+        }
+        return null;
+      },
+    });
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.hkRate, 0.91, '首次加载应采用服务端汇率');
+    // 第二次完整加载：服务端已改为 0.93（新日期/新抓取时间），页面缓存仍为 0.91，必须采纳服务端新值
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.hkRate, 0.93, '完整加载不得被旧汇率缓存覆盖');
+    assert.strictEqual(ctx.data.hkRateDate, TODAY);
+    assert.strictEqual(ctx.unifiedHkRate, 0.93, '统一汇率缓存必须与采纳后的服务端快照一致');
+    assert.strictEqual(ctx.unifiedHkSnapshot.rateDate, TODAY);
+    // 同日抓取时间更新的汇率也必须整体采纳
+    fullPayloadData = Object.assign({}, fullPayloadData, { hkRate: 0.94, hkRateFetchedAt: TODAY + 'T04:00:00Z' });
+    await ctx.loadData('A');
+    assert.strictEqual(ctx.data.hkRate, 0.94, '同日期但抓取时间更新的汇率应更新');
+    assert.strictEqual(ctx.data.hkRateDate, TODAY);
+    assert.strictEqual(ctx.unifiedHkRate, 0.94);
+  }
+
+  // 5. 第四轮：跨账户/摘要/精简读取的汇率快照同样整体更新，不得残留旧账户汇率或旧日期配新数值
+  {
+    let phase = 'A';
+    const { ctx } = await boot({
+      account: 'A',
+      fetchResponse: async (url) => {
+        if (url.indexOf('/api/data/B') === 0 && url.indexOf('scope=summary') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], trades: [], navHistory: [], cashFlows: [],
+            version: 2, totalAsset: 213.4, hkRate: 0.92, hkRateDate: '2026-12-19', hkRateFetchedAt: '2026-12-19T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('scope=summary') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], trades: [], navHistory: [], cashFlows: [],
+            version: 2, totalAsset: 209.2, hkRate: 0.91, hkRateDate: '2026-12-17', hkRateFetchedAt: '2026-12-17T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('scope=holdings') >= 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }],
+            version: 2, posVersion: 1, tradeVersion: 1, navVersion: 2, cashflowVersion: 1, totalAsset: 211.6,
+            hkRate: 0.93, hkRateDate: '2026-12-18', hkRateFetchedAt: '2026-12-18T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        if (url.indexOf('/api/data/B') === 0) {
+          return { ok: true, status: 200, json: async () => ({
+            positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], trades: [], navHistory: [], cashFlows: [],
+            version: 2, totalAsset: 213.4, hkRate: 0.92, hkRateDate: '2026-12-19', hkRateFetchedAt: '2026-12-19T02:00:00Z',
+            hkRateConfirmed: true, hkRateSource: 'market_fx', valuation: { complete: true },
+          }) };
+        }
+        return null;
+      },
+    });
+    await ctx.loadAccountSummary('A');
+    assert.strictEqual(ctx.data.hkRate, 0.91);
+    assert.strictEqual(ctx.data.hkRateDate, '2026-12-17');
+    assert.strictEqual(ctx.unifiedHkRate, 0.91);
+    // 新账户 B 返回较新日期汇率：数值与日期必须一起切换，不得出现“新日期配旧汇率 0.89”
+    ctx.currentAccount = 'B';
+    ctx.accountLoadSequence++;
+    await ctx.loadAccountSummary('B');
+    assert.strictEqual(ctx.data.hkRate, 0.92, '新账户应采用服务端返回的较新汇率');
+    assert.strictEqual(ctx.data.hkRateDate, '2026-12-19', '新账户日期必须同步');
+    assert.strictEqual(ctx.unifiedHkRate, 0.92, '统一缓存数值必须同步');
+    assert.strictEqual(ctx.unifiedHkSnapshot.rateDate, '2026-12-19', '统一缓存日期必须与数值一致');
+    // 持仓精简读取返回的日期比缓存旧（12-18 < 12-19）时不得覆盖新汇率，data 必须整套保持 12-19 的 0.92
+    await ctx.loadHoldingsData('B');
+    assert.strictEqual(ctx.data.hkRate, 0.92, '旧日期汇率不得覆盖已确认的新汇率');
+    assert.strictEqual(ctx.data.hkRateDate, '2026-12-19');
+    assert.strictEqual(ctx.unifiedHkRate, 0.92);
+    assert.strictEqual(ctx.unifiedHkSnapshot.rateDate, '2026-12-19');
+  }
+
+  console.log('performance-round3-combined: 回退失败中止保存、双读取失败禁止保存、自身保存后精简刷新与汇率快照整体采纳通过');
 })().catch((err) => { console.error(err && err.stack || err); process.exit(1); });

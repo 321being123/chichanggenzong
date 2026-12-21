@@ -875,13 +875,15 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
     const saved = await upsertNav(username, accountName, rec, req.body.fromDate || null, req.query.version, true);
     // 12.3 C 精简回执：只返回提交状态、正式日期、版本、估值完整性与必要差量，不生成完整账户响应；旧客户端默认行为不变。
     if (req.body.receipt === 'compact') {
-      const receipt = await readNavSaveReceipt(username, accountName, date);
+      // F-11（第四轮）：回执直接使用保存事务内的快照；只有旧写入路径未提供时才回退查询。
+      // 绝不在提交后再独立查询，避免其他窗口/后台任务并发修改后把别人的版本号、净值行混进本次回执。
+      const receipt = (saved && saved.receipt) || await readNavSaveReceipt(username, accountName, date);
       const info = saved && saved.savedNavInfo ? saved.savedNavInfo : null;
       return res.json({
         ok: true,
         receipt: {
-          status: saved && saved.skipped ? 'skipped_protected' : 'saved',
-          date: date,
+          status: receipt.status || (saved && saved.skipped ? 'skipped_protected' : 'saved'),
+          date: receipt.date || date,
           versions: receipt.versions,
           row: receipt.row,
           valuationComplete: info ? info.valuationComplete : null,

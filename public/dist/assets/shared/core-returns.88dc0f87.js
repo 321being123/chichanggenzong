@@ -268,7 +268,7 @@ async function recordNav(retried, receiptToken) {
             var rowIsToday = !!(rec.row && String(rec.row.date || '').slice(0, 10) === today);
             var sameOperation = rowIsToday && navReceiptTokenOf(rec.row) === opToken;
             if (sameOperation) {
-              syncDataVersions(rec.versions || rec, { syncData: true });
+              syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
               applyNavReceiptRow(data, rec.row);
               if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                 data.totalAsset = Number(rec.row.totalAsset);
@@ -304,7 +304,9 @@ async function recordNav(retried, receiptToken) {
           const rr = await window.siteApi.requestRaw('/api/data/' + encodeURIComponent(account) + '?scope=summary');
           const jj = rr && rr.response ? await rr.response.json().catch(function () { return {}; }) : {};
           if (!isCurrent()) return;
-          if (jj && typeof jj.version === 'number') syncDataVersions(jj);
+          // F-10（第四轮）：只同步总版本供本次净值重试使用；持仓/交易/现金流/净值数据集版本必须与页面已加载数据一致，
+          // 若其他窗口改了交易或现金流，保留旧的数据集版本，下一次精简读取会检测到不一致并补读完整数据。
+          if (jj && typeof jj.version === 'number') syncDataVersions({ version: jj.version });
         } catch (e2) {}
         if (!isCurrent()) return;
         if (!retried) return recordNav(true, opToken);
@@ -314,7 +316,13 @@ async function recordNav(retried, receiptToken) {
     }
     if (_j2.receipt) {
       const rc = _j2.receipt;
-      if (rc.versions) syncDataVersions(rc.versions, { syncData: true });
+      // F-11（第四轮）：正常回执也必须属于本次操作；若回执里的操作标识不是本次提交（说明混入了其他窗口/后台写入），
+      // 明确按“结果待核对”处理，不应用任何版本/净值/业绩字段，更不能覆盖当前页面数据。
+      if (rc.status === 'saved' && rc.row && navReceiptTokenOf(rc.row) !== opToken) {
+        showToast('保存结果待核对：回执不属于本次操作，请刷新核对（当前页面数据未改动）');
+        return;
+      }
+      if (rc.versions) syncDataVersions(rc.versions, { syncData: true, scope: 'nav' });
       if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
       if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
       if (rc.row) applyNavReceiptRow(data, rc.row);

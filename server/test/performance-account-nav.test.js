@@ -113,6 +113,8 @@ async function cleanup() {
     // 3. 摘要 ETag 覆盖行情/汇率变化：账户版本不变时换汇率也必须失效
     const s1 = await fetch(base + '/api/data/' + encodeURIComponent(A) + '?scope=summary');
     const s1Body = await s1.json();
+    assert.strictEqual(s1Body.hkRateDate, '2026-09-24', '摘要必须返回汇率业务日期');
+    assert.ok(s1Body.hkRateFetchedAt, '摘要必须返回汇率抓取时间，供前端整体比较汇率快照');
     const etag1 = s1.headers.get('etag');
     assert.ok(etag1, '摘要必须带私有 ETag');
     const s2 = await fetch(base + '/api/data/' + encodeURIComponent(A) + '?scope=summary', { headers: { 'If-None-Match': etag1 } });
@@ -200,15 +202,23 @@ async function cleanup() {
     await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system' }, null, null, false);
     diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
     assert.ok(!diag || diag.receiptToken == null, '后台自动保存/重算后不得保留旧的操作标识');
-    // 前端再次保存带新标识，随后其他窗口手工修改：旧标识同样必须失效
-    await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system', receiptToken: 'nav-receipt-token-0002' }, null, null, true);
+    // 前端再次保存带新标识，并检查事务内返回的回执快照不会随之后的并发修改而混入新数据
+    const firstSaved = await upsertNav(U, B, { date: '2026-09-24', calculationMode: 'system', receiptToken: 'nav-receipt-token-0002' }, null, null, true);
+    assert.ok(firstSaved.receipt && firstSaved.receipt.status === 'saved', '保存事务必须返回属于本次提交的精简回执');
+    assert.strictEqual(firstSaved.receipt.row.diagnostics.receiptToken, 'nav-receipt-token-0002');
+    const capturedVersion = firstSaved.receipt.versions.version;
+    const capturedTotal = firstSaved.receipt.row.totalAsset;
     diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
     assert.strictEqual(diag && diag.receiptToken, 'nav-receipt-token-0002');
+    // 模拟保存提交后另一窗口立即手工修改：事务内已生成的第一份回执对象必须保持第一次提交的数据
     await upsertNav(U, B, { date: '2026-09-24', nav: 2.2, totalAsset: 220, invested: 100, hkRate: 1, calculationMode: 'manual' }, null, null, true);
+    assert.strictEqual(firstSaved.receipt.versions.version, capturedVersion, '回执版本号必须属于第一次提交，不得混入后续写入');
+    assert.strictEqual(firstSaved.receipt.row.totalAsset, capturedTotal, '回执净值行必须属于第一次提交');
+    assert.strictEqual(firstSaved.receipt.row.diagnostics.receiptToken, 'nav-receipt-token-0002', '回执操作标识不得被后续操作替换');
     diag = (await readNavSaveReceipt(U, B, '2026-09-24')).row.diagnostics;
     assert.ok(diag && diag.manualNavOverride === true, '手工修改必须写入 manualNavOverride');
     assert.ok(diag.receiptToken == null, '手工修改后旧的操作标识不得继续保留');
-    console.log('  ✓ 后台重算与手工修改均清除旧操作标识');
+    console.log('  ✓ 后台重算与手工修改均清除旧操作标识，保存回执在事务内固定不混入后继写入');
 
     await pool.query('DELETE FROM market.fx_rates WHERE base_currency=$1 AND quote_currency=$2 AND rate_date=$3::date',
       ['HKD', 'CNY', '2026-09-24']);

@@ -118,7 +118,9 @@ function waitWithClientBudget(promise, budgetMs) {
 // 页面内所有账户共用一次汇率快照，避免切换账户时各自使用不同的账户旧汇率。
 var unifiedHkRate = null;
 var unifiedHkRatePromise = null;
-// 统一汇率缓存同样记录日期与抓取时间，所有入口（普通响应/迟到响应/统一读取）共用同一套新旧判断。
+// 页面级统一汇率快照：数值、业务日期、抓取时间、来源、确认状态必须作为一个整体比较与更新，
+// 禁止只改数值不改日期（或反之）导致跨日/跨账户出现“新日期配旧汇率”。
+var unifiedHkSnapshot = null;
 var unifiedHkRateDate = '';
 var unifiedHkRateFetchedAt = '';
 // 汇率应用代次：越新的刷新拥有越大代次，迟到旧请求不得覆盖后续刷新确认的汇率。
@@ -131,55 +133,145 @@ function parseHkRateTime(value) {
   return Number.isFinite(time) ? time : NaN;
 }
 
-function currentConfirmedHkRateMeta() {
-  var date = '';
-  var fetchedAt = '';
-  if (typeof data !== 'undefined' && data) {
-    if (data.hkRateDate) date = String(data.hkRateDate).slice(0, 10);
-    if (data.hkRateFetchedAt) fetchedAt = String(data.hkRateFetchedAt);
+function toHkSnapshot(info) {
+  if (!info) return null;
+  var rate = Number(info.rate);
+  if (!Number.isFinite(rate) || rate <= 0 || info.confirmed === false) return null;
+  return {
+    rate: rate,
+    rateDate: info.rateDate ? String(info.rateDate).slice(0, 10) : '',
+    fetchedAt: info.fetchedAt ? String(info.fetchedAt) : '',
+    source: info.source ? String(info.source) : '',
+    confirmed: true,
+    stale: info.stale === true,
+  };
+}
+
+function hkSnapshotFromData(dataObj) {
+  if (!dataObj || !(Number(dataObj.hkRate) > 0)) return null;
+  if (dataObj.hkRateConfirmed === false) return null;
+  return {
+    rate: Number(dataObj.hkRate),
+    rateDate: dataObj.hkRateDate ? String(dataObj.hkRateDate).slice(0, 10) : '',
+    fetchedAt: dataObj.hkRateFetchedAt ? String(dataObj.hkRateFetchedAt) : '',
+    source: dataObj.hkRateSource ? String(dataObj.hkRateSource) : '',
+    confirmed: true,
+    stale: dataObj.hkRateStale === true,
+  };
+}
+
+// 返回 >0 表示 a 更新，<0 表示 a 更旧，0 表示无法/无需区分（同一快照）。
+function compareHkSnapshotFreshness(a, b) {
+  if (!a && !b) return 0;
+  if (!b) return 1;
+  if (!a) return -1;
+  if (a.rateDate && b.rateDate && a.rateDate !== b.rateDate) return a.rateDate > b.rateDate ? 1 : -1;
+  if (a.rateDate && !b.rateDate) return 1;
+  if (!a.rateDate && b.rateDate) return -1;
+  var at = parseHkRateTime(a.fetchedAt);
+  var bt = parseHkRateTime(b.fetchedAt);
+  if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return at > bt ? 1 : -1;
+  return 0;
+}
+
+function applyHkSnapshotToData(dataObj, snap) {
+  if (!dataObj || !snap) return;
+  dataObj.hkRate = snap.rate;
+  dataObj.hkRateConfirmed = snap.confirmed !== false;
+  dataObj.hkRateDate = snap.rateDate || null;
+  dataObj.hkRateFetchedAt = snap.fetchedAt || null;
+  if (snap.source) dataObj.hkRateSource = snap.source;
+  dataObj.hkRateStale = snap.stale === true;
+}
+
+function applyHkSnapshotToUnified(snap) {
+  if (!snap) return;
+  unifiedHkSnapshot = {
+    rate: snap.rate,
+    rateDate: snap.rateDate || '',
+    fetchedAt: snap.fetchedAt || '',
+    source: snap.source || '',
+    confirmed: true,
+    stale: snap.stale === true,
+  };
+  unifiedHkRate = snap.rate;
+  unifiedHkRatePromise = Promise.resolve(snap.rate);
+  unifiedHkRateDate = unifiedHkSnapshot.rateDate;
+  unifiedHkRateFetchedAt = unifiedHkSnapshot.fetchedAt;
+}
+
+function currentUnifiedHkSnapshot() {
+  if (unifiedHkSnapshot) return unifiedHkSnapshot;
+  if (Number(unifiedHkRate) > 0) {
+    return {
+      rate: Number(unifiedHkRate),
+      rateDate: unifiedHkRateDate || '',
+      fetchedAt: unifiedHkRateFetchedAt || '',
+      source: '',
+      confirmed: true,
+      stale: false,
+    };
   }
-  if (unifiedHkRateDate && (!date || unifiedHkRateDate > date)) date = unifiedHkRateDate;
-  var metaTime = parseHkRateTime(fetchedAt);
-  var unifiedTime = parseHkRateTime(unifiedHkRateFetchedAt);
-  if (Number.isFinite(unifiedTime) && (!Number.isFinite(metaTime) || unifiedTime > metaTime)) {
-    fetchedAt = unifiedHkRateFetchedAt;
-  }
-  return { date: date, fetchedAt: fetchedAt };
+  return null;
 }
 
 // 统一新旧判断：日期更旧，或同日期但抓取时间更早的汇率都不得覆盖已确认的较新值。
 function isHkRateNotOlder(info) {
-  if (!info) return false;
-  var current = currentConfirmedHkRateMeta();
-  var incomingDate = info.rateDate ? String(info.rateDate).slice(0, 10) : '';
-  if (current.date && incomingDate && incomingDate < current.date) return false;
-  var currentFetched = parseHkRateTime(current.fetchedAt);
-  var incomingFetched = parseHkRateTime(info.fetchedAt);
-  if (Number.isFinite(currentFetched) && Number.isFinite(incomingFetched) && incomingFetched < currentFetched) return false;
-  return true;
+  var snap = toHkSnapshot(info);
+  if (!snap) return false;
+  var current = currentUnifiedHkSnapshot();
+  if (!current && typeof data !== 'undefined' && data) current = hkSnapshotFromData(data);
+  if (!current) return true;
+  return compareHkSnapshotFreshness(snap, current) >= 0;
 }
 
 // 唯一应用入口：普通响应、迟到响应与统一读取都必须经此更新 data 与统一缓存，避免两处汇率不一致。
 function applyConfirmedHkRate(info, options) {
-  if (!info || !(info.rate > 0) || info.confirmed === false) return false;
+  var snap = toHkSnapshot(info);
+  if (!snap) return false;
   var opts = options || {};
   if (typeof opts.seq === 'number' && opts.seq < hkRateAppliedSeq) return false;
-  if (!isHkRateNotOlder(info)) return false;
-  var nextDate = info.rateDate ? String(info.rateDate).slice(0, 10) : currentConfirmedHkRateMeta().date;
-  var nextFetchedAt = info.fetchedAt || currentConfirmedHkRateMeta().fetchedAt || '';
-  if (typeof data !== 'undefined' && data) {
-    data.hkRate = info.rate;
-    data.hkRateConfirmed = true;
-    data.hkRateDate = nextDate || data.hkRateDate || null;
-    data.hkRateFetchedAt = nextFetchedAt || data.hkRateFetchedAt || null;
-    data.hkRateStale = info.stale === true;
-  }
-  unifiedHkRate = info.rate;
-  unifiedHkRatePromise = Promise.resolve(info.rate);
-  unifiedHkRateDate = nextDate || '';
-  unifiedHkRateFetchedAt = nextFetchedAt || '';
+  var current = currentUnifiedHkSnapshot();
+  if (!current && typeof data !== 'undefined' && data) current = hkSnapshotFromData(data);
+  if (current && compareHkSnapshotFreshness(snap, current) < 0) return false;
+  if (typeof data !== 'undefined' && data) applyHkSnapshotToData(data, snap);
+  applyHkSnapshotToUnified(snap);
   if (typeof opts.seq === 'number') hkRateAppliedSeq = Math.max(hkRateAppliedSeq, opts.seq);
   return true;
+}
+
+// 完整账户/摘要读取携带的服务端汇率快照（数值+日期+抓取时间+来源+确认状态）整套采纳：
+// 服务端比页面缓存更新 → 覆盖统一缓存与 data；页面缓存更新 → 把缓存整套应用到 data；绝不允许混搭字段。
+function adoptServerHkSnapshot(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  var confirmed = payload.hkRateConfirmed !== false;
+  if (!confirmed) {
+    if (typeof data !== 'undefined' && data) {
+      data.hkRateConfirmed = false;
+      data.hkRateDate = payload.hkRateDate || null;
+      data.hkRateFetchedAt = payload.hkRateFetchedAt || null;
+      if (payload.hkRateSource) data.hkRateSource = payload.hkRateSource;
+    }
+    return null;
+  }
+  var serverSnap = toHkSnapshot({
+    rate: payload.hkRate,
+    rateDate: payload.hkRateDate,
+    fetchedAt: payload.hkRateFetchedAt,
+    source: payload.hkRateSource,
+    confirmed: true,
+    stale: false,
+  });
+  if (!serverSnap) return null;
+  var current = currentUnifiedHkSnapshot();
+  if (current && compareHkSnapshotFreshness(serverSnap, current) < 0) {
+    // 页面已确认的汇率比本次完整数据更新：整套保留较新快照，不能把旧数值/日期混进 data。
+    if (typeof data !== 'undefined' && data) applyHkSnapshotToData(data, current);
+    return current.rate;
+  }
+  if (typeof data !== 'undefined' && data) applyHkSnapshotToData(data, serverSnap);
+  applyHkSnapshotToUnified(serverSnap);
+  return serverSnap.rate;
 }
 
 async function fetchUnifiedHKRate() {
@@ -189,10 +281,12 @@ async function fetchUnifiedHKRate() {
       && data.positions.some(function (p) { return p.subtype === '港股'; });
     var realtime = hasHK && typeof isHkMarketTradingNow === 'function' && isHkMarketTradingNow();
     unifiedHkRatePromise = fetchHKRate(realtime).then(function (info) {
-      if (info && info.rate > 0 && info.confirmed !== false && isHkRateNotOlder(info)) {
-        unifiedHkRate = info.rate;
-        if (info.rateDate) unifiedHkRateDate = String(info.rateDate).slice(0, 10);
-        if (info.fetchedAt) unifiedHkRateFetchedAt = info.fetchedAt;
+      var snap = toHkSnapshot(info);
+      if (snap) {
+        var current = currentUnifiedHkSnapshot();
+        if (!current || compareHkSnapshotFreshness(snap, current) >= 0) {
+          applyHkSnapshotToUnified(snap);
+        }
       }
       return unifiedHkRate;
     }).catch(function () { return unifiedHkRate; });

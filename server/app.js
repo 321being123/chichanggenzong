@@ -59,6 +59,9 @@ app.set('trust proxy', process.env.TRUST_PROXY === 'loopback' ? 'loopback' : fal
 
 // 请求内分段计时（单调时钟）：在一切中间件之前开启，供访问日志只对慢请求输出阶段摘要。
 app.use(requestTiming.begin);
+// 请求号与访问日志必须最先挂载：请求体解析失败等早期拒绝也要带请求号并留下访问日志。
+app.use(requestId);
+app.use(accessLog);
 // 统计接口单独限制请求体，不能因为它是公开入口而继承 15MB 的业务上传上限。
 app.use(function telemetryBodyLimit(req, res, next) {
   if (req.method === 'POST' && req.path === '/api/telemetry/events' && Number(req.headers['content-length'] || 0) > 32 * 1024) {
@@ -85,8 +88,6 @@ app.use(express.json({ limit: '1mb', verify: function (req, res, buffer) {
     const error = new Error('统计请求过大'); error.status = 413; throw error;
   }
 } }));
-app.use(requestId);
-app.use(accessLog);
 
 // 停机期不再接受新的业务请求（S-005）：只在进入停机后生效，
 // /health 与 /ready 仍可探测，用来对外报告"正在停机"而不是冒充可用。

@@ -63,7 +63,11 @@ const REQUEST_TIMING_DETAIL_MS = String(process.env.REQUEST_TIMING_DETAIL_MS || 
   ? Math.max(Number(process.env.REQUEST_TIMING_DETAIL_MS), 0) : 1000;
 function accessLog(req, res, next) {
   const start = Date.now();
-  res.on('finish', () => {
+  let settled = false;
+  // 正常结束(finish)与客户端断开(close)都只结算一次访问日志与运行采样，丢失断开请求会让慢日志漏记。
+  const settle = () => {
+    if (settled) return;
+    settled = true;
     const timing = requestTiming.summary(req.timing);
     const line = {
       ts: new Date().toISOString(),
@@ -78,10 +82,12 @@ function accessLog(req, res, next) {
       line.aborted = timing.aborted;
       if (timing.totalMs >= REQUEST_TIMING_DETAIL_MS) line.phases = timing.phases;
     }
-    if (res.statusCode >= 500) console.error('[access]', JSON.stringify(line));
+    if (res.statusCode >= 500 || line.aborted) console.error('[access]', JSON.stringify(line));
     else console.log('[access]', JSON.stringify(line));
     try { require('../services/siteAnalytics').recordAppRequest(req, res, start); } catch (_) {}
-  });
+  };
+  res.on('finish', settle);
+  res.on('close', settle);
   next();
 }
 

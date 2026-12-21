@@ -138,7 +138,9 @@ async function select_ops_site_runtime_minute_1(params, client = pool) {
         SUM(COALESCE((duration_buckets->>'gte1000')::bigint,0))::bigint AS duration_gte1000,
         COUNT(*)::int AS sample_rows,
         COUNT(*) FILTER (WHERE coverage_status = 'partial')::int AS partial_rows
-        FROM ops.site_runtime_minute WHERE bucket_start >= $1 AND bucket_start < $2 GROUP BY layer ORDER BY layer`, params);
+        FROM ops.site_runtime_minute
+        WHERE bucket_start >= $1 AND bucket_start < $2 AND sample_type IN ('request','access_log')
+        GROUP BY layer ORDER BY layer`, params);
 }
 
 // 服务报错按接口汇总（线上反馈 #295）：用于解释"为什么有报错"及发生时间，不合并不同服务层。

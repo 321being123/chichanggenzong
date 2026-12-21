@@ -15,18 +15,22 @@ function buildContext(options) {
     textContent: '',
     classList: { add() { toasts.push(toastEl.textContent); }, remove() {} },
   };
+  let navCalls = 0;
+  let loadCalls = 0;
   const context = {
     window: {},
     console, Promise, Set, Map, Date,
+    navCalls: () => navCalls,
+    loadCalls: () => loadCalls,
     // 提示条自身的 3.5 秒消失定时器在测试中无需等待；等待预算定时器按真实时间执行。
     setTimeout: (fn, ms) => (Number(ms) >= 3000 ? 0 : setTimeout(fn, ms)),
     clearTimeout: (handle) => clearTimeout(handle),
     currentAccount: 'A', username: 'u', accountIdentity: 'i', dataVersion: 1,
-    data: { positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], hkRate: 0.9 },
+    data: options.data || { positions: [{ code: '00700', price: 20, quantity: 1, subtype: '港股' }], hkRate: 0.9 },
     priceChangeMap: {},
     marketStateSnapshot: { markets: { HK: { businessDate: TODAY, status: 'open' } } },
     todayCN: () => TODAY,
-    marketForPosition: () => 'HK',
+    marketForPosition: (p) => (p && p.subtype === '港股' ? 'HK' : 'CN'),
     isHkRealtimeRefreshAllowed: () => true,
     getSystemPositionValue: () => 0,
     recognizeCode: () => null,
@@ -36,8 +40,8 @@ function buildContext(options) {
     calcSummary: () => ({ total: 10 }),
     renderAll: () => {},
     renderReturnsChart: () => {},
-    recordNav: async () => {},
-    loadData: async () => {},
+    recordNav: async () => { navCalls++; },
+    loadData: async () => { loadCalls++; },
     showToast: (message) => { toasts.push(String(message)); },
     localStorage: { getItem: () => null, setItem: () => {} },
     document: { getElementById: (id) => (id === 'toast' ? toastEl : { classList: { add() {}, remove() {} } }) },
@@ -49,7 +53,8 @@ function buildContext(options) {
     quotes: async () => {
       requests.push('quotes');
       await options.quoteDelay();
-      return { ok: true, payload: { '00700': { price: 22, name: '港股样例', change: 0.1, quote_time: TODAY + 'T15:00:00+08:00' } } };
+      const payload = options.quotesPayload || { '00700': { price: 22, name: '港股样例', change: 0.1, quote_time: TODAY + 'T15:00:00+08:00' } };
+      return { ok: true, payload };
     },
     hkRate: (realtime) => {
       requests.push('hkrate:' + (realtime ? 'realtime' : 'cache'));
@@ -90,5 +95,76 @@ function buildContext(options) {
     assert.ok(!toasts.some((t) => t.indexOf('汇率更新中') >= 0), '汇率已确认时不得误报更新中');
   }
 
-  console.log('hk-rate-parallel-budget: 汇率并行启动、1.5 秒等待上限、最近确认值保留与提示通过');
+  // C. 行情本身较慢时，1.5 秒总预算从本轮刷新启动起算，不能被行情耗时推迟
+  {
+    const { context, toasts } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 1000)),
+      hkRate: () => new Promise(() => {}),
+    });
+    const startedAt = Date.now();
+    await context.refreshAllPrices();
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed >= 1300 && elapsed <= 1900, '总等待应由启动时刻计时，约 1.5 秒解除阻塞，实际 ' + elapsed + 'ms');
+    assert.strictEqual(context.data.hkRate, 0.9, '慢行情场景仍须保留最近确认汇率');
+    assert.ok(toasts.some((t) => t.indexOf('汇率更新中') >= 0), '仍须提示汇率更新中');
+  }
+
+  // D. 纯 A 股刷新不得发起或等待港币汇率请求
+  {
+    const { context, requests } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 20)),
+      hkRate: () => new Promise(() => {}),
+      data: { positions: [{ code: '600000', price: 10, quantity: 100, subtype: '沪市' }], hkRate: 0.9 },
+      quotesPayload: { '600000': { price: 10.2, name: 'A 股样例', change: 0.2, quote_time: TODAY + 'T15:00:00+08:00' } },
+    });
+    const startedAt = Date.now();
+    await context.refreshAllPrices();
+    const elapsed = Date.now() - startedAt;
+    assert.ok(!requests.some((r) => r.indexOf('hkrate') === 0), '纯 A 股刷新不应请求汇率');
+    assert.ok(elapsed < 600, '纯 A 股刷新不应等待汇率计时，实际 ' + elapsed + 'ms');
+  }
+
+  // E. 服务端标明 updating=true（保留最近确认快照）：采用确认值、记录更新中状态，并允许按服务端确认值保存
+  {
+    const { context, toasts } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => Promise.resolve({ ok: true, payload: { rate: 0.91, source: 'global_cache', realtime: false, updating: true, confirmed: true, rateDate: TODAY, stale: false } }),
+    });
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRate, 0.91, '更新中仍应使用最近确认快照');
+    assert.strictEqual(context.data.hkRateUpdating, true, '必须保留更新中状态');
+    assert.ok(toasts.some((t) => t.indexOf('汇率更新中') >= 0), '必须提示汇率更新中');
+    assert.strictEqual(context.navCalls(), 1, '确认快照可用时应正常保存净值一次');
+  }
+
+  // F. 无确认汇率（confirmed=false / rate=null）：不得用 0.868 冒充确认值，且不提交净值
+  {
+    const { context, toasts } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => Promise.resolve({ ok: true, payload: { rate: null, source: 'none', realtime: false, updating: false, confirmed: false, rateDate: null, fetchedAt: null } }),
+    });
+    context.data.hkRateConfirmed = true;
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRate, 0.9, '不得把既有展示值改写成 0.868 兜底');
+    assert.strictEqual(context.data.hkRateConfirmed, false, '必须标记汇率未确认');
+    assert.strictEqual(context.navCalls(), 0, '汇率未确认时不得调用净值保存');
+    assert.ok(toasts.some((t) => t.indexOf('今日净值暂不保存') >= 0), '必须明确提示未保存原因');
+  }
+
+  // G. 迟到结果：仅同账户/身份/代次重新读取确认值，不重复写净值
+  {
+    const { context } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, payload: { rate: 0.93, source: 'realtime_cache', realtime: true, updating: false, confirmed: true, rateDate: TODAY } }), 1700)),
+    });
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRateConfirmed, false, '超时当下汇率尚未确认');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.strictEqual(context.data.hkRate, 0.93, '迟到确认值应更新到当前账户');
+    assert.strictEqual(context.data.hkRateConfirmed, true, '迟到确认值应标记为已确认');
+    assert.strictEqual(context.navCalls(), 0, '迟到结果只重新读取，不得重复写净值');
+    assert.strictEqual(context.loadCalls(), 2, '迟到结果应重新读取一次服务端确认值');
+  }
+
+  console.log('hk-rate-parallel-budget: 汇率并行启动、总预算计时、按需请求、确认状态与迟到结果通过');
 })().catch((err) => { console.error(err); process.exit(1); });

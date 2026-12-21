@@ -60,8 +60,9 @@
   }
 
   // ---------- 请求 ----------
-  async function requestJson(url, options) {
-    var res = await window.siteApi.request(url, options);
+  async function requestJson(url, options, strict) {
+    var reqOptions = strict ? Object.assign({}, options || {}, { expectJson: true }) : options;
+    var res = await window.siteApi.request(url, reqOptions);
     if (!res.ok) {
       var msg = (res.payload && res.payload.error) || ('请求失败（' + res.status + '）');
       var err = new Error(msg);
@@ -71,6 +72,38 @@
       throw err;
     }
     return res.payload || {};
+  }
+
+  // F-01：创建/编辑/打回修订必须以服务端有效回执（id + revision）才能判定成功；
+  // 空响应、损坏 JSON、空对象都只能标为结果待确认，保留原稿与提交标识，不得关闭表单或显示成功。
+  function validReceipt(data) {
+    if (!data || typeof data !== 'object') return false;
+    var id = data.id;
+    var rev = data.revision;
+    if (id == null || (typeof id !== 'string' && typeof id !== 'number')) return false;
+    if (String(id).trim() === '' || String(id).length > 128) return false;
+    if (rev == null || typeof rev === 'boolean' || rev === '') return false;
+    var n = Number(rev);
+    return Number.isInteger(n) && n >= 1;
+  }
+
+  function receiptPendingError(mode) {
+    var err = new Error('提交结果待确认');
+    err.pendingConfirm = true;
+    err.errorCode = 'INVALID_RECEIPT';
+    err.formMode = mode;
+    return err;
+  }
+
+  function formStillCurrent(form) {
+    return state.form === form && window.feedbackFormMatchesSession(form);
+  }
+
+  function pendingMessage(mode) {
+    if (mode === 'create') {
+      return '提交结果待确认：请先刷新列表或到「我的反馈」核对是否已出现，再决定是否重试；重试会沿用本次提交编号，不会重复记录。';
+    }
+    return '保存结果待确认：请刷新详情核对是否已生效，再决定是否重试。';
   }
 
   function buildQuery(base) {
@@ -204,19 +237,21 @@
       window.feedbackToast('图片还在准备中，请稍候再提交');
       return;
     }
-    window.feedbackBeginSubmit();
+    window.feedbackBeginSubmit(form);
     form.submitting = true;
     var perfStart = perfClock();
     try {
       if (form.mode === 'reopen') {
-        await requestJson('/api/feedback/' + encodeURIComponent(form.id) + '/reopen-edit', {
+        var reopenResult = await requestJson('/api/feedback/' + encodeURIComponent(form.id) + '/reopen-edit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: title, description: description, type: type, pagePath: pagePath,
             reason: reason, expectedRevision: form.revision,
           }),
-        });
+        }, true);
+        if (!validReceipt(reopenResult)) throw receiptPendingError('reopen');
+        if (!formStillCurrent(form)) return;
         window.feedbackCloseForm(true);
         window.feedbackToast('已打回修订并保存');
         state.detailId = String(form.id);
@@ -228,7 +263,9 @@
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: title, description: description, type: type, pagePath: pagePath, expectedRevision: form.revision }),
-        });
+        }, true);
+        if (!validReceipt(result)) throw receiptPendingError('edit');
+        if (!formStillCurrent(form)) return;
         window.feedbackCloseForm(true);
         window.feedbackToast('已保存');
         state.detailId = String(form.id);
@@ -250,8 +287,11 @@
       }
       form.files.forEach(function (f) { body.append('images', f); });
       var perfRequested = perfClock();
-      var created = await requestJson('/api/feedback', { method: 'POST', body: body });
+      var created = await requestJson('/api/feedback', { method: 'POST', body: body }, true);
+      if (!validReceipt(created)) throw receiptPendingError('create');
       var perfResponded = perfClock();
+      // 迟到回执不得关闭/清空用户后来打开的新表单（切换身份或重新打开）。
+      if (!formStillCurrent(form)) return;
       var fromFab = form.source === 'fab';
       window.feedbackCloseForm(true);
       window.feedbackToast('已提交，感谢反馈');
@@ -265,14 +305,19 @@
       syncUrl(true);
       await loadDetail();
     } catch (err) {
-      window.feedbackEndSubmit(form);
+      // 只处理当前表单的失败；旧请求的迟到失败不得改动新表单的锁定/提示。
+      if (state.form === form) window.feedbackEndSubmit(form);
       form.submitting = false;
-      // 超时不代表没提交成功：保持同一提交编号，提示先核对结果，不自动重发。
-      if (err && (err.timedOut || err.errorCode === 'TIMEOUT')) {
-        if (window.feedbackShowSubmitNotice) {
-          window.feedbackShowSubmitNotice('请求超时，结果待确认：请先刷新列表或到「我的反馈」核对是否已出现，再决定是否重试；重试会沿用本次提交编号，不会重复记录。');
-        }
-        window.feedbackToast('请求超时，结果待确认（不会重复提交）');
+      if (state.form !== form) return;
+      // 超时/无有效回执不代表失败或成功：保持原稿与提交编号，提示先核对结果，不自动重发。
+      // 2xx 但响应损坏/为空（INVALID_JSON/EMPTY_RESPONSE）同样属于结果不确定，不能按普通失败处理。
+      var uncertain = !!err && (err.timedOut || err.errorCode === 'TIMEOUT' || err.pendingConfirm
+        || err.errorCode === 'INVALID_JSON' || err.errorCode === 'EMPTY_RESPONSE'
+        || (Number(err.status) >= 200 && Number(err.status) < 300));
+      if (uncertain) {
+        var notice = pendingMessage(form.mode);
+        if (window.feedbackShowSubmitNotice) window.feedbackShowSubmitNotice(notice);
+        window.feedbackToast(form.mode === 'create' ? '提交结果待确认（不会重复提交）' : '保存结果待确认');
         return;
       }
       var message = (err && err.message) || '提交失败，请重试';

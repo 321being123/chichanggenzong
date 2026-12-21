@@ -473,6 +473,7 @@
   }
 
   // ---------- 提交 / 编辑表单 ----------
+  var formGeneration = 0;
   function closeForm(discard) {
     var overlay = byId('fb-form-overlay');
     if (!discard && state.form && state.form.mode === 'create' && overlay) {
@@ -519,6 +520,9 @@
       files: [],
       previews: [],
       preparing: 0,
+      pendingAdds: 0,
+      locked: false,
+      generation: ++formGeneration,
       requestId: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('fb-' + Date.now() + '-' + Math.random().toString(16).slice(2)),
       submitting: false,
     };
@@ -625,31 +629,42 @@
   }
 
   async function addFiles(picked) {
-    if (!state.form || !picked.length) return;
+    if (!state.form || !picked || !picked.length) return;
     var form = state.form;
-    var remain = MAX_IMAGES - form.files.length;
-    if (remain <= 0) { toast('最多 3 张截图'); return; }
-    if (picked.length > remain) { toast('最多 3 张截图，已只处理前 ' + remain + ' 张'); picked = picked.slice(0, remain); }
+    if (form.locked) { toast('正在发送，暂不能添加图片'); return; }
+    // 预留名额：并发两批选图时按「已有 + 处理中 + 本批」计算上限，避免交错后超过 3 张。
+    var reserved = MAX_IMAGES - form.files.length - Number(form.pendingAdds || 0);
+    if (reserved <= 0) { toast('最多 3 张截图'); return; }
+    if (picked.length > reserved) { toast('最多 3 张截图，已只处理前 ' + reserved + ' 张'); picked = picked.slice(0, reserved); }
+    var draftUser = form.draftUser;
+    var draftIdentity = form.draftIdentity;
+    form.pendingAdds = Number(form.pendingAdds || 0) + picked.length;
     form.preparing = Number(form.preparing || 0) + 1;
     setPreparingStatus();
     try {
       for (var i = 0; i < picked.length; i++) {
         try {
           var compressed = await compressImage(picked[i]);
-          if (state.form !== form) return;
+          // 迟到结果复核：表单对象已更换、登录身份已变化或已进入提交锁时必须作废。
+          if (state.form !== form || form.draftUser !== draftUser || form.draftIdentity !== draftIdentity
+              || currentUser() !== draftUser || currentIdentity() !== draftIdentity || form.locked) return;
+          if (form.files.length >= MAX_IMAGES) { toast('最多 3 张截图'); return; }
           form.files.push(compressed);
           form.previews.push(URL.createObjectURL(compressed));
           renderThumbs();
         } catch (err) {
-          toast(err.message || '图片处理失败');
+          if (state.form === form) toast(err.message || '图片处理失败');
         }
       }
     } finally {
+      form.pendingAdds = Math.max(Number(form.pendingAdds || 0) - picked.length, 0);
       form.preparing = Math.max(Number(form.preparing || 0) - 1, 0);
       if (state.form === form) setPreparingStatus();
     }
-    var armed = document.querySelector('[data-fb-act="paste-hint"].is-armed');
-    if (armed) armed.classList.remove('is-armed');
+    if (state.form === form) {
+      var armed = document.querySelector('[data-fb-act="paste-hint"].is-armed');
+      if (armed) armed.classList.remove('is-armed');
+    }
   }
 
   async function onPickFiles(e) {
@@ -672,17 +687,40 @@
     return !!form.draftUser && form.draftUser === currentUser() && form.draftIdentity === currentIdentity();
   }
 
-  function feedbackBeginSubmit() {
+  function setFormFieldsLocked(locked) {
+    var overlay = byId('fb-form-overlay');
+    if (!overlay) return;
+    ['fb-form-title-input', 'fb-form-desc', 'fb-form-page', 'fb-form-reopen-reason', 'fb-form-files'].forEach(function (id) {
+      var el = byId(id);
+      if (el) el.disabled = !!locked;
+    });
+    Array.prototype.forEach.call(overlay.querySelectorAll('input[name="fb-visibility"], [data-fb-act="pick-type"], [data-fb-act="remove-image"]'), function (el) {
+      if ('disabled' in el) el.disabled = !!locked;
+    });
+  }
+
+  function feedbackBeginSubmit(form) {
+    var current = form || state.form;
+    if (!current) return;
+    var same = state.form === current;
+    current.locked = true;
+    if (!same) return;
+    setFormFieldsLocked(true);
     var btn = byId('fb-form-submit');
     if (btn) { btn.disabled = true; btn.textContent = '正在发送…'; }
     feedbackShowSubmitNotice('');
   }
 
   function feedbackEndSubmit(form) {
+    var current = form || state.form;
+    // 旧请求的迟到回调不得改动用户后来打开的新表单。
+    if (!current || state.form !== current) return;
+    current.locked = false;
+    setFormFieldsLocked(false);
     var btn = byId('fb-form-submit');
     if (!btn) return;
-    var base = form.mode === 'reopen' ? '提交打回修订' : (form.mode === 'edit' ? '保存' : '提交');
-    var preparing = Number(form.preparing) > 0;
+    var base = current.mode === 'reopen' ? '提交打回修订' : (current.mode === 'edit' ? '保存' : '提交');
+    var preparing = Number(current.preparing) > 0;
     btn.disabled = preparing;
     btn.textContent = preparing ? '图片准备中…' : base;
   }

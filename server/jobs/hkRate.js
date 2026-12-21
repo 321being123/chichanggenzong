@@ -213,4 +213,5 @@ module.exports = {
   historicalRateResult,
   runHkRateJob,
   getCurrentFxRate,
+  getCurrentFxRateSnapshot,
 };

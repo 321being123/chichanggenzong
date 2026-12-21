@@ -360,6 +360,26 @@ function sanitizeEvent(raw, options = {}) {
   const eventName = String(item.event_name || item.eventName || '');
   if (!EVENT_NAMES.has(eventName) || (!server && SERVER_ONLY_EVENTS.has(eventName))) return { error: '事件类型不允许' };
 
+  // 12.2 分档耗时事件：只能带白名单流程与档位，禁止用顶层通用计时字段还原精确毫秒；
+  // 非法流程/档位或空属性直接拒绝，不能以空属性静默入库。
+  if (eventName === 'perf_timing') {
+    if (item.duration_ms != null || item.durationMs != null || item.started_at != null || item.startedAt != null
+      || item.ended_at != null || item.endedAt != null) {
+      return { error: '分档耗时事件不允许携带精确计时' };
+    }
+    const perfSource = item.properties && typeof item.properties === 'object' && !Array.isArray(item.properties) ? item.properties : {};
+    if (!PERF_TIMING_FLOWS.has(perfSource.flow)) return { error: '耗时流程未登记' };
+    let perfStageCount = 0;
+    let perfInvalidStage = false;
+    PERF_TIMING_STAGES.forEach((key) => {
+      if (perfSource[key] == null || perfSource[key] === '') return;
+      if (!PERF_TIMING_BUCKETS.has(perfSource[key])) { perfInvalidStage = true; return; }
+      perfStageCount++;
+    });
+    if (perfInvalidStage) return { error: '耗时档位不合法' };
+    if (perfStageCount === 0) return { error: '耗时事件缺少有效档位' };
+  }
+
   const clientVer = boundedInteger(item.client_version || item.clientVersion, 1, 20) || 2;
   const pageResolved = Catalog.resolvePageKey(item.page_key || item.pageKey, { clientVersion: clientVer });
   if (!pageResolved.ok) return { error: pageResolved.error || '页面标识不允许' };
@@ -827,11 +847,12 @@ function percentileFromBuckets(value, percentile) {
   let buckets = value;
   if (typeof buckets === 'string') { try { buckets = JSON.parse(buckets); } catch (_) { buckets = {}; } }
   buckets = buckets && typeof buckets === 'object' ? buckets : {};
-  // 历史粗桶 gte1000 按 ≥1 秒下界单列，排在新细桶之前，不再新写入。
+  // 历史粗桶 gte1000 只知下界 ≥1 秒，排在下界之后且无法推出上界；落入无上界桶时返回 null 表示“不可估”，
+  // 不能拿桶下界冒充上界（如 99 个粗桶 + 1 个 10–30 秒样本的 P95 不能写成 1000 毫秒）。其他桶沿用既有展示口径。
   const limits = [
-    ['lt100', 50], ['ms100_499', 250], ['ms500_999', 750], ['gte1000', 1000],
+    ['lt100', 50], ['ms100_499', 250], ['ms500_999', 750], ['gte1000', null],
     ['ms1000_1999', 1500], ['ms2000_2999', 2500], ['ms3000_4999', 4000], ['ms5000_9999', 7500],
-    ['ms10000_29999', 20000], ['gte30000', 30000],
+    ['ms10000_29999', 20000], ['gte30000', null],
   ];
   const total = limits.reduce((sum, item) => sum + (Number(buckets[item[0]]) || 0), 0);
   if (!total) return null;
@@ -1120,5 +1141,5 @@ module.exports = {
   flushRuntimeMinute, writeRuntimeRows, getOverview, getTraffic, getBehavior, getRuntime, getDataHealth,
   getConfigStatus, getDependencyHealth, purgeAnalyticsData, normalizedRoute, parseCookie,
   cacheGet, invalidateAnalyticsCache, numberRows,
-  DURATION_BUCKETS, emptyDurationBuckets, durationBucketKey, countSlowRequests,
+  DURATION_BUCKETS, emptyDurationBuckets, durationBucketKey, countSlowRequests, percentileFromBuckets,
 };

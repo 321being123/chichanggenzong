@@ -36,6 +36,13 @@ assert.strictEqual(analytics.countSlowRequests({ gte1000: 4 }), 4, '历史粗桶
 assert.strictEqual(analytics.countSlowRequests({ ms1000_1999: 2, gte30000: 1, gte1000: 3 }), 6, '历史粗桶与新细桶相加');
 assert.strictEqual(analytics.countSlowRequests({ lt100: 9, ms100_499: 3 }), 0, '1 秒以内不得计入慢请求');
 
+// C2. 百分位：历史粗桶无上界，分位落入不可估区间必须返回 null（未知），不得把下界 1000 当上界
+assert.strictEqual(analytics.percentileFromBuckets({ gte1000: 99, ms10000_29999: 1 }, 0.95), null,
+  '99 个粗桶加 1 个 10–30 秒样本的 P95 不可估，必须为未知');
+assert.strictEqual(analytics.percentileFromBuckets({ gte30000: 10 }, 0.95), null, '全部落在 30 秒以上桶时上界未知');
+assert.strictEqual(analytics.percentileFromBuckets({ lt100: 96, gte1000: 4 }, 0.95), 50, 'P95 落在可估桶内不受粗桶影响');
+assert.strictEqual(analytics.percentileFromBuckets({ lt100: 90, ms1000_1999: 10 }, 0.95), 1500, '全细桶时按既有口径返回');
+
 // D. 运行看板真实渲染：分桶文本、样本数/缺失率、版本、历史粗桶单列
 const env = bootFrontendEnv({ html: '<!DOCTYPE html><html><body></body></html>', scripts: ['shared/analytics-catalog.js', 'js/admin-analytics.js'] });
 try {

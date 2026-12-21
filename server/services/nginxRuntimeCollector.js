@@ -93,31 +93,62 @@ async function collectNginxRuntime() {
   const previous = cursorResult.rows[0] && cursorResult.rows[0].cursor_payload || {};
   let offset = Number(previous.offset) || 0;
   let generation = Number(previous.generation) || 0;
+  // 覆盖缺口：轮转/截断造成的旧文件尾部缺失不可追回，必须持续标出；部分解析失败保留到下一次干净读取。
+  let gapKind = ['rotated', 'truncated', 'partial'].includes(previous.gapKind) ? previous.gapKind : '';
+  let gapAt = gapKind ? String(previous.gapAt || '') : '';
+  let gapDetail = gapKind ? String(previous.gapDetail || '') : '';
   let cursorWarning = '';
+  const gapStatus = () => (gapKind === 'rotated' || gapKind === 'truncated' ? 'rotated_gap' : (gapKind === 'partial' ? 'partial' : 'ok'));
+  const gapPayload = () => (gapKind ? { gapKind, gapAt, gapDetail } : {});
+  const setGap = (kind, detail) => { gapKind = kind; gapAt = new Date().toISOString(); gapDetail = detail; };
   if (!previous.fileIdentity) {
     await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
       statusPayload('initialized_at_tail', { fileIdentity: identity, offset: stat.size, generation })));
     return { status: 'initialized_at_tail', processed: 0, offset: stat.size };
   }
-  if (previous.fileIdentity && previous.fileIdentity !== identity) { offset = 0; generation++; cursorWarning = '日志文件已轮转，旧文件尾部未核对'; }
-  if (stat.size < offset) { offset = 0; generation++; cursorWarning = '日志文件被截断，已从新位置继续'; }
+  if (previous.fileIdentity && previous.fileIdentity !== identity) {
+    offset = 0; generation++;
+    setGap('rotated', '日志文件已轮转，旧文件尾部未核对');
+    cursorWarning = gapDetail;
+  }
+  if (stat.size < offset) {
+    offset = 0; generation++;
+    setGap('truncated', '日志文件被截断，已从新位置继续');
+    cursorWarning = gapDetail;
+  }
   if (stat.size === offset) {
+    // 空轮询不得覆盖未消除的缺口状态，也不能把历史解析失败洗成正常。
+    const status = gapStatus();
+    const warning = [gapDetail, previous.lastParseFailures ? `上次有${previous.lastParseFailures}行日志无法解析` : ''].filter(Boolean).join('；');
     await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
-      statusPayload(cursorWarning ? 'rotated_gap' : 'ok', { fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString() }), cursorWarning));
-    return { status: 'ok', processed: 0, offset };
+      statusPayload(status, {
+        fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString(),
+        lastParseFailures: Number(previous.lastParseFailures) || 0, ...gapPayload(),
+      }), warning));
+    return { status, processed: 0, offset };
   }
   const readLength = Math.min(MAX_BYTES, stat.size - offset);
   const buffer = Buffer.alloc(readLength);
-  const fd = fs.openSync(filePath, 'r');
-  let bytesRead;
-  try { bytesRead = fs.readSync(fd, buffer, 0, readLength, offset); } finally { fs.closeSync(fd); }
+  let bytesRead = 0;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try { bytesRead = fs.readSync(fd, buffer, 0, readLength, offset); } finally { fs.closeSync(fd); }
+  } catch (error) {
+    // 文件属性可读但打开/读取失败（如 EACCES）也必须留痕，不能保持上一次的正常状态。
+    console.warn('[site-analytics] Nginx 日志读取失败:', error.message);
+    await recordStatus(statusPayload('unavailable', { statusError: String(error.message || '').slice(0, 160) }));
+    return { status: 'unavailable', processed: 0, offset, error: error.message };
+  }
   const text = buffer.subarray(0, bytesRead).toString('utf8');
   const extracted = extractCompleteLines(text);
   if (!extracted.lineMatches.length) {
+    const status = gapKind ? gapStatus() : 'waiting_for_line';
     await withTransaction(client => nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE,
-      statusPayload('waiting_for_line', { fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString() }),
-      cursorWarning || '日志尚未形成完整行'));
-    return { status: 'waiting_for_line', processed: 0, offset };
+      statusPayload(status, {
+        fileIdentity: identity, offset, generation, lastReadAt: new Date().toISOString(),
+        lastParseFailures: Number(previous.lastParseFailures) || 0, ...gapPayload(),
+      }), gapDetail || cursorWarning || '日志尚未形成完整行'));
+    return { status, processed: 0, offset };
   }
   const selectedText = extracted.selectedText;
   const selectedLines = selectedText.split(/\r?\n/).filter(Boolean);
@@ -131,20 +162,30 @@ async function collectNginxRuntime() {
     if (parsed) { addRow(rows, parsed); processed++; }
     else parseFailures++;
   }
-  if (parseFailures) rows.forEach(row => { row.coverageStatus = 'partial'; });
-  if (parseFailures) cursorWarning = [cursorWarning, `有${parseFailures}行日志无法解析`].filter(Boolean).join('；');
-  const payload = statusPayload(parseFailures ? 'partial' : 'ok', {
+  if (parseFailures) {
+    // 已有轮转/截断缺口时保留其类型（不可追回），否则登记为部分解析缺口。
+    if (gapKind !== 'rotated' && gapKind !== 'truncated') setGap('partial', `有${parseFailures}行日志无法解析`);
+    else gapDetail = [gapDetail, `本次有${parseFailures}行日志无法解析`].filter(Boolean).join('；');
+  } else if (gapKind === 'partial' && processed > 0) {
+    // 后续读到完整解析的新批次才算从部分解析缺口恢复。
+    gapKind = ''; gapAt = ''; gapDetail = '';
+  }
+  const coveragePartial = parseFailures > 0 || gapKind === 'rotated' || gapKind === 'truncated';
+  if (coveragePartial) rows.forEach(row => { row.coverageStatus = 'partial'; });
+  const status = gapStatus();
+  const payload = statusPayload(status, {
     fileIdentity: identity, offset: endOffset, generation, lastReadAt: new Date().toISOString(),
-    lastParseFailures: parseFailures,
+    lastParseFailures: parseFailures, ...gapPayload(),
   });
+  const warning = [gapDetail, parseFailures && gapKind !== 'partial' ? `本次有${parseFailures}行日志无法解析` : ''].filter(Boolean).join('；');
   await withTransaction(async client => {
     await writeRuntimeRows([...rows.values()].map(row => ({ ...row,
       batchId: `nginx:${generation}:${offset}-${endOffset}:${row.bucketStart.toISOString()}:${row.routeKey}`,
       processInstance: 'nginx-collector', sourceFile: path.basename(filePath),
     })), client);
-    await nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE, payload, cursorWarning);
+    await nginxCursorRepository.saveCursor(client, SCOPE_KEY, DATASET_CODE, payload, warning);
   });
-  return { status: 'ok', processed, rows: rows.size, offset: endOffset };
+  return { status, processed, rows: rows.size, offset: endOffset, parseFailures };
 }
 
 module.exports = { parseNginxLine, collectNginxRuntime, extractCompleteLines, statusPayload };

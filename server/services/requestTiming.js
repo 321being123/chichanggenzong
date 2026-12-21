@@ -13,12 +13,14 @@ function current() {
   return storage.getStore() || null;
 }
 
-function add(name, durationMs) {
-  const context = current();
+function addTo(context, name, durationMs) {
   if (!context || !name) return;
   const value = Number(durationMs);
   if (!Number.isFinite(value) || value <= 0) return;
   context.phases[name] = Math.round(((context.phases[name] || 0) + value) * 10) / 10;
+}
+function add(name, durationMs) {
+  addTo(current(), name, durationMs);
 }
 
 function addSince(name, startedAt) {
@@ -43,6 +45,17 @@ function begin(req, res, next) {
   storage.run(context, function () { next(); });
 }
 
+// 记录一段异步操作的耗时（成功或失败都计入），失败时照常抛出原错误。
+async function measure(name, fn) {
+  if (!current()) return fn();
+  const started = nowMs();
+  try {
+    return await fn();
+  } finally {
+    addSince(name, started);
+  }
+}
+
 function summary(context) {
   try {
     if (!context || !Number.isFinite(context.startedAt)) return null;
@@ -57,4 +70,4 @@ function summary(context) {
   }
 }
 
-module.exports = { nowMs, current, add, addSince, begin, summary };
+module.exports = { nowMs, current, add, addTo, addSince, measure, begin, summary };

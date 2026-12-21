@@ -26,10 +26,28 @@ const invalidProps = analytics.sanitizeEvent({
   event_id: 'perf-event-0002', event_name: 'perf_timing', page_key: 'feedback.list',
   properties: { flow: 'password_input', click_to_request: '999999', request_to_response: '12345' },
 });
-assert.ok(!invalidProps.error, '属性非法只丢属性，不拒绝整个事件');
-assert.strictEqual(invalidProps.properties.flow, undefined, '非白名单流程应丢弃');
-assert.strictEqual(invalidProps.properties.click_to_request, undefined, '非白名单档位应丢弃');
-assert.strictEqual(invalidProps.properties.request_to_response, undefined, '伪造档位应丢弃');
+assert.ok(invalidProps.error, '非法流程与档位必须拒绝，不能以空属性入库');
+const noStage = analytics.sanitizeEvent({
+  event_id: 'perf-event-0003', event_name: 'perf_timing', page_key: 'feedback.list',
+  properties: { flow: 'feedback_submit' },
+});
+assert.ok(noStage.error, '只有流程没有任何档位必须拒绝');
+const badStage = analytics.sanitizeEvent({
+  event_id: 'perf-event-0004', event_name: 'perf_timing', page_key: 'feedback.list',
+  properties: { flow: 'feedback_submit', click_to_request: '300_1000', request_to_response: '999999' },
+});
+assert.ok(badStage.error, '任一档位不在白名单必须拒绝');
+const topLevelMs = analytics.sanitizeEvent({
+  event_id: 'perf-event-0005', event_name: 'perf_timing', page_key: 'feedback.list',
+  duration_ms: 1234, properties: { flow: 'feedback_submit', click_to_request: '300_1000' },
+});
+assert.ok(topLevelMs.error, '顶层 duration_ms 精确耗时必须拒绝');
+const topLevelSpan = analytics.sanitizeEvent({
+  event_id: 'perf-event-0006', event_name: 'perf_timing', page_key: 'feedback.list',
+  started_at: new Date().toISOString(), ended_at: new Date().toISOString(),
+  properties: { flow: 'feedback_submit', click_to_request: '300_1000' },
+});
+assert.ok(topLevelSpan.error, '顶层起止时间必须拒绝');
 
 // B. 遥测脚本：档位边界、属性构造
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/?main=feedback', runScripts: 'outside-only' });

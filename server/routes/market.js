@@ -33,15 +33,35 @@ router.get('/market-state', requireLogin, asyncHandler(async (req, res) => {
 }));
 
 // 普通读取走最近有效缓存；港股交易时段的持仓刷新才显式请求实时汇率。
-const { getCurrentFxRate, ensureRealtimeHkRate, isHkTradingTime } = require('../jobs/hkRate');
+const { getCurrentFxRateSnapshot, ensureRealtimeHkRate, isHkTradingTime } = require('../jobs/hkRate');
 const { waitWithBudget, createInFlightMerger } = require('../services/interactiveBudget');
 // 交互等待预算：实时汇率超过该时长仍未确认就先返回最近确认值，并标明更新中；共享请求继续执行，不因单个请求超时取消。
 const HK_RATE_INTERACTIVE_WAIT_MS = Math.min(Math.max(Number(process.env.HK_RATE_INTERACTIVE_WAIT_MS) || 1500, 100), 10000);
 const hkRateInflight = createInFlightMerger();
+const SHANGHAI_DATE_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
+function fakeRateNotice() {
+  // 不再用 0.868 兼容值冒充已确认汇率：没有可用快照时明确返回 confirmed=false 且 rate=null。
+  return { rate: null, source: 'none', realtime: false, updating: false, confirmed: false, rateDate: null, fetchedAt: null };
+}
+async function cachedRatePayload(extra) {
+  const snapshot = await getCurrentFxRateSnapshot().catch(() => null);
+  if (!snapshot || !(snapshot.rate > 0)) return Object.assign(fakeRateNotice(), extra || {});
+  const today = SHANGHAI_DATE_FMT.format(new Date());
+  return Object.assign({
+    rate: snapshot.rate,
+    source: 'global_cache',
+    realtime: false,
+    updating: false,
+    confirmed: true,
+    stale: String(snapshot.rateDate || '') !== today,
+    rateDate: snapshot.rateDate || null,
+    fetchedAt: snapshot.fetchedAt || null,
+  }, extra || {});
+}
 router.get('/hkrate', requireLogin, asyncHandler(async (req, res) => {
   const realtimeRequested = String(req.query.realtime || '') === '1';
   if (realtimeRequested && await isHkTradingTime(new Date(), { allowUnknown: true })) {
-    const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    const shanghaiDay = SHANGHAI_DATE_FMT.format(new Date());
     const outcome = await waitWithBudget(
       hkRateInflight.run(`HKD:CNY:realtime:${shanghaiDay}`, () => ensureRealtimeHkRate()),
       HK_RATE_INTERACTIVE_WAIT_MS
@@ -52,16 +72,16 @@ router.get('/hkrate', requireLogin, asyncHandler(async (req, res) => {
         source: 'realtime_cache',
         realtime: true,
         updating: false,
+        confirmed: true,
+        stale: false,
         rateDate: outcome.value.rateDate || null,
         fetchedAt: outcome.value.fetchedAt || null,
       });
     }
-    // 未在交互预算内确认或实时源失败：立即返回最近确认值并标明是否仍在后台更新，不能阻断估值与页面刷新。
-    const cached = await getCurrentFxRate();
-    return res.json({ rate: cached || 0.868, source: 'global_cache', realtime: false, updating: outcome.pending === true });
+    // 未在交互预算内确认或实时源失败：立即返回最近确认值并标明是否仍在后台更新，不阻断估值与页面刷新。
+    return res.json(await cachedRatePayload({ updating: outcome.pending === true }));
   }
-  const rate = await getCurrentFxRate();
-  res.json({ rate: rate || 0.868, source: 'global_cache', realtime: false, updating: false });
+  res.json(await cachedRatePayload());
 }));
 
 // 指数K线数据代理（多源：A股三指数走新浪，恒生走腾讯 web.ifzq 历史日K）

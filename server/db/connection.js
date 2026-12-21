@@ -109,14 +109,27 @@ function instrumentTimedClient(client) {
   try { client.__requestTimingWrapped = true; } catch (_) {}
   return client;
 }
-const originalPoolConnect = pool.connect.bind(pool);
-pool.connect = function timedPoolConnect(...args) {
-  if (typeof args[0] === 'function' || requestTiming.current() === null) return originalPoolConnect(...args);
-  const started = requestTiming.nowMs();
-  return originalPoolConnect(...args).then((client) => {
-    requestTiming.addSince('dbWait', started);
-    return instrumentTimedClient(client);
-  });
-};
+// 池替身未必提供 connect（既有 FakePool 只给 query）：仅对真实具备该方法的池安装包装。
+// 同时覆盖回调式 connect（pool.query 内部走此路径）与 Promise 式 connect，确保连接池等待计入 dbWait。
+if (pool && typeof pool.connect === 'function') {
+  const originalPoolConnect = pool.connect.bind(pool);
+  pool.connect = function timedPoolConnect(...args) {
+    const context = requestTiming.current();
+    if (context === null) return originalPoolConnect(...args);
+    const callback = typeof args[0] === 'function' ? args[0] : null;
+    const started = requestTiming.nowMs();
+    if (callback) {
+      return originalPoolConnect(function (error, client, done) {
+        requestTiming.addTo(context, 'dbWait', requestTiming.nowMs() - started);
+        if (client) instrumentTimedClient(client);
+        return callback(error, client, done);
+      });
+    }
+    return originalPoolConnect(...args).then((client) => {
+      requestTiming.addTo(context, 'dbWait', requestTiming.nowMs() - started);
+      return instrumentTimedClient(client);
+    });
+  };
+}
 
 module.exports = { pool, crypto, fs, path, DATA_DIR, DEFAULT_FEE_SETTINGS };

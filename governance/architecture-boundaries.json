@@ -2142,6 +2142,20 @@
       "batch": 3,
       "status": "registered",
       "note": "service_legacy 存量终态归位：反馈待办轮次与收件编排，0 SQL（SQL 在 feedbackTodoRepository）"
+    },
+    {
+      "path": "server/services/requestTiming.js",
+      "role": "infrastructure",
+      "batch": 4,
+      "status": "registered",
+      "note": "请求内分段计时上下文（AsyncLocalStorage）：middleware、连接池与外部调用守卫共用，0 SQL、0 外采"
+    },
+    {
+      "path": "server/services/interactiveBudget.js",
+      "role": "shared_pure",
+      "batch": 4,
+      "status": "registered",
+      "note": "交互等待预算与同键在途请求合并的纯工具，0 SQL、0 外采"
     }
   ],
   "globalContracts": {

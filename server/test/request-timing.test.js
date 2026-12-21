@@ -66,4 +66,64 @@ assert.strictEqual(accessLine.phases.db, 15, '慢请求访问日志必须附带 
 assert.strictEqual(accessLine.phases.session, 2, '慢请求访问日志必须附带 session 阶段');
 assert.strictEqual(accessLine.aborted, false);
 
-console.log('request-timing: 上下文累计、断开标记与访问日志阶段摘要通过');
+// E. 客户端断开（未 finish 直接 close）：必须留下且只留下 1 条访问日志，标记 aborted
+{
+  const dReq = { headers: {}, method: 'GET', path: '/api/demo', ip: '127.0.0.1', id: 'rid-timing-4' };
+  const dRes = Object.assign(new EventEmitter(), { statusCode: 200, getHeader: () => undefined });
+  let store = null;
+  timing.begin(dReq, dRes, function () { store = timing.current(); });
+  accessLog(dReq, dRes, () => {});
+  const out = [];
+  const olog = console.log; const oerr = console.error;
+  console.log = function (tag, line) { out.push({ tag, line }); };
+  console.error = function (tag, line) { out.push({ tag, line }); };
+  try {
+    dRes.emit('close');
+    dRes.emit('close');
+    dRes.emit('finish');
+  } finally { console.log = olog; console.error = oerr; }
+  const lines = out.map(x => x.tag === '[access]' && JSON.parse(x.line)).filter(Boolean);
+  assert.strictEqual(lines.length, 1, '断开请求必须且只能结算一次访问日志');
+  assert.strictEqual(lines[0].aborted, true, '断开请求的访问日志必须标记 aborted');
+  assert.strictEqual(lines[0].rid, 'rid-timing-4');
+  assert.strictEqual(store.aborted, true, '请求上下文同步标记 aborted');
+}
+
+// F. 正常 finish 后再 close 也只结算一次
+{
+  const nReq = { headers: {}, method: 'GET', path: '/api/demo', ip: '127.0.0.1', id: 'rid-timing-5' };
+  const nRes = Object.assign(new EventEmitter(), { statusCode: 200, getHeader: () => undefined });
+  timing.begin(nReq, nRes, function () {});
+  accessLog(nReq, nRes, () => {});
+  const out = [];
+  const olog = console.log; const oerr = console.error;
+  console.log = function (tag, line) { out.push({ tag, line }); };
+  console.error = function (tag, line) { out.push({ tag, line }); };
+  try {
+    nRes.emit('finish');
+    nRes.emit('close');
+  } finally { console.log = olog; console.error = oerr; }
+  const lines = out.map(x => x.tag === '[access]' && JSON.parse(x.line)).filter(Boolean);
+  assert.strictEqual(lines.length, 1, 'finish 后 close 不得重复记录访问日志');
+  assert.strictEqual(lines[0].aborted, false, '正常结束不得标记 aborted');
+}
+
+// G. measure 记录异步阶段并在失败时照常抛出（取源抛错仍留痕）
+(async () => {
+  let recorded = null;
+  await new Promise((resolve, reject) => {
+    timing.begin({ headers: {}, method: 'GET', path: '/api/guard', id: 'rid-timing-6' }, new EventEmitter(), async () => {
+      try {
+        await timing.measure('source', async () => { await new Promise(r => setTimeout(r, 15)); throw new Error('upstream boom'); });
+        reject(new Error('应抛出原错误'));
+      } catch (e) {
+        if (e.message !== 'upstream boom') return reject(e);
+        recorded = timing.summary(timing.current());
+        resolve();
+      }
+    });
+  });
+  assert.ok(recorded.phases.source >= 10, '取源抛错时 source 阶段仍必须记录，实际 ' + JSON.stringify(recorded.phases));
+  assert.ok(timing.measure('x', async () => 42) instanceof Promise, '无请求上下文时 measure 透传 Promise');
+  console.log('request-timing: 上下文累计、断开标记、单次结算、失败留痕与访问日志阶段摘要通过');
+})().catch((e) => { console.error(e); process.exit(1); });

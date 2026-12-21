@@ -377,8 +377,10 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
   const name = req.params.name;
   if (String(req.query.scope || '').toLowerCase() === 'summary') {
     const summary = await loadAccountSummary(req.session.user, name);
-    if (applyPrivateCache(req, res, [req.session.user, name, summary.version, summary.posVersion,
-      summary.tradeVersion, summary.navVersion, summary.cashflowVersion].join('|'))) return;
+    // 12.3 B：摘要响应还包含行情/汇率/业务日决定的统一估值结果，账户分版本不能覆盖这些变化。
+    // 直接以完整响应内容生成私有 ETag：任何字段（报价、汇率、日期、估值、现金、版本）变化都会失效，内容不变仍可 304。
+    const versionBasis = 'summary|' + JSON.stringify(summary);
+    if (applyPrivateCache(req, res, versionBasis)) return;
     return res.json(summary);
   }
   const result = await loadAccountData(req.session.user, name);

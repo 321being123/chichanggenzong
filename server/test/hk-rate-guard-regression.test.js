@@ -22,8 +22,9 @@ assert.ok(
 assert.ok(/errorCode:\s*e\.code/.test(hkRate) && /recoverAt:\s*e\.recoverAt/.test(hkRate),
   '真实上游限流熔断必须保留错误码和恢复时间');
 assert.ok(/ensureRealtimeHkRate/.test(marketRoute) && /realtimeRequested/.test(marketRoute)
-  && /const rate = await getCurrentFxRate\(\)/.test(marketRoute),
-  '汇率页面接口必须区分盘中实时刷新和普通缓存读取');
+  && /getCurrentFxRateSnapshot\(\)/.test(marketRoute) && /cachedRatePayload/.test(marketRoute)
+  && !/rate \|\| 0\.868/.test(marketRoute),
+  '汇率页面接口必须区分盘中实时刷新和普通缓存读取，且不得用 0.868 兜底冒充已确认汇率');
 assert.ok(/getCurrentFxRate\(\)/.test(positionRoute) && !/ensureHkRate\(\)/.test(positionRoute),
   '持仓对比必须只读汇率缓存，不能触发外部刷新');
 assert.ok(/getCurrentFxRateSnapshot\(\)/.test(hkRate) && /FRESH_RATE_MS/.test(hkRate)

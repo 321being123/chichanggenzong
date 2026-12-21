@@ -380,20 +380,23 @@ async function withExternalCallGuard(source, dataset, businessDate, fn, circuitS
       // 内部最小间隔/并发占用只等待数据库给出的恢复时间；不执行请求、开熔断或猜测额度。
       // 真实接口分钟/日额度仍交给任务持久化等待，任务超时由现有 Runner 兜底。
       const guardWaitStarted = requestTiming.current() ? requestTiming.nowMs() : null;
-      while (!guardResult) {
-        try {
-          guardResult = await consumeExternalCall(source, dataset, lock.client, guardOptions.circuitSource, guardOptions);
-        } catch (error) {
-          const recoverAt = new Date(error.recoverAt || '').getTime();
-          if (error.code !== 'BUDGET_WAIT' || !['interval', 'concurrency'].includes(error.budgetWindow)
-            || !Number.isFinite(recoverAt)) throw error;
-          await new Promise(resolve => setTimeout(resolve, Math.max(recoverAt - Date.now(), 1)));
+      try {
+        while (!guardResult) {
+          try {
+            guardResult = await consumeExternalCall(source, dataset, lock.client, guardOptions.circuitSource, guardOptions);
+          } catch (error) {
+            const recoverAt = new Date(error.recoverAt || '').getTime();
+            if (error.code !== 'BUDGET_WAIT' || !['interval', 'concurrency'].includes(error.budgetWindow)
+              || !Number.isFinite(recoverAt)) throw error;
+            await new Promise(resolve => setTimeout(resolve, Math.max(recoverAt - Date.now(), 1)));
+          }
         }
+      } finally {
+        // 排队等待与取源都要记录，失败/抛错时同样计入，不能只统计成功路径。
+        if (guardWaitStarted !== null) requestTiming.addSince('guardWait', guardWaitStarted);
       }
-      if (guardWaitStarted !== null) requestTiming.addSince('guardWait', guardWaitStarted);
-      const sourceStarted = requestTiming.current() ? requestTiming.nowMs() : null;
-      const result = await fn(lock.client, guardResult);
-      if (sourceStarted !== null) requestTiming.addSince('source', sourceStarted);
+      // 取源失败/抛错时同样记录 source 阶段，便于解释失败请求慢在哪一段。
+      const result = await requestTiming.measure('source', () => fn(lock.client, guardResult));
       // 恢复探测成功后立即关闭对应熔断；否则下一次同来源请求会继续被旧熔断拦截。
       if (guardResult && guardResult.probeToken) {
         await closeExternalCircuit(

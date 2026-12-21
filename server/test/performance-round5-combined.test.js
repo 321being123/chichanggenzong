@@ -21,6 +21,7 @@ const returnsCode = returnsSource.slice(returnsSource.indexOf('function applyNav
 const TODAY = '2026-12-21';
 const YESTERDAY = '2026-12-20';
 const T1 = TODAY + 'T01:00:00Z';
+const T_SAVE = TODAY + 'T01:30:00Z';
 const T2 = TODAY + 'T02:00:00Z';
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
@@ -75,7 +76,7 @@ function savedReceipt(token, perf) {
     receipt: {
       status: 'saved', date: TODAY,
       versions: { version: 8, navVersion: 5, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
-      row: { date: TODAY, nav: 1.088, totalAsset: 217.6, invested: 200, diagnostics: { receiptToken: token } },
+      row: { date: TODAY, nav: 1.088, totalAsset: 217.6, invested: 200, snapshot_at: T_SAVE, diagnostics: { receiptToken: token } },
       totalAssetComplete: true,
       performanceHistory: perf || [perfRow(YESTERDAY, 1, 200), perfRow(TODAY, 1.088, 217.6)],
     },
@@ -197,7 +198,7 @@ function boot(options) {
           return jsonResponse(200, { ok: true, receipt: {
             // 单日回执读取时版本已是保存后的 8/5；当日保存行仍是 1.0880/217.60
             status: 'present', versions: { version: 8, navVersion: 5 },
-            row: { date: TODAY, nav: 1.088, totalAsset: 217.6, invested: 200, diagnostics: { receiptToken: issuedToken } },
+            row: { date: TODAY, nav: 1.088, totalAsset: 217.6, invested: 200, snapshot_at: T_SAVE, diagnostics: { receiptToken: issuedToken } },
           } });
         }
         return { error: 'unexpected', status: 0 };

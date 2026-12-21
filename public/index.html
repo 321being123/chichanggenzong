@@ -2063,6 +2063,7 @@ async function loadAccountSummary(accountName) {
     if (!r.ok) throw new Error('账户摘要读取失败');
     var summary = await r.json();
     if (!summary || !Array.isArray(summary.positions)) throw new Error('账户摘要格式错误');
+    var summaryBasisAt = summary.hkRateFetchedAt || null;
     // F-10：账户已切换或已发起完整读取时，旧摘要响应不得覆盖当前数据。
     if (!summaryStillCurrent()) return data;
     data = summary;
@@ -2086,6 +2087,7 @@ async function loadAccountSummary(accountName) {
     });
     if (typeof adoptServerHkSnapshot === 'function') adoptServerHkSnapshot(data);
     if (!data.hkRate) data.hkRate = 0.868;
+    data._valuationBasisFetchedAt = summaryBasisAt;
     markDataStateAdvanced();
     return data;
   } catch (e) {
@@ -2120,6 +2122,7 @@ async function loadData(accountName, options) {
       identity === (typeof accountIdentity === 'string' ? accountIdentity : '');
   }
   var loadSucceeded = false;
+  var receivedBasisAt = null;
   try {
     const r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}`));
     if (!r || !r.ok) throw new Error('账户数据读取失败（' + (r && r.status) + '）');
@@ -2127,6 +2130,7 @@ async function loadData(accountName, options) {
     if (!received || typeof received !== 'object' || !Array.isArray(received.positions)) {
       throw new Error('账户数据格式错误');
     }
+    receivedBasisAt = received.hkRateFetchedAt || null;
     if (!currentLoad()) {
       // 严格模式调用方（按需完整加载/持仓回退）必须收到“已被取代”的错误，不能把旧账户数据当成新结果。
       if (strict) { var staleLoad = new Error('账户数据读取已被更新的请求取代'); staleLoad.staleAccountLoad = true; throw staleLoad; }
@@ -2259,6 +2263,10 @@ async function loadData(accountName, options) {
   }
   markDataStateAdvanced();
   lastFullReadStateSeq = dataStateSeq;
+  if (data) {
+    data._valuationBasisFetchedAt = receivedBasisAt;
+    if (Array.isArray(data.performanceHistory)) data._performanceBasisFetchedAt = receivedBasisAt;
+  }
   return data;
 }
 
@@ -2292,6 +2300,7 @@ async function loadHoldingsData(accountName) {
       var received = await r.json();
       if (!currentLoad()) throw supersededError();
       if (!received || !Array.isArray(received.positions)) throw new Error('持仓数据格式错误');
+      var holdingsBasisAt = received.hkRateFetchedAt || null;
       received.positions.forEach(function (p) {
         if (p.price != null) p.price = Number(p.price);
         if (p.quantity != null) p.quantity = Number(p.quantity);
@@ -2339,6 +2348,7 @@ async function loadHoldingsData(accountName) {
       dataNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
       dataCashVersion = (data && typeof data.cashflowVersion === 'number') ? data.cashflowVersion : 0;
       if (typeof adoptServerHkSnapshot === 'function') adoptServerHkSnapshot(data);
+      data._valuationBasisFetchedAt = holdingsBasisAt;
       if (!data.hkRate) data.hkRate = 0.868;
       if (!data.cashType) data.cashType = '现金';
       if (!data.cashSubtype) data.cashSubtype = '现金';
@@ -2462,6 +2472,8 @@ function refreshDataFromServer(respData) {
   data = respData;
   syncDataVersions(respData);
   restorePriceChangeMap();
+  data._valuationBasisFetchedAt = respData.hkRateFetchedAt || null;
+  if (Array.isArray(respData.performanceHistory)) data._performanceBasisFetchedAt = respData.hkRateFetchedAt || null;
   markDataStateAdvanced();
   lastFullReadStateSeq = -1;
 }

@@ -264,14 +264,21 @@ function navReceiptStaleness(versions, startStateSeq) {
   return { stale: true, olderVersion: false };
 }
 
-// 页面当前汇率抓取时间晚于保存快照生成时间 => 页面当前估值/派生业绩比保存时更新，
-// 即使回执版本号更高也只合并已保存历史行，不得用保存时快照覆盖当前资产或业绩。
-function pageValuationNewerThanReceipt(row) {
-  if (!data || !row) return false;
+// 第九轮：区分“已取得新汇率”“已取得对应新估值”“已取得对应新业绩”。
+// 只有真正由服务端读取落页的估值/业绩基准时间（loadData/持仓/摘要/刷新响应写入的 _*BasisFetchedAt）
+// 晚于保存快照时间，才说明页面拥有比保存时更新的估值或业绩；仅汇率接口刷新了 hkRateFetchedAt 而配套读取失败，
+// 不得据此忽略有效保存回执中的历史净值与业绩。
+function receiptBasisFreshness(row) {
+  if (!data || !row) return { comparable: false, valuationNewer: false, performanceNewer: false };
   var snapshotAt = Date.parse(row.snapshot_at || '');
-  var rateAt = Date.parse(data.hkRateFetchedAt || '');
-  if (!Number.isFinite(snapshotAt) || !Number.isFinite(rateAt)) return false;
-  return rateAt > snapshotAt;
+  if (!Number.isFinite(snapshotAt)) return { comparable: false, valuationNewer: false, performanceNewer: false };
+  var valAt = Date.parse(data._valuationBasisFetchedAt || '');
+  var perfAt = Date.parse(data._performanceBasisFetchedAt || '');
+  return {
+    comparable: true,
+    valuationNewer: Number.isFinite(valAt) && valAt > snapshotAt,
+    performanceNewer: Number.isFinite(perfAt) && perfAt > snapshotAt
+  };
 }
 
 // 精简回执只包含当天净值行；按本次操作应有的版本增量判断是否混入其他窗口的历史净值修改：
@@ -388,14 +395,15 @@ async function recordNav(retried, receiptToken) {
                 syncDataVersions(rec.versions || rec, { syncData: true, scope: 'nav' });
                 applyNavReceiptRow(data, rec.row);
                 if (rec.versions) markNavHistoryStaleIfVersionJump(prevOfflineNavVersion, rec.versions.navVersion, 1);
-                // 保存期间页面已有更新的估值读取（或页面汇率快照晚于保存快照）时，当前资产不能被保存快照回退；
-                // 历史保存行仍按回执合并。
-                var offlinePageNewer = offlineStale.stale || pageValuationNewerThanReceipt(rec.row);
-                if (!offlinePageNewer && data.totalAssetComplete !== false && rec.row.totalAsset != null) {
+                // 保存期间页面已有更新的估值/业绩读取时，对应部分不能被保存时历史快照回退；未取得新业绩时仍采纳回执/补行。
+                var offlineBasis = receiptBasisFreshness(rec.row);
+                var protectOfflineValuation = offlineStale.stale || offlineBasis.valuationNewer;
+                var protectOfflinePerformance = offlineBasis.performanceNewer || (!offlineBasis.comparable && offlineStale.stale);
+                if (!protectOfflineValuation && data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                   data.totalAsset = Number(rec.row.totalAsset);
                   if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
                 }
-                if (offlinePageNewer && data) {
+                if ((protectOfflineValuation || protectOfflinePerformance) && data) {
                   data._navHistoryNeedsReload = true;
                   data._performanceHistoryStale = true;
                 }
@@ -420,7 +428,7 @@ async function recordNav(retried, receiptToken) {
                   data._navHistoryNeedsReload = true;
                   data._performanceHistoryStale = true;
                 }
-                if (!reloadedCanonical && !offlinePageNewer) syncPerformanceHistoryFromReceipt(rec.row);
+                if (!reloadedCanonical && !protectOfflinePerformance) syncPerformanceHistoryFromReceipt(rec.row);
                 rerenderAfterNavReceipt();
               }
               showToast('网络中断，已核对本次今日净值已保存');
@@ -495,9 +503,16 @@ async function recordNav(retried, receiptToken) {
           var stateExpectedDelta = rc.status === 'saved' ? 1 : (rc.status === 'skipped_protected' ? 0 : null);
           if (stateExpectedDelta != null) markNavHistoryStaleIfVersionJump(prevStateNavVersion, rc.versions.navVersion, stateExpectedDelta);
         }
-        // 当日保存行是已确认的历史快照；当前总资产估值、派生业绩以保存期间已落到页面的更新读取为准。
+        // 当日保存行是已确认的历史快照；当前总资产估值以保存期间已落到页面的更新读取为准，
+        // 只有页面业绩本身已由更新的完整读取刷新时才保留，否则采纳回执携带的业绩（随后仍补读权威结果）。
         if (rc.row) applyNavReceiptRow(data, rc.row);
         if (rc.status === 'skipped_protected') showToast('券商导入快照已锁定，今日净值未被覆盖');
+        var stateBasis = receiptBasisFreshness(rc.row);
+        var protectStatePerformance = stateBasis.performanceNewer || (!stateBasis.comparable && receiptStale.stale);
+        if (!protectStatePerformance) {
+          if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
+          if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
+        }
         if (data) {
           data._navHistoryNeedsReload = true;
           data._performanceHistoryStale = true;
@@ -515,8 +530,13 @@ async function recordNav(retried, receiptToken) {
         rerenderAfterNavReceipt();
         return;
       }
-      // 回执版本虽新，但页面当前汇率快照晚于保存快照：只采纳已保存历史行与版本号，当前估值/业绩以页面较新快照为准并重读权威数据。
-      if (pageValuationNewerThanReceipt(rc.row)) {
+      // 回执版本虽新，但页面已有由服务端读取落页且晚于保存快照的估值/业绩：
+      // 对应较新部分保留页面结果；页面尚未取得新业绩时仍采纳回执携带的业绩，随后补读权威数据对齐。
+      // 受保护跳过（skipped_protected）没有写入任何新快照，不走本保护分支，避免每次刷新重复完整读取。
+      var normalBasis = receiptBasisFreshness(rc.row);
+      var protectNormalValuation = rc.status !== 'skipped_protected' && normalBasis.valuationNewer;
+      var protectNormalPerformance = rc.status !== 'skipped_protected' && normalBasis.performanceNewer;
+      if (protectNormalValuation || protectNormalPerformance) {
         var prevNewerPageNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
         if (rc.versions) {
           syncDataVersions(rc.versions, { syncData: true, scope: 'nav' });
@@ -524,11 +544,29 @@ async function recordNav(retried, receiptToken) {
           if (newerPageExpectedDelta != null) markNavHistoryStaleIfVersionJump(prevNewerPageNavVersion, rc.versions.navVersion, newerPageExpectedDelta);
         }
         if (rc.row) applyNavReceiptRow(data, rc.row);
-        if (rc.status === 'skipped_protected') showToast('券商导入快照已锁定，今日净值未被覆盖');
+        if (!protectNormalValuation) {
+          if (rc.valuationComplete != null && data.valuation && typeof data.valuation === 'object') {
+            data.valuation = Object.assign({}, data.valuation, { complete: rc.valuationComplete !== false });
+          }
+          if (rc.totalAssetComplete != null) data.totalAssetComplete = rc.totalAssetComplete !== false;
+          if (rc.totalAssetComplete !== false && rc.row && rc.row.totalAsset != null) {
+            data.totalAsset = Number(rc.row.totalAsset);
+            if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+          }
+        }
+        if (!protectNormalPerformance) {
+          if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
+          if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
+        }
         if (data) {
-          data._navHistoryNeedsReload = true;
+          if (protectNormalValuation) data._navHistoryNeedsReload = true;
           data._performanceHistoryStale = true;
-          if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+          if (data.navAttribution && protectNormalValuation) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+        }
+        if (typeof TOTAL_ASSET !== 'undefined') {
+          var _newerSyncTotal = data.totalAsset != null ? Number(data.totalAsset)
+            : (data.totalAssetPartial != null ? Number(data.totalAssetPartial) : null);
+          if (_isFiniteNumber(_newerSyncTotal)) TOTAL_ASSET = _newerSyncTotal;
         }
         if (typeof loadData === 'function') {
           try {

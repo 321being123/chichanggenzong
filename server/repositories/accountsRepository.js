@@ -94,6 +94,16 @@ async function readAccountBroker(params, tx) {
   return rows[0] || null;
 }
 
+async function listRecentNavDates(params, tx) {
+  const db = tx || pool;
+  const { rows } = await db.query(
+    `SELECT to_char(nav_date, 'YYYY-MM-DD') AS date FROM nav_history
+      WHERE username=$1 AND account_name=$2 ORDER BY nav_date DESC LIMIT $3`,
+    [params.username, params.accountName, Number(params.limit) || 2]
+  );
+  return rows;
+}
+
 async function listDailyPricesAt(params, tx) {
   const runner = tx || pool;
   const { rows } = await runner.query(
@@ -249,6 +259,7 @@ module.exports = {
   listCashFlows,
   listCashIncomePending,
   listDailyPricesAt,
+  listRecentNavDates,
   listDailyPricesByCode,
   listHkdCnyRateRows,
   listHkdCnyRatesUntil,

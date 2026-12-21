@@ -174,7 +174,9 @@ function switchMain(main, noPushState, bondSub) {
       if (window.HoldingsReview && typeof window.HoldingsReview.initHoldingsEntry === 'function') {
         window.HoldingsReview.initHoldingsEntry();
       }
-      var ready2 = window.accountDataReady || Promise.resolve();
+      var ready2 = (typeof window.ensureFullAccountData === 'function')
+        ? window.ensureFullAccountData()
+        : (window.accountDataReady || Promise.resolve());
       ready2.then(function () {
         if (typeof renderAll === 'function') renderAll();
         return doAutoRefresh();

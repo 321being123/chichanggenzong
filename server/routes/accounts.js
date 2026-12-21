@@ -8,7 +8,7 @@ const asyncHandler = require('../middleware/async');
 const { requireLogin, assertOwnership, requirePermission } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
 const { validateAccountData, isValidAccountName } = require('../middleware/validate');
-const { loadUser, updateUserAccounts, loadAccountData, loadAccountSummary, saveAccountData, migrateToStructured, syncUserAccounts, loadBrokers, isValidBroker, getAccountBrokers, updateAccountBroker, backupNavHistory, restoreNavHistory, clearNavHistory, deleteAccountData, renameAccountData, upsertNav } = require('../db');
+const { loadUser, updateUserAccounts, loadAccountData, loadAccountSummary, saveAccountData, migrateToStructured, syncUserAccounts, loadBrokers, isValidBroker, getAccountBrokers, updateAccountBroker, backupNavHistory, restoreNavHistory, clearNavHistory, deleteAccountData, renameAccountData, upsertNav, readNavSaveReceipt } = require('../db');
 const { round } = require('../db/util');
 const { buildPositionExport } = require('../services/positionExport');
 const { withTransaction } = require('../db/transaction');
@@ -373,17 +373,9 @@ router.post('/accounts/:name/cash-income/pending/:key',requireLogin,asyncHandler
   res.json({ok:true,result});
 }));
 
-router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
-  const name = req.params.name;
-  if (String(req.query.scope || '').toLowerCase() === 'summary') {
-    const summary = await loadAccountSummary(req.session.user, name);
-    // 12.3 B：摘要响应还包含行情/汇率/业务日决定的统一估值结果，账户分版本不能覆盖这些变化。
-    // 直接以完整响应内容生成私有 ETag：任何字段（报价、汇率、日期、估值、现金、版本）变化都会失效，内容不变仍可 304。
-    const versionBasis = 'summary|' + JSON.stringify(summary);
-    if (applyPrivateCache(req, res, versionBasis)) return;
-    return res.json(summary);
-  }
-  const result = await loadAccountData(req.session.user, name);
+// 12.3 B：持仓展示附加信息（券商单位、当前涨跌、转债估值对照、昨收价），完整读取与持仓精简投影共用。
+async function attachHoldingViewExtras(req, name, result) {
+  if (!result || !Array.isArray(result.positions)) return result;
   // 附加券商信息（供前端判断交易数量单位转换：华泰等券商上交所债券以「手」录入需×10）
   const brokerRow = await accountsRepository.readAccountBroker({ username: req.session.user, accountName: name });
   if (brokerRow) {
@@ -391,7 +383,7 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     result._brokerImportUnit = brokerRow.import_unit || 'sheet';
   }
   // 附加当前行情涨跌幅（异步，不阻塞返回）
-  if (result.positions && result.positions.length > 0) {
+  if (result.positions.length > 0) {
     result.changes = {};
     const codes = result.positions.map(p => p.code).filter(Boolean);
     // 按各市场自身交易日历分别取涨跌：内地休市、香港开市时仍取港股行情；
@@ -422,8 +414,14 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     // 附加真实昨收价（取自 daily_prices 上一交易日），供前端拆分「股价影响」时消除行情涨跌幅精度误差
     try {
       const today = todayCN();
-      const navs = result.navHistory || [];
-      const previousDate = navs.length >= 2 ? String(navs[navs.length - 2].date).slice(0, 10) : null;
+      const navs = Array.isArray(result.navHistory) ? result.navHistory : [];
+      let previousDate = navs.length >= 2 ? String(navs[navs.length - 2].date).slice(0, 10) : null;
+      if (navs.length < 2) {
+        try {
+          const recent = await accountsRepository.listRecentNavDates({ username: req.session.user, accountName: name, limit: 2 });
+          if (recent[1]) previousDate = recent[1].date;
+        } catch (_) {}
+      }
       const prevRows = await accountsRepository.listDailyPricesAt({
         username: req.session.user, accountName: name, date: previousDate || today, codes,
       });
@@ -436,6 +434,37 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
       result.previousPrices = {};
     }
   }
+  return result;
+}
+
+router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
+  const name = req.params.name;
+  const scope = String(req.query.scope || '').toLowerCase();
+  if (scope === 'summary') {
+    const summary = await loadAccountSummary(req.session.user, name);
+    // 12.3 B：摘要响应还包含行情/汇率/业务日决定的统一估值结果，账户分版本不能覆盖这些变化。
+    // 直接以完整响应内容生成私有 ETag：任何字段（报价、汇率、日期、估值、现金、版本）变化都会失效，内容不变仍可 304。
+    const versionBasis = 'summary|' + JSON.stringify(summary);
+    if (applyPrivateCache(req, res, versionBasis)) return;
+    return res.json(summary);
+  }
+  // 12.3 B 持仓精简投影：只返回持仓、统一估值、现金、参考价、涨跌、版本与来源证据，
+  // 不读取交易明细、完整净值历史、指数历史，也不计算归因与历史业绩；历史图与归因由完整读取按需补齐。
+  if (scope === 'holdings') {
+    const summary = await loadAccountSummary(req.session.user, name);
+    const holdings = await attachHoldingViewExtras(req, name, summary);
+    delete holdings.summary;
+    delete holdings.trades;
+    delete holdings.navHistory;
+    delete holdings.cashFlows;
+    delete holdings.positionSnapshots;
+    delete holdings.indexHistory;
+    holdings.scope = 'holdings';
+    res.set('Cache-Control', 'private, no-cache');
+    return res.json(holdings);
+  }
+  const result = await loadAccountData(req.session.user, name);
+  await attachHoldingViewExtras(req, name, result);
   res.json(result);
 }));
 
@@ -842,10 +871,50 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
   try {
     // fromDate：编辑改日期时传旧日期，服务端事务内先删旧再写新（2026-08-04 阻断修复）
     // bumpVersion=true：前端主动保存净值，提升总版本（后台任务的 upsertNav 不提升）
-    await upsertNav(username, accountName, rec, req.body.fromDate || null, req.query.version, true);
-    // 前端需要同步版本号 → 返回加载结果即可（含版本号）
+    const saved = await upsertNav(username, accountName, rec, req.body.fromDate || null, req.query.version, true);
+    // 12.3 C 精简回执：只返回提交状态、正式日期、版本、估值完整性与必要差量，不生成完整账户响应；旧客户端默认行为不变。
+    if (req.body.receipt === 'compact') {
+      const receipt = await readNavSaveReceipt(username, accountName, date);
+      const info = saved && saved.savedNavInfo ? saved.savedNavInfo : null;
+      return res.json({
+        ok: true,
+        receipt: {
+          status: saved && saved.skipped ? 'skipped_protected' : 'saved',
+          date: date,
+          versions: receipt.versions,
+          row: receipt.row,
+          valuationComplete: info ? info.valuationComplete : null,
+          totalAssetComplete: info ? info.totalAssetComplete : null,
+          performanceHistory: saved && saved.performanceHistory ? saved.performanceHistory : null,
+          navReturnTotals: saved && saved.navReturnTotals ? saved.navReturnTotals : null,
+        },
+      });
+    }
+    // 旧客户端：同步版本号 → 返回完整加载结果（含版本号）
     const result = await loadAccountData(username, accountName);
     res.json({ ok: true, data: result });
+  } catch (e) {
+    respondRouteError(res, e);
+  }
+}));
+
+// 12.3 C：单日净值回执查询（网络中断后核对服务端版本与当日记录，不触发完整账户读取，不重放写请求）。
+router.get('/accounts/:name/nav/:date', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
+  const date = req.params.date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: '日期格式错误' });
+  const accountName = req.params.name;
+  try {
+    const receipt = await readNavSaveReceipt(req.session.user, accountName, date);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      receipt: {
+        status: receipt.row ? 'present' : 'absent',
+        date: date,
+        versions: receipt.versions,
+        row: receipt.row,
+      },
+    });
   } catch (e) {
     respondRouteError(res, e);
   }

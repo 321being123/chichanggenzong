@@ -2031,7 +2031,9 @@ async function fetchAccounts() {
   } catch(e) { accounts = ['默认账户']; }
 }
 
-// 首页轻量账户摘要：先展示持仓数量/资产卡，完整交易与净值历史在后台继续加载。
+// 首页轻量账户摘要：先展示持仓数量/资产卡，完整交易与净值历史按需加载（进入持仓/交易/收益等页面时）。
+var _fullDataAccount = null;
+var _fullDataPromise = null;
 async function loadAccountSummary(accountName) {
   try {
     var r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}?scope=summary`));
@@ -2039,6 +2041,9 @@ async function loadAccountSummary(accountName) {
     var summary = await r.json();
     if (!summary || !Array.isArray(summary.positions)) throw new Error('账户摘要格式错误');
     data = summary;
+    data._fullDataLoaded = false;
+    _fullDataAccount = null;
+    _fullDataPromise = null;
     data.trades = [];
     data.navHistory = [];
     data.cashFlows = [];
@@ -2055,7 +2060,9 @@ async function loadAccountSummary(accountName) {
     if (!data.hkRate) data.hkRate = 0.868;
     return data;
   } catch (e) {
-    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868 };
+    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868, _fullDataLoaded: false };
+    _fullDataAccount = null;
+    _fullDataPromise = null;
     return data;
   }
 }
@@ -2166,8 +2173,104 @@ async function loadData(accountName) {
       }
     });
   }
+  if (data) { data._fullDataLoaded = true; _fullDataAccount = accountName; }
   return data;
 }
+
+// 12.3 B 持仓精简数据：进入持仓或刷新行情时只读取持仓、统一估值、现金、参考价与涨跌，
+// 不重读交易明细/完整净值历史/归因；已有完整数据时把持仓字段合并回现有对象，保留历史数组。
+async function loadHoldingsData(accountName) {
+  var sequence = ++accountLoadSequence;
+  var owner = typeof username === 'string' ? username : '';
+  var identity = typeof accountIdentity === 'string' ? accountIdentity : '';
+  function currentLoad() {
+    return sequence === accountLoadSequence && accountName === currentAccount &&
+      owner === (typeof username === 'string' ? username : '') &&
+      identity === (typeof accountIdentity === 'string' ? accountIdentity : '');
+  }
+  try {
+    var r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}?scope=holdings`));
+    if (!r.ok) throw new Error('持仓数据读取失败');
+    var received = await r.json();
+    if (!currentLoad()) return data;
+    if (!received || !Array.isArray(received.positions)) throw new Error('持仓数据格式错误');
+    received.positions.forEach(function (p) {
+      if (p.price != null) p.price = Number(p.price);
+      if (p.quantity != null) p.quantity = Number(p.quantity);
+      if (p.cost != null) p.cost = Number(p.cost);
+      if (p.subtype === 'A股') {
+        var positionClass = classifyCode(p.code, p.name);
+        if (positionClass) p.subtype = positionClass.subtype;
+      }
+    });
+    delete received.summary;
+    if (data && data._fullDataLoaded === true) {
+      var preserved = {
+        trades: data.trades, navHistory: data.navHistory, cashFlows: data.cashFlows,
+        positionSnapshots: data.positionSnapshots, indexHistory: data.indexHistory,
+        navAttribution: data.navAttribution, navReturnTotals: data.navReturnTotals,
+        performanceHistory: data.performanceHistory, feeSettings: data.feeSettings,
+        _fullDataLoaded: true
+      };
+      data = Object.assign({}, data, received, preserved);
+    } else {
+      data = Object.assign({ trades: [], navHistory: [], cashFlows: [], positionSnapshots: [], indexHistory: [], _fullDataLoaded: false }, received);
+    }
+    dataVersion = (data && typeof data.version === 'number') ? data.version : 0;
+    dataPosVersion = (data && typeof data.posVersion === 'number') ? data.posVersion : 0;
+    dataTradeVersion = (data && typeof data.tradeVersion === 'number') ? data.tradeVersion : 0;
+    dataNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : 0;
+    dataCashVersion = (data && typeof data.cashflowVersion === 'number') ? data.cashflowVersion : 0;
+    if (!data.hkRate) data.hkRate = 0.868;
+    if (!data.cashType) data.cashType = '现金';
+    if (!data.cashSubtype) data.cashSubtype = '现金';
+    if (!data.valuation_map) data.valuation_map = {};
+    var _hTotal = data.totalAsset != null ? Number(data.totalAsset)
+      : (data.totalAssetPartial != null ? Number(data.totalAssetPartial) : null);
+    if (_hTotal > 0) TOTAL_ASSET = _hTotal;
+    if (data.changes) {
+      priceChangeMap = {};
+      Object.keys(data.changes).forEach(function (k) { priceChangeMap[k] = data.changes[k]; });
+    }
+    previousPriceMap = {};
+    if (data.previousPrices) {
+      Object.keys(data.previousPrices).forEach(function (k) { previousPriceMap[k] = data.previousPrices[k]; });
+    }
+    if (data.positions) {
+      data.positions.forEach(function (p) {
+        if (p.code && p.price != null && p.price > 0 && priceChangeMap[p.code] === undefined) priceChangeMap[p.code] = null;
+      });
+    }
+    return data;
+  } catch (e) {
+    if (!currentLoad()) return data;
+    return data;
+  }
+}
+
+// 12.3 B 完整账户按需读取：只有进入持仓、交易、收益、导出等需要明细的入口才请求完整数据；
+// 同一账户并发调用合并为一个请求，摘要绝不覆盖已加载的完整对象。
+async function ensureFullAccountData(accountName) {
+  if (window.accountDataReady && !(data && data._fullDataLoaded === true)) {
+    try { await window.accountDataReady; } catch (e) {}
+  }
+  var name = accountName || currentAccount;
+  if (!name) return data;
+  if (data && data._fullDataLoaded === true && _fullDataAccount === name && currentAccount === name) return data;
+  if (_fullDataPromise && _fullDataAccount === name) return _fullDataPromise;
+  _fullDataAccount = name;
+  var promise = loadData(name).then(function (loaded) {
+    if (_fullDataPromise === promise && loaded) loaded._fullDataLoaded = true;
+    return loaded;
+  }, function () {
+    if (_fullDataPromise === promise) { _fullDataPromise = null; _fullDataAccount = null; }
+    return data;
+  });
+  _fullDataPromise = promise;
+  return promise;
+}
+window.ensureFullAccountData = ensureFullAccountData;
+window.loadHoldingsData = loadHoldingsData;
 
 var dataVersion = 0; // 乐观锁：加载时记下的账户版本号，保存时带回供服务端冲突检测
 var dataPosVersion = 0, dataTradeVersion = 0, dataNavVersion = 0, dataCashVersion = 0; // 数据集级版本（8.2 并发验收）
@@ -2200,8 +2303,8 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
   initArbUnreadBadge();
   var accountDataReady = Promise.resolve();
   if (loggedIn) {
-    // 首页先用空账户状态完成首屏和公开模块，账户大数据在后台加载完成后再补齐。
-    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868 };
+    // 首页先用空账户状态完成首屏和公开模块，只加载轻量摘要；完整交易/净值历史按需读取。
+    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868, _fullDataLoaded: false };
     accountDataReady = (async function () {
       await fetchAccounts();
       currentAccount = accounts[0] || '默认账户';
@@ -2209,7 +2312,6 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
       await loadAccountSummary(currentAccount);
       renderAccountSelect();
       renderHomeHoldings();
-      await loadData(currentAccount);
       // 恢复 _dailyPricesSaved（阶段一：改用 localStorage 持久化页面状态）
       try { var dps = localStorage.getItem('_dailyPricesSaved_' + currentAccount); if (dps) data._dailyPricesSaved = dps; } catch(e) {}
       if (data) {
@@ -2219,16 +2321,21 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
       }
       renderAccountSelect();
       var activePage = document.querySelector('.main-page.active');
-      if (activePage && activePage.id === 'main-holdings') renderAll();
-      else renderHomeHoldings();
+      if (activePage && activePage.id === 'main-holdings') {
+        await ensureFullAccountData(currentAccount);
+        renderAll();
+      } else {
+        renderHomeHoldings();
+      }
     })().catch(function (e) {
       console.warn('账户数据后台加载失败', e);
       renderAccountSelect();
-      renderAll();
+      if (typeof renderHomeHoldings === 'function') renderHomeHoldings();
     });
     window.accountDataReady = accountDataReady;
+    window.accountSummaryReady = accountDataReady;
   } else {
-    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868 };
+    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868, _fullDataLoaded: false };
   }
   // 先绑定 tab 切换事件，再异步刷新行情，
   // 避免 doRefresh() 同步阻塞期间用户点 tab 按钮没反应
@@ -2264,8 +2371,11 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
       return;
     }
   }
-  // 直接打开持仓页仍需等待完整账户数据，避免空数据触发行情刷新。
-  if (loggedIn && initialMain === 'holdings') await accountDataReady;
+  // 直接打开持仓页先等摘要初始化，再按需读取完整账户数据，避免空数据触发行情刷新。
+  if (loggedIn && initialMain === 'holdings') {
+    await accountDataReady;
+    await ensureFullAccountData(currentAccount);
+  }
   // U-5：switchMain 返回 Promise（懒加载栏目脚本就绪后才分发页面入口），后置动作在其后执行
   switchMain(initialMain, true).then(function () {
     if (initialMain === 'market-volatility' && ['graham','pe','pb','m2_market_cap'].includes(requestedMetric)) {

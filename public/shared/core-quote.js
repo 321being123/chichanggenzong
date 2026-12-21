@@ -319,7 +319,11 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   // 不用临时网络报价重算并替换总资产；报价已由服务端行情接口落共享缓存，
   // 这里直接整批重读服务端统一估值，再记录当日净值并重绘。
   let refreshed = false;
-  if (typeof loadData === 'function') {
+  if (typeof loadHoldingsData === 'function') {
+    await loadHoldingsData(currentAccount);
+    if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
+    refreshed = true;
+  } else if (typeof loadData === 'function') {
     await loadData(currentAccount);
     if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
     refreshed = true;

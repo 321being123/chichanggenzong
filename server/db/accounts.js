@@ -165,7 +165,9 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
 async function loadAccountData(username, accountName) {
   return readAccountConsistently(loadAccountDataInSession, username, accountName);
 }
-async function loadAccountDataInSession(username, accountName, client) {
+async function loadAccountDataInSession(username, accountName, client, options = {}) {
+  // 12.3 C：系统净值写入只需基础事实与统一估值；归因、历史汇总与业绩由候选日路径统一计算，避免重复工作。
+  const includeDerived = options.includeDerived !== false;
   const { rows: positions } = await client.query(
     'SELECT id, code, name, price::float8 AS price, quantity::float8 AS quantity, cost::float8 AS cost, type, market, subtype, note, instrument_id FROM positions WHERE username=$1 AND account_name=$2',
     [username, accountName]
@@ -260,7 +262,7 @@ async function loadAccountDataInSession(username, accountName, client) {
     }
   } catch (e) { console.warn('[loadAccountData] 版本号读取失败:', e.message); }
   // 指数历史：只读结构化表（读取接口不产生任何写库副作用）
-  result.indexHistory = await loadIndexPoints(username, accountName, client);
+  result.indexHistory = includeDerived ? await loadIndexPoints(username, accountName, client) : [];
   // 总资产快照：结构化来源（nav_history 最近一条的 total_asset），不再从 JSON 恢复（报告 5 矩阵：
   // 总资产不作为第二份业务事实长期保存；前端行情刷新后会按持仓现值重算 TOTAL_ASSET 覆盖）
   if (navHistory.length > 0 && navHistory[navHistory.length - 1].totalAsset != null) {
@@ -317,23 +319,25 @@ async function loadAccountDataInSession(username, accountName, client) {
     result.totalAssetSource = isImportDay ? 'broker_exact' : 'system_calculated';
     result.anchorImportDate = anchor.date;
   }
-  try {
-    const attributionTotal = result.authoritativeTotalAsset != null
-      ? result.authoritativeTotalAsset
-      : systemTotalAsset;
-    result.navAttribution = await computeNavAttribution(username, accountName, result, attributionTotal, client.query.bind(client));
-  } catch (e) {
-    // 归因失败不能中断读取，但必须留下可诊断原因（不是静默兜底）。
-    console.warn('[loadAccountData] 归因计算失败:', e.message);
-    result.navAttribution = { complete: false, reason: 'attribution_unavailable', detail: e.message };
-  }
-  try {
-    result.navReturnTotals = await computeNavHistoryTotals(username, accountName, result, client.query.bind(client));
-    result.performanceHistory = await buildNavPerformance(result, result.navReturnTotals);
-  } catch (e) {
-    result.navReturnTotals = {};
-    result.performanceHistory = result.navHistory.map(n => ({ ...n, nav: null, totalAsset: null,
-      dayChange: null, basisStatus: 'nav_basis_unavailable' }));
+  if (includeDerived) {
+    try {
+      const attributionTotal = result.authoritativeTotalAsset != null
+        ? result.authoritativeTotalAsset
+        : systemTotalAsset;
+      result.navAttribution = await computeNavAttribution(username, accountName, result, attributionTotal, client.query.bind(client));
+    } catch (e) {
+      // 归因失败不能中断读取，但必须留下可诊断原因（不是静默兜底）。
+      console.warn('[loadAccountData] 归因计算失败:', e.message);
+      result.navAttribution = { complete: false, reason: 'attribution_unavailable', detail: e.message };
+    }
+    try {
+      result.navReturnTotals = await computeNavHistoryTotals(username, accountName, result, client.query.bind(client));
+      result.performanceHistory = await buildNavPerformance(result, result.navReturnTotals);
+    } catch (e) {
+      result.navReturnTotals = {};
+      result.performanceHistory = result.navHistory.map(n => ({ ...n, nav: null, totalAsset: null,
+        dayChange: null, basisStatus: 'nav_basis_unavailable' }));
+    }
   }
   return result;
 }
@@ -885,7 +889,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     };
     if (fromDate && fromDate !== rec.date && !isImportWrite && await protectedRow(fromDate)) {
       const e = new Error('券商导入快照已锁定，不能修改日期或覆盖');
-      e.status = 409;
+      e.status = 409; e.code = 'NAV_PROTECTED_LOCKED';
       throw e;
     }
     if (!isImportWrite && await protectedRow(rec.date)) {
@@ -905,7 +909,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
         const cur = vrows[0] ? Number(vrows[0].v) : 0;
         if (cur !== ev) {
           const e = new Error('数据已在其他窗口被修改，请刷新页面后重试');
-          e.status = 409;
+          e.status = 409; e.code = 'VERSION_CONFLICT';
           throw e;
         }
       }
@@ -916,8 +920,10 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     const accountId = aRows[0] ? aRows[0].id : null;
     let homepageBasis = null;
     let canonicalPerformance = null;
+    let savedTotals = null;
+    let savedNavInfo = null;
     if (rec.calculationMode === 'system') {
-      const input = await loadAccountDataInSession(username, accountName, client);
+      const input = await loadAccountDataInSession(username, accountName, client, { includeDerived: false });
       // 首条净值判定：账户在目标日之前没有任何净值记录。旧写法用「库里一条净值都没有」判断，
       // 导致重算账户首日（该日记录已存在）时永远拿不到初始基准而报 missing_nav_basis。
       const hasEarlierNav = input.navHistory.some(n => String(n.date instanceof Date ? CoreDate.dateInZone(n.date, 'Asia/Shanghai') : n.date).slice(0, 10) < rec.date);
@@ -925,6 +931,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
         diagnostics: { homepageBasis: { initial: !hasEarlierNav } } };
       input.navHistory = input.navHistory.filter(n => n.date !== rec.date).concat(candidate);
       const totals = await computeNavHistoryTotals(username, accountName, input, client.query.bind(client));
+      savedTotals = totals;
       const performance = await buildNavPerformance(input, totals, { requireLive: false });
       canonicalPerformance = performance;
       const calculated = performance.find(n => n.date === rec.date);
@@ -936,6 +943,10 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       rec = { ...rec, nav: calculated.nav, totalAsset: calculated.totalAsset,
         invested: NavMath.investedAt(input.navHistory, input.cashFlows, input.cashBase, rec.date),
         hkRate: rec.date === CoreDate.todayInZone('Asia/Shanghai') ? input.hkRate : rec.hkRate };
+      savedNavInfo = { date: rec.date, nav: rec.nav, totalAsset: rec.totalAsset, invested: rec.invested,
+        hkRate: rec.hkRate != null && rec.hkRate > 0 ? rec.hkRate : null,
+        valuationComplete: input.valuation ? input.valuation.complete !== false : null,
+        totalAssetComplete: input.totalAssetComplete === true };
       homepageBasis = calculated.basis;
       if (homepageBasis && rec.date === CoreDate.todayInZone('Asia/Shanghai')) {
         homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
@@ -988,11 +999,14 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       [username, accountName]
     );
     await client.query('COMMIT');
-    if (canonicalPerformance) return { performanceHistory: canonicalPerformance };
+    if (canonicalPerformance || savedNavInfo) {
+      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo };
+    }
   } catch (e) {
     await client.query('ROLLBACK');
     if (rec.calculationMode === 'system' && ['40001', '40P01'].includes(e.code)) {
       e.status = 409;
+      e.code = 'NAV_CONCURRENT_CONFLICT';
       e.message = '净值输入已并发变化，请刷新后重试';
     }
     throw e;
@@ -1443,6 +1457,27 @@ async function renameAccountData(username, oldName, newName) {
   } finally { client.release(); }
 }
 
+
+// 12.3 C：精简回执读取——只取版本号与指定日期净值行，不触发完整账户加载/归因/历史计算。
+async function readNavSaveReceipt(username, accountName, date) {
+  const [versionResult, rowResult] = await Promise.all([
+    pool.query('SELECT version, pos_version, trade_version, nav_version, cashflow_version FROM account_data WHERE username=$1 AND account_name=$2', [username, accountName]),
+    pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav::float8 AS nav, total_asset::float8 AS "totalAsset",
+            invested::float8 AS invested, hk_rate::float8 AS "hkRate", snapshot_at, snapshot_source AS "snapshotSource",
+            source_priority AS "sourcePriority", is_locked AS "isLocked", calc_status AS "calcStatus"
+       FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date LIMIT 1`,
+      [username, accountName, date]),
+  ]);
+  const v = versionResult.rows[0] || {};
+  return {
+    versions: {
+      version: Number(v.version) || 0, posVersion: v.pos_version || 0, tradeVersion: v.trade_version || 0,
+      navVersion: v.nav_version || 0, cashflowVersion: v.cashflow_version || 0,
+    },
+    row: rowResult.rows[0] || null,
+  };
+}
+
 module.exports = {
   loadAccountData,
   loadAccountDataInSession,
@@ -1454,6 +1489,7 @@ module.exports = {
   syncConfirmedCloseToPositions,
   loadDailyPrices,
   upsertNav,
+  readNavSaveReceipt,
   upsertIndexPoints,
   loadIndexPoints,
   migrateAccountsTable,

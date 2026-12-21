@@ -7,24 +7,32 @@
 // 未读数：旧响应不能覆盖新结果（seq 递增作废），换账号后旧响应直接丢弃
 async function refreshUnreadCount() {
   if (!username) { window.resetBell(); return null; }
-  var seq = ++notifPoll.seq;
   var who = username;
-  try {
-    var result = await window.siteApi.requestRaw('/api/notifications/unread-count', { timeoutMs: 0, headers: {} });
-    if (!result.response) throw new Error(result.error || '网络异常');
-    var r = result.response;
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    var d = await r.json();
-    if (seq !== notifPoll.seq || who !== username) return null;
-    var total = Number(d && d.total);
-    notifPoll.total = Number.isFinite(total) && total > 0 ? total : 0;
-    window.paintBell(notifPoll.total);
-    return d;
-  } catch (e) {
-    if (seq !== notifPoll.seq || who !== username) return null;
-    // 失败保留旧数并提示重试，绝不伪装成 0
-    window.paintBell(notifPoll.total);
-    return null;
+  // 12.4 轮询合并：同一登录身份已有在途未读数请求时直接复用，避免切页/恢复可见重复发请求。
+  if (notifPoll.inflight && notifPoll.inflight.user === who) return notifPoll.inflight.promise;
+  var seq = ++notifPoll.seq;
+  var promise = (async function () {
+    try {
+      var result = await window.siteApi.requestRaw('/api/notifications/unread-count', { timeoutMs: 0, headers: {} });
+      if (!result.response) throw new Error(result.error || '网络异常');
+      var r = result.response;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var d = await r.json();
+      if (seq !== notifPoll.seq || who !== username) return null;
+      var total = Number(d && d.total);
+      notifPoll.total = Number.isFinite(total) && total > 0 ? total : 0;
+      window.paintBell(notifPoll.total);
+      return d;
+    } catch (e) {
+      if (seq !== notifPoll.seq || who !== username) return null;
+      // 失败保留旧数并提示重试，绝不伪装成 0
+      window.paintBell(notifPoll.total);
+      return null;
+    }
+  })();
+  notifPoll.inflight = { user: who, promise: promise };
+  try { return await promise; } finally {
+    if (notifPoll.inflight && notifPoll.inflight.promise === promise) notifPoll.inflight = null;
   }
 }
 

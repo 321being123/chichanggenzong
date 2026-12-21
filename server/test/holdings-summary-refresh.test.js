@@ -60,7 +60,7 @@ assert.ok(reloadAt >= 0, '刷新后必须整批重读服务端统一估值');
 assert.ok(!quote.includes('window.holdingsQuoteApi.savePrices('), '浏览器不得再提交持仓价格');
 assert.ok(navAt > reloadAt, '净值必须在服务端估值返回后记录');
 assert.ok(renderAt > navAt && attributionRenderAt > navAt, '净值归因返回后必须立即重绘总资产');
-assert.ok(quote.includes("Number(data.hkRate) > 0 ? Number(data.hkRate) : 0.868"), '汇率接口失败时必须保留账户上一份有效汇率');
+assert.ok(!quote.includes(': 0.868') && quote.includes('data.hkRateConfirmed = false'), '汇率未确认时必须保留账户上一份展示值并标记未确认，不得用 0.868 兼容值冒充');
 assert.ok(returns.includes('data.navAttribution = _j2.data.navAttribution'), '记录净值后未同步最新导入口径归因');
 assert.ok(tables.includes('导入口径切换差异') && tables.includes('importBasisAdjustment'), '涨跌浮框未展示首次口径切换差异');
 assert.strictEqual(context.countTradingDaysBetween('2026-08-15', '2026-08-17'), 0, '周末不应被算作完整交易日');

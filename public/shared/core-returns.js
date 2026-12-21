@@ -204,6 +204,27 @@ function _isFiniteNumber(value) {
   return typeof value === 'number' && isFinite(value);
 }
 
+// 12.3 C 精简回执应用：只把服务端确认的当日净值行合并进现有历史，并按日期重排。
+function applyNavReceiptRow(dataObj, row) {
+  if (!dataObj || !row || !row.date) return;
+  var day = String(row.date).slice(0, 10);
+  var hist = (Array.isArray(dataObj.navHistory) ? dataObj.navHistory : []).filter(function (n) {
+    return String(n && n.date || '').slice(0, 10) !== day;
+  });
+  hist.push({
+    date: day,
+    nav: Number(row.nav),
+    totalAsset: row.totalAsset != null ? Number(row.totalAsset) : null,
+    invested: row.invested != null ? Number(row.invested) : null,
+    hkRate: row.hkRate != null ? Number(row.hkRate) : null,
+    snapshotSource: row.snapshotSource || undefined,
+    snapshot_at: row.snapshot_at || undefined,
+    isLocked: row.isLocked === true || row.isLocked === 't'
+  });
+  hist.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+  dataObj.navHistory = hist;
+}
+
 async function recordNav(retried) {
   const scope = typeof captureSmartImportScope === 'function' ? captureSmartImportScope() : null;
   const account = currentAccount;
@@ -219,35 +240,86 @@ async function recordNav(retried) {
   try {
     const result = await window.siteApi.requestRaw('/api/nav/' + today + '?version=' + (dataVersion != null ? dataVersion : ''), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account, calculationMode: 'system' }),
+      body: JSON.stringify({ account, calculationMode: 'system', receipt: 'compact' }),
       timeoutMs: 0
     });
     if (!isCurrent()) return;
-    if (!result.response) { showToast(result.error || '网络异常'); return; }
+    if (!result.response) {
+      // 网络断开禁止重放写请求：先查服务端版本与当日记录，确认已写入才更新本地，否则如实提示待核对。
+      if (typeof window.siteApi.requestRaw === 'function') {
+        try {
+          const checkRaw = await window.siteApi.requestRaw('/api/accounts/' + encodeURIComponent(account) + '/nav/' + today, { timeoutMs: 8000 });
+          const checkRes = checkRaw && checkRaw.response;
+          const checkJson = checkRes && checkRes.ok ? await checkRes.json().catch(function () { return {}; }) : {};
+          if (!isCurrent()) return;
+          const rec = checkJson && checkJson.receipt;
+          if (rec) {
+            syncDataVersions(rec.versions || rec);
+            if (rec.row && String(rec.row.date || '').slice(0, 10) === today) {
+              applyNavReceiptRow(data, rec.row);
+              if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
+                data.totalAsset = Number(rec.row.totalAsset);
+                if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
+              }
+              showToast('网络中断，已核对今日净值已保存');
+            } else {
+              showToast('网络中断，今日净值尚未确认写入，请稍后刷新核对');
+            }
+            return;
+          }
+        } catch (eCheck) {}
+      }
+      if (isCurrent()) showToast(result.error || '网络异常，结果待确认');
+      return;
+    }
     const response = result.response;
     const _j2 = await response.json().catch(function () { return {}; });
     if (!isCurrent()) return;
     if (!response.ok) {
-      // 2026-10-27 修复：409（版本冲突/资产基准不完整/并发）后同步一次最新版本号，
-      // 避免带着旧版本号连环失败导致净值一直写不进
       const msg = _j2.error || '净值基准不完整，未保存';
-      if (response.status === 409) {
+      const code = String(_j2.code || '');
+      // 基准不完整：展示缺口，不重试（行情补齐后再刷新即可）。
+      if (code === 'NAV_BASIS_INCOMPLETE' || msg.indexOf('基准不完整') >= 0 || code === 'NAV_PROTECTED_LOCKED') {
+        showToast(msg.indexOf('基准不完整') >= 0
+          ? '今日净值未自动记录：' + msg + '（补齐初始净值或等持仓取得行情后，再点「刷新行情」即可补记）'
+          : msg);
+        return;
+      }
+      // 仅版本冲突同步版本并最多重试一次；并发冲突不盲目重放。
+      if (response.status === 409 && (code === 'VERSION_CONFLICT' || msg.indexOf('其他窗口') >= 0)) {
         try {
-          const rr = await window.siteApi.requestRaw('/api/data/' + encodeURIComponent(account));
+          const rr = await window.siteApi.requestRaw('/api/data/' + encodeURIComponent(account) + '?scope=summary');
           const jj = rr && rr.response ? await rr.response.json().catch(function () { return {}; }) : {};
           if (!isCurrent()) return;
-          // /api/data/<账户> 是扁平结构（version 在顶层）；旧代码读 jj.data.version 永远取不到，版本同步实际没生效。
-          const freshVersion = (jj && typeof jj.version === 'number') ? jj.version
-            : (jj && jj.data && typeof jj.data.version === 'number' ? jj.data.version : null);
-          if (freshVersion != null) dataVersion = freshVersion;
+          if (jj && typeof jj.version === 'number') syncDataVersions(jj);
         } catch (e2) {}
-        // 版本冲突（不是资产基准不完整）时，用最新版本号补记一次；仍失败再如实提示。
         if (!isCurrent()) return;
-        if (!retried && msg.indexOf('其他窗口') >= 0) return recordNav(true);
+        if (!retried) return recordNav(true);
       }
-      showToast(msg.indexOf('基准不完整') >= 0
-        ? '今日净值未自动记录：' + msg + '（补齐初始净值或等持仓取得行情后，再点「刷新行情」即可补记）'
-        : msg);
+      showToast(msg);
+      return;
+    }
+    if (_j2.receipt) {
+      const rc = _j2.receipt;
+      if (rc.versions) syncDataVersions(rc.versions);
+      if (Array.isArray(rc.performanceHistory)) data.performanceHistory = rc.performanceHistory;
+      if (rc.navReturnTotals && typeof rc.navReturnTotals === 'object') data.navReturnTotals = rc.navReturnTotals;
+      if (rc.row) applyNavReceiptRow(data, rc.row);
+      if (rc.valuationComplete != null && data.valuation && typeof data.valuation === 'object') {
+        data.valuation = Object.assign({}, data.valuation, { complete: rc.valuationComplete !== false });
+      }
+      if (rc.totalAssetComplete != null) data.totalAssetComplete = rc.totalAssetComplete !== false;
+      if (rc.status === 'skipped_protected') {
+        showToast('券商导入快照已锁定，今日净值未被覆盖');
+      } else if (rc.totalAssetComplete !== false && rc.row && rc.row.totalAsset != null) {
+        data.totalAsset = Number(rc.row.totalAsset);
+        if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+      }
+      if (typeof TOTAL_ASSET !== 'undefined') {
+        var _syncReceipt = data.totalAsset != null ? Number(data.totalAsset)
+          : (data.totalAssetPartial != null ? Number(data.totalAssetPartial) : null);
+        if (_isFiniteNumber(_syncReceipt)) TOTAL_ASSET = _syncReceipt;
+      }
       return;
     }
     if (_j2.data) {

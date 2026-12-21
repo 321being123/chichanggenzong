@@ -1,0 +1,127 @@
+// @test-tier: pure
+// 12.3 C 前端回归：净值保存使用精简回执；409 区分版本冲突(同步版本重试一次)与基准不完整(不重试)；
+// 断网不重放写请求，先查服务端版本与当日记录再更新本地。
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const src = fs.readFileSync('public/shared/core-returns.js', 'utf8');
+const code = src.slice(src.indexOf('function applyNavReceiptRow'), src.indexOf('function renderReturnsStats()'));
+const TODAY = '2026-10-29';
+
+function boot(responder) {
+  const requests = [];
+  const toasts = [];
+  const ctx = {
+    currentAccount: 'A', username: 'u', accountIdentity: 'i', dataVersion: 1,
+    data: { navHistory: [{ date: '2026-10-28', nav: 1 }], valuation: { complete: true }, totalAssetComplete: true },
+    TOTAL_ASSET: 1000,
+    todayCN: () => TODAY,
+    console, setTimeout, clearTimeout,
+    _isFiniteNumber: (v) => typeof v === 'number' && Number.isFinite(v),
+    showToast: (m) => toasts.push(String(m)),
+    window: {},
+    captureSmartImportScope: () => ({ generation: ctx.generation }),
+    isSmartImportScopeCurrent: (s) => s.generation === ctx.generation,
+    generation: 0,
+    syncDataVersions: (d) => {
+      if (!d) return;
+      if (typeof d.version === 'number') ctx.dataVersion = d.version;
+    },
+  };
+  ctx.window.siteApi = {
+    requestRaw: async (url, opts) => {
+      requests.push({ url, opts });
+      return responder(url, opts, requests.length);
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code, ctx);
+  return { ctx, requests, toasts };
+}
+
+const jsonResponse = (status, body) => ({ response: { ok: status >= 200 && status < 300, status, json: async () => body } });
+
+(async () => {
+  // A. 精简回执成功：请求带 receipt=compact，合并当日行与差量，不依赖完整 data
+  {
+    const { ctx, requests, toasts } = boot(async () => jsonResponse(200, {
+      ok: true,
+      receipt: {
+        status: 'saved', date: TODAY,
+        versions: { version: 2, navVersion: 3, posVersion: 1, tradeVersion: 0, cashflowVersion: 0 },
+        row: { date: TODAY, nav: 1.1, totalAsset: 1100, invested: 1000, hkRate: 0.9 },
+        valuationComplete: true, totalAssetComplete: true,
+        performanceHistory: [{ date: TODAY, nav: 1.1 }],
+        navReturnTotals: { [TODAY]: 1100 },
+      },
+    }));
+    await ctx.recordNav();
+    assert.strictEqual(JSON.parse(requests[0].opts.body).receipt, 'compact', '必须请求精简回执');
+    assert.strictEqual(ctx.data.navHistory.length, 2, '必须把当日净值合并进历史');
+    assert.strictEqual(ctx.data.navHistory[1].date, TODAY);
+    assert.strictEqual(ctx.data.navHistory[1].nav, 1.1);
+    assert.strictEqual(ctx.dataVersion, 2, '必须应用回执版本号');
+    assert.strictEqual(ctx.data.totalAsset, 1100);
+    assert.strictEqual(ctx.TOTAL_ASSET, 1100);
+    assert.deepStrictEqual(ctx.data.navReturnTotals, { [TODAY]: 1100 });
+    assert.strictEqual(ctx.data.performanceHistory.length, 1);
+    assert.ok(!toasts.some((t) => t.indexOf('失败') >= 0));
+  }
+
+  // B. 版本冲突：同步摘要版本后按原规则最多重试一次
+  {
+    let putCount = 0;
+    const { ctx, requests } = boot(async (url) => {
+      if (url.startsWith('/api/nav/')) {
+        putCount++;
+        if (putCount === 1) return jsonResponse(409, { error: '数据已在其他窗口被修改，请刷新页面后重试', code: 'VERSION_CONFLICT' });
+        return jsonResponse(200, { ok: true, receipt: { status: 'saved', date: TODAY, versions: { version: 6 }, row: { date: TODAY, nav: 1.2, totalAsset: 1200 }, totalAssetComplete: true } });
+      }
+      return jsonResponse(200, { version: 5 });
+    });
+    await ctx.recordNav();
+    assert.strictEqual(requests.length, 3, '版本冲突应 1 次保存 + 1 次摘要同步 + 1 次重试');
+    assert.ok(requests[1].url.indexOf('scope=summary') >= 0, '同步版本应使用轻量摘要而不是完整账户');
+    assert.strictEqual(putCount, 2, '最多重试一次');
+    assert.strictEqual(ctx.data.navHistory.length, 2);
+  }
+
+  // C. 基准不完整：展示缺口，不重试、不同步版本
+  {
+    const { ctx, requests, toasts } = boot(async () => jsonResponse(409, { error: '首页资产基准不完整，未写入净值：missing_nav_basis', code: 'NAV_BASIS_INCOMPLETE' }));
+    await ctx.recordNav();
+    assert.strictEqual(requests.length, 1, '基准不完整不得自动重试或额外拉取');
+    assert.ok(toasts.some((t) => t.indexOf('基准不完整') >= 0), '必须明确展示基准缺口');
+  }
+
+  // D. 断网：禁止重放写请求；查询服务端回执确认已写入后更新本地
+  {
+    const { ctx, requests, toasts } = boot(async (url, opts, n) => {
+      if (n === 1) return { error: '网络异常', status: 0 };
+      return jsonResponse(200, {
+        ok: true,
+        receipt: { status: 'present', row: { date: TODAY, nav: 1.3, totalAsset: 1300 }, versions: { version: 3 } },
+      });
+    });
+    await ctx.recordNav();
+    assert.strictEqual(requests.length, 2, '断网后只做一次回执核对，不重放 PUT');
+    assert.ok(requests[1].url.indexOf('/api/accounts/') >= 0 && requests[1].url.indexOf('/nav/' + TODAY) >= 0, '必须查询当日净值回执');
+    assert.strictEqual(ctx.data.navHistory.length, 2, '确认已保存后合并当日净值');
+    assert.strictEqual(ctx.data.totalAsset, 1300);
+    assert.ok(toasts.some((t) => t.indexOf('已核对今日净值已保存') >= 0));
+  }
+
+  // E. 断网且回执服务端无当日记录：如实提示尚未确认写入，不重放
+  {
+    const { ctx, requests, toasts } = boot(async (url, opts, n) => {
+      if (n === 1) return { error: '网络异常', status: 0 };
+      return jsonResponse(200, { ok: true, receipt: { status: 'absent', row: null, versions: { version: 3 } } });
+    });
+    await ctx.recordNav();
+    assert.strictEqual(requests.length, 2);
+    assert.ok(toasts.some((t) => t.indexOf('尚未确认写入') >= 0), '未写入必须如实提示待核对');
+  }
+
+  console.log('nav-compact-receipt-frontend: 精简回执、409 分因、断网核对不重放通过');
+})().catch(err => { console.error(err && err.stack || err); process.exit(1); });

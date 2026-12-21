@@ -135,7 +135,8 @@ async function cleanup() {
       });
       return { status: r.status, body: await r.json() };
     };
-    const saved = await putNav(B, '2026-09-24', 0);
+    const receiptToken = 'nav-receipt-token-001';
+    const saved = await putNav(B, '2026-09-24', 0, { receiptToken });
     assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
     assert.ok(saved.body.receipt, '精简回执必须返回 receipt');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(saved.body, 'data'), false, '精简回执不得附带完整 data');
@@ -146,6 +147,7 @@ async function cleanup() {
     assert.ok(rc.versions && Number(rc.versions.version) >= 1 && Number(rc.versions.navVersion) >= 1, '回执必须含最新版本号');
     assert.strictEqual(rc.valuationComplete, true, '回执必须含估值完整性');
     assert.ok(Array.isArray(rc.performanceHistory), '回执必须含业绩差量');
+    assert.strictEqual(rc.row.diagnostics && rc.row.diagnostics.receiptToken, receiptToken, '回执必须携带本次操作标识');
     console.log('  ✓ 净值精简回执（不生成完整账户响应）');
 
     // 5. 回执查询接口
@@ -153,6 +155,7 @@ async function cleanup() {
     assert.strictEqual(gRes.status, 200);
     const gBody = await gRes.json();
     assert.ok(gBody.receipt.row && gBody.receipt.row.date === '2026-09-24', '回执查询必须返回已保存行');
+    assert.strictEqual(gBody.receipt.row.diagnostics && gBody.receipt.row.diagnostics.receiptToken, receiptToken, '回执查询必须返回操作标识供断网核对');
     assert.ok(gBody.receipt.versions && typeof gBody.receipt.versions.version === 'number');
     console.log('  ✓ 单日净值回执查询');
 

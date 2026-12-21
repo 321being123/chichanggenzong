@@ -64,4 +64,8 @@ try {
   env.close();
 }
 
-console.log('site-runtime-buckets: 互斥分桶边界、网关日志解析、历史粗桶兼容与看板渲染通过');
+// E. F-06 路径脱敏：账户名（含中文）必须归并成占位符，专用日志不得残留真实账户名
+assert.strictEqual(analytics.normalizedRoute('/api/accounts/我的账户/nav/2026-12-21'), '/api/accounts/:account/nav/:date');
+assert.strictEqual(analytics.normalizedRoute('/api/data/我的账户'), '/api/data/:account');
+assert.ok(analytics.normalizedRoute('/api/accounts/我的账户/nav/2026-12-21').indexOf('我的账户') < 0, '归一化路径不得包含账户名');
+console.log('site-runtime-buckets: 互斥分桶边界、网关日志解析、历史粗桶兼容、路径脱敏与看板渲染通过');

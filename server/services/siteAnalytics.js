@@ -740,6 +740,8 @@ function normalizedRoute(pathname) {
   if (raw.startsWith('/admin') || raw.startsWith('/api/admin')) return '';
   if (raw.match(/\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|map)$/i)) return '';
   return raw.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id')
+    // F-06 脱敏：账户名可能含中文或敏感字符，必须在其它规则之前归并为占位符。
+    .replace(/\/accounts\/[^/]+(?=\/|$)/gi, '/accounts/:account')
     .replace(/\/nav\/\d{4}-\d{2}-\d{2}(?=\/|$)/gi, '/nav/:date')
     .replace(/\/data\/[^/]+(?=\/|$)/gi, '/data/:account')
     .replace(/\/knowledge\/share\/[^/]+(?=\/|$)/gi, '/knowledge/share/:token')
@@ -761,6 +763,9 @@ function recordAppRequest(req, res, startedAt) {
   const fullPath = resolveFullRequestPath(req);
   if (fullPath.startsWith('/api/telemetry')) return null;
   const status = Number(res && res.statusCode) || 0;
+  // F-06：客户端主动断开（未完成响应即 close）不能算作 2xx 成功，按 4xx 类中断统计，避免高估成功率。
+  const aborted = Boolean((req && req.timing && req.timing.aborted === true) || (req && req.aborted === true)
+    || (res && res.writableEnded === false && req && req.destroyed === true));
   let routeKey = normalizedRoute(fullPath);
   if (!routeKey) return null;
   if (status === 404 && req && !req.route && !fullPath.startsWith('/api/')) {
@@ -771,7 +776,8 @@ function recordAppRequest(req, res, startedAt) {
   const item = runtimeBucket(key, bucket, routeKey);
   item.requestKind = routeKey === '__not_found__' ? 'unknown' : requestKind(fullPath);
   item.requestCount++;
-  if (status >= 200 && status < 300) item.status2xx++;
+  if (aborted) item.status4xx++;
+  else if (status >= 200 && status < 300) item.status2xx++;
   else if (status >= 300 && status < 400) item.status3xx++;
   else if (status === 429) { item.status4xx++; item.status429++; }
   else if (status >= 400 && status < 500) item.status4xx++;
@@ -803,11 +809,12 @@ async function writeRuntimeRows(rows, client = pool) {
   }
 }
 
-async function flushRuntimeMinute() {
+async function flushRuntimeMinute(options) {
+  const force = options === true || !!(options && options.force === true);
   const current = bucketStart();
   const ready = [];
   for (const [key, item] of appRuntimeBuckets) {
-    if (item.bucketStart >= current) continue;
+    if (!force && item.bucketStart >= current) continue;
     ready.push({ ...item, batchId: `app:${APP_PROCESS}:${item.bucketStart.toISOString()}:${item.routeKey}` });
     appRuntimeBuckets.delete(key);
   }
@@ -1017,6 +1024,9 @@ async function getRuntime(query = {}) {
     const totalRows = Number(rows[0] && rows[0].total_rows) || 0;
     let appVersion = '';
     try { appVersion = require('../../package.json').appVersion || ''; } catch (_) {}
+    // F-04：覆盖状态必须同时反映采集缺失（部分行 coverage_status=partial），不能只看明细是否被截断。
+    const partialSamples = summary.reduce((sum, row) => sum + (Number(row.partial_rows) || 0), 0);
+    const coverageStatus = !rows.length ? 'no_sample' : (totalRows > rows.length || partialSamples > 0 ? 'partial' : 'complete');
     return {
       range: scope.range,
       timezone: 'Asia/Shanghai',
@@ -1025,7 +1035,7 @@ async function getRuntime(query = {}) {
       errorRoutes: numberRows(errorRouteResult.rows),
       dependency: await getDependencyHealth(),
       process: { rss_mb: Math.round(process.memoryUsage().rss / 1024 / 1024), load_1m: Number(os.loadavg()[0] || 0).toFixed(2), version: appVersion },
-      coverage: { status: !rows.length ? 'no_sample' : totalRows > rows.length ? 'partial' : 'complete', rowCount: totalRows }
+      coverage: { status: coverageStatus, rowCount: totalRows, partialSamples: partialSamples }
     };
   });
 }

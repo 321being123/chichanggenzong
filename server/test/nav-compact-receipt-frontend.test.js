@@ -95,21 +95,26 @@ const jsonResponse = (status, body) => ({ response: { ok: status >= 200 && statu
     assert.ok(toasts.some((t) => t.indexOf('基准不完整') >= 0), '必须明确展示基准缺口');
   }
 
-  // D. 断网：禁止重放写请求；查询服务端回执确认已写入后更新本地
+  // D. 断网：禁止重放写请求；只有回执携带本次操作标识才确认已保存并更新本地
   {
+    let issuedToken = '';
     const { ctx, requests, toasts } = boot(async (url, opts, n) => {
-      if (n === 1) return { error: '网络异常', status: 0 };
+      if (n === 1) {
+        issuedToken = JSON.parse(opts.body).receiptToken;
+        assert.ok(issuedToken, '保存请求必须携带本次操作标识');
+        return { error: '网络异常', status: 0 };
+      }
       return jsonResponse(200, {
         ok: true,
-        receipt: { status: 'present', row: { date: TODAY, nav: 1.3, totalAsset: 1300 }, versions: { version: 3 } },
+        receipt: { status: 'present', row: { date: TODAY, nav: 1.3, totalAsset: 1300, diagnostics: { receiptToken: issuedToken } }, versions: { version: 3 } },
       });
     });
     await ctx.recordNav();
     assert.strictEqual(requests.length, 2, '断网后只做一次回执核对，不重放 PUT');
     assert.ok(requests[1].url.indexOf('/api/accounts/') >= 0 && requests[1].url.indexOf('/nav/' + TODAY) >= 0, '必须查询当日净值回执');
-    assert.strictEqual(ctx.data.navHistory.length, 2, '确认已保存后合并当日净值');
+    assert.strictEqual(ctx.data.navHistory.length, 2, '确认本次已保存后合并当日净值');
     assert.strictEqual(ctx.data.totalAsset, 1300);
-    assert.ok(toasts.some((t) => t.indexOf('已核对今日净值已保存') >= 0));
+    assert.ok(toasts.some((t) => t.indexOf('已核对本次今日净值已保存') >= 0));
   }
 
   // E. 断网且回执服务端无当日记录：如实提示尚未确认写入，不重放
@@ -120,7 +125,27 @@ const jsonResponse = (status, body) => ({ response: { ok: status >= 200 && statu
     });
     await ctx.recordNav();
     assert.strictEqual(requests.length, 2);
-    assert.ok(toasts.some((t) => t.indexOf('尚未确认写入') >= 0), '未写入必须如实提示待核对');
+    assert.ok(toasts.some((t) => t.indexOf('无法确认本次保存结果') >= 0), '无当日记录必须如实提示待核对');
+  }
+
+  // F. 断网但当天已有旧净值记录（操作标识不匹配）：不得提示成功，也不得用旧记录覆盖当前资产显示
+  {
+    const { ctx, toasts } = boot(async (url, opts, n) => {
+      if (n === 1) return { error: '网络异常', status: 0 };
+      return jsonResponse(200, {
+        ok: true,
+        receipt: { status: 'present', row: { date: TODAY, nav: 0.99, totalAsset: 990, diagnostics: { receiptToken: 'older-save-token-1' } }, versions: { version: 7, navVersion: 4 } },
+      });
+    });
+    ctx.data.totalAsset = 1080;
+    ctx.TOTAL_ASSET = 1080;
+    ctx.dataVersion = 7;
+    await ctx.recordNav();
+    assert.strictEqual(ctx.data.totalAsset, 1080, '未确认本次提交前不得回退当前资产显示');
+    assert.strictEqual(ctx.TOTAL_ASSET, 1080);
+    assert.strictEqual(ctx.data.navHistory.length, 1, '不得把旧当日记录当成本次结果合并');
+    assert.ok(!toasts.some((t) => t.indexOf('已保存') >= 0), '不得提示保存成功');
+    assert.ok(toasts.some((t) => t.indexOf('无法确认本次保存结果') >= 0), '必须保持待核对提示');
   }
 
   console.log('nav-compact-receipt-frontend: 精简回执、409 分因、断网核对不重放通过');

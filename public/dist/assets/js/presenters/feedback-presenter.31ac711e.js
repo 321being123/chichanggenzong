@@ -77,14 +77,18 @@
   // F-01：创建/编辑/打回修订必须以服务端有效回执（id + revision）才能判定成功；
   // 空响应、损坏 JSON、空对象都只能标为结果待确认，保留原稿与提交标识，不得关闭表单或显示成功。
   function validReceipt(data) {
-    if (!data || typeof data !== 'object') return false;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     var id = data.id;
     var rev = data.revision;
-    if (id == null || (typeof id !== 'string' && typeof id !== 'number')) return false;
-    if (String(id).trim() === '' || String(id).length > 128) return false;
-    if (rev == null || typeof rev === 'boolean' || rev === '') return false;
-    var n = Number(rev);
-    return Number.isInteger(n) && n >= 1;
+    // F-01：严格校验类型——编号只能是正整数或非空字符串，版本号必须是 >=1 的整数（字符串/浮点/布尔一律拒绝）。
+    if (typeof id === 'number') {
+      if (!Number.isInteger(id) || id < 0) return false;
+    } else if (typeof id === 'string') {
+      if (id.trim() === '' || id.length > 128) return false;
+    } else {
+      return false;
+    }
+    return typeof rev === 'number' && Number.isInteger(rev) && rev >= 1;
   }
 
   function receiptPendingError(mode) {

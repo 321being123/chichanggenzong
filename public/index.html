@@ -2034,12 +2034,25 @@ async function fetchAccounts() {
 // 首页轻量账户摘要：先展示持仓数量/资产卡，完整交易与净值历史按需加载（进入持仓/交易/收益等页面时）。
 var _fullDataAccount = null;
 var _fullDataPromise = null;
+var summaryLoadSequence = 0;
 async function loadAccountSummary(accountName) {
+  var summarySeq = ++summaryLoadSequence;
+  var owner = typeof username === 'string' ? username : '';
+  var identity = typeof accountIdentity === 'string' ? accountIdentity : '';
+  var loadSeqAtStart = accountLoadSequence;
+  function summaryStillCurrent() {
+    return summarySeq === summaryLoadSequence && accountName === currentAccount
+      && owner === (typeof username === 'string' ? username : '')
+      && identity === (typeof accountIdentity === 'string' ? accountIdentity : '')
+      && loadSeqAtStart === accountLoadSequence;
+  }
   try {
     var r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}?scope=summary`));
     if (!r.ok) throw new Error('账户摘要读取失败');
     var summary = await r.json();
     if (!summary || !Array.isArray(summary.positions)) throw new Error('账户摘要格式错误');
+    // F-10：账户已切换或已发起完整读取时，旧摘要响应不得覆盖当前数据。
+    if (!summaryStillCurrent()) return data;
     data = summary;
     data._fullDataLoaded = false;
     _fullDataAccount = null;
@@ -2060,6 +2073,7 @@ async function loadAccountSummary(accountName) {
     if (!data.hkRate) data.hkRate = 0.868;
     return data;
   } catch (e) {
+    if (!summaryStillCurrent()) return data;
     data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], hkRate: 0.868, _fullDataLoaded: false };
     _fullDataAccount = null;
     _fullDataPromise = null;
@@ -2076,8 +2090,10 @@ function saveAccounts() {
 }
 
 var accountLoadSequence = 0;
-async function loadData(accountName) {
+async function loadData(accountName, options) {
+  var strict = !!(options && options.strict === true);
   var sequence = ++accountLoadSequence;
+  summaryLoadSequence++;
   var owner = typeof username === 'string' ? username : '';
   var identity = typeof accountIdentity === 'string' ? accountIdentity : '';
   function currentLoad() {
@@ -2085,11 +2101,17 @@ async function loadData(accountName) {
       owner === (typeof username === 'string' ? username : '') &&
       identity === (typeof accountIdentity === 'string' ? accountIdentity : '');
   }
+  var loadSucceeded = false;
   try {
     const r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}`));
+    if (!r || !r.ok) throw new Error('账户数据读取失败（' + (r && r.status) + '）');
     const received = await r.json();
+    if (!received || typeof received !== 'object' || !Array.isArray(received.positions)) {
+      throw new Error('账户数据格式错误');
+    }
     if (!currentLoad()) return data;
     data = received;
+    loadSucceeded = true;
     // pg 驱动可能把 numeric 返回为字符串，统一转 number（否则图表 .toFixed 报错 + 保存校验 400）
     if (data && Array.isArray(data.navHistory)) {
       data.navHistory.forEach(function (n) {
@@ -2129,9 +2151,14 @@ async function loadData(accountName) {
         if (c.amount != null) c.amount = Number(c.amount);
       });
     }
-  } catch(e) { if (!currentLoad()) return data; data = null; }
+  } catch(e) {
+    if (!currentLoad()) return data;
+    // F-10：读取失败不得把空数据当成已加载完整数据；严格模式把错误交给调用方处理并保留现有数据。
+    if (strict) throw e;
+    data = null;
+  }
   if (!data) {
-    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [] };
+    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], _fullDataLoaded: false };
   }
   dataVersion = (data && typeof data.version === 'number') ? data.version : 0;
   // 数据集级版本（2026-08-03 整改）：保存时带回去做逐数据集校验，防止旧快照覆盖后台新数据
@@ -2173,7 +2200,10 @@ async function loadData(accountName) {
       }
     });
   }
-  if (data) { data._fullDataLoaded = true; _fullDataAccount = accountName; }
+  if (data) {
+    data._fullDataLoaded = loadSucceeded === true;
+    if (loadSucceeded) _fullDataAccount = accountName;
+  }
   return data;
 }
 
@@ -2205,6 +2235,13 @@ async function loadHoldingsData(accountName) {
     });
     delete received.summary;
     if (data && data._fullDataLoaded === true) {
+      // F-10：版本号与已有交易/净值快照不一致时不得把新版本配旧明细，直接改为完整读取保证一致性。
+      var sameSnapshot = data.version === received.version && data.posVersion === received.posVersion
+        && data.tradeVersion === received.tradeVersion && data.navVersion === received.navVersion
+        && data.cashflowVersion === received.cashflowVersion;
+      if (!sameSnapshot) {
+        return await loadData(accountName, { strict: true });
+      }
       var preserved = {
         trades: data.trades, navHistory: data.navHistory, cashFlows: data.cashFlows,
         positionSnapshots: data.positionSnapshots, indexHistory: data.indexHistory,
@@ -2244,27 +2281,29 @@ async function loadHoldingsData(accountName) {
     return data;
   } catch (e) {
     if (!currentLoad()) return data;
-    return data;
+    // F-12：持仓读取失败必须让刷新流程知道，不能静默当作成功继续保存净值。
+    throw e;
   }
 }
 
 // 12.3 B 完整账户按需读取：只有进入持仓、交易、收益、导出等需要明细的入口才请求完整数据；
 // 同一账户并发调用合并为一个请求，摘要绝不覆盖已加载的完整对象。
 async function ensureFullAccountData(accountName) {
-  if (window.accountDataReady && !(data && data._fullDataLoaded === true)) {
-    try { await window.accountDataReady; } catch (e) {}
+  // F-09：只等待“摘要初始化”本身，且摘要初始化内部绝不回头等完整数据；两者不形成循环等待。
+  if (window.accountSummaryReady && !(data && data._fullDataLoaded === true)) {
+    try { await window.accountSummaryReady; } catch (e) {}
   }
   var name = accountName || currentAccount;
   if (!name) return data;
   if (data && data._fullDataLoaded === true && _fullDataAccount === name && currentAccount === name) return data;
   if (_fullDataPromise && _fullDataAccount === name) return _fullDataPromise;
   _fullDataAccount = name;
-  var promise = loadData(name).then(function (loaded) {
-    if (_fullDataPromise === promise && loaded) loaded._fullDataLoaded = true;
-    return loaded;
-  }, function () {
+  var promise = loadData(name, { strict: true }).then(function (loaded) {
+    if (_fullDataPromise === promise && loaded && loaded._fullDataLoaded === true) return loaded;
+    throw new Error('账户数据读取失败');
+  }, function (error) {
     if (_fullDataPromise === promise) { _fullDataPromise = null; _fullDataAccount = null; }
-    return data;
+    throw error;
   });
   _fullDataPromise = promise;
   return promise;
@@ -2320,13 +2359,8 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
         if (_reloadTotal > 0) TOTAL_ASSET = _reloadTotal;
       }
       renderAccountSelect();
-      var activePage = document.querySelector('.main-page.active');
-      if (activePage && activePage.id === 'main-holdings') {
-        await ensureFullAccountData(currentAccount);
-        renderAll();
-      } else {
-        renderHomeHoldings();
-      }
+      // 摘要初始化只负责摘要本身；持仓页加载由导航/启动入口调用 ensureFullAccountData，禁止在此回头等待完整数据。
+      renderHomeHoldings();
     })().catch(function (e) {
       console.warn('账户数据后台加载失败', e);
       renderAccountSelect();
@@ -2374,7 +2408,9 @@ document.addEventListener('DOMContentLoaded', function () { (async function init
   // 直接打开持仓页先等摘要初始化，再按需读取完整账户数据，避免空数据触发行情刷新。
   if (loggedIn && initialMain === 'holdings') {
     await accountDataReady;
-    await ensureFullAccountData(currentAccount);
+    try { await ensureFullAccountData(currentAccount); } catch (e) {
+      if (typeof showToast === 'function') showToast('账户数据读取失败，请稍后重试');
+    }
   }
   // U-5：switchMain 返回 Promise（懒加载栏目脚本就绪后才分发页面入口），后置动作在其后执行
   switchMain(initialMain, true).then(function () {

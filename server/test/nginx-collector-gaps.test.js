@@ -196,6 +196,12 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
     } finally { env.close(); }
     step('健康页展示缺口状态');
 
+    // 12. 汇总覆盖状态必须反映部分采样缺失（F-04）
+    const rt = await require('../services/siteAnalytics').getRuntime({ range: '7d' });
+    const nginxSummary = (rt.summary || []).find(x => x.layer === 'nginx');
+    assert.ok(nginxSummary && Number(nginxSummary.partial_rows) > 0, '测试数据应包含部分覆盖的网关采样行');
+    assert.strictEqual(rt.coverage.status, 'partial', '存在部分采样行时整体覆盖状态必须为 partial');
+
     await pool.end().catch(() => {});
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}

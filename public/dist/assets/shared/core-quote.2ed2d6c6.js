@@ -118,6 +118,9 @@ function waitWithClientBudget(promise, budgetMs) {
 // 页面内所有账户共用一次汇率快照，避免切换账户时各自使用不同的账户旧汇率。
 var unifiedHkRate = null;
 var unifiedHkRatePromise = null;
+// 汇率应用代次：越新的刷新拥有越大代次，迟到旧请求不得覆盖后续刷新确认的汇率。
+var hkRateApplyCounter = 0;
+var hkRateAppliedSeq = 0;
 async function fetchUnifiedHKRate() {
   if (unifiedHkRate != null && unifiedHkRate > 0) return unifiedHkRate;
   if (!unifiedHkRatePromise) {
@@ -176,10 +179,29 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   // 12.3 A：港股交易时段刷新时，汇率读取与批量行情并行启动，不再串在行情之后阻塞；
   // 交互最多等待 1.5 秒，超时先用最近确认值并提示“汇率更新中”。
   var rateStartedAt = Date.now();
+  var rateAttempt = ++hkRateApplyCounter;
   var hasHK = requestedPositions.some(function (p) { return marketForPosition(p) === 'HK'; });
   var realtimeHk = hasHK && typeof isHkRealtimeRefreshAllowed === 'function' && isHkRealtimeRefreshAllowed();
   // 只按需要请求汇率：纯 A 股/非港股刷新不再发起并等待港币汇率。
   var hkRatePromise = hasHK ? fetchHKRate(realtimeHk).catch(function () { return null; }) : Promise.resolve(null);
+  // F-03：行情本身很慢时也要在启动后 1.5 秒内给出汇率等待提示，而不是等行情流程走到汇率那一步才提示。
+  var rateNoticeShown = false;
+  var ratePromptTimer = null;
+  var showRateWaitNotice = function () {
+    if (rateNoticeShown) return;
+    rateNoticeShown = true;
+    showToast('汇率更新中，暂用最近确认值');
+  };
+  if (hasHK) {
+    ratePromptTimer = setTimeout(function () {
+      if (current()) showRateWaitNotice();
+    }, Math.max(0, 1500 - (Date.now() - rateStartedAt)));
+    hkRatePromise.then(function () {
+      if (ratePromptTimer && typeof clearTimeout === 'function') { clearTimeout(ratePromptTimer); ratePromptTimer = null; }
+    }, function () {
+      if (ratePromptTimer && typeof clearTimeout === 'function') { clearTimeout(ratePromptTimer); ratePromptTimer = null; }
+    });
+  }
 
   // 批量拉取行情（A股走Tushare实时，港股走腾讯）
   // 页面刷新只允许一次批量请求；批量异常时最多再做一次同样的批量重试，
@@ -223,35 +245,49 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
       data.hkRate = hkInfo.rate;
       data.hkRateConfirmed = true;
       data.hkRateDate = hkInfo.rateDate || null;
+      data.hkRateFetchedAt = hkInfo.fetchedAt || null;
       if (!hkRatePending) {
         unifiedHkRate = hkInfo.rate;
         unifiedHkRatePromise = Promise.resolve(hkInfo.rate);
+        hkRateAppliedSeq = Math.max(hkRateAppliedSeq, rateAttempt);
       } else if (unifiedHkRate == null) {
         unifiedHkRate = hkInfo.rate;
       }
-      if (hkRatePending || hkInfo.updating) showToast('汇率更新中，暂用最近确认值');
+      if (hkRatePending || hkInfo.updating) showRateWaitNotice();
       else if (hkInfo.stale) showToast('汇率日期为 ' + (hkInfo.rateDate || '未知') + '，请留意跨日汇率');
     } else {
       // 未取得已确认汇率：不写 0.868 冒充，只标记未确认并沿用账户已有展示值，稍后不保存今日净值。
       data.hkRateConfirmed = false;
       data.hkRateDate = null;
-      showToast(hkRatePending ? '汇率更新中，暂用最近确认值' : '汇率未确认，暂用最近值且不保存今日净值');
+      if (hkRatePending) showRateWaitNotice();
+      else showToast('汇率未确认，暂用最近值且不保存今日净值');
     }
-    // 迟到结果：仅当前账户/身份/刷新代次仍一致时重新读取确认值，不重复写净值。
+    // 迟到结果：仅当前账户/身份/刷新代次仍一致、且不比已确认汇率更旧时才应用；只重新读取确认值，不重复写净值。
     if (hkRatePending) {
       hkRatePromise.then(function (late) {
         if (!late || !(late.rate > 0) || late.confirmed === false) return;
+        if (rateAttempt <= hkRateAppliedSeq) return; // 后续刷新已经确认了更新汇率，旧请求不得回退缓存
         if (!isHoldingsRefreshScopeSameAccount(scope)) return;
+        var currentDate = (typeof data !== 'undefined' && data && data.hkRateDate) ? String(data.hkRateDate).slice(0, 10) : '';
+        var lateDate = late.rateDate ? String(late.rateDate).slice(0, 10) : '';
+        if (currentDate && lateDate && lateDate < currentDate) return;
+        var currentFetched = (typeof data !== 'undefined' && data && data.hkRateFetchedAt) ? Date.parse(data.hkRateFetchedAt) : NaN;
+        var lateFetched = late.fetchedAt ? Date.parse(late.fetchedAt) : NaN;
+        if (Number.isFinite(currentFetched) && Number.isFinite(lateFetched) && lateFetched < currentFetched) return;
+        hkRateAppliedSeq = Math.max(hkRateAppliedSeq, rateAttempt);
         unifiedHkRate = late.rate;
         unifiedHkRatePromise = Promise.resolve(late.rate);
         if (typeof data !== 'undefined' && data) {
           data.hkRate = late.rate;
           data.hkRateConfirmed = true;
           data.hkRateDate = late.rateDate || null;
+          data.hkRateFetchedAt = late.fetchedAt || null;
           data.hkRateUpdating = false;
         }
-        if (typeof loadData === 'function') {
-          loadData(currentAccount).then(function () {
+        var reloadFn = typeof loadHoldingsData === 'function' ? loadHoldingsData
+          : (typeof loadData === 'function' ? loadData : null);
+        if (reloadFn) {
+          Promise.resolve(reloadFn(currentAccount)).then(function () {
             if (!isHoldingsRefreshScopeSameAccount(scope)) return;
             if (typeof data !== 'undefined' && data) data.hkRateUpdating = false;
             if (typeof renderAll === 'function') renderAll();
@@ -320,7 +356,15 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   // 这里直接整批重读服务端统一估值，再记录当日净值并重绘。
   let refreshed = false;
   if (typeof loadHoldingsData === 'function') {
-    await loadHoldingsData(currentAccount);
+    try {
+      await loadHoldingsData(currentAccount);
+    } catch (holdingsError) {
+      if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
+      // F-12：持仓读取失败必须停止后续净值保存、重绘与成功提示，不能静默当作刷新成功。
+      var holdMsg = (holdingsError && holdingsError.message) || '持仓数据读取失败';
+      showToast('持仓数据读取失败：' + holdMsg + '，本次未保存净值');
+      return { ok: false, error: holdMsg };
+    }
     if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
     refreshed = true;
   } else if (typeof loadData === 'function') {
@@ -333,21 +377,25 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     data.hkRateConfirmed === false
     || (data.valuation && data.valuation.complete === false
       && Array.isArray(data.valuation.reasonCodes) && data.valuation.reasonCodes.indexOf('fx_rate_fallback') >= 0));
-  if (refreshed && fxBlocked) showToast('汇率未确认，今日净值暂不保存；请稍后重试刷新');
-  if (refreshed && typeof recordNav === 'function' && !fxBlocked) await recordNav();
-  if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
+  // 估值确认后先绘制持仓/统计/曲线，再把净值保存作为独立步骤执行，避免净值计算拖住界面更新。
   if (refreshed && typeof renderAll === 'function') renderAll();
   if (refreshed && typeof renderStats === 'function') renderStats();
   renderReturnsChart();
   // 指数对比线由 Worker 的 index_recent 任务增量入库，页面只读取账户数据快照。
   const failedCodes = codes.filter(c => fail > 0 && !validatedPriceQuotes.has(c) && !reusedCodes.has(c));
-  if (failedCodes.length > 0 || reused > 0) {
+  if (fxBlocked) {
+    showToast('行情已刷新；汇率未确认，今日净值暂不保存' + (data && data.hkRateUpdating ? '（汇率更新中）' : ''));
+  } else if (failedCodes.length > 0 || reused > 0) {
     showToast('行情刷新: ' + ok + ' 只当日行情, ' + reused + ' 只旧价或日期未确认, ' + fail + ' 只未取得当日行情: ' +
       failedCodes.slice(0, 6).join(',') +
-      (failedCodes.length > 6 ? '...' : ''));
+      (failedCodes.length > 6 ? '...' : '') +
+      (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   } else {
-    showToast('行情刷新完成: ' + ok + ' 只已取得当日行情');
+    showToast('行情刷新完成: ' + ok + ' 只已取得当日行情' +
+      (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   }
+  // 净值保存独立一步：结果只影响净值与业绩，不撤销已绘制的确认估值。
+  if (refreshed && typeof recordNav === 'function' && !fxBlocked) await recordNav();
 }
 
 /**

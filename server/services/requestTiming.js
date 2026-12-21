@@ -17,7 +17,7 @@ function addTo(context, name, durationMs) {
   if (!context || !name) return;
   const value = Number(durationMs);
   if (!Number.isFinite(value) || value <= 0) return;
-  context.phases[name] = Math.round(((context.phases[name] || 0) + value) * 10) / 10;
+  context.phases[name] = Math.round(((context.phases[name] || 0) + value) * 100) / 100;
 }
 function add(name, durationMs) {
   addTo(current(), name, durationMs);

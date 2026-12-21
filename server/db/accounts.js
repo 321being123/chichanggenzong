@@ -859,6 +859,9 @@ async function loadDailyPrices(username, accountName, date) {
 // 2026-08-03 阻断修复：写 nav_history 与 nav_version+1 必须在**同一事务**内，
 // 否则第一步成功第二步失败时净值已写入但版本未涨 → 旧客户端保存仍可覆盖后台数据（版本失真）。
 async function upsertNav(username, accountName, rec, fromDate = null, expectedVersion = null, bumpVersion = false) {
+  // F-11：可选操作标识写入当日净值诊断字段，供断网后的回执核对确认“是否就是本次提交”。
+  const receiptToken = (rec && typeof rec.receiptToken === 'string' && /^[A-Za-z0-9._:-]{8,80}$/.test(rec.receiptToken))
+    ? rec.receiptToken : null;
   const client = await pool.connect();
   try {
     await client.query(rec.calculationMode === 'system' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
@@ -968,10 +971,11 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     );
     if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')||$4::jsonb
       WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
-    [username, accountName, rec.date, JSON.stringify({ homepageBasis })]);
+    [username, accountName, rec.date, JSON.stringify(receiptToken ? { homepageBasis, receiptToken } : { homepageBasis })]);
     if (rec.calculationMode === 'manual') await client.query(`UPDATE nav_history SET
-      diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')||'{"manualNavOverride":true}'::jsonb
-      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, [username, accountName, rec.date]);
+      diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')||$4::jsonb
+      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+    [username, accountName, rec.date, JSON.stringify(receiptToken ? { manualNavOverride: true, receiptToken } : { manualNavOverride: true })]);
     if(aRows[0]?.cash_income_policy?.enabled && !isImportWrite) {
       const input=await require('../services/accountCash').loadCashInputs(username,accountName,client);
       const anchor=NavMath.selectCashAnchor(input.navHistory,rec.date);
@@ -1464,7 +1468,7 @@ async function readNavSaveReceipt(username, accountName, date) {
     pool.query('SELECT version, pos_version, trade_version, nav_version, cashflow_version FROM account_data WHERE username=$1 AND account_name=$2', [username, accountName]),
     pool.query(`SELECT to_char(nav_date, 'YYYY-MM-DD') AS date, nav::float8 AS nav, total_asset::float8 AS "totalAsset",
             invested::float8 AS invested, hk_rate::float8 AS "hkRate", snapshot_at, snapshot_source AS "snapshotSource",
-            source_priority AS "sourcePriority", is_locked AS "isLocked", calc_status AS "calcStatus"
+            source_priority AS "sourcePriority", is_locked AS "isLocked", calc_status AS "calcStatus", diagnostics
        FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date LIMIT 1`,
       [username, accountName, date]),
   ]);

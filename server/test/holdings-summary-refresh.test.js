@@ -52,14 +52,18 @@ context.data = {
 assert.strictEqual(context.calcSummary().total, 700, '普通账户总资产必须等于实时持仓市值加现金');
 
 // 统一估值：刷新链路必须是「取行情 → 整批重读服务端 → 记录净值 → 重绘」，浏览器不再提交持仓价。
-const reloadAt = quote.indexOf('await loadData(currentAccount)', quote.indexOf('async function refreshAllPrices'));
-const navAt = quote.indexOf('await recordNav()', reloadAt);
-const renderAt = quote.indexOf('renderAll();', navAt);
-const attributionRenderAt = quote.indexOf('renderStats();', navAt);
-assert.ok(reloadAt >= 0, '刷新后必须整批重读服务端统一估值');
+const refreshStart = quote.indexOf('async function refreshAllPrices');
+const reloadAt = quote.indexOf('await loadData(currentAccount)', refreshStart);
+const loadHoldingsAt = quote.indexOf('await loadHoldingsData(currentAccount)', refreshStart);
+const navAt = quote.indexOf('await recordNav()', refreshStart);
+const renderAt = quote.indexOf('renderAll();', refreshStart);
+const attributionRenderAt = quote.indexOf('renderStats();', refreshStart);
+assert.ok(reloadAt >= 0 && loadHoldingsAt >= 0, '刷新后必须整批重读服务端统一估值（优先持仓精简读取）');
 assert.ok(!quote.includes('window.holdingsQuoteApi.savePrices('), '浏览器不得再提交持仓价格');
-assert.ok(navAt > reloadAt, '净值必须在服务端估值返回后记录');
-assert.ok(renderAt > navAt && attributionRenderAt > navAt, '净值归因返回后必须立即重绘总资产');
+assert.ok(navAt > refreshStart && navAt > reloadAt && navAt > loadHoldingsAt, '净值必须在服务端估值返回后记录');
+assert.ok(renderAt > refreshStart && attributionRenderAt > refreshStart, '估值确认后必须重绘总资产与归因');
+const finalRenderAt = quote.indexOf('renderAll();', quote.indexOf('renderStats();', refreshStart));
+assert.ok(finalRenderAt < navAt, 'F-12：确认估值必须先绘制，再独立执行净值保存');
 assert.ok(!quote.includes(': 0.868') && quote.includes('data.hkRateConfirmed = false'), '汇率未确认时必须保留账户上一份展示值并标记未确认，不得用 0.868 兼容值冒充');
 assert.ok(returns.includes('data.navAttribution = _j2.data.navAttribution'), '记录净值后未同步最新导入口径归因');
 assert.ok(tables.includes('导入口径切换差异') && tables.includes('importBasisAdjustment'), '涨跌浮框未展示首次口径切换差异');

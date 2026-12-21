@@ -78,6 +78,10 @@ function clickSubmit(w) {
     ['201 缺 revision', () => httpResult(201, { id: 8 })],
     ['201 空 id', () => httpResult(201, { id: '', revision: 1 })],
     ['201 revision 非法', () => httpResult(201, { id: 8, revision: 0 })],
+    ['201 revision 字符串', () => httpResult(201, { id: 8, revision: '1' })],
+    ['201 revision 浮点', () => httpResult(201, { id: 8, revision: 1.5 })],
+    ['201 id 对象', () => httpResult(201, { id: { value: 8 }, revision: 1 })],
+    ['201 id 数组', () => httpResult(201, { id: [8], revision: 1 })],
   ];
   for (const [name, responder] of pendingCases) {
     const { w, calls, perfCalls, toasts } = boot(responder);

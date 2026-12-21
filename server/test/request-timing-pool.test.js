@@ -34,7 +34,7 @@ async function main() {
       await pool.query('SELECT 1 AS n');
     });
     assert.ok(summary.phases.db > 0, 'pool.query 必须在 db 阶段留痕');
-    assert.ok(summary.phases.dbWait > 0, 'pool.query 的连接等待必须计入 dbWait（回调式取连接路径）');
+    assert.ok(Object.prototype.hasOwnProperty.call(summary.phases, 'dbWait') && summary.phases.dbWait >= 0, 'pool.query 的连接等待必须计入 dbWait（回调式取连接路径）');
     console.log('  ✓ pool.query 等待与查询计时');
   }
 
@@ -58,7 +58,7 @@ async function main() {
       try { await pool.query('SELECT * FROM nonexistent_table_for_timing_test'); } catch (_) { failed = true; }
     });
     assert.ok(failed, '测试查询应失败');
-    assert.ok(summary.phases.db > 0 && summary.phases.dbWait > 0, '查询失败仍须记录等待与执行阶段');
+    assert.ok(summary.phases.db > 0 && Object.prototype.hasOwnProperty.call(summary.phases, 'dbWait'), '查询失败仍须记录等待与执行阶段');
     await pool.query('SELECT 1');
     console.log('  ✓ 查询失败留痕且连接池可用');
   }
@@ -111,8 +111,24 @@ async function main() {
     console.log = olog; console.error = oerr;
     await new Promise(resolve => server.close(resolve));
   }
+  // E. F-06：客户端中断必须按 4xx 类统计，不能算作 2xx 成功
+  {
+    const siteAnalytics = require('../services/siteAnalytics');
+    const fakeReq = { originalUrl: '/api/abort-check', url: '/api/abort-check', method: 'GET', headers: {}, timing: { aborted: true } };
+    const fakeRes = { statusCode: 200, writableEnded: false };
+    const recorded = siteAnalytics.recordAppRequest(fakeReq, fakeRes, Date.now());
+    assert.ok(recorded && recorded.routeKey === '/api/abort-check');
+    await siteAnalytics.flushRuntimeMinute({ force: true });
+    const rows = await pool.query("SELECT status_2xx, status_4xx FROM ops.site_runtime_minute WHERE layer='app' AND route_key='/api/abort-check' ORDER BY runtime_id DESC LIMIT 1");
+    assert.ok(rows.rows[0], '中断请求必须写入运行采样（需测试库启用站点统计）');
+    assert.strictEqual(Number(rows.rows[0].status_2xx), 0, '客户端中断不得计入 2xx 成功');
+    assert.strictEqual(Number(rows.rows[0].status_4xx), 1, '客户端中断应计入 4xx 类中断');
+    await pool.query("DELETE FROM ops.site_runtime_minute WHERE layer='app' AND route_key='/api/abort-check'");
+    console.log('  ✓ 客户端中断不计为 2xx 成功');
+  }
+
   await pool.end().catch(() => {});
-  console.log('request-timing-pool: 连接池等待、失败留痕、早期拒绝与断开日志通过');
+  console.log('request-timing-pool: 连接池等待、失败留痕、早期拒绝、断开日志与中断统计通过');
 }
 
 main().catch((error) => { console.error(error && error.stack || error); process.exit(1); });

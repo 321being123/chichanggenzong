@@ -867,6 +867,7 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
     invested: req.body.invested != null ? parseFloat(req.body.invested) : null,
     hkRate: req.body.hkRate != null ? parseFloat(req.body.hkRate) : null,
     snapshot_at: null,
+    receiptToken: typeof req.body.receiptToken === 'string' ? req.body.receiptToken : null,
   };
   try {
     // fromDate：编辑改日期时传旧日期，服务端事务内先删旧再写新（2026-08-04 阻断修复）

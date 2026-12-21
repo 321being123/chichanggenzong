@@ -225,7 +225,17 @@ function applyNavReceiptRow(dataObj, row) {
   dataObj.navHistory = hist;
 }
 
-async function recordNav(retried) {
+function navReceiptTokenOf(row) {
+  var d = row && row.diagnostics;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { d = null; } }
+  return d && typeof d === 'object' && typeof d.receiptToken === 'string' ? d.receiptToken : '';
+}
+
+async function recordNav(retried, receiptToken) {
+  // F-11：每次保存生成一个操作标识并随请求提交；断网核对必须确认回执里保存的就是本次操作，不能只看“今天有记录”。
+  var opToken = receiptToken || ((window.crypto && typeof window.crypto.randomUUID === 'function')
+    ? window.crypto.randomUUID()
+    : ('nav-' + Date.now() + '-' + Math.random().toString(16).slice(2, 10)));
   const scope = typeof captureSmartImportScope === 'function' ? captureSmartImportScope() : null;
   const account = currentAccount;
   const accountData = data;
@@ -240,7 +250,7 @@ async function recordNav(retried) {
   try {
     const result = await window.siteApi.requestRaw('/api/nav/' + today + '?version=' + (dataVersion != null ? dataVersion : ''), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account, calculationMode: 'system', receipt: 'compact' }),
+      body: JSON.stringify({ account, calculationMode: 'system', receipt: 'compact', receiptToken: opToken }),
       timeoutMs: 0
     });
     if (!isCurrent()) return;
@@ -254,16 +264,19 @@ async function recordNav(retried) {
           if (!isCurrent()) return;
           const rec = checkJson && checkJson.receipt;
           if (rec) {
-            syncDataVersions(rec.versions || rec);
-            if (rec.row && String(rec.row.date || '').slice(0, 10) === today) {
+            // 只有当日记录携带本次操作标识，才能确认是本次提交写入的；旧记录/受保护记录一律保持待核对，不能覆盖当前资产显示。
+            var rowIsToday = !!(rec.row && String(rec.row.date || '').slice(0, 10) === today);
+            var sameOperation = rowIsToday && navReceiptTokenOf(rec.row) === opToken;
+            if (sameOperation) {
+              syncDataVersions(rec.versions || rec);
               applyNavReceiptRow(data, rec.row);
               if (data.totalAssetComplete !== false && rec.row.totalAsset != null) {
                 data.totalAsset = Number(rec.row.totalAsset);
                 if (typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = data.totalAsset;
               }
-              showToast('网络中断，已核对今日净值已保存');
+              showToast('网络中断，已核对本次今日净值已保存');
             } else {
-              showToast('网络中断，今日净值尚未确认写入，请稍后刷新核对');
+              showToast('网络中断，无法确认本次保存结果，请稍后刷新核对（当前显示不变）');
             }
             return;
           }
@@ -294,7 +307,7 @@ async function recordNav(retried) {
           if (jj && typeof jj.version === 'number') syncDataVersions(jj);
         } catch (e2) {}
         if (!isCurrent()) return;
-        if (!retried) return recordNav(true);
+        if (!retried) return recordNav(true, opToken);
       }
       showToast(msg);
       return;

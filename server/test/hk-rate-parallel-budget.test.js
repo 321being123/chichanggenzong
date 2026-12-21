@@ -17,11 +17,13 @@ function buildContext(options) {
   };
   let navCalls = 0;
   let loadCalls = 0;
+  let renderCalls = 0;
   const context = {
     window: {},
     console, Promise, Set, Map, Date,
     navCalls: () => navCalls,
     loadCalls: () => loadCalls,
+    renderCalls: () => renderCalls,
     // 提示条自身的 3.5 秒消失定时器在测试中无需等待；等待预算定时器按真实时间执行。
     setTimeout: (fn, ms) => (Number(ms) >= 3000 ? 0 : setTimeout(fn, ms)),
     clearTimeout: (handle) => clearTimeout(handle),
@@ -38,7 +40,7 @@ function buildContext(options) {
     refreshMarketStateSnapshot: async () => {},
     applyAuthoritativeMarketDelta: () => {},
     calcSummary: () => ({ total: 10 }),
-    renderAll: () => {},
+    renderAll: () => { renderCalls++; },
     renderReturnsChart: () => {},
     recordNav: async () => { navCalls++; },
     loadData: async () => { loadCalls++; },
@@ -61,6 +63,7 @@ function buildContext(options) {
       return options.hkRate();
     },
   };
+  if (options.loadHoldingsData) context.loadHoldingsData = options.loadHoldingsData;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/shared/core-quote.js'), 'utf8'), context);
   return { context, requests, toasts };
@@ -166,5 +169,49 @@ function buildContext(options) {
     assert.strictEqual(context.loadCalls(), 2, '迟到结果应重新读取一次服务端确认值');
   }
 
-  console.log('hk-rate-parallel-budget: 汇率并行启动、总预算计时、按需请求、确认状态与迟到结果通过');
+  // H. F-12：持仓读取失败必须停止后续保存、重绘与成功提示
+  {
+    const { context, toasts } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => Promise.resolve({ ok: true, payload: { rate: 0.91, rateDate: TODAY, confirmed: true, stale: false } }),
+      loadHoldingsData: async () => { throw new Error('服务暂时不可用（503）'); },
+    });
+    const result = await context.refreshAllPrices();
+    assert.ok(result && result.ok === false, '持仓读取失败时刷新必须返回失败状态');
+    assert.strictEqual(context.navCalls(), 0, '持仓读取失败时不得调用净值保存');
+    assert.strictEqual(context.renderCalls(), 0, '持仓读取失败时不得继续重绘成功结果');
+    assert.ok(toasts.some((t) => t.indexOf('持仓数据读取失败') >= 0), '必须明确提示持仓读取失败');
+    assert.ok(!toasts.some((t) => t.indexOf('行情刷新完成') >= 0), '不得提示刷新成功');
+  }
+
+  // I. F-03：先前请求迟到返回旧日期汇率，不得覆盖后续刷新已确认的新汇率
+  {
+    let rateCall = 0;
+    const { context } = buildContext({
+      quoteDelay: () => new Promise((resolve) => setTimeout(resolve, 5)),
+      hkRate: () => {
+        rateCall++;
+        if (rateCall === 1) {
+          return new Promise((resolve) => setTimeout(() => resolve({ ok: true, payload: {
+            rate: 0.89, rateDate: '2026-12-17', fetchedAt: '2026-12-17T02:00:00Z', confirmed: true, stale: false,
+          } }), 1900));
+        }
+        return Promise.resolve({ ok: true, payload: {
+          rate: 0.91, rateDate: TODAY, fetchedAt: TODAY + 'T02:00:00Z', confirmed: true, stale: false,
+        } });
+      },
+    });
+    await context.refreshAllPrices();
+    assert.ok(rateCall === 1);
+    // 第二次刷新拿到更新的确认汇率
+    await context.refreshAllPrices();
+    assert.strictEqual(context.data.hkRate, 0.91, '第二次刷新应采用新确认汇率');
+    assert.strictEqual(context.data.hkRateDate, TODAY);
+    // 等第一次请求的迟到结果到达
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.strictEqual(context.data.hkRate, 0.91, '迟到的旧汇率不得覆盖较新的确认汇率');
+    assert.strictEqual(context.data.hkRateDate, TODAY, '汇率日期不得回退');
+  }
+
+  console.log('hk-rate-parallel-budget: 汇率并行启动、总预算计时、按需请求、确认状态、迟到不覆盖与持仓失败处理通过');
 })().catch((err) => { console.error(err); process.exit(1); });

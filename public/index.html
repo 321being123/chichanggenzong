@@ -2040,6 +2040,8 @@ var _holdingsInflight = null;
 // 页面数据状态代次：每次新的账户/摘要/持仓读取真正落到 data 后递增。
 // 在途的净值保存回执若发现代次已变化，说明其保存时快照早于当前估值，不得回退当前资产或业绩。
 var dataStateSeq = 0;
+// 最近一次完整账户读取落页后的状态代次：用于判断当前页面数据是否已由完整读取刷新过（含权威业绩历史）。
+var lastFullReadStateSeq = -1;
 function markDataStateAdvanced() {
   dataStateSeq = (Number(dataStateSeq) || 0) + 1;
   return dataStateSeq;
@@ -2256,6 +2258,7 @@ async function loadData(accountName, options) {
     }
   }
   markDataStateAdvanced();
+  lastFullReadStateSeq = dataStateSeq;
   return data;
 }
 
@@ -2460,6 +2463,7 @@ function refreshDataFromServer(respData) {
   syncDataVersions(respData);
   restorePriceChangeMap();
   markDataStateAdvanced();
+  lastFullReadStateSeq = -1;
 }
 
 // ============== 启动 ==============

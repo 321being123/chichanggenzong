@@ -37,6 +37,25 @@ const SAFETY_STYLES = {
 const UP_COLOR = 'FFDC2626';
 const DOWN_COLOR = 'FF15803D';
 const CHANGE_KEYS = ['change_pct', 'stock_change_pct'];
+// #301：当前登录用户持仓转债行在 Excel 中沿用页面 .bond-held-row 的琥珀底色与左侧色条。
+const HELD_ROW_BG = 'FFFFFBEB';
+const HELD_ROW_ACCENT = 'FFD97706';
+
+function normalizeHeldBondCodeSet(heldCodes) {
+  const set = new Set();
+  if (!heldCodes) return set;
+  for (const raw of heldCodes) {
+    const match = String(raw || '').trim().toUpperCase().match(/(\d{6})/);
+    if (match) set.add(match[1]);
+  }
+  return set;
+}
+
+function isHeldBondRow(heldSet, row) {
+  if (!heldSet.size || !row) return false;
+  const match = String(row.bond_code || row.code || '').trim().toUpperCase().match(/(\d{6})/);
+  return Boolean(match && heldSet.has(match[1]));
+}
 
 function safetyStyle(value) {
   return SAFETY_STYLES[String(value || '未评级')] || SAFETY_STYLES['未评级'];
@@ -102,7 +121,8 @@ function validateBondListExportPayload(body) {
   return { ok: true, tradeDate, rows: body.rows };
 }
 
-async function buildBondListWorkbook(rows) {
+async function buildBondListWorkbook(rows, options = {}) {
+  const heldSet = normalizeHeldBondCodeSet(options && options.heldCodes);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '存在小站';
   workbook.created = new Date();
@@ -122,6 +142,7 @@ async function buildBondListWorkbook(rows) {
   });
 
   (rows || []).forEach((source, rowIndex) => {
+    const isHeld = isHeldBondRow(heldSet, source);
     const row = sheet.addRow(COLUMN_KEYS.reduce((values, key) => {
       values[key] = cellValue(source || {}, key);
       return values;
@@ -130,15 +151,19 @@ async function buildBondListWorkbook(rows) {
     COLUMN_KEYS.forEach((key, index) => {
       const cell = row.getCell(index + 1);
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
-      cell.border = { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } } };
+      cell.border = index === 0 && isHeld
+        ? { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } }, left: { style: 'medium', color: { argb: HELD_ROW_ACCENT } } }
+        : { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } } };
       if (PERCENT_KEY_SET.has(key)) cell.numFmt = '0.00%';
       else if (TEXT_KEY_SET.has(key)) cell.numFmt = '@';
       else cell.numFmt = '0.00';
       if (key === 'safety') {
-        // 安全性标签：与页面 pill 同色，斑马纹不覆盖
+        // 安全性标签：与页面 pill 同色，斑马纹与持仓底色不覆盖
         const style = safetyStyle(source && source.safety);
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: style.bg } };
         cell.font = { bold: true, color: { argb: style.fg } };
+      } else if (isHeld) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HELD_ROW_BG } };
       } else if (rowIndex % 2 === 1) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBFCFE' } };
       }

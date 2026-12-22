@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const parser = require('../services/arbitrageParser');
-assert.strictEqual(parser.PARSER_VERSION, '2.0.10', '解析器支持繁体中文补提并重解析存量缓存必须提升解析器版本');
+assert.strictEqual(parser.PARSER_VERSION, '2.0.11', '解析器支持繁体统一归一、除牌排除与港股子类型分类后必须提升解析器版本');
 
 test('PDF 解析重试入口统一阻止未到期和超过上限的调用', () => {
   const future = new Date(Date.now() + 60_000).toISOString();

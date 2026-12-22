@@ -24,6 +24,8 @@ const {
   buildEventKey,
   announcementMergeKey,
   PARSER_VERSION,
+  normalizeArbitrageTitle,
+  isHkDelistingOnlyTitle,
 } = require('./arbitrageRules');
 
 const SYNC_JOB = 'arbitrage_sync';
@@ -408,33 +410,36 @@ async function standardizeAnnouncement(sourceId, rawRecordId, ann, scope) {
 // 标题分类
 function classifyTitle(title, scope) {
   if (!title) return null;
+  const normalized = normalizeArbitrageTitle(title);
 
-  if (scope !== 'hkex' && isBuyerOfferAnnouncement(title)) return null;
+  if (scope !== 'hkex' && isBuyerOfferAnnouncement(normalized)) return null;
+  // #305：港股纯除牌/取消上市地位决定公告不是套利事件。
+  if (scope === 'hkex' && isHkDelistingOnlyTitle(normalized)) return null;
 
   // 「主动终止上市 + 现金选择权」是一类真实的现金选择权套利事件：异议股东可按约定价把股票换成现金。
   // 标题里的「终止上市」指公司退市，不是套利事件终止——让下面的 detectUpdate 先命中会把它误判成
   // terminated 而丢掉整个事件（*ST康佳A 2026-09/10 那批公告就是这样一条案例都没建）。
   // 只放行「派发/实施/提示性」这类过程公告；「申报结果」仍交给 detectUpdate 收口，避免重复建案例。
   // 注意标题措辞是「主动终止公司股票上市」，中间夹着标的词，正则要留出间隔。
-  if (/主动终止.{0,12}上市/.test(title) && /现金选择权/.test(title) && !/结果/.test(title)) return 'a_cash_offer';
+  if (/主动终止.{0,12}上市/.test(normalized) && /现金选择权/.test(normalized) && !/结果/.test(normalized)) return 'a_cash_offer';
 
   // 完成/终止类公告只用于关闭已有事件，不能在找不到旧事件时反向新建一条“进行中”案件。
-  if (detectUpdate(title, scope)) return null;
+  if (detectUpdate(normalized, scope)) return null;
 
   if (scope === 'hkex') {
-    if (/私有化|privatisation|privatization/.test(title)) return 'hk_privatisation';
-    if (/供股|rights issue|rights subscription/.test(title)) return 'hk_rights';
-    if (/要約|要约|收購|收购|offer|acquisition/.test(title)) return 'hk_privatisation';
+    if (/私有化|privatisation|privatization/i.test(normalized)) return 'hk_privatisation';
+    if (/供股|rights issue|rights subscription/i.test(normalized)) return 'hk_rights';
+    if (/要约|收购|offer|acquisition/i.test(normalized)) return 'hk_privatisation';
     return null;
   }
 
   // A 股
-  if (/换股吸收合并/.test(title)) return 'a_share_swap';
-  if (/现金选择权|异议股东收购请求权/.test(title)) return 'a_cash_offer';
-  if (/境内上市外资股转换上市地|B股转H股|B转H/.test(title)) return 'a_cash_offer';
+  if (/换股吸收合并/.test(normalized)) return 'a_share_swap';
+  if (/现金选择权|异议股东收购请求权/.test(normalized)) return 'a_cash_offer';
+  if (/境内上市外资股转换上市地|B股转H股|B转H/.test(normalized)) return 'a_cash_offer';
   // “免于发出要约”没有现金要约价，不构成可计算的套利机会。
-  if (/免于发出要约|免於發出要約/.test(title)) return null;
-  if (/要约收购/.test(title)) return 'a_cash_offer';
+  if (/免于发出要约/.test(normalized)) return null;
+  if (/要约收购/.test(normalized)) return 'a_cash_offer';
   return null;
 }
 
@@ -442,17 +447,18 @@ function classifyTitle(title, scope) {
 // 以便只更新「同标的 + 同策略」的进行中事件；泛泛的「完成/终止」但无套利语义时不处理。
 function detectUpdate(title, scope) {
   if (!title) return null;
+  const normalized = normalizeArbitrageTitle(title);
   // 买方投资的完成/终止也不能关闭以发布人为目标的其他退出事件。
-  if (isBuyerOfferAnnouncement(title)) return null;
+  if (isBuyerOfferAnnouncement(normalized)) return null;
 
   // 无关「完成」场景直接排除（工商变更登记、股份回购、年报、权益分派、利润分配等）
-  const unrelatedComplete = /工商登记|变更登记|股份回购|回购|年报|季报|权益分派|利润分配|现金分红|减资|股权激励|可转债/.test(title);
+  const unrelatedComplete = /工商登记|变更登记|股份回购|回购|年报|季报|权益分派|利润分配|现金分红|减资|股权激励|可转债/.test(normalized);
 
   // “终止上市”是换股吸收合并中被吸收方退市的进程，不代表套利事项终止；
   // 其他“终止本次交易/要约”等明确终态仍按原规则处理。
-  const isTerminate = /(?:终止(?!上市)|終止(?!上市))(本次|本次要约|本次要約|筹划|籌劃|实施|實施|本次交易|该次|該次|本次重大|本次重组|本次重組|私有化|要约|要約)?/.test(title)
-    || /lapsed|terminated|withdrawn/i.test(title)
-    || /(?:建議|建议)?失效|未[獲获][達达]成|未達成|未达成|未[獲获]通[過过]|不予[實实]施|不[進进]行/.test(title);
+  const isTerminate = /终止(?!上市)(本次|本次要约|筹划|实施|本次交易|该次|本次重大|本次重组|私有化|要约)?/.test(normalized)
+    || /lapsed|terminated|withdrawn/i.test(normalized)
+    || /(?:建议)?失效|未获达成|未达成|未获通过|不予实施|不进行/.test(normalized);
   // 港股私有化/要约完成表述：仅针对命中关键词之前的紧邻修饰检查“预期/预计/拟/建议/待”，不跨分句误伤相邻已完成条款。
   const hasActualPhrase = (text, re) => {
     const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
@@ -461,30 +467,30 @@ function detectUpdate(title, scope) {
     while ((m = matcher.exec(text)) !== null) {
       const lookback = text.slice(Math.max(0, m.index - 6), m.index);
       const inner = m[0];
-      if (/(?:[預预]期|[預预][計计]|[擬拟][於于]|建議|建议|待)(?:之|的)?$/.test(lookback)) continue;
-      if (/(?:計劃|计划)[之的]?[預预]期生效日期/.test(inner)) continue;
+      if (/(?:预期|预计|拟于|建议|待)(?:之|的)?$/.test(lookback)) continue;
+      if (/计划[之的]?预期生效日期/.test(inner)) continue;
       return true;
     }
     return false;
   };
-  const isEffective = hasActualPhrase(title, /(?:計劃|计划)[之的]?生效日期|(?:計劃|计划)已(?:經|经)?生效|支付註銷價|支付注销价/)
-    || hasActualPhrase(title, /(?:要約|要约)(?:之)?(?:截止|結果|结果|結算|结算)|已截止|closing of the offer|close of the offer|results? of the offer/i)
-    || hasActualPhrase(title, /撤[銷销回][^；;，,。]{0,18}上市地位/);
+  const isEffective = hasActualPhrase(normalized, /计划[之的]?生效日期|计划已经?生效|支付注销价/)
+    || hasActualPhrase(normalized, /要约(?:之)?(?:截止|结果|结算)|已截止|closing of the offer|close of the offer|results? of the offer/i)
+    || hasActualPhrase(normalized, /撤[销回][^；;，,。]{0,18}上市地位/);
   const isComplete = !unrelatedComplete
-    && (/完成|完成過戶|完成过户|实施结果|實施結果|申报结果|申報結果|供股.{0,12}结果|供股.{0,12}結果|已实施|已實施|生效.*撤回上市地位/.test(title)
+    && (/完成|完成过户|实施结果|申报结果|供股.{0,12}结果|已实施|生效.*撤回上市地位/.test(normalized)
       || isEffective);
 
   // 判断是否属于港股语境（显式 hkex 来源，或标题本身含有港股繁体/英文要约私有化标识）
   const isHkContext = scope === 'hkex'
-    || /要約|收購|註銷價|撤銷上市地位|撤回上市地位|聯合公告|港元|privatisation|privatization|rights issue|rights subscription/i.test(title);
+    || /注销价|撤销上市地位|撤回上市地位|联合公告|港元|privatisation|privatization|rights issue|rights subscription/i.test(normalized);
 
   // 事件语义：标题必须体现具体套利类型，才能确定关闭哪一类事件
   let strategyType = null;
-  if (/私有化|privatisation|privatization/i.test(title)) strategyType = 'hk_privatisation';
-  else if (/换股吸收合并|換股吸收合併|吸收合并|吸收合併|换股|換股/.test(title)) strategyType = 'a_share_swap';
-  else if (/供股|rights issue|rights subscription/i.test(title)) strategyType = 'hk_rights';
-  else if (isHkContext && /要約|要约|收購|收购|offer|acquisition/i.test(title)) strategyType = 'hk_privatisation';
-  else if (/要约收购|要約收購|现金选择权|現金選擇權|异议股东收购请求权|異議股東收購請求權|境内上市外资股转换上市地|境內上市外資股轉換上市地|B股转H股|B股轉H股|B转H|B轉H/.test(title)) strategyType = 'a_cash_offer';
+  if (/私有化|privatisation|privatization/i.test(normalized)) strategyType = 'hk_privatisation';
+  else if (/换股吸收合并|吸收合并|换股/.test(normalized)) strategyType = 'a_share_swap';
+  else if (/供股|rights issue|rights subscription/i.test(normalized)) strategyType = 'hk_rights';
+  else if (isHkContext && /要约|收购|offer|acquisition/i.test(normalized)) strategyType = 'hk_privatisation';
+  else if (/要约收购|现金选择权|异议股东收购请求权|境内上市外资股转换上市地|B股转H股|B转H/.test(normalized)) strategyType = 'a_cash_offer';
 
   if (!strategyType) return null; // 无套利语义，不处理
   if (isTerminate) return { status: 'terminated', strategyType };

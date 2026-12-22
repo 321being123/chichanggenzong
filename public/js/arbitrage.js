@@ -1,5 +1,5 @@
 // ========== 套利机会页面 ==========
-// 3 个页签：A 股套利 / 港股私有化 / 港股供股权
+// 2 个页签：A 股套利 / 港股套利（含私有化、要约、供股权）
 // 只展示审核通过且未结束的事件，行情缺失时显示 --
 
 // 套利机会 View（批次4：View／Presenter 分离）。
@@ -18,6 +18,7 @@ function arbSetSeenBusy(caseId, busy) {
 }
 function arbSyncTabFromUrl() {
   var requestedType = new URLSearchParams(window.location.search).get('arb_type');
+  if (requestedType === 'hk_privatisation' || requestedType === 'hk_rights') requestedType = 'hk_stock';
   if (ARB_TITLES[requestedType]) {
     arbState.type = requestedType;
     document.querySelectorAll('[data-arb-tab]').forEach(function (btn) {
@@ -63,9 +64,18 @@ function arbDetailError(e) {
 
 var ARB_TITLES = {
   a_stock: 'A 股套利',
-  hk_privatisation: '港股私有化',
-  hk_rights: '港股供股权',
+  hk_stock: '港股套利',
+  hk_privatisation: '港股套利',
+  hk_rights: '港股套利',
 };
+
+function arbHkSubtypeLabel(row) {
+  if (!row) return '—';
+  if (row.hkSubtypeLabel) return row.hkSubtypeLabel;
+  if (row.strategy_type === 'hk_rights') return '供股权';
+  if (row.hkSubtype === 'offer') return '要约';
+  return '私有化';
+}
 
 function esc(s) {
   if (s == null) return '';
@@ -103,7 +113,9 @@ function arbCompactSummary(row) {
   var metric = row.strategy_type === 'hk_rights' ? '套利空间 ' + arbPct(row.arbitrageSpace)
     : row.strategy_type === 'a_share_swap' && row.swapEligible ? '实时换股收益 ' + arbPct(row.liveSwapReturn)
       : '预期现金收益 ' + arbPct(row.cashExpectedReturn);
-  return metric + ' · ' + formatArbitrageStatus(row.event_status);
+  var prefix = (row.strategy_type === 'hk_privatisation' || row.strategy_type === 'hk_rights')
+    ? arbHkSubtypeLabel(row) + ' · ' : '';
+  return prefix + metric + ' · ' + formatArbitrageStatus(row.event_status);
 }
 
 function renderArbUnreadCount(count) {
@@ -180,6 +192,7 @@ function formatArbitrageStatus(status) {
 
 // 页签切换
 function switchArbTab(type) {
+  if (type === 'hk_privatisation' || type === 'hk_rights') type = 'hk_stock';
   var params = new URLSearchParams(window.location.search);
   params.set('main', 'arbitrage');
   params.set('arb_type', type);
@@ -229,16 +242,11 @@ function renderArbTable(json) {
     html += '<th>\u73b0\u91d1\u9009\u62e9\u6743/\u6ce8\u9500\u4ef7</th><th>\u9009\u62e9\u6743\u6ea2\u6298\u4ef7</th><th>\u9884\u671f\u73b0\u91d1\u6536\u76ca</th>';
     html += '<th>\u56fa\u5b9a\u6362\u80a1\u4ef7</th><th>\u56fa\u5b9a\u6362\u80a1\u6ea2\u6298\u4ef7</th><th>\u53c2\u8003\u80a1\u73b0\u4ef7</th><th>\u6362\u80a1\u6bd4\u4f8b</th><th>\u5b9e\u65f6\u6362\u80a1\u6536\u76ca</th>';
     html += '<th>\u7c7b\u578b</th><th>\u5f53\u524d\u8fdb\u7a0b</th><th>\u66f4\u65b0\u65f6\u95f4</th>';
-  } else if (type === 'hk_privatisation') {
-    html += '<th>\u4ee3\u7801</th><th>\u540d\u79f0</th><th>\u73b0\u4ef7</th><th>\u6da8\u8dcc</th>';
-    html += '<th>\u79c1\u6709\u5316\u5bf9\u4ef7</th><th>\u6ea2\u6298\u4ef7</th><th>\u9884\u671f\u73b0\u91d1\u6536\u76ca</th>';
-    html += '<th>\u9996\u6b21\u516c\u544a</th><th>\u5f53\u524d\u8fdb\u7a0b</th>';
-    html += '<th>\u8981\u7ea6\u4eba</th><th>\u6301\u80a1%</th><th>\u66f4\u65b0\u65f6\u95f4</th>';
-  } else if (type === 'hk_rights') {
-    html += '<th>\u6b63\u80a1\u4ee3\u7801</th><th>\u4f9b\u80a1\u6743\u4ee3\u7801</th><th>\u540d\u79f0</th>';
-    html += '<th>\u6b63\u80a1\u4ef7</th><th>\u4f9b\u80a1\u6743\u4ef7</th><th>\u6da8\u8dcc</th>';
-    html += '<th>\u4f9b\u80a1\u4ef7</th><th>\u4f9b\u80a1\u6bd4\u4f8b</th>';
-    html += '<th>\u5957\u5229\u7a7a\u95f4</th><th>\u4ea4\u6613\u671f</th><th>\u4ed8\u6b3e\u622a\u6b62</th><th>\u66f4\u65b0\u65f6\u95f4</th>';
+  } else if (type === 'hk_stock' || type === 'hk_privatisation' || type === 'hk_rights') {
+    html += '<th>代码</th><th>名称</th><th>类型</th><th>现价</th><th>涨跌</th>';
+    html += '<th>对价/供股价</th><th>溢折价/套利空间</th><th>预期现金收益</th>';
+    html += '<th>首次公告</th><th>当前进程</th>';
+    html += '<th>要约人/供股比例</th><th>持股%</th><th>更新时间</th>';
   }
   html += '<th>\u5907\u6ce8</th><th>\u516c\u544a</th>';
 
@@ -265,31 +273,26 @@ function renderArbTable(json) {
       html += '<td>' + esc(formatArbitrageType(r)) + '</td>';
       html += '<td>' + esc(formatArbitrageStatus(r.event_status)) + '</td>';
       html += '<td>' + (r.terms_updated_at ? esc(String(r.terms_updated_at).slice(0, 10)) : '\u2014') + '</td>';
-    } else if (type === 'hk_privatisation') {
+    } else if (type === 'hk_stock' || type === 'hk_privatisation' || type === 'hk_rights') {
+      var isRights = r.strategy_type === 'hk_rights';
+      var refPriceVal = isRights ? r.subscription_price : r.offer_price;
+      var spreadVal = isRights ? r.arbitrageSpace : r.cashChoicePremium;
+      var expectedCashVal = isRights ? null : r.cashExpectedReturn;
+      var holderOrRatio = isRights
+        ? (r.rights_ratio_numerator && r.rights_ratio_denominator ? r.rights_ratio_numerator + ':' + r.rights_ratio_denominator : '\u2014')
+        : (r.offeror || '\u2014');
       html += arbDetailLink(r.case_id, r.canonical_code, 'arb-code-cell');
       html += arbDetailLink(r.case_id, r.name, 'arb-name-cell', arbCompactSummary(r));
+      html += '<td>' + esc(arbHkSubtypeLabel(r)) + '</td>';
       html += '<td>' + num(r.currentPrice) + '</td>';
       html += '<td class="' + arbTrendClass(r.changePct) + '">' + arbPct(r.changePct) + '</td>';
-      html += '<td>' + num(r.offer_price) + '</td>';
-      html += '<td class="' + arbTrendClass(r.cashChoicePremium) + '">' + arbPct(r.cashChoicePremium) + '</td>';
-      html += '<td class="' + arbTrendClass(r.cashExpectedReturn) + '">' + arbPct(r.cashExpectedReturn) + '</td>';
+      html += '<td>' + num(refPriceVal) + '</td>';
+      html += '<td class="' + arbTrendClass(spreadVal) + '">' + arbPct(spreadVal) + '</td>';
+      html += '<td class="' + arbTrendClass(expectedCashVal) + '">' + (isRights ? '\u2014' : arbPct(expectedCashVal)) + '</td>';
       html += '<td>' + (r.announced_at ? esc(String(r.announced_at).slice(0, 10)) : '\u2014') + '</td>';
       html += '<td>' + esc(formatArbitrageStatus(r.event_status)) + '</td>';
-      html += '<td>' + esc(r.offeror || '\u2014') + '</td>';
-      html += '<td>' + num(r.offeror_holding_pct, 2) + '</td>';
-      html += '<td>' + (r.terms_updated_at ? esc(String(r.terms_updated_at).slice(0, 10)) : '\u2014') + '</td>';
-    } else if (type === 'hk_rights') {
-      html += arbDetailLink(r.case_id, r.canonical_code, 'arb-code-cell');
-      html += '<td>' + esc(r.rights_code || '\u2014') + '</td>';
-      html += arbDetailLink(r.case_id, r.name, 'arb-name-cell', arbCompactSummary(r));
-      html += '<td>' + num(r.currentPrice) + '</td>';
-      html += '<td>' + num(r.rightsPrice) + '</td>';
-      html += '<td class="' + arbTrendClass(r.changePct) + '">' + arbPct(r.changePct) + '</td>';
-      html += '<td>' + num(r.subscription_price) + '</td>';
-      html += '<td>' + (r.rights_ratio_numerator && r.rights_ratio_denominator ? r.rights_ratio_numerator + ':' + r.rights_ratio_denominator : '\u2014') + '</td>';
-      html += '<td class="' + arbTrendClass(r.arbitrageSpace) + '">' + arbPct(r.arbitrageSpace) + '</td>';
-      html += '<td>' + (r.rights_trade_start && r.rights_trade_end ? esc(r.rights_trade_start) + '~' + esc(r.rights_trade_end) : '\u2014') + '</td>';
-      html += '<td>' + (r.payment_deadline ? esc(String(r.payment_deadline).slice(0, 10)) : '\u2014') + '</td>';
+      html += '<td>' + esc(holderOrRatio) + '</td>';
+      html += '<td>' + (isRights ? '\u2014' : num(r.offeror_holding_pct, 2)) + '</td>';
       html += '<td>' + (r.terms_updated_at ? esc(String(r.terms_updated_at).slice(0, 10)) : '\u2014') + '</td>';
     }
 
@@ -348,7 +351,9 @@ function renderArbDetail(d) {
     html += arbDetailItem('\u5f53\u524d\u8fdb\u7a0b', esc(d.display_status || formatArbitrageStatus(d.event_status)));
     html += arbDetailItem('\u66f4\u65b0\u65f6\u95f4', arbDate(d.terms_updated_at));
   } else if (d.strategy_type === 'hk_privatisation') {
-    html += arbDetailItem('\u79c1\u6709\u5316\u5bf9\u4ef7', num(d.offer_price));
+    var hkLabel = arbHkSubtypeLabel(d);
+    html += arbDetailItem('类型', esc(hkLabel));
+    html += arbDetailItem(hkLabel === '要约' ? '要约对价' : '\u79c1\u6709\u5316\u5bf9\u4ef7', num(d.offer_price));
     html += arbDetailItem('\u6ea2\u6298\u4ef7', arbPct(d.cashChoicePremium));
     html += arbDetailItem('\u9884\u671f\u73b0\u91d1\u6536\u76ca', arbPct(d.cashExpectedReturn));
     html += arbDetailItem('\u9996\u6b21\u516c\u544a', arbDate(d.announced_at));
@@ -357,6 +362,7 @@ function renderArbDetail(d) {
     html += arbDetailItem('\u6301\u80a1%', num(d.offeror_holding_pct, 2));
     html += arbDetailItem('\u66f4\u65b0\u65f6\u95f4', arbDate(d.terms_updated_at));
   } else if (d.strategy_type === 'hk_rights') {
+    html += arbDetailItem('类型', '供股权');
     html += arbDetailItem('\u4f9b\u80a1\u6743\u4ee3\u7801', esc(d.rights_code || '\u2014'));
     html += arbDetailItem('\u4f9b\u80a1\u6743\u4ef7', num(d.rightsPrice));
     html += arbDetailItem('\u4f9b\u80a1\u4ef7', num(d.subscription_price));

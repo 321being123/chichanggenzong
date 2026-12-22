@@ -61,7 +61,28 @@ function excelRow(row) {
   };
 }
 
-async function buildBondSafetyWorkbook(rows) {
+// #301：当前登录用户持仓转债行在 Excel 中沿用页面 .bond-held-row 的琥珀底色与左侧色条。
+const HELD_ROW_BG = 'FFFFFBEB';
+const HELD_ROW_ACCENT = 'FFD97706';
+
+function normalizeHeldBondCodeSet(heldCodes) {
+  const set = new Set();
+  if (!heldCodes) return set;
+  for (const raw of heldCodes) {
+    const match = String(raw || '').trim().toUpperCase().match(/(\d{6})/);
+    if (match) set.add(match[1]);
+  }
+  return set;
+}
+
+function isHeldBondRow(heldSet, row) {
+  if (!heldSet.size || !row) return false;
+  const match = String(row.bond_code || row.code || '').trim().toUpperCase().match(/(\d{6})/);
+  return Boolean(match && heldSet.has(match[1]));
+}
+
+async function buildBondSafetyWorkbook(rows, options = {}) {
+  const heldSet = normalizeHeldBondCodeSet(options && options.heldCodes);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '存在小站';
   workbook.created = new Date();
@@ -77,12 +98,16 @@ async function buildBondSafetyWorkbook(rows) {
   });
 
   rows.forEach((source, index) => {
+    const isHeld = isHeldBondRow(heldSet, source);
     const row = sheet.addRow(excelRow(source));
     row.height = 21;
-    row.eachCell(cell => {
+    row.eachCell((cell, colNumber) => {
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
-      cell.border = { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } } };
-      if (index % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBFCFE' } };
+      cell.border = colNumber === 1 && isHeld
+        ? { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } }, left: { style: 'medium', color: { argb: HELD_ROW_ACCENT } } }
+        : { bottom: { style: 'hair', color: { argb: 'FFEEF1F5' } } };
+      if (isHeld) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HELD_ROW_BG } };
+      else if (index % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBFCFE' } };
     });
     [4, 5, 7, 9, 11, 12].forEach(column => { row.getCell(column).numFmt = '0.00'; });
     [6, 8, 10].forEach(column => { row.getCell(column).numFmt = '0.00%'; });

@@ -508,6 +508,7 @@ function ssNormalizeRealtimePortfolio(screen) {
       // 成员自带字段优先；只有旧批次/缺字段时才回退当前首屏候选（不依赖 50 行以外反查）。
       currentPb: pick('currentPb'), currentPe: pick('currentPe'), dividendYield: pick('dividendYield'),
       currentPrice: pick('currentPrice'), priceCurrency: pick('priceCurrency'),
+      totalMarketCap: pick('totalMarketCap'), totalMarketCapCurrency: pick('totalMarketCapCurrency'), totalMarketCapDate: pick('totalMarketCapDate'),
       roe: pick('roe'), roa: pick('roa'), pbPercentile: pick('pbPercentile'),
       debtToAssetRatio: pick('debtToAssetRatio'), debtToAssetPeriodEnd: pick('debtToAssetPeriodEnd'),
       latestProfitYoy: pick('latestProfitYoy'), latestProfitPeriodEnd: pick('latestProfitPeriodEnd'),

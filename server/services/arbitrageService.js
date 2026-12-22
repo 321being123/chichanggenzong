@@ -11,6 +11,8 @@ const {
   classifyRiskAnnouncement,
   classifyProgressAnnouncement,
   BUYER_OFFER_TITLE_PATTERN,
+  classifyHkArbitrageSubtype,
+  HK_SUBTYPE_LABELS,
 } = require('./arbitrageRules');
 const { sanitizeJobError } = require('./jobErrorSanitizer');
 const { enqueueManualJob } = require('./jobScheduleSlots');
@@ -57,6 +59,7 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
   const offset = (page - 1) * pageSize;
   const typeMap = {
     a_stock: ['a_cash_offer', 'a_share_swap'],
+    hk_stock: ['hk_privatisation', 'hk_rights'],
     hk_privatisation: ['hk_privatisation'],
     hk_rights: ['hk_rights'],
   };
@@ -93,8 +96,16 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
       ? calcCashArbitrage(r.cash_choice_price, currentPrice)
       : calc;
 
+    const rawTitle = r.primary_document_title || (r.raw_payload && r.raw_payload.TITLE) || '';
+    const hkSubtype = r.market === 'HK' || String(r.strategy_type || '').startsWith('hk_')
+      ? classifyHkArbitrageSubtype(rawTitle, r.strategy_type)
+      : null;
+    const hkSubtypeLabel = hkSubtype ? (HK_SUBTYPE_LABELS[hkSubtype] || null) : null;
+
     return {
       ...r,
+      hkSubtype,
+      hkSubtypeLabel,
       name: cleanSecurityText(r.name),
       ref_name: cleanSecurityText(r.ref_name),
       rights_name: cleanSecurityText(r.rights_name),
@@ -173,8 +184,16 @@ async function getArbitrageDetail(caseId, username = null) {
     ? estimateSwapSuccess(c, normalizedDocs)
     : null;
 
+  const detailTitle = (c.raw_payload && c.raw_payload.TITLE) || (normalizedDocs[0] && normalizedDocs[0].title) || '';
+  const hkSubtype = c.market === 'HK' || String(c.strategy_type || '').startsWith('hk_')
+    ? classifyHkArbitrageSubtype(detailTitle, c.strategy_type)
+    : null;
+  const hkSubtypeLabel = hkSubtype ? (HK_SUBTYPE_LABELS[hkSubtype] || null) : null;
+
   return {
     ...c,
+    hkSubtype,
+    hkSubtypeLabel,
     name: cleanSecurityText(c.name),
     ref_name: cleanSecurityText(c.ref_name),
     rights_name: cleanSecurityText(c.rights_name),

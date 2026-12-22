@@ -1,4 +1,137 @@
-const PARSER_VERSION = '2.0.10';
+const PARSER_VERSION = '2.0.11';
+
+// #305：统一繁体→简体关键字归一化，供分类、终态识别与港股子类型判定共用，消除繁简漏匹配。
+const HK_TRAD_TO_SIMP_PAIRS = [
+  ['要約', '要约'],
+  ['收購', '收购'],
+  ['註銷', '注销'],
+  ['撤銷', '撤销'],
+  ['撤回', '撤回'],
+  ['計劃', '计划'],
+  ['安排', '安排'],
+  ['聯合', '联合'],
+  ['強制性', '强制性'],
+  ['無條件', '无条件'],
+  ['附帶', '附带'],
+  ['先決條件', '先决条件'],
+  ['自願', '自愿'],
+  ['現金', '现金'],
+  ['結果', '结果'],
+  ['結算', '结算'],
+  ['過戶', '过户'],
+  ['終止', '终止'],
+  ['實施', '实施'],
+  ['建議', '建议'],
+  ['預計', '预计'],
+  ['預期', '预期'],
+  ['擬於', '拟于'],
+  ['進度', '进度'],
+  ['已經', '已经'],
+  ['獲得', '获得'],
+  ['達成', '达成'],
+  ['通過', '通过'],
+  ['進行', '进行'],
+  ['委員會', '委员会'],
+  ['覆核', '覆核'],
+  ['換股', '换股'],
+  ['合併', '合并'],
+  ['申報', '申报'],
+  ['選擇權', '选择权'],
+  ['異議', '异议'],
+  ['股東', '股东'],
+  ['請求權', '请求权'],
+  ['境內', '境内'],
+  ['轉換', '转换'],
+  ['轉股', '转股'],
+  ['暫停', '暂停'],
+  ['恢復', '恢复'],
+  ['買賣', '买卖'],
+  ['免於', '免于'],
+  ['發出', '发出'],
+  ['對外', '对外'],
+  ['投資', '投资'],
+  ['報告書', '报告书'],
+  ['公眾持股量', '公众持股量'],
+  ['獲', '获'],
+  ['過', '过'],
+  ['達', '达'],
+  ['實', '实'],
+  ['註', '注'],
+  ['銷', '销'],
+  ['進', '进'],
+  ['終', '终'],
+  ['結', '结'],
+  ['價', '价'],
+  ['購', '购'],
+  ['權', '权'],
+  ['劃', '划'],
+  ['預', '预'],
+  ['計', '计'],
+  ['擬', '拟'],
+  ['籌', '筹'],
+  ['聯', '联'],
+  ['無', '无'],
+  ['強', '强'],
+  ['願', '愿'],
+  ['現', '现'],
+  ['報', '报'],
+  ['證', '证'],
+  ['轉', '转'],
+  ['換', '换'],
+  ['併', '并'],
+  ['內', '内'],
+  ['異', '异'],
+  ['暫', '暂'],
+  ['買', '买'],
+  ['賣', '卖'],
+  ['發', '发'],
+  ['書', '书'],
+  ['眾', '众'],
+  ['協', '协'],
+  ['議', '议'],
+  ['會', '会'],
+  ['員', '员'],
+  ['關', '关'],
+  ['於', '于'],
+  ['該', '该'],
+  ['為', '为'],
+  ['決', '决'],
+];
+
+function normalizeArbitrageTitle(title) {
+  let text = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  for (const [trad, simp] of HK_TRAD_TO_SIMP_PAIRS) {
+    if (text.includes(trad)) text = text.split(trad).join(simp);
+  }
+  return text;
+}
+
+// #305：港股纯除牌/取消上市地位决定公告（非私有化、非要约、非供股）不得混入套利机会。
+function isHkDelistingOnlyTitle(title) {
+  const text = normalizeArbitrageTitle(title);
+  if (!text) return false;
+  const isDelisting = /取消上市地位|取消上市|除牌|上市覆核委员会|上市委员会有关取消/.test(text);
+  if (!isDelisting) return false;
+  return !/私有化|privatisation|privatization|要约|offer|注销价|供股|rights issue|rights subscription/i.test(text);
+}
+
+const HK_SUBTYPE_LABELS = Object.freeze({
+  privatisation: '私有化',
+  offer: '要约',
+  rights: '供股权',
+});
+
+// #305：在合并后的「港股套利」页签内区分 私有化 / 要约 / 供股权（无需改数据库枚举）。
+function classifyHkArbitrageSubtype(title, strategyType) {
+  if (strategyType === 'hk_rights') return 'rights';
+  if (strategyType && strategyType !== 'hk_privatisation') return null;
+  const text = normalizeArbitrageTitle(title);
+  if (/私有化|privatisation|privatization|计划安排|注销价|scheme of arrangement/i.test(text)) return 'privatisation';
+  if (/供股|rights issue|rights subscription/i.test(text)) return 'rights';
+  if (/要约|收购|部分要约|强制性现金要约|自愿现金要约|mandatory.*offer|voluntary.*offer|general offer|partial offer|cash offer|offer/i.test(text)) return 'offer';
+  return 'privatisation';
+}
 
 // 对外投资公告的发布人是买方，不能以发布人的证券代码建立要约退出机会。
 const BUYER_OFFER_TITLE_PATTERN = '(对外投资|對外投資|对外收购|對外收購).{0,40}(要约收购|要約收購|要约方式收购|要約方式收購)';
@@ -180,6 +313,10 @@ module.exports = {
   BUYER_OFFER_TITLE_PATTERN,
   isBuyerOfferAnnouncement,
   PARSER_VERSION,
+  normalizeArbitrageTitle,
+  isHkDelistingOnlyTitle,
+  classifyHkArbitrageSubtype,
+  HK_SUBTYPE_LABELS,
   cleanSecurityText,
   firstSecurityCode,
   firstSecurityName,

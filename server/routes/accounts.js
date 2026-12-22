@@ -373,8 +373,56 @@ router.post('/accounts/:name/cash-income/pending/:key',requireLogin,asyncHandler
   res.json({ok:true,result});
 }));
 
+// #302/#306：盘中首访若存在「昨收·行情更新中」持仓（市场缓存尚未落今日报价），
+// 先有界批量预热行情并重算一次统一估值，让现价、涨跌、市值与总资产同口径实时返回；
+// 热缓存（无 pending 持仓）零额外等待、零额外取数。
+async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
+  let result = await loader(req.session.user, name);
+  const positions = result && Array.isArray(result.positions) ? result.positions : [];
+  if (!positions.length) return { result, preloadedQuotes: null };
+  const changeToday = todayCN();
+  const changeMarkets = await positionChangeMarketsForToday(changeToday);
+  const pendingCodes = positions.filter(p => {
+    if (!p || !p.code) return false;
+    const market = holdingMarketOf(p);
+    if (!changeMarkets[market]) return false;
+    return p.closeConfirmationStatus === 'intraday_quote_pending';
+  }).map(p => p.code);
+  if (!pendingCodes.length) return { result, preloadedQuotes: null };
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 2500;
+  const allCodes = positions.map(p => p.code).filter(Boolean);
+  let timer = null;
+  let quotes = null;
+  try {
+    const fetchPromise = fetchQuotesByCodes(allCodes);
+    quotes = await Promise.race([
+      fetchPromise,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    // 超时时仍挂上 catch，避免后台未竟 Promise 报 unhandledRejection。
+    if (!quotes) fetchPromise.catch(() => {});
+  } catch (e) {
+    console.warn('[accounts] intraday quote prewarm failed:', e && e.message ? e.message : e);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (!quotes) return { result, preloadedQuotes: null };
+  const pendingSet = new Set(pendingCodes);
+  const refreshedAny = [...pendingSet].some(code => {
+    const q = quotes[code];
+    return q && Number(q.price) > 0 && q.quote_time && quoteDateCN(q.quote_time) === changeToday;
+  });
+  if (refreshedAny) {
+    result = await loader(req.session.user, name);
+  }
+  return { result, preloadedQuotes: { changeMarkets, changeToday, quotes } };
+}
+
 // 12.3 B：持仓展示附加信息（券商单位、当前涨跌、转债估值对照、昨收价），完整读取与持仓精简投影共用。
-async function attachHoldingViewExtras(req, name, result) {
+async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null) {
   if (!result || !Array.isArray(result.positions)) return result;
   // 附加券商信息（供前端判断交易数量单位转换：华泰等券商上交所债券以「手」录入需×10）
   const brokerRow = await accountsRepository.readAccountBroker({ username: req.session.user, accountName: name });
@@ -390,12 +438,12 @@ async function attachHoldingViewExtras(req, name, result) {
     // #302：价格与涨跌必须同口径——只有当 unified valuation 已采用当日行情/当日收盘时才附加当日涨跌，
     // 禁止把实时涨跌混搭到退回的昨收价（stale_close / derived_close / position_cache / missing）上。
     // 日期比较统一走 quoteDateCN，兼容 PG Date 对象、UTC/ISO 时间戳并固定上海时区（避免 String(Date).slice 变 'Fri Sep 25'）。
-    const changeMarkets = await positionChangeMarketsForToday(todayCN());
+    const changeMarkets = preloadedQuotes ? preloadedQuotes.changeMarkets : await positionChangeMarketsForToday(todayCN());
     if (changeMarkets.CN || changeMarkets.HK) {
-      const changeToday = todayCN();
-      // 所有持仓一次批量取行情，避免按证券逐只访问上游；同时保持未命中当日报价时的缓存预热。
+      const changeToday = preloadedQuotes ? preloadedQuotes.changeToday : todayCN();
+      // 所有持仓一次批量取行情，避免按证券逐只访问上游；若外层刚为盘中缺缓存预热过，直接复用同一份报价。
       try {
-        const quotes = await fetchQuotesByCodes(codes);
+        const quotes = preloadedQuotes ? preloadedQuotes.quotes : await fetchQuotesByCodes(codes);
         result.positions.forEach(p => {
           if (!p || !p.code) return;
           const market = holdingMarketOf(p);
@@ -458,11 +506,11 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     if (applyPrivateCache(req, res, versionBasis)) return;
     return res.json(summary);
   }
-  // 12.3 B 持仓精简投影：只返回持仓、统一估值、现金、参考价、涨跌、版本与来源证据，
+    // 12.3 B 持仓精简投影：只返回持仓、统一估值、现金、参考价、涨跌、版本与来源证据，
   // 不读取交易明细、完整净值历史、指数历史，也不计算归因与历史业绩；历史图与归因由完整读取按需补齐。
   if (scope === 'holdings') {
-    const summary = await loadAccountSummary(req.session.user, name);
-    const holdings = await attachHoldingViewExtras(req, name, summary);
+    const { result: summary, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountSummary);
+    const holdings = await attachHoldingViewExtras(req, name, summary, preloadedQuotes);
     delete holdings.summary;
     delete holdings.trades;
     delete holdings.navHistory;
@@ -473,8 +521,8 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     res.set('Cache-Control', 'private, no-cache');
     return res.json(holdings);
   }
-  const result = await loadAccountData(req.session.user, name);
-  await attachHoldingViewExtras(req, name, result);
+  const { result, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountData);
+  await attachHoldingViewExtras(req, name, result, preloadedQuotes);
   res.json(result);
 }));
 
@@ -1284,4 +1332,5 @@ router.post('/nav/import/preview', requireLogin, asyncHandler(assertOwnership), 
 
 // 管理员判定已统一收敛到 server/middleware/auth.js（AUTH-03），accounts 路由不再保留第二套逻辑。
 
+router.loadAccountWithIntradayQuotes = loadAccountWithIntradayQuotes;
 module.exports = router;

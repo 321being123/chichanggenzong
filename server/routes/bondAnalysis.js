@@ -1,6 +1,6 @@
 const express = require('express');
 const asyncHandler = require('../middleware/async');
-const { requireLogin } = require('../middleware/auth');
+const { requireLogin, optionalLogin } = require('../middleware/auth');
 const rateLimit = require('../middleware/rateLimit');
 const bondAnalysisRepository = require('../repositories/bondAnalysisRepository');
 const {
@@ -40,10 +40,23 @@ router.post('/bonds/export', rateLimit({
   windowMs: 60 * 1000,
   max: 12,
   message: '导出过于频繁，请 1 分钟后再试',
-}), asyncHandler(async (req, res) => {
+}), optionalLogin, asyncHandler(async (req, res) => {
   const payload = validateBondListExportPayload(req.body);
   if (!payload.ok) return res.status(400).json({ error: payload.error });
-  const workbook = await buildBondListWorkbook(payload.rows);
+  // #301：仅登录态读取本人真实持仓转债代码给 Excel 标黄，不信任客户端传参；查询异常不阻断导出。
+  let heldCodes = [];
+  const username = (req.authUser && req.authUser.username) || (req.session && req.session.user) || '';
+  if (username) {
+    try {
+      const owned = await bondAnalysisRepository.listOwnedSecurities({ username });
+      heldCodes = (owned || [])
+        .filter(row => row && row.held && normalizeBondCode(row.code))
+        .map(row => row.code);
+    } catch (e) {
+      console.warn('[bond-list-export] load held bond codes failed:', e && e.message ? e.message : e);
+    }
+  }
+  const workbook = await buildBondListWorkbook(payload.rows, { heldCodes });
   const buffer = await workbook.xlsx.writeBuffer();
   const asOf = payload.tradeDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
   const filename = `上市可转债_${asOf}.xlsx`;

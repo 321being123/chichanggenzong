@@ -3,7 +3,7 @@ const { createHash } = require('crypto');
 const router = express.Router();
 const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
-const { requireLogin, requirePermission } = require('../middleware/auth');
+const { requireLogin, optionalLogin, requirePermission } = require('../middleware/auth');
 const { RATINGS } = require('../services/bondSafety');
 const { getLatestSnapshot, refreshBondSafety } = require('../services/bondSafetyService');
 const { isConfigured } = require('../services/bondSafetyFetcher');
@@ -13,6 +13,8 @@ const { auditEvent } = require('../db');
 const bondSafetyRepository = require('../repositories/bondSafetyRepository');
 const { getDatasetMetadata } = require('../services/datasetPartitions');
 const { publishJobDatasets } = require('../services/datasetPartitionRegistry');
+const bondAnalysisRepository = require('../repositories/bondAnalysisRepository');
+const { normalizeBondCode } = require('../services/convertibleBondAnalysis');
 const { applyPublicCache } = require('../middleware/publicCache');
 
 router.get('/bonds', asyncHandler(async (req, res) => {
@@ -128,11 +130,24 @@ router.get('/export', rateLimit({
   windowMs: 60 * 1000,
   max: 12,
   message: '导出过于频繁，请 1 分钟后再试',
-}), asyncHandler(async (req, res) => {
+}), optionalLogin, asyncHandler(async (req, res) => {
   const snapshot = await getLatestSnapshot({ includeChangePct: true, includeMarketQuotes: true });
   if (!snapshot) return res.status(404).json({ error: '尚无可导出的安全性快照' });
   const rows = filterAndSortRows(Array.isArray(snapshot.data) ? snapshot.data : [], req.query);
-  const workbook = await buildBondSafetyWorkbook(rows);
+  // #301：仅登录态读取本人真实持仓转债代码给 Excel 标黄；查询异常不阻断导出。
+  let heldCodes = [];
+  const username = (req.authUser && req.authUser.username) || (req.session && req.session.user) || '';
+  if (username) {
+    try {
+      const owned = await bondAnalysisRepository.listOwnedSecurities({ username });
+      heldCodes = (owned || [])
+        .filter(row => row && row.held && normalizeBondCode(row.code))
+        .map(row => row.code);
+    } catch (e) {
+      console.warn('[bond-safety-export] load held bond codes failed:', e && e.message ? e.message : e);
+    }
+  }
+  const workbook = await buildBondSafetyWorkbook(rows, { heldCodes });
   const buffer = await workbook.xlsx.writeBuffer();
   const filename = `可转债安全性评估_${new Date().toISOString().slice(0, 10)}.xlsx`;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

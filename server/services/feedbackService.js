@@ -334,6 +334,17 @@ function removeFiles(written) {
   (written || []).forEach(function (w) { try { fs.unlinkSync(w.full); } catch (e) { /* 结果未知，运维检查会兜底 */ } });
 }
 
+// #307：PostgreSQL RETURNING revision::text 返回字符串，而前端回执契约（F-01）要求 revision 为 >=1 的整数；
+// 在服务层统一转为安全整数，既保持 id 字符串兼容大整数，又让所有创建/编辑/打回修订回执严格通过校验。
+function toReceiptRevision(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1) return value;
+  if (typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value)) {
+    const n = Number(value);
+    if (Number.isSafeInteger(n) && n >= 1) return n;
+  }
+  return value;
+}
+
 // ---------- 创建 ----------
 async function createFeedback(actor, input, files) {
   if (!actor.username) throw createError(401, '请先登录');
@@ -374,7 +385,7 @@ async function createFeedback(actor, input, files) {
       if (dup.requestHash !== requestHash) {
         throw createError(409, '该提交标识已用于另一份内容，请刷新页面后重新提交');
       }
-      return { id: dup.id, revision: dup.revision, created: false };
+      return { id: dup.id, revision: toReceiptRevision(dup.revision), created: false };
     }
     // 只有新建记录才解析内部账户编号；既有幂等返回早于这里。
     // 归属不存在、改名或已删除时保持 null，让反馈照常提交，不要求账户仍存在。
@@ -412,7 +423,7 @@ async function createFeedback(actor, input, files) {
       feedbackId: created.id, commentId: null, isStaff: false, actorUsername: actor.username,
     });
     await txControl.commit(client);
-    return { id: created.id, revision: created.revision, created: true, todo: todo };
+    return { id: created.id, revision: toReceiptRevision(created.revision), created: true, todo: todo };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     removeFiles(written);
@@ -593,7 +604,7 @@ async function updateOwn(id, actor, patch, expectedRevision) {
       eventType: 'edit', summary: '修改反馈内容', revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -620,7 +631,7 @@ async function withdraw(id, actor, expectedRevision) {
     // 撤回后关闭待办：退出工作人员的工作台与提醒（保留历史）
     await feedbackTodo.closeTodo(client, id, '提交人已撤回');
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -648,7 +659,7 @@ async function setVisibility(id, actor, visibility, expectedRevision) {
       revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -674,7 +685,7 @@ async function completeInfo(id, actor, expectedRevision) {
       statusFrom: 'needs_info', statusTo: 'new', summary: '提交人完成补充', revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -715,7 +726,7 @@ async function verifyImplemented(id, actor, expectedRevision) {
     });
     await feedbackTodo.closeTodo(client, id, '反馈已验收通过');
     await txControl.commit(client);
-    return { id: id, revision: revision, verifiedAt: verifiedAt.toISOString() };
+    return { id: id, revision: toReceiptRevision(revision), verifiedAt: verifiedAt.toISOString() };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -810,7 +821,7 @@ async function reopenAndEdit(id, actor, patch, expectedRevision) {
       alreadyNotified: todo.notifiedUsernames || [],
     });
     await txControl.commit(client);
-    return { id: id, revision: revision, status: 'in_progress' };
+    return { id: id, revision: toReceiptRevision(revision), status: 'in_progress' };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -873,7 +884,7 @@ async function addComment(id, actor, content, clientRequestId) {
       alreadyNotified: todo.notifiedUsernames || [],
     });
     await txControl.commit(client);
-    return { id: created.id, feedbackId: id, created: true, revision: revision, claimed: claimed, todo: todo, adminNotice: adminNotice };
+    return { id: created.id, feedbackId: id, created: true, revision: toReceiptRevision(revision), claimed: claimed, todo: todo, adminNotice: adminNotice };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -900,7 +911,7 @@ async function deleteOwnComment(id, commentId, actor) {
       summary: '删除回复', revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -932,7 +943,7 @@ async function moderateComment(id, commentId, actor, action, reason) {
       note: cleanText(reason, 200), revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -990,7 +1001,7 @@ async function addAttachments(id, actor, files, expectedRevision, clientRequestI
       summary: '追加截图 ' + encoded.length + ' 张', revision: revision,
     });
     await txControl.commit(client);
-    return { feedbackId: id, attachmentIds: ids, created: true, revision: revision };
+    return { feedbackId: id, attachmentIds: ids, created: true, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     removeFiles(written);
@@ -1018,7 +1029,7 @@ async function deleteAttachment(id, attachmentId, actor, expectedRevision) {
       summary: '移除截图', revision: revision,
     });
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;
@@ -1231,7 +1242,7 @@ async function adminUpdate(id, actor, patch) {
       await feedbackTodo.closeTodo(client, id, '反馈状态已更新为「' + (STATUS_LABELS[fields.status] || fields.status) + '」');
     }
     await txControl.commit(client);
-    return { id: id, revision: revision };
+    return { id: id, revision: toReceiptRevision(revision) };
   } catch (e) {
     await txControl.rollback(client).catch(function () {});
     throw e;

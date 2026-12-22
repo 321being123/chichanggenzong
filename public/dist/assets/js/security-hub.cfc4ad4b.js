@@ -515,8 +515,7 @@
   }
 
   function securityHubJumpArbitrage(caseId, strategyType) {
-    var tabType = strategyType === 'hk_privatisation' ? 'hk_privatisation'
-      : strategyType === 'hk_rights' ? 'hk_rights' : 'a_stock';
+    var tabType = (strategyType === 'hk_privatisation' || strategyType === 'hk_rights') ? 'hk_stock' : 'a_stock';
     if (typeof arbState !== 'undefined') arbState.type = tabType;
     if (typeof switchMain === 'function') {
       Promise.resolve(switchMain('arbitrage')).then(function () {

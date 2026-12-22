@@ -552,12 +552,13 @@ body:has(.nav) { padding-top: var(--site-nav-height, 52px); }
 .biz-table th:hover { background: var(--bg-muted); color: var(--text-primary); }
 .biz-table th.is-sorted { background: var(--primary-soft); color: var(--primary-text); box-shadow: inset 0 -2px 0 var(--primary); }
 .biz-table th .biz-sort-indicator { position: absolute; top: 3px; left: 50%; display: block; margin: 0; transform: translateX(-50%); color: var(--primary); font-size: 10px; line-height: 1; pointer-events: none; }
-.biz-table td { padding: 9px; border-bottom: 1px solid var(--border-subtle); color: var(--text-primary); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.biz-table tbody tr:hover td { background: #f5f8ff; }
+/* #308：表格行高更紧凑，悬停底色在暖白主题下清晰可辨（持仓琥珀行同步加深悬停色）。 */
+.biz-table td { padding: 5px 8px; line-height: 1.35; border-bottom: 1px solid var(--border-subtle); color: var(--text-primary); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.biz-table tbody tr:hover td { background: #e8eef8; }
 /* #241：当前登录用户持仓可转债所在行高亮（覆盖上市可转债、强赎、下修、安全性、估值） */
 .biz-table tbody tr.bond-held-row > td { background: #fffbeb; }
 .biz-table tbody tr.bond-held-row > td:first-child { box-shadow: inset 3px 0 0 #d97706; }
-.biz-table tbody tr.bond-held-row:hover > td { background: #fef3c7; }
+.biz-table tbody tr.bond-held-row:hover > td { background: #fde68a; }
 .biz-table td.positive, .biz-table .positive { color: var(--up); font-weight: 600; }
 .biz-table td.negative, .biz-table .negative { color: var(--down); font-weight: 600; }
 .biz-table .muted-cell { color: var(--text-placeholder); }

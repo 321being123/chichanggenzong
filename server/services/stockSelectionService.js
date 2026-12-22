@@ -3152,57 +3152,107 @@ function candidateExtraNumber(value) {
  * 最新完整年度 ROE/ROA、当前 PB 近十年百分位。只读已落库事实、只作用于返回页，
  * 不改选股规则、评分、发布判据或落库内容。
  */
-async function attachCandidateExtras(candidates, { market, asOfDate } = {}) {
+const CANDIDATE_EXTRAS_CACHE = new Map();
+const CANDIDATE_EXTRAS_CACHE_MAX = 4000;
+
+function clearCandidateExtrasCache() {
+  CANDIDATE_EXTRAS_CACHE.clear();
+}
+
+function extrasCacheKey(cacheKey, market, asOfDate, instrumentId, currentPb) {
+  const pbKey = currentPb === null || currentPb === undefined ? '' : Number(currentPb).toFixed(6);
+  return `${cacheKey}|${market}|${asOfDate}|${instrumentId}|${pbKey}`;
+}
+
+function setExtrasCacheEntry(key, value) {
+  if (CANDIDATE_EXTRAS_CACHE.size >= CANDIDATE_EXTRAS_CACHE_MAX) {
+    const oldest = CANDIDATE_EXTRAS_CACHE.keys().next().value;
+    if (oldest !== undefined) CANDIDATE_EXTRAS_CACHE.delete(oldest);
+  }
+  CANDIDATE_EXTRAS_CACHE.set(key, value);
+}
+
+async function attachCandidateExtras(candidates, { market, asOfDate, cacheKey = null } = {}) {
   const list = Array.isArray(candidates) ? candidates : [];
   if (!list.length || !market || !asOfDate) return list;
-  const instrumentIds = Array.from(new Set(list.map(item => Number(item.instrumentId)).filter(Number.isFinite)));
-  if (!instrumentIds.length) return list;
-  const pbPairs = [];
-  list.forEach(item => {
-    const id = Number(item.instrumentId);
-    const pb = candidateExtraNumber(item.currentPb);
-    if (Number.isFinite(id) && pb !== null && pb > 0) pbPairs.push({ id, pb });
-  });
-  const windowStart = shiftYears(asOfDate, 10);
-  const [indicatorRows, percentileRows, closeRows, marketCapRows] = await Promise.all([
-    repo.loadCandidateIndicatorAnnual({ instrumentIds, asOfDate }),
-    pbPairs.length ? repo.loadCandidatePbPercentiles({
-      instrumentIds: pbPairs.map(pair => pair.id), currentPbPairs: pbPairs.map(pair => pair.pb), market, windowStart, asOfDate,
-    }) : Promise.resolve([]),
-    repo.loadCandidateLatestCloses({ instrumentIds, asOfDate }),
-    typeof repo.loadCandidateLatestMarketCaps === 'function'
-      ? repo.loadCandidateLatestMarketCaps({ instrumentIds, asOfDate })
-      : Promise.resolve([]),
-  ]);
-  const indicator = new Map();
-  indicatorRows.forEach(row => indicator.set(String(row.instrument_id) + '|' + row.metric_code, row));
-  const percentileById = new Map();
-  percentileRows.forEach(row => percentileById.set(String(row.instrument_id), row));
-  const closeById = new Map();
-  closeRows.forEach(row => closeById.set(String(row.instrument_id), candidateExtraNumber(row.close)));
-  const marketCapById = new Map();
-  (marketCapRows || []).forEach(row => marketCapById.set(String(row.instrument_id), row));
   const currency = market === 'HK' ? 'HKD' : 'CNY';
+  const useCache = Boolean(cacheKey);
+  const missingById = new Map();
+  const cachedById = new Map();
+  list.forEach(item => {
+    const id = Number(item && item.instrumentId);
+    if (!Number.isFinite(id)) return;
+    const pb = candidateExtraNumber(item.currentPb);
+    if (useCache) {
+      const ck = extrasCacheKey(cacheKey, market, asOfDate, id, pb);
+      if (CANDIDATE_EXTRAS_CACHE.has(ck)) {
+        cachedById.set(String(id), CANDIDATE_EXTRAS_CACHE.get(ck));
+        return;
+      }
+    }
+    if (!missingById.has(id)) missingById.set(id, pb);
+  });
+  const instrumentIds = Array.from(missingById.keys());
+  if (instrumentIds.length) {
+    const pbPairs = [];
+    missingById.forEach((pb, id) => {
+      if (pb !== null && pb > 0) pbPairs.push({ id, pb });
+    });
+    const windowStart = shiftYears(asOfDate, 10);
+    const [indicatorRows, percentileRows, closeRows, marketCapRows] = await Promise.all([
+      repo.loadCandidateIndicatorAnnual({ instrumentIds, asOfDate }),
+      pbPairs.length ? repo.loadCandidatePbPercentiles({
+        instrumentIds: pbPairs.map(pair => pair.id), currentPbPairs: pbPairs.map(pair => pair.pb), market, windowStart, asOfDate,
+      }) : Promise.resolve([]),
+      repo.loadCandidateLatestCloses({ instrumentIds, asOfDate }),
+      typeof repo.loadCandidateLatestMarketCaps === 'function'
+        ? repo.loadCandidateLatestMarketCaps({ instrumentIds, asOfDate })
+        : Promise.resolve([]),
+    ]);
+    const indicator = new Map();
+    indicatorRows.forEach(row => indicator.set(String(row.instrument_id) + '|' + row.metric_code, row));
+    const percentileById = new Map();
+    percentileRows.forEach(row => percentileById.set(String(row.instrument_id), row));
+    const closeById = new Map();
+    closeRows.forEach(row => closeById.set(String(row.instrument_id), candidateExtraNumber(row.close)));
+    const marketCapById = new Map();
+    (marketCapRows || []).forEach(row => marketCapById.set(String(row.instrument_id), row));
+    missingById.forEach((pb, numId) => {
+      const id = String(numId);
+      const mcRow = marketCapById.get(id);
+      const pct = percentileById.get(id);
+      const positive = pct ? Number(pct.positive_days || 0) : 0;
+      const atOrBelow = pct ? Number(pct.at_or_below_days || 0) : 0;
+      const computed = {
+        latestClose: closeById.has(id) ? closeById.get(id) : null,
+        repoMc: mcRow ? candidateExtraNumber(mcRow.total_market_cap) : null,
+        mcCurrency: (mcRow && mcRow.currency_code ? String(mcRow.currency_code).trim().toUpperCase() : null) || currency,
+        mcDate: mcRow && mcRow.trade_date ? String(mcRow.trade_date).slice(0, 10) : null,
+        roe: candidateExtraNumber((indicator.get(id + '|roe') || {}).numeric_value),
+        roa: candidateExtraNumber((indicator.get(id + '|roa') || {}).numeric_value),
+        roePeriodEnd: (indicator.get(id + '|roe') || {}).period_end || null,
+        pbPercentile: positive >= 2 ? Number(((atOrBelow / positive) * 100).toFixed(1)) : null,
+      };
+      cachedById.set(id, computed);
+      if (useCache) setExtrasCacheEntry(extrasCacheKey(cacheKey, market, asOfDate, numId, pb), computed);
+    });
+  }
   list.forEach(item => {
     const id = String(Number(item.instrumentId));
+    const extra = cachedById.get(id) || {};
     const detail = item.detail || {};
     const detailPrice = candidateExtraNumber(detail.price);
     const detailCurrency = String(detail.priceCurrency || '').trim().toUpperCase();
-    item.currentPrice = detailPrice !== null ? detailPrice : (closeById.has(id) ? closeById.get(id) : null);
+    item.currentPrice = detailPrice !== null ? detailPrice : (extra.latestClose !== undefined ? extra.latestClose : null);
     item.priceCurrency = detailCurrency || currency;
-    const mcRow = marketCapById.get(id);
     const grahamMc = detail.graham ? candidateExtraNumber(detail.graham.totalMarketCap) : null;
-    const repoMc = mcRow ? candidateExtraNumber(mcRow.total_market_cap) : null;
-    item.totalMarketCap = grahamMc !== null ? grahamMc : repoMc;
-    item.totalMarketCapCurrency = (mcRow && mcRow.currency_code ? String(mcRow.currency_code).trim().toUpperCase() : null) || currency;
-    item.totalMarketCapDate = mcRow && mcRow.trade_date ? String(mcRow.trade_date).slice(0, 10) : null;
-    item.roe = candidateExtraNumber((indicator.get(id + '|roe') || {}).numeric_value);
-    item.roa = candidateExtraNumber((indicator.get(id + '|roa') || {}).numeric_value);
-    item.roePeriodEnd = (indicator.get(id + '|roe') || {}).period_end || null;
-    const pct = percentileById.get(id);
-    const positive = pct ? Number(pct.positive_days || 0) : 0;
-    const atOrBelow = pct ? Number(pct.at_or_below_days || 0) : 0;
-    item.pbPercentile = positive >= 2 ? Number(((atOrBelow / positive) * 100).toFixed(1)) : null;
+    item.totalMarketCap = grahamMc !== null ? grahamMc : (extra.repoMc !== undefined ? extra.repoMc : null);
+    item.totalMarketCapCurrency = extra.mcCurrency || currency;
+    item.totalMarketCapDate = extra.mcDate || null;
+    item.roe = extra.roe !== undefined ? extra.roe : null;
+    item.roa = extra.roa !== undefined ? extra.roa : null;
+    item.roePeriodEnd = extra.roePeriodEnd || null;
+    item.pbPercentile = extra.pbPercentile !== undefined ? extra.pbPercentile : null;
   });
   return list;
 }
@@ -3444,8 +3494,6 @@ async function screenStocksRealtime(input = {}, options = {}) {
   });
   const entry = load.entry;
   const portfolio = portfolioOfEntry(entry, exclusion, positionRatio);
-  await enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate });
-  await attachCandidateExtras(portfolio.members || [], { market: entry.market, asOfDate: entry.asOfDate || asOfDate });
   const page = paginateScreenEntry(entry, {
     limit: input.limit === undefined ? 50 : input.limit,
     offset: input.offset === undefined ? 0 : input.offset,
@@ -3453,7 +3501,11 @@ async function screenStocksRealtime(input = {}, options = {}) {
     orderBy: input.orderBy || 'rank',
   });
   let rows = page.rows;
-  await hydrateProjectionRows(entry, rows);
+  // #310：并行完成组合基本面补齐与当前页明细注水，再合并成员与候选一次去重查询 attachCandidateExtras（消除重复 10 年 PB 百分位扫描）。
+  await Promise.all([
+    enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate }),
+    hydrateProjectionRows(entry, rows),
+  ]);
   // 按需明细：分页响应仍包含 detail，只对当前页（≤50 行）生成，不把全市场投影留在响应链路里。
   rows.forEach(ensureRowDetail);
   if (input.personalFlags === true) {
@@ -3465,6 +3517,13 @@ async function screenStocksRealtime(input = {}, options = {}) {
     };
     rows = rows.map(row => withPersonalSelection(Object.assign({}, row), context));
   }
+  const candidateEnvelopes = rows.map(screenCandidateEnvelope);
+  const combinedExtrasTargets = (portfolio.members || []).concat(candidateEnvelopes);
+  await attachCandidateExtras(combinedExtrasTargets, {
+    market: entry.market,
+    asOfDate: entry.asOfDate || asOfDate,
+    cacheKey: load.cacheable !== false ? load.cacheKey : null,
+  });
   const summaryUniverseCount = Number(
     entry.quality && entry.quality.universeCount != null
       ? entry.quality.universeCount
@@ -3503,7 +3562,7 @@ async function screenStocksRealtime(input = {}, options = {}) {
     total: page.total,
     limit: input.limit === undefined ? 50 : input.limit,
     offset: input.offset === undefined ? 0 : input.offset,
-    candidates: await attachCandidateExtras(rows.map(screenCandidateEnvelope), { market: entry.market, asOfDate: entry.asOfDate }),
+    candidates: candidateEnvelopes,
     cache: {
       key: load.cacheKey, hit: load.cacheHit, singleFlight: load.singleFlight,
       cacheable: load.cacheable !== false, watermarkError: load.watermarkError || null,
@@ -4912,6 +4971,7 @@ module.exports = {
   screenStockRealtime,
   screenCandidateEnvelope,
   attachCandidateExtras,
+  clearCandidateExtrasCache,
   projectionRowsOfComputed,
   ensureRowDetail,
   screenLazyDetailEnabled,

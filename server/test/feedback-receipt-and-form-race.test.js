@@ -65,7 +65,7 @@ function clickSubmit(w) {
     clickSubmit(w);
     await tick(30);
     assert.strictEqual(w.document.getElementById('fb-form-overlay'), null, '有效回执才关闭表单');
-    assert.ok(toasts.some((t) => t.indexOf('已提交') >= 0), '有效回执后提示已提交');
+    assert.ok(toasts.some((t) => t.indexOf('反馈提交成功') >= 0), '有效回执后提示反馈提交成功');
     assert.strictEqual(perfCalls.length, 1, '成功才上报耗时');
     assert.ok(!calls.some((c) => c.url.indexOf('/api/feedback/7') === 0), '悬浮入口成功不打开空详情');
   }

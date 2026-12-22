@@ -89,6 +89,16 @@ async function run(name, fn) {
     assert.strictEqual(rules.isHkDelistingOnlyTitle(delistingTitle), true, '纯取消上市地位公告必须被识别');
     assert.strictEqual(sync.classifyTitle(delistingTitle, 'hkex'), null, '纯除牌公告不得建套利案例');
 
+    // #305 防误伤：含「建議撤銷上市地位」「預期要約截止」「擬進行結算」的提议中案件绝不能被判定为已结束
+    const activeProposalWithCancel = '公告(1)建議根據公司法第86條透過協議安排方式建議購回盛龍錦秀國際有限公司之股份(2)建議撤銷盛龍錦秀國際有限公司之上市地位(3)恢復股份買賣';
+    assert.strictEqual(sync.detectUpdate(activeProposalWithCancel, 'hkex'), null, '「建議撤銷上市地位」不得误关进行中案件');
+    assert.strictEqual(sync.detectUpdate('聯合公告 - 預期要約截止日期及擬進行結算', 'hkex'), null, '预期截止/拟结算不得误关');
+    // 校验 SQL 兜底过滤器不再包含会误伤「建議撤銷上市地位」的无守卫撤销上市正则，但仍排除真实要约截止/结果/结算
+    const arbRepo = require('../repositories/arbitrageServiceRepository');
+    const filterSql = arbRepo.buildCaseFilter(rules.BUYER_OFFER_TITLE_PATTERN);
+    assert.ok(!filterSql.includes('撤[銷销回]'), 'SQL buildCaseFilter 不得包含未排除「建议」的撤销上市地位正则');
+    assert.ok(filterSql.includes('(?<!預期|預計|预期|预计|擬|拟|建議|建议)(?:要約|要约)'), 'SQL 过滤器必须带前瞻修饰负向排除');
+
     // 前端合并页签真实 DOM 渲染验证
     const html = read('public/index.html');
     assert.ok(html.includes('data-arb-tab="hk_stock"') && html.includes('港股套利'), 'index.html 必须合并为港股套利页签');
@@ -202,7 +212,7 @@ async function run(name, fn) {
         w.document.getElementById('fb-form-desc').value = '测试描述';
         await w.feedbackPresenter.submitForm();
         const toast = w.document.getElementById('fb-toast-fallback');
-        assert.ok(toast && toast.textContent.includes('已提交'), '必须提示已提交成功而非待确认: ' + (toast ? toast.textContent : ''));
+        assert.ok(toast && toast.textContent.includes('反馈提交成功'), '必须提示「反馈提交成功」而非待确认: ' + (toast ? toast.textContent : ''));
         assert.strictEqual(w.document.getElementById('fb-form-overlay'), null, '提交成功后表单必须关闭');
         assertSettledUI({ window: w, document: w.document, errors: [] });
       });
@@ -377,6 +387,22 @@ async function run(name, fn) {
       );
       assert.strictEqual(fetchCalls, 1, '热缓存命中时不得额外调用 fetchQuotesByCodes');
       assert.strictEqual(warmOut.preloadedQuotes, null);
+
+      // 超时分支：超过 timeoutMs 后必须返回 preloadedQuotes.timedOut === true，防止 attachHoldingViewExtras 重复二次请求
+      let slowFetchCalls = 0;
+      marketSvc.fetchQuotesByCodes = () => new Promise(() => { slowFetchCalls++; });
+      delete require.cache[savedRoutePath];
+      const slowRouter = require('../routes/accounts');
+      const slowOut = await slowRouter.loadAccountWithIntradayQuotes(
+        { session: { user: 'tester' } },
+        TOXIC_FIXTURES.HEX64_ACCOUNT_ID,
+        async () => ({
+          positions: [{ code: '510900', market: 'CN', subtype: 'ETF', price: 0.94, priceKind: 'stale_close', closeConfirmationStatus: 'intraday_quote_pending', priceTradeDate: '2026-12-21' }],
+        }),
+        { timeoutMs: 40 }
+      );
+      assert.strictEqual(slowFetchCalls, 1, '超时场景只发起一次预热请求');
+      assert.strictEqual(slowOut.preloadedQuotes && slowOut.preloadedQuotes.timedOut, true, '超时必须标记 timedOut 阻断二次重复取数');
     } finally {
       marketSvc.positionChangeMarketsForToday = origMarkets;
       marketSvc.fetchQuotesByCodes = origFetch;

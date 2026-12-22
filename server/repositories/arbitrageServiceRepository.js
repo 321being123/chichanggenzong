@@ -136,7 +136,7 @@ function buildCaseFilter(buyerOfferPattern) {
     FROM event.arbitrage_case_documents acd_terminal
     JOIN event.documents d_terminal ON d_terminal.document_id = acd_terminal.document_id
     WHERE acd_terminal.case_id = c.case_id
-      AND COALESCE(d_terminal.title, '') ~* '(终止([^上]|$)|終止([^上]|$)|完成过户|完成過戶|过户完成|過戶完成|交割完成|交割完毕|交割完畢|实施结果|實施結果|申报结果|申報結果|供股.{0,12}结果|供股.{0,12}結果|私有化.{0,12}完成|privati[sz]ation.{0,20}completed|lapsed|terminated|withdrawn|(?:計劃|计划)[之的]?生效日期|(?:計劃|计划)已(?:經|经)?生效|支付註銷價|支付注销价|(?:要約|要约)(?:之)?(?:截止|結果|结果|結算|结算)|已截止|closing of the offer|close of the offer|results? of the offer|撤[銷销回][^；;，,。]{0,18}上市地位|(?:建議|建议)?失效|未[獲获][達达]成|未達成|未达成|未[獲获]通[過过]|不予[實实]施)'
+      AND COALESCE(d_terminal.title, '') ~* '(终止([^上]|$)|終止([^上]|$)|完成过户|完成過戶|过户完成|過戶完成|交割完成|交割完毕|交割完畢|实施结果|實施結果|申报结果|申報結果|供股.{0,12}结果|供股.{0,12}結果|私有化.{0,12}完成|privati[sz]ation.{0,20}completed|lapsed|terminated|withdrawn|(?:計劃|计划)[之的]?生效日期|(?:計劃|计划)已(?:經|经)?生效|支付註銷價|支付注销价|(?<!預期|預計|预期|预计|擬|拟|建議|建议)(?:要約|要约)(?:之)?(?:截止|結果|结果|結算|结算)|已截止|closing of the offer|close of the offer|results? of the offer|(?:建議|建议)?失效|未[獲获][達达]成|未達成|未达成|未[獲获]通[過过]|不予[實实]施)'
   )
   AND NOT EXISTS (
     SELECT 1

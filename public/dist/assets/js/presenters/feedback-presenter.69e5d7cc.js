@@ -299,7 +299,7 @@
       if (!formStillCurrent(form)) return;
       var fromFab = form.source === 'fab';
       window.feedbackCloseForm(true);
-      window.feedbackToast('已提交，感谢反馈');
+      window.feedbackToast('反馈提交成功');
       reportFeedbackPerf(perfStart, perfRequested, perfResponded, perfClock(), form);
       // 全局悬浮入口提交后停留当前页；反馈栏目内提交则落到「全部反馈」并打开新记录
       if (fromFab) return;

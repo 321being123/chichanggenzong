@@ -409,7 +409,10 @@ async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  if (!quotes) return { result, preloadedQuotes: null };
+  // 超时或异常时仍标记 preloadedQuotes（空 quotes + timedOut/failed），防止 attachHoldingViewExtras 重复二次请求上游。
+  if (!quotes) {
+    return { result, preloadedQuotes: { changeMarkets, changeToday, quotes: {}, timedOut: true } };
+  }
   const pendingSet = new Set(pendingCodes);
   const refreshedAny = [...pendingSet].some(code => {
     const q = quotes[code];
@@ -441,21 +444,25 @@ async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null
     const changeMarkets = preloadedQuotes ? preloadedQuotes.changeMarkets : await positionChangeMarketsForToday(todayCN());
     if (changeMarkets.CN || changeMarkets.HK) {
       const changeToday = preloadedQuotes ? preloadedQuotes.changeToday : todayCN();
-      // 所有持仓一次批量取行情，避免按证券逐只访问上游；若外层刚为盘中缺缓存预热过，直接复用同一份报价。
+      // 所有持仓一次批量取行情，避免按证券逐只访问上游；若外层刚为盘中缺缓存预热过（含超时/失败），直接复用不再重复发请求。
       try {
-        const quotes = preloadedQuotes ? preloadedQuotes.quotes : await fetchQuotesByCodes(codes);
-        result.positions.forEach(p => {
-          if (!p || !p.code) return;
-          const market = holdingMarketOf(p);
-          if (!changeMarkets[market]) return;
-          const priceDate = p.priceTradeDate ? (quoteDateCN(p.priceTradeDate) || '') : '';
-          const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'close';
-          if (!eligibleKind || priceDate !== changeToday) return;
-          const q = quotes[p.code];
-          const quoteDate = q && q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
-          if (quoteDate && quoteDate !== priceDate) return;
-          if (q && q.change != null) result.changes[p.code] = q.change;
-        });
+        const quotes = preloadedQuotes
+          ? (preloadedQuotes.timedOut ? null : preloadedQuotes.quotes)
+          : await fetchQuotesByCodes(codes);
+        if (quotes) {
+          result.positions.forEach(p => {
+            if (!p || !p.code) return;
+            const market = holdingMarketOf(p);
+            if (!changeMarkets[market]) return;
+            const priceDate = p.priceTradeDate ? (quoteDateCN(p.priceTradeDate) || '') : '';
+            const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'close';
+            if (!eligibleKind || priceDate !== changeToday) return;
+            const q = quotes[p.code];
+            const quoteDate = q && q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
+            if (quoteDate && quoteDate !== priceDate) return;
+            if (q && q.change != null) result.changes[p.code] = q.change;
+          });
+        }
       } catch (e) {
         console.warn('[accounts] attach intraday changes failed:', e && e.message ? e.message : e);
       }

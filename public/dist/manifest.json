@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.57",
+  "version": "0.9.6.58",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -77,7 +77,7 @@
     "/js/presenters/bond-valuation-presenter.js": "/dist/assets/js/presenters/bond-valuation-presenter.0b509320.js",
     "/js/presenters/classroom-presenter.js": "/dist/assets/js/presenters/classroom-presenter.78bb6b63.js",
     "/js/presenters/courses-presenter.js": "/dist/assets/js/presenters/courses-presenter.b10329e8.js",
-    "/js/presenters/feedback-presenter.js": "/dist/assets/js/presenters/feedback-presenter.febbf24f.js",
+    "/js/presenters/feedback-presenter.js": "/dist/assets/js/presenters/feedback-presenter.69e5d7cc.js",
     "/js/presenters/home-dashboard-presenter.js": "/dist/assets/js/presenters/home-dashboard-presenter.37326f63.js",
     "/js/presenters/ipo-presenter.js": "/dist/assets/js/presenters/ipo-presenter.8c670814.js",
     "/js/presenters/knowledge-presenter.js": "/dist/assets/js/presenters/knowledge-presenter.8d85b153.js",
@@ -100,7 +100,7 @@
     "/js/stock-analysis-statements.js": "/dist/assets/js/stock-analysis-statements.d2a3b186.js",
     "/js/stock-analysis-valuation-chart.js": "/dist/assets/js/stock-analysis-valuation-chart.2a37778a.js",
     "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.07a2485d.js",
-    "/js/stock-selection.js": "/dist/assets/js/stock-selection.8d19c669.js",
+    "/js/stock-selection.js": "/dist/assets/js/stock-selection.297b1736.js",
     "/js/utils.js": "/dist/assets/js/utils.a1f7de7b.js",
     "/js/views/admin-courses-view.js": "/dist/assets/js/views/admin-courses-view.ba92a8d0.js",
     "/js/views/courses-view.js": "/dist/assets/js/views/courses-view.1c553607.js",

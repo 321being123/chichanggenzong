@@ -634,7 +634,8 @@ async function main() {
     try {
       // #263 侧边栏内 .crs-form-grid 为单列 minmax(0, 1fr)，select 约束 max-width: 100%
       const gridCs = env.window.getComputedStyle(env.document.querySelector('.crs-admin-sidebar .crs-form-grid'));
-      assert.strictEqual(gridCs.gridTemplateColumns.replace(/\s+/g, ''), 'minmax(0,1fr)', '#263 课程后台侧边栏表单应为单列防溢出');
+      // jsdom 31 按 CSSOM 规范将 minmax(0, 1fr) 序列化为 minmax(0px, 1fr)。
+      assert.match(gridCs.gridTemplateColumns.replace(/\s+/g, ''), /^minmax\(0(?:px)?,1fr\)$/, '#263 课程后台侧边栏表单应为单列防溢出');
       const selCs = env.window.getComputedStyle(env.document.querySelector('.crs-admin-sidebar .crs-select'));
       assert.strictEqual(selCs.maxWidth, '100%', '#263 课程后台下拉框必须限制 max-width: 100%');
       assert.strictEqual(selCs.boxSizing, 'border-box');
@@ -723,8 +724,15 @@ async function main() {
         });
         try {
           await env.window.loadMarketCycleIndices(true);
+          // jsdom 31 会实际计算 @media (max-width: 1024px)（默认视口 1024px 下命中 3 列）；
+          // 同时校验基础桌面样式规则仍为 6 列收窄排版。
           const gridCs = env.window.getComputedStyle(env.document.getElementById('mvi-cards'));
-          assert.strictEqual(gridCs.gridTemplateColumns.replace(/\s+/g, ''), 'repeat(6,minmax(0,1fr))', '#265 桌面卡片应调整为 6 列收窄排版');
+          assert.match(gridCs.gridTemplateColumns.replace(/\s+/g, ''), /^repeat\(3,minmax\(0(?:px)?,1fr\)\)$/, '#265 1024px 视口卡片应命中 3 列响应规则');
+          const desktopRule = [...env.document.styleSheets]
+            .flatMap(s => { try { return [...s.cssRules]; } catch (_) { return []; } })
+            .find(r => r.selectorText === '.mvi-cards-grid' && r.style && r.style.gridTemplateColumns);
+          assert.ok(desktopRule, '#265 必须存在 .mvi-cards-grid 基础桌面规则');
+          assert.match(desktopRule.style.gridTemplateColumns.replace(/\s+/g, ''), /^repeat\(6,minmax\(0(?:px)?,1fr\)\)$/, '#265 桌面卡片应调整为 6 列收窄排版');
 
           const cards = env.document.querySelectorAll('#mvi-cards .mvi-card');
           assert.strictEqual(cards.length, 11, '#265 应渲染 11 张卡片（10 指数 + 十年期国债收益率）');

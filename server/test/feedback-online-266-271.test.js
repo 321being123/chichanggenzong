@@ -373,7 +373,8 @@ async function main() {
       assert.ok(playBtn.querySelector('svg.crs-ap-play-ico'), '#268 播放按钮必须渲染居中 SVG 图标而非 Unicode 字符');
       assert.ok(!playBtn.textContent.includes('▶') && !playBtn.textContent.includes('⏸'), '#268 不得残留偏移的 Unicode 符号');
       const btnStyle = env.window.getComputedStyle(playBtn);
-      assert.strictEqual(btnStyle.display, 'inline-flex', '#268 按钮须为 inline-flex 居中容器');
+      // jsdom 31 按 CSS 规范对 flex 子项执行 blockify（inline-flex 计算为 flex），二者均为居中弹性容器。
+      assert.ok(['inline-flex', 'flex'].includes(btnStyle.display), '#268 按钮须为弹性居中容器，实际：' + btnStyle.display);
       assert.strictEqual(btnStyle.alignItems, 'center');
       assert.strictEqual(btnStyle.justifyContent, 'center');
       assertSettledUI(env);

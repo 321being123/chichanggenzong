@@ -3363,11 +3363,31 @@ async function loadCandidateLatestCloses({ instrumentIds, asOfDate }) {
   return rows;
 }
 
+// #300：候选总市值读取——复用 market.daily_valuations 既有数据，过滤非正/NULL 避免同日多源 NULL 行遮盖有效市值。
+async function loadCandidateLatestMarketCaps({ instrumentIds, asOfDate }) {
+  if (!instrumentIds.length) return [];
+  const { rows } = await pool.query(`
+    SELECT DISTINCT ON (instrument_id)
+           instrument_id,
+           total_market_cap::text AS total_market_cap,
+           currency_code,
+           trade_date::text AS trade_date
+      FROM market.daily_valuations
+     WHERE instrument_id = ANY($1::bigint[])
+       AND trade_date <= $2::date
+       AND trade_date > ($2::date - INTERVAL '60 days')
+       AND total_market_cap IS NOT NULL
+       AND total_market_cap > 0
+     ORDER BY instrument_id, trade_date DESC, source_id DESC`,
+  [instrumentIds, asOfDate]);
+  return rows;
+}
+
 module.exports = {
   MARKET_CONFIG, SAFE_FINANCIAL_FACT_SQL,
   loadUniverse, loadPbWindow, loadPbMissingDaysForCodes, loadEquityFacts, loadAnnualProfits, loadDividendWindow,
   loadMemberFundamentals,
-  loadCandidateIndicatorAnnual, loadCandidatePbPercentiles, loadCandidateLatestCloses,
+  loadCandidateIndicatorAnnual, loadCandidatePbPercentiles, loadCandidateLatestCloses, loadCandidateLatestMarketCaps,
   loadAnnualDividends, loadIndustries, loadFxRatesForPairs, loadFxRatesToCurrency, loadGrahamBalanceFacts, loadMarketValuation, loadLatestMarketValuation, loadCalendar,
   loadCalendarEvidence, findUniverseArtifact, insertUniverseArtifact, loadUniverseRoster, loadTtmInputs,
   loadOpenPrices, loadClosePrices, loadBenchmarkCloses, loadDividendCash, loadDividendEvents, loadBarWindow,

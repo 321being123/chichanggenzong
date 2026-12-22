@@ -14,7 +14,7 @@ const { buildPositionExport } = require('../services/positionExport');
 const { withTransaction } = require('../db/transaction');
 const accountsRepository = require('../repositories/accountsRepository');
 const navImportRepository = require('../repositories/navImportRepository');
-const { fetchQuotesByCodes, todayCN, toTsCode, positionChangeMarketsForToday, holdingMarketOf } = require('../services/market');
+const { fetchQuotesByCodes, todayCN, toTsCode, positionChangeMarketsForToday, holdingMarketOf, quoteDateCN } = require('../services/market');
 const { recomputeNav, ensureTradeClosePrice } = require('../jobs/replayNav');
 const { getValuationByCodes } = require('../services/convertibleBondValuationService');
 const { applyPrivateCache } = require('../middleware/publicCache');
@@ -387,20 +387,30 @@ async function attachHoldingViewExtras(req, name, result) {
     result.changes = {};
     const codes = result.positions.map(p => p.code).filter(Boolean);
     // 按各市场自身交易日历分别取涨跌：内地休市、香港开市时仍取港股行情；
-    // 休市市场不展示其最近交易日涨跌，避免把旧行情误标成“今日涨跌”。
+    // #302：价格与涨跌必须同口径——只有当 unified valuation 已采用当日行情/当日收盘时才附加当日涨跌，
+    // 禁止把实时涨跌混搭到退回的昨收价（stale_close / derived_close / position_cache / missing）上。
+    // 日期比较统一走 quoteDateCN，兼容 PG Date 对象、UTC/ISO 时间戳并固定上海时区（避免 String(Date).slice 变 'Fri Sep 25'）。
     const changeMarkets = await positionChangeMarketsForToday(todayCN());
     if (changeMarkets.CN || changeMarkets.HK) {
-      // 所有持仓一次批量取行情，避免按证券逐只访问上游。
+      const changeToday = todayCN();
+      // 所有持仓一次批量取行情，避免按证券逐只访问上游；同时保持未命中当日报价时的缓存预热。
       try {
         const quotes = await fetchQuotesByCodes(codes);
         result.positions.forEach(p => {
           if (!p || !p.code) return;
           const market = holdingMarketOf(p);
           if (!changeMarkets[market]) return;
+          const priceDate = p.priceTradeDate ? (quoteDateCN(p.priceTradeDate) || '') : '';
+          const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'close';
+          if (!eligibleKind || priceDate !== changeToday) return;
           const q = quotes[p.code];
+          const quoteDate = q && q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
+          if (quoteDate && quoteDate !== priceDate) return;
           if (q && q.change != null) result.changes[p.code] = q.change;
         });
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[accounts] attach intraday changes failed:', e && e.message ? e.message : e);
+      }
     }
     // 附加可转债估值对照表（仅取可转债 6 位代码，一次批量查询；失败不影响持仓加载）
     try {

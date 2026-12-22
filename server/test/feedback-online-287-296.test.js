@@ -214,6 +214,7 @@ test('#291 候选补充指标服务按已落库事实补齐当前页字段', asy
     loadCandidateIndicatorAnnual: repo.loadCandidateIndicatorAnnual,
     loadCandidatePbPercentiles: repo.loadCandidatePbPercentiles,
     loadCandidateLatestCloses: repo.loadCandidateLatestCloses,
+    loadCandidateLatestMarketCaps: repo.loadCandidateLatestMarketCaps,
   };
   try {
     repo.loadCandidateIndicatorAnnual = async () => [
@@ -222,6 +223,7 @@ test('#291 候选补充指标服务按已落库事实补齐当前页字段', asy
     ];
     repo.loadCandidatePbPercentiles = async () => [{ instrument_id: 101, positive_days: 1000, at_or_below_days: 123 }];
     repo.loadCandidateLatestCloses = async () => [{ instrument_id: 102, close: '6.39', trade_date: '2026-12-17' }];
+    repo.loadCandidateLatestMarketCaps = async () => [];
     const candidates = [
       { instrumentId: 101, currentPb: 0.16, detail: { price: 2.87, priceCurrency: 'HKD' } },
       { instrumentId: 102, currentPb: 0.33, detail: {} },
@@ -239,6 +241,7 @@ test('#291 候选补充指标服务按已落库事实补齐当前页字段', asy
     repo.loadCandidateIndicatorAnnual = originals.loadCandidateIndicatorAnnual;
     repo.loadCandidatePbPercentiles = originals.loadCandidatePbPercentiles;
     repo.loadCandidateLatestCloses = originals.loadCandidateLatestCloses;
+    repo.loadCandidateLatestMarketCaps = originals.loadCandidateLatestMarketCaps;
   }
 });
 

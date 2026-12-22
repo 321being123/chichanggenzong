@@ -91,6 +91,7 @@ test('#291 归档目标组合接口为成员补齐四列数据（港股按 HKD�
     ],
     loadCandidatePbPercentiles: async () => [{ instrument_id: 101, positive_days: 1000, at_or_below_days: 123 }],
     loadCandidateLatestCloses: async () => [{ instrument_id: 101, close: '2.87', trade_date: '2026-12-17' }],
+    loadCandidateLatestMarketCaps: async () => [],
   };
   try {
     for (const [name, fn] of Object.entries(stubs)) {

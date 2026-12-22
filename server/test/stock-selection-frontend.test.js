@@ -294,7 +294,7 @@ check('表头说明由标题文字本身承载，不再显示圆形 ⓘ', () => 
   assert.ok(/<button type="button" class="ss-metric-help" data-ss-metric-help="PB"/.test(candidateHtml),
     'PB 表头标题本身必须是原生可聚焦说明按钮');
   const candidateLabels = [...dom.window.document.querySelectorAll('#ss-candidates thead .ss-metric-help')].map(node => node.textContent);
-  assert.deepStrictEqual(candidateLabels, ['行业', '当前股价', 'ROE', 'ROA', 'PB', '正极值比', '当前PB近十年百分位', 'PE（TTM）', 'PB×PE', '股息率'],
+  assert.deepStrictEqual(candidateLabels, ['行业', '当前股价', '总市值', 'ROE', 'ROA', 'PB', '正极值比', '当前PB近十年百分位', 'PE（TTM）', 'PB×PE', '股息率'],
     '候选表说明入口必须只覆盖指标标题，不带独立图标');
   const member = { code: 'AAA', name: '甲', instrumentId: 1, slotNo: 1, currentPb: null, currentPe: null, dividendYield: null,
     debtToAssetRatio: null, latestProfitYoy: null, industryName: '行业', issuerDuplicate: false };
@@ -303,7 +303,7 @@ check('表头说明由标题文字本身承载，不再显示圆形 ⓘ', () => 
   const portfolioHtml = dom.window.document.getElementById('ss-portfolio').innerHTML;
   assert.ok(!portfolioHtml.includes('ⓘ'), '目标组合表不得再显示圆形 ⓘ');
   const portfolioLabels = [...dom.window.document.querySelectorAll('#ss-portfolio thead .ss-metric-help')].map(node => node.textContent);
-  assert.deepStrictEqual(portfolioLabels, ['席位', '当前股价', 'ROE', 'ROA', 'PB', '当前PB近十年百分位', 'PE（TTM）', '股息率', '资产负债率', '最近财报利润同比'],
+  assert.deepStrictEqual(portfolioLabels, ['席位', '当前股价', '总市值', 'ROE', 'ROA', 'PB', '当前PB近十年百分位', 'PE（TTM）', '股息率', '资产负债率', '最近财报利润同比'],
     '目标组合说明入口必须只覆盖指标标题，不带独立图标');
   assert.ok(/\.ss-metric-help \{[^}]*text-decoration: underline dotted/.test(css), '标题说明应保留可辨认但非圆形的提示样式');
   assert.ok(!/\.ss-metric-help \{[^}]*border-radius: 50%/.test(css), '不得再绘制圆形 ⓘ');

@@ -3164,12 +3164,15 @@ async function attachCandidateExtras(candidates, { market, asOfDate } = {}) {
     if (Number.isFinite(id) && pb !== null && pb > 0) pbPairs.push({ id, pb });
   });
   const windowStart = shiftYears(asOfDate, 10);
-  const [indicatorRows, percentileRows, closeRows] = await Promise.all([
+  const [indicatorRows, percentileRows, closeRows, marketCapRows] = await Promise.all([
     repo.loadCandidateIndicatorAnnual({ instrumentIds, asOfDate }),
     pbPairs.length ? repo.loadCandidatePbPercentiles({
       instrumentIds: pbPairs.map(pair => pair.id), currentPbPairs: pbPairs.map(pair => pair.pb), market, windowStart, asOfDate,
     }) : Promise.resolve([]),
     repo.loadCandidateLatestCloses({ instrumentIds, asOfDate }),
+    typeof repo.loadCandidateLatestMarketCaps === 'function'
+      ? repo.loadCandidateLatestMarketCaps({ instrumentIds, asOfDate })
+      : Promise.resolve([]),
   ]);
   const indicator = new Map();
   indicatorRows.forEach(row => indicator.set(String(row.instrument_id) + '|' + row.metric_code, row));
@@ -3177,6 +3180,8 @@ async function attachCandidateExtras(candidates, { market, asOfDate } = {}) {
   percentileRows.forEach(row => percentileById.set(String(row.instrument_id), row));
   const closeById = new Map();
   closeRows.forEach(row => closeById.set(String(row.instrument_id), candidateExtraNumber(row.close)));
+  const marketCapById = new Map();
+  (marketCapRows || []).forEach(row => marketCapById.set(String(row.instrument_id), row));
   const currency = market === 'HK' ? 'HKD' : 'CNY';
   list.forEach(item => {
     const id = String(Number(item.instrumentId));
@@ -3185,6 +3190,12 @@ async function attachCandidateExtras(candidates, { market, asOfDate } = {}) {
     const detailCurrency = String(detail.priceCurrency || '').trim().toUpperCase();
     item.currentPrice = detailPrice !== null ? detailPrice : (closeById.has(id) ? closeById.get(id) : null);
     item.priceCurrency = detailCurrency || currency;
+    const mcRow = marketCapById.get(id);
+    const grahamMc = detail.graham ? candidateExtraNumber(detail.graham.totalMarketCap) : null;
+    const repoMc = mcRow ? candidateExtraNumber(mcRow.total_market_cap) : null;
+    item.totalMarketCap = grahamMc !== null ? grahamMc : repoMc;
+    item.totalMarketCapCurrency = (mcRow && mcRow.currency_code ? String(mcRow.currency_code).trim().toUpperCase() : null) || currency;
+    item.totalMarketCapDate = mcRow && mcRow.trade_date ? String(mcRow.trade_date).slice(0, 10) : null;
     item.roe = candidateExtraNumber((indicator.get(id + '|roe') || {}).numeric_value);
     item.roa = candidateExtraNumber((indicator.get(id + '|roa') || {}).numeric_value);
     item.roePeriodEnd = (indicator.get(id + '|roe') || {}).period_end || null;

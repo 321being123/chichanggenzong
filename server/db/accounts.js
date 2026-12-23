@@ -7,7 +7,7 @@ const classifyCode = require('../../public/js/code-classify');
 const NavMath = require('../../public/shared/nav-math');
 const CoreDate = require('../../public/shared/core-date');
 const { loadCashState } = require('../services/accountCash');
-const { resolveEffectivePrices, marketOf, priceKey, PRIVATE_SOURCES, codeVariants } = require('../services/effectivePrice');
+const { resolveEffectivePrices, marketOf, priceKey, subjectLookupKey, PRIVATE_SOURCES, codeVariants } = require('../services/effectivePrice');
 const priceRepository = require('../repositories/effectivePriceRepository');
 const { withTransaction } = require('./transaction');
 const { ACCOUNT_SCOPED_TABLES, ACCOUNT_METADATA_TABLE, listAccountScopedTables, findAccountNameLeftovers } = require('./accountScopedTables');
@@ -74,15 +74,17 @@ function resolveHkRateEvidence(row) {
 async function applyUnifiedValuation({ username, accountName, positions, query, hkRate, hkRateConfirmed, asOf }) {
   const list = Array.isArray(positions) ? positions : [];
   const held = list.filter(position => position && position.code && Number(position.quantity) > 0);
+  const subjects = held.map(position => ({
+    code: position.code,
+    name: position.name,
+    market: position.market,
+    subtype: position.subtype,
+    instrumentId: position.instrument_id || null,
+    quoteCurrency: position.quoteCurrency || position.quote_currency,
+  }));
   const resolved = await resolveEffectivePrices({
     username, accountName, asOf, query, mode: 'current',
-    subjects: held.map(position => ({
-      code: position.code,
-      name: position.name,
-      market: position.market,
-      subtype: position.subtype,
-      quoteCurrency: position.quoteCurrency || position.quote_currency,
-    })),
+    subjects,
   });
   const rate = Number(hkRate) > 0 ? Number(hkRate) : null;
   let marketValue = 0;
@@ -90,10 +92,17 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
   let missingFxCodes = [];
   for (const position of list) {
     const code = String(position.code || '');
-    // 同一账户可能同时持有 6 位 A 股与补零同形的港股，取价必须按「市场 + 代码」查。
-    const positionMarket = marketOf(position.code, position.subtype,
-      position.quoteCurrency || position.quote_currency, position.market);
-    const priceRow = code ? resolved.prices.get(priceKey(positionMarket, code)) : null;
+    // 同一账户可能同时持有 6 位 A 股与补零同形港股，或同码股票与指数（000001 平安银行 vs 上证指数），
+    // 必须使用与 resolveEffectivePrices 同源的 subjectLookupKey 查价，禁止互相覆盖。
+    const lookupKey = code ? subjectLookupKey({
+      code: position.code,
+      name: position.name,
+      market: position.market,
+      subtype: position.subtype,
+      instrumentId: position.instrument_id || null,
+      quoteCurrency: position.quoteCurrency || position.quote_currency,
+    }, subjects) : '';
+    const priceRow = code ? resolved.prices.get(lookupKey) : null;
     const quantity = Number(position.quantity) || 0;
     if (!priceRow && quantity > 0) {
       // 没有统一价格时不得继续对外返回旧持仓价：那等于给同一证券留了第二套正式价格，
@@ -461,29 +470,67 @@ async function loadAccountSummaryInSession(username, accountName, client) {
   };
 }
 
-// 按持仓 code 批量关联 core.instruments.instrument_id（仓位对比统一证券身份用）。
-// 匹配规则与 bondDataService 一致：优先精确 code（如 600519 / 00700.HK / 113050.SH），
-// 再尝试去掉交易所后缀的纯数字匹配；未匹配返回 null（由回填/同步补偿，不影响保存）。
-async function buildInstrumentIdMap(codes) {
+// 按持仓身份（优先传完整对象 { id, code, name, market, subtype, type }）批量关联 core.instruments.instrument_id。
+// F-01：复用 effectivePrice.buildInstrumentIndex/resolveSubjectIdentity 统一规则；
+// 裸代码存在多个候选（如 000001.SZ 股票 vs 000001.SH 指数）且无唯一身份确认时一律返回 null，严禁取第一条。
+async function buildInstrumentIdMap(items) {
   const map = new Map();
-  const unique = [...new Set((codes || []).filter(Boolean).map(c => String(c).trim()))];
-  if (!unique.length) return map;
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (!list.length) return map;
+  const isObjectMode = typeof list[0] === 'object';
+  const codes = list.map(item => String(isObjectMode ? (item.code || '') : item).trim()).filter(Boolean);
+  const uniqueCodes = [...new Set(codes)];
+  if (!uniqueCodes.length) return map;
   try {
+    const digitsList = [...new Set(uniqueCodes.map(c => c.replace(/\D/g, '')).filter(Boolean))];
+    // 兼容港股 5 位/6 位补零候选查询
+    for (const d of [...digitsList]) {
+      if (d.length === 5) digitsList.push(d.padStart(6, '0'));
+      if (d.length === 6 && d.startsWith('0')) digitsList.push(d.slice(-5));
+    }
+    const canonicalList = [...new Set(uniqueCodes.filter(c => /^\d{5,6}\.(SH|SZ|BJ|HK)$/i.test(c)).map(c => c.toUpperCase()))];
     const { rows } = await pool.query(
-      `SELECT canonical_code, instrument_id FROM core.instruments
-        WHERE canonical_code = ANY($1::text[])
-           OR REGEXP_REPLACE(canonical_code, '\\D', '', 'g') = ANY($2::text[])`,
-      [unique, unique.map(c => c.replace(/\D/g, ''))]
+      `SELECT i.instrument_id, i.canonical_code, i.name, i.asset_class, i.market,
+              i.exchange_code, i.currency_code,
+              NULL::text AS source_code, NULL::text AS identifier_type, NULL::text AS identifier_value
+         FROM core.instruments i
+        WHERE upper(i.canonical_code) = ANY($1::text[])
+           OR regexp_replace(i.canonical_code, '\\D', '', 'g') = ANY($2::text[])`,
+      [canonicalList, [...new Set(digitsList)]]
     );
-    const byPlain = new Map();
-    for (const r of rows) {
-      const plain = String(r.canonical_code).replace(/\D/g, '');
-      if (!byPlain.has(plain)) byPlain.set(plain, r.instrument_id);
+    const { buildInstrumentIndex, resolveSubjectIdentity } = require('../services/effectivePrice');
+    const instruments = buildInstrumentIndex(rows);
+    if (!isObjectMode) {
+      for (const c of uniqueCodes) {
+        const upper = c.toUpperCase();
+        const exact = instruments.filter(inst => inst.canonicalCode === upper);
+        if (exact.length === 1) {
+          map.set(c, exact[0].instrumentId);
+          continue;
+        }
+        const digits = c.replace(/\D/g, '');
+        const byDigits = instruments.filter(inst => inst.digits === digits);
+        map.set(c, byDigits.length === 1 ? byDigits[0].instrumentId : null);
+      }
+      return map;
     }
-    for (const c of unique) {
-      const exact = rows.find(r => r.canonical_code === c);
-      map.set(c, exact ? exact.instrument_id : (byPlain.get(c.replace(/\D/g, '')) || null));
-    }
+    list.forEach((item, idx) => {
+      const key = item.id != null ? String(item.id) : `${String(item.code || '').trim()}#${idx}`;
+      const code = String(item.code || '').trim();
+      if (!code) { map.set(key, null); return; }
+      const assetClass = item.subtype === '可转债' ? 'convertible_bond'
+        : (['ETF', 'LOF', '债券基金'].includes(item.subtype) ? 'fund'
+          : (item.subtype === '指数' ? 'index'
+            : (item.subtype === '股票' ? 'stock' : null)));
+      const identity = resolveSubjectIdentity({
+        code,
+        name: item.name || '',
+        market: item.market,
+        subtype: item.subtype,
+        assetClass,
+      }, instruments);
+      map.set(key, identity && identity.verified && identity.instrumentId ? identity.instrumentId : null);
+    });
   } catch (e) {
     // 映射失败不阻断保存（positions 仍可写 NULL），由每日回填补偿
   }
@@ -555,18 +602,19 @@ async function saveAccountData(username, accountName, data, expectedVersion = nu
       const priceById = new Map(existingPriceRows.map((row) => [String(row.id), Number(row.price)]));
       await client.query('DELETE FROM positions WHERE username=$1 AND account_name=$2', [username, accountName]);
       const posRows = data.positions || [];
-      // 仓位对比：保存时按 code 重新关联 instrument_id（避免 DELETE+重建把回填映射清空；未匹配写 NULL 不报错）
-      const instIdMap = await buildInstrumentIdMap(posRows.map(p => p && p.code));
+      // 仓位对比：保存时按完整持仓身份（代码+名称+市场+类别）关联 instrument_id，严禁裸代码取第一条。
+      const instIdMap = await buildInstrumentIdMap(posRows);
       await bulkInsert(client, 'positions',
         ['id', 'username', 'account_name', 'account_id', 'code', 'name', 'price', 'quantity', 'cost', 'type', 'market', 'subtype', 'note', 'instrument_id'],
         posRows,
-        (p) => {
+        (p, idx) => {
           const keptPrice = priceById.has(String(p.id)) ? priceById.get(String(p.id)) : undefined;
           const normMarket = classifyCode.normalizeMarketLabel(p.market, p.subtype, p.code);
           const normSubtype = classifyCode.normalizeSubtype(p.subtype);
+          const mapKey = p && p.id != null ? String(p.id) : `${String(p && p.code || '').trim()}#${idx}`;
           return [p.id, username, accountName, accountId, p.code || '', p.name || '',
             round(keptPrice === undefined ? p.price : keptPrice, 4), round(p.quantity, 4), round(p.cost, 4),
-            p.type || '', normMarket, normSubtype, p.note || '', instIdMap.get(String(p.code || '').trim()) || null];
+            p.type || '', normMarket, normSubtype, p.note || '', instIdMap.get(mapKey) || null];
         }
       );
     }

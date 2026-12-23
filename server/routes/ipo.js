@@ -417,7 +417,14 @@ async function loadStockCalendar(days, market = 'CN') {
   for (const row of rows) {
     if (!groups.has(row.date)) groups.set(row.date, calendarDay(row.date));
     const key = row.event_type === 'apply' ? 'apply_stocks' : 'list_stocks';
-    groups.get(row.date)[key].push({ code: row.code, name: row.name, secu_code: row.code });
+    groups.get(row.date)[key].push({
+      code: row.code,
+      name: row.name,
+      secu_code: row.code,
+      instrument_id: row.instrument_id || null,
+      listing_date: row.listing_date || null,
+      is_estimated: Boolean(row.is_estimated),
+    });
   }
   return [...groups.values()];
 }
@@ -692,6 +699,55 @@ router.get('/report/code', asyncHandler(async (req, res) => {
     res.json({ code, md: calendarReport });
   } catch (e) {
     res.status(500).json({ error: '读取个股报告失败' });
+  }
+}));
+
+// #299：A 股新股上市提醒订阅接口（复用 security_event_subscriptions，严格按登录主体隔离）
+router.get('/listing-reminders', requireLogin, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const subjectId = req.authUser && req.authUser.subject_identity;
+  if (!subjectId) return res.status(401).json({ error: '缺少有效登录主体' });
+  const subService = require('../application/securityEventSubscriptionService');
+  const data = await subService.read(subjectId);
+  const instrumentIds = (data.rules || [])
+    .filter(r => r.scope === 'instrument' && r.eventKind === 'ipo_listing' && r.instrumentId)
+    .map(r => String(r.instrumentId));
+  res.json({ instrumentIds, revision: data.revision });
+}));
+
+router.post('/listing-reminders/:instrumentId', requireLogin, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const subjectId = req.authUser && req.authUser.subject_identity;
+  if (!subjectId) return res.status(401).json({ error: '缺少有效登录主体' });
+  const instrumentId = String(req.params.instrumentId || '').trim();
+  if (!/^\d+$/.test(instrumentId)) return res.status(400).json({ error: '无效的证券 ID' });
+  const subscribed = req.body && req.body.subscribed !== false;
+  const subService = require('../application/securityEventSubscriptionService');
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const current = await subService.read(subjectId);
+    const rules = (current.rules || []).map(r => ({
+      scope: r.scope,
+      instrumentId: r.scope === 'instrument' ? String(r.instrumentId) : null,
+      eventKind: r.eventKind,
+      minimumLevel: r.minimumLevel || 'normal',
+    }));
+    const existsIdx = rules.findIndex(r => r.scope === 'instrument' && r.eventKind === 'ipo_listing' && r.instrumentId === instrumentId);
+    if (subscribed && existsIdx < 0) {
+      rules.push({ scope: 'instrument', instrumentId, eventKind: 'ipo_listing', minimumLevel: 'important' });
+    } else if (!subscribed && existsIdx >= 0) {
+      rules.splice(existsIdx, 1);
+    }
+    try {
+      const saved = await subService.save(subjectId, { expectedRevision: current.revision, rules });
+      const active = (saved.rules || []).some(r => r.scope === 'instrument' && r.eventKind === 'ipo_listing' && String(r.instrumentId) === instrumentId);
+      return res.json({ ok: true, instrumentId, subscribed: active, revision: saved.revision });
+    } catch (err) {
+      if (err && err.status === 409 && attempt === 0) continue;
+      const status = err && err.status ? err.status : 500;
+      if (status >= 500) throw err;
+      return res.status(status).json({ error: err.message });
+    }
   }
 }));
 

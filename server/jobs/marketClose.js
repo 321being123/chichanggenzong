@@ -147,7 +147,13 @@ function isQuoteBeforeClose(state, quoteClock, closeTime) {
 // ①当日是该市场交易日且任务执行时已过当地收市时刻；②这条报价的报价时刻属于当日；
 // ③报价时刻晚于当地收市时刻（港股含收市前 2 分钟 CAS 随机收市窗口）；④报价时刻不得晚于本次取价/任务运行时刻。
 // 收市前或异常未来时刻缓存只能写候选，等待重新取价。
-function qualifyCloseQuote(state, quoteTime, cnDate, closeTime, nowInput) {
+// F-02：正式收盘价仅准入已核验的腾讯终盘来源；新浪/雪球等备用源严禁写入 confirmed/is_final 收盘价。
+const ALLOWED_CLOSE_QUOTE_SOURCES = new Set(['tencent']);
+
+function qualifyCloseQuote(state, quoteTime, cnDate, closeTime, nowInput, quoteSource = null) {
+  if (quoteSource && !ALLOWED_CLOSE_QUOTE_SOURCES.has(String(quoteSource).trim().toLowerCase())) {
+    return { quality: 'candidate', isFinal: null, reason: 'quote_source_not_admitted' };
+  }
   if (state.status !== 'open' || state.isAfterMarketClose !== true) {
     return { quality: 'candidate', isFinal: null, reason: 'market_not_closed' };
   }
@@ -165,8 +171,10 @@ function qualifyCloseQuote(state, quoteTime, cnDate, closeTime, nowInput) {
 // 同一天的共享报价也可能来自开市期间；收盘重试必须刷新这种旧报价。
 function quoteNeedsCloseRefresh(quote, state, cnDate, nowInput) {
   if (!isUsableQuote(quote, cnDate)) return true;
+  const qSource = quote && (quote.source_code || quote.source) ? String(quote.source_code || quote.source).trim().toLowerCase() : null;
+  if (qSource && !ALLOWED_CLOSE_QUOTE_SOURCES.has(qSource)) return true;
   if (!state || state.status !== 'open' || state.isAfterMarketClose !== true) return false;
-  return qualifyCloseQuote(state, quote.quote_time, cnDate, state.closeTime, nowInput).quality !== 'confirmed';
+  return qualifyCloseQuote(state, quote.quote_time, cnDate, state.closeTime, nowInput, qSource).quality !== 'confirmed';
 }
 
 // 历史共享日线修复仍要求同证券、同交易日、不复权的终盘证据。
@@ -477,11 +485,16 @@ async function verifyTerminalClose({
   };
 }
 
-// 当日收盘估值直接采用合格腾讯报价，保留原始时间和确认依据。
+// 当日收盘估值仅采用已准入的合格腾讯报价，保留原始来源、代码、时间和确认依据。
 function buildCloseRecord({ row, market, label, state, cnDate, now }) {
-  const qualification = qualifyCloseQuote(state, row.quote_time, cnDate, state.closeTime, now);
+  const qSource = row.quote_source || row.source_code || null;
+  const qSymbol = row.quote_symbol || row.symbol || null;
+  const qualification = qualifyCloseQuote(state, row.quote_time, cnDate, state.closeTime, now, qSource);
   return {
-    ...row,
+    code: row.code,
+    name: row.name,
+    price: row.price,
+    quote_time: row.quote_time,
     quality: qualification.quality,
     is_final: qualification.isFinal,
     quote_at: row.quote_time,
@@ -494,6 +507,8 @@ function buildCloseRecord({ row, market, label, state, cnDate, now }) {
       isAfterMarketClose: state.isAfterMarketClose === true,
       quoteAt: row.quote_time || null,
       quotePrice: row.price,
+      quoteSource: qSource ? String(qSource).trim().toLowerCase() : null,
+      quoteSymbol: qSymbol || null,
       price_adjust: 'none',
       qualification: qualification.reason || 'confirmed',
       priceBasis: qualification.isFinal ? 'tencent_post_close_quote' : 'quote_candidate',
@@ -632,8 +647,16 @@ async function recordCloseOne(username, accountName, label, matchFn, dateStr, co
   }
   for (const pos of needQuotePositions) {
     const q = quoteForCode(activeQuoteMap, closeQuoteCode(pos, market));
-    if (isUsableQuote(q, cnDate)) {
-      prices.push({ code: pos.code, name: pos.name || q.name || '', price: q.price, quote_time: q.quote_time || null });
+    const qSource = q && (q.source_code || q.source) ? String(q.source_code || q.source).trim().toLowerCase() : null;
+    if (isUsableQuote(q, cnDate) && (!qSource || ALLOWED_CLOSE_QUOTE_SOURCES.has(qSource))) {
+      prices.push({
+        code: pos.code,
+        name: pos.name || q.name || '',
+        price: q.price,
+        quote_time: q.quote_time || null,
+        quote_source: qSource || 'tencent',
+        quote_symbol: q.symbol || null,
+      });
       recorded++;
     } else {
       failed++;
@@ -681,19 +704,98 @@ function closeQuoteCode(position, market) {
   return market === 'HK' ? identityCode(market, position.code) + '.HK' : toTsCode(position.code);
 }
 
-// 同一交易日的收盘任务复用腾讯批量行情；过期的单只报价按证券身份补取。
-async function getSharedQuoteMap(cnDate) {
+// 同一交易日的收盘任务复用共享行情缓存：
+// F-02 & F-07：
+//   1) 仅读取已准入的腾讯来源（sources: ['tencent']），严禁将新浪/雪球备源写入正式收盘价；
+//   2) 通过 PostgreSQL 咨询锁协调同日同市场多进程：首个进程拉取并落缓存，其余进程有界等待锁释放后重读缓存，
+//      消除 15:30 三个子进程同时读空缓存引发的 DATASET_LOCKED 争用。
+const SHARED_QUOTE_LOCK_WAIT_MS = 15000;
+const SHARED_QUOTE_LOCK_POLL_MS = 150;
+
+async function withCrossProcessQuoteLock(lockKey, fn, options = {}) {
+  const waitMs = Number.isFinite(Number(options.waitMs)) ? Number(options.waitMs) : SHARED_QUOTE_LOCK_WAIT_MS;
+  const pollMs = Number.isFinite(Number(options.pollMs)) && Number(options.pollMs) > 0 ? Number(options.pollMs) : SHARED_QUOTE_LOCK_POLL_MS;
+  let client = null;
+  if (pool && typeof pool.connect === 'function') {
+    try {
+      client = await pool.connect();
+    } catch (_) {
+      return fn();
+    }
+  } else {
+    return fn();
+  }
+  let acquired = false;
+  const deadline = Date.now() + Math.max(0, waitMs);
+  try {
+    while (Date.now() <= deadline) {
+      const { rows } = await repository.tryAcquireQuoteLock(lockKey, client);
+      if (rows[0] && rows[0].ok) {
+        acquired = true;
+        break;
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise(resolve => setTimeout(resolve, pollMs));
+    }
+    if (!acquired) {
+      // F-07：未获得跨进程协调锁时严禁无锁继续采集，直接抛出可恢复的 DATASET_LOCKED 交由调度器等待重试。
+      const lockError = new Error(`等待跨进程共享行情协调锁超时：${lockKey}`);
+      lockError.code = 'DATASET_LOCKED';
+      lockError.errorType = 'in_progress';
+      lockError.dataset = 'tencent_quote';
+      lockError.retryable = true;
+      throw lockError;
+    }
+    return await fn();
+  } finally {
+    if (acquired) {
+      await repository.releaseQuoteLock(lockKey, client).catch(() => {});
+    }
+    client.release();
+  }
+}
+
+async function getSharedQuoteMap(cnDate, options = {}) {
   const key = String(cnDate || cnDateStr());
-  if (sharedQuotePromises.has(key)) return sharedQuotePromises.get(key);
+  const cacheKey = options.market ? `${key}:${options.market}` : key;
+  if (sharedQuotePromises.has(cacheKey)) return sharedQuotePromises.get(cacheKey);
   const promise = (async () => {
     const { rows } = await repository.select_positions();
-    const codes = [...new Set(rows.map(row => closeQuoteCode(row, positionMarketOf(row))).filter(code =>
+    const targetMarket = options.market || null;
+    const filteredRows = targetMarket
+      ? rows.filter(row => positionMarketOf(row) === targetMarket)
+      : rows;
+    const allCodes = [...new Set(filteredRows.map(row => closeQuoteCode(row, positionMarketOf(row))).filter(code =>
       /^(00|30|43|48|50|51|60|68|83|87|92|11|12|15|16|[0-9]{5})/.test(code)
     ))];
-    const { readRealtimeQuotes } = require('../dataAccess/marketDatasets');
-    return readRealtimeQuotes({ codes, businessDate: key });
-  })().catch(error => { sharedQuotePromises.delete(key); throw error; });
-  sharedQuotePromises.set(key, promise);
+    const { readCachedRealtimeQuotes, readRealtimeQuotes } = require('../dataAccess/marketDatasets');
+    const state = options.quoteState || null;
+    const nowInput = options.now !== undefined ? options.now : new Date();
+    const readTencentCache = () => (allCodes.length && typeof readCachedRealtimeQuotes === 'function'
+      ? readCachedRealtimeQuotes(allCodes, { sources: ['tencent'] }).catch(() => new Map())
+      : Promise.resolve(new Map()));
+    const findMissing = (cachedMap) => allCodes.filter(code => {
+      const q = quoteForCode(cachedMap, code);
+      if (!q) return true;
+      if (state) return quoteNeedsCloseRefresh(q, state, key, nowInput);
+      return !isUsableQuote(q, key);
+    });
+
+    // 先无锁快速检查一次；若已齐全直接返回。
+    let cachedMap = await readTencentCache();
+    let missingCodes = findMissing(cachedMap);
+    if (!missingCodes.length) return cachedMap;
+
+    // 存在缺失时进入跨进程协调锁，获锁后强制重读缓存（首个进程已完成时直接复用，零冲突零外采）。
+    return withCrossProcessQuoteLock(cacheKey, async () => {
+      cachedMap = await readTencentCache();
+      missingCodes = findMissing(cachedMap);
+      if (!missingCodes.length) return cachedMap;
+      const fetched = await readRealtimeQuotes({ codes: missingCodes, businessDate: key });
+      return mergeQuoteMaps(new Map(cachedMap), fetched);
+    });
+  })().catch(error => { sharedQuotePromises.delete(cacheKey); throw error; });
+  sharedQuotePromises.set(cacheKey, promise);
   return promise;
 }
 
@@ -708,7 +810,10 @@ async function recordMarketClose(label, matchFn, dateStr, context = {}) {
   let quoteMap = context.quoteMap || null;
   const ensureQuoteMap = isCurrentDate && label !== '非标准证券'
     ? async () => {
-      if (!quoteMap) quoteMap = await getSharedQuoteMap(cnDate);
+      if (!quoteMap) {
+        const qState = await getMarketState({ market: market.market, businessDate: cnDate, time: shanghaiDateTime().time }).catch(() => null);
+        quoteMap = await getSharedQuoteMap(cnDate, { market: market.market, quoteState: qState, now: context.now });
+      }
       return quoteMap;
     }
     : null;
@@ -1366,4 +1471,6 @@ module.exports = { qualifyCloseQuote, quoteNeedsCloseRefresh, verifyTerminalClos
   // 第八轮复核：共享日线没写完时任务契约必须是 partial（不能报成功），可离线回归。
   resolveCloseJobOutcome,
   // 第八轮五次复核：缺口重建必须按任务品种范围筛选，A股/可转债/基金互不串扰。
-  LABEL_TERMINAL_KINDS, labelOwnsKind };
+  LABEL_TERMINAL_KINDS, labelOwnsKind,
+  // F-07：跨进程共享行情协调锁入口，超时必须抛 DATASET_LOCKED 严禁无锁采集。
+  withCrossProcessQuoteLock };

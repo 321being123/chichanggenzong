@@ -297,3 +297,5 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 
 
 > 2026-12-15 路由核对（小站概览与运营分析 2.0 研发）：`server/services/jobDefinitions.js` 仅新增零外采的运营分析日汇总任务 `site_analytics_rollup`，A 股 IPO 行业事实、行业 PE 与产业链口径均未改动。
+
+> 2026-12-23 路由核对（反馈 `#299/#312/#313/#314`）：仅新增 `convertible_bond_quotes_refresh` 任务及修复 `ipoIntraday.js` 默认行情调用函数、新增 `ipo_listing` 上市提醒，A 股 IPO 行业事实、行业 PE 与产业链口径均未改动。

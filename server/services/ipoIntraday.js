@@ -7,7 +7,7 @@ const { resolveProviderCode } = require('./securityIdentity');
 // 只在用户打开历史栏目或主动刷新时复用统一行情入口。
 const inflight = new Map();
 async function collectQuotes(codes, options, fetchQuotes) {
-  const key = [...new Set(codes)].sort().join(',');
+  const key = [...new Set(codes)].sort().join(',') + (options && options.force ? '|force' : '');
   if (inflight.has(key)) return inflight.get(key);
   const request = fetchQuotes(codes, options);
   inflight.set(key, request);
@@ -42,7 +42,11 @@ function firstDayPerformance(row, quote, now = new Date()) {
 
 async function attachFirstDayPerformance(rows, market, { now = null, query = pool.query.bind(pool), resolve = resolveProviderCode,
   refresh = false, force = false, fetchQuotes = null } = {}) {
-  const quoteFetcher = fetchQuotes || (codes => readRealtimeQuotes({ codes }));
+  const quoteFetcher = fetchQuotes || ((codes, opts = {}) => readRealtimeQuotes({
+    codes,
+    ...(opts.businessDate ? { businessDate: opts.businessDate } : {}),
+    ...(opts.force ? { force: true } : {}),
+  }));
   const today = CoreDate.todayInZone('Asia/Shanghai', now || new Date());
   const symbols = new Map();
   for (const row of rows) {
@@ -55,7 +59,7 @@ async function attachFirstDayPerformance(rows, market, { now = null, query = poo
   }
   let refreshFailed = false;
   if (refresh && symbols.size) {
-    try { await collectQuotes([...symbols.keys()], { businessDate: today, force }, fetchQuotes); }
+    try { await collectQuotes([...symbols.keys()], { businessDate: today, force }, quoteFetcher); }
     catch (_) { refreshFailed = true; }
   }
   const cached = symbols.size ? await layerSql.attachFirstDayPerformanceQuery1(query, [[...new Set(symbols.values())]]) : { rows: [] };

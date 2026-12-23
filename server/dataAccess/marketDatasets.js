@@ -216,12 +216,14 @@ async function readConvertibleBondQuotes({ tradeDate, codes = null, fields } = {
 // 实时/t+0 报价（收盘时点、盘中兜底、港股 IPO 定价共用）：腾讯行情，返回 Map<code, quote>。
 // 官方 candlestick 是日终数据，无法保证收盘瞬间已有当日行，因此这里保留实时来源，
 // 但"用谁"的判断不再散落在各服务/任务里。
-async function readCachedRealtimeQuotes(codes) {
+async function readCachedRealtimeQuotes(codes, { sources = null } = {}) {
   const bareCodes = [...new Set(codes.filter(Boolean).map(code => String(code).split('.')[0]))];
   if (!bareCodes.length) return new Map();
-  // 转债/基金页面复用统一行情缓存：腾讯与已实测备源（雪球/新浪）都算可用来源，按同一证券报价时刻取最新。
+  // 转债/基金页面默认复用统一行情缓存（腾讯与已实测备源）；
+  // 收盘正式价任务必须显式传 sources: ['tencent']，严禁把备用源行情写成正式收盘价（F-02）。
+  const sourceFilter = Array.isArray(sources) && sources.length ? sources : null;
   const { rows } = await require('../repositories/effectivePriceRepository')
-    .listQuoteCacheCandidates([bareCodes, null]);
+    .listQuoteCacheCandidates([bareCodes, sourceFilter]);
   const quotes = new Map();
   for (const row of rows) {
     const key = `${row.code}.${String(row.market).toUpperCase()}`;

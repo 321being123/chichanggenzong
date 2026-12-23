@@ -261,8 +261,29 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
       }
     }
     const classifyCode = require('../../public/js/code-classify');
-    const normMarket = classifyCode.normalizeMarketLabel(t.market, t.subtype, t.code);
-    const normSubtype = classifyCode.normalizeSubtype(t.subtype);
+    const codeClass = classifyCode(t.code, t.name);
+    let normMarket = classifyCode.normalizeMarketLabel(t.market, t.subtype, t.code);
+    let normSubtype = classifyCode.normalizeSubtype(t.subtype);
+    let normType = t.type || '';
+    // #306：场内基金/可转债/无歧义代码在录入或导入时若市场或类型标签与代码规则冲突（如 161226 被误标为沪市/股票），
+    // 按统一代码分类修正；00 开头 A/H 同形歧义仍以主档 resolveAmbiguousSecurity 为准，不在此猜测。
+    const rawBareDigits = String(t.code || '').replace(/\D/g, '');
+    const isUnambiguousCnCode = !identity && codeClass && !codeClass.isHK && codeClass.market !== 'us'
+      && /^\d{6}$/.test(rawBareDigits) && (classifyCode.isFundEtfCode(rawBareDigits) || /^(11|12|60|68|30|92)/.test(rawBareDigits));
+    if (identity) {
+      normMarket = classifyCode.normalizeMarketLabel(identity.market, identity.subtype, identity.code) || normMarket;
+      normSubtype = identity.subtype || normSubtype;
+      normType = identity.type || normType;
+    } else if (isUnambiguousCnCode) {
+      if (codeClass.marketLabel && normMarket !== codeClass.marketLabel) normMarket = codeClass.marketLabel;
+      if (classifyCode.isFundEtfCode(rawBareDigits) && (!normSubtype || normSubtype === '股票')) {
+        normSubtype = codeClass.subtype;
+        normType = codeClass.type;
+      } else if (codeClass.subtype === '可转债' && normSubtype !== '可转债') {
+        normSubtype = codeClass.subtype;
+        normType = codeClass.type;
+      }
+    }
     const isHk = normMarket === '港股' || String(t.quote_currency || t.quoteCurrency || '').toUpperCase() === 'HKD';
     const quoteCurrency = isHk ? 'HKD' : 'CNY';
     let fxRate = quoteCurrency === 'CNY' ? 1 : Number(t.fx_rate_to_cny || t.fxRateToCny);
@@ -278,9 +299,32 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
        t.code, t.name || '', t.direction, price, quantity, amount, quoteCurrency, fxRate, amountCny, currencyStatus,
        round(Number(t.commission) || 0, 4), round(Number(t.stamp_tax) || 0, 4),
        round(Number(t.transfer_fee) || 0, 4), round(Number(t.other_fee) || 0, 4),
-       t.type || '', normMarket, normSubtype, t.note || ''], client);
+       normType, normMarket, normSubtype, t.note || ''], client);
     // 重算该证券持仓：数量 + 移动加权成本（写 cost，不写 price）
     const sec = await recomputeSecurity(client, username, accountName, t.code);
+    // F-01：交易写入/建仓同步复用统一证券身份规则关联 instrument_id（严禁裸代码取第一条，失败不阻断记账）。
+    let resolvedInstrumentId = null;
+    if (sec.quantity > 0) {
+      try {
+        const effPrice = require('./effectivePrice');
+        const effRepo = require('../repositories/effectivePriceRepository');
+        const digits = String(t.code || '').replace(/\D/g, '');
+        const digitSet = new Set([digits].filter(Boolean));
+        if (isHk && digits.length === 5) digitSet.add(digits.padStart(6, '0'));
+        if (isHk && digits.length === 6 && digits.startsWith('0')) digitSet.add(digits.slice(-5));
+        const candRes = await effRepo.listInstrumentIdentityCandidates([[...digitSet], [], tradeDate, []], client);
+        const instruments = effPrice.buildInstrumentIndex(candRes && candRes.rows);
+        const matched = effPrice.resolveSubjectIdentity({
+          code: t.code,
+          name: t.name || '',
+          market: normMarket,
+          subtype: normSubtype,
+        }, instruments);
+        if (matched && matched.verified && matched.instrumentId) {
+          resolvedInstrumentId = matched.instrumentId;
+        }
+      } catch (_) {}
+    }
     // 更新或新建持仓行（保持现有行的 price=当前行情价不动；仅更新 quantity/cost）
     const pos = await repository.select_positions([username, accountName, t.code], client);
     if (pos.rows[0]) {
@@ -288,7 +332,7 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
         // 2026-08-04 阻断修复：adjust 时同步名称/类型/市场/细类/备注（非空才更新，防覆盖已有值），
         // 否则服务器返回后会把页面上刚改的元数据恢复成旧值
         await repository.update_positions([username, accountName, t.code, sec.quantity, sec.cost,
-           t.name || '', t.type || '', normSubtype, t.note || '', normMarket], client);
+           t.name || '', normType, normSubtype, t.note || '', normMarket, resolvedInstrumentId], client);
       } else {
         // 全部卖出 → 持仓归零删除
         await repository.delete_positions([username, accountName, t.code], client);
@@ -298,7 +342,7 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
     } else if (sec.quantity > 0) {
       // 首次建仓：cost=移动加权成本；当前价等待交易提交后的行情刷新，不能把成交价当行情价。
       const posId = require('crypto').randomBytes(8).toString('hex');
-      await repository.insert_positions([posId, username, accountName, accountId, t.code, t.name || '', 0, sec.quantity, sec.cost, t.type || '股权', normMarket, normSubtype], client);
+      await repository.insert_positions([posId, username, accountName, accountId, t.code, t.name || '', 0, sec.quantity, sec.cost, normType || '股权', normMarket, normSubtype, resolvedInstrumentId], client);
     }
     // 标记净值边界 + 同步提升 account_data 总版本/交易版本（P0-1：防旧页面全量保存覆盖）
     await markNavDirty(client, username, accountName, tradeDate, 'trade');

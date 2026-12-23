@@ -303,6 +303,7 @@ const MIGRATIONS = [
   { version: '259_financial_statement_fields_20261214', up: () => require('./migrations/era11FinancialStatements').migration259FinancialStatementFields20261214(pool) },
   { version: '260_site_analytics_v2', up: () => require('./migrations/era29SiteAnalyticsV2').migration260SiteAnalyticsV2() },
   { version: '261_site_perf_timing_event', up: () => require('./migrations/era29SiteAnalyticsV2').migration261SitePerfTimingEvent() },
+  { version: '262_ipo_listing_reminder_event_kind', up: () => require('./migrations/era30IpoListingReminder').migration262IpoListingReminderEventKind(pool) },
 ];
 
 async function ensureMigrationsTable() {

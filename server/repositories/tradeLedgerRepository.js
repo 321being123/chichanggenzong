@@ -74,13 +74,15 @@ async function select_positions(params, client = pool) {
 }
 
 async function update_positions(params, client = pool) {
+  const padded = params.length >= 11 ? params : [...params, null];
   return client.query(`UPDATE positions SET quantity=$4, cost=$5,
              name=CASE WHEN $6<>'' THEN $6 ELSE name END,
              type=CASE WHEN $7<>'' THEN $7 ELSE type END,
              subtype=CASE WHEN $8<>'' THEN $8 ELSE subtype END,
              note=CASE WHEN $9<>'' THEN $9 ELSE note END,
-             market=CASE WHEN $10<>'' THEN $10 ELSE market END
-           WHERE username=$1 AND account_name=$2 AND code=$3`, params);
+             market=CASE WHEN $10<>'' THEN $10 ELSE market END,
+             instrument_id=COALESCE($11::bigint, instrument_id)
+           WHERE username=$1 AND account_name=$2 AND code=$3`, padded);
 }
 
 async function delete_positions(params, client = pool) {
@@ -93,8 +95,9 @@ async function delete_positions_1(params, client = pool) {
 }
 
 async function insert_positions(params, client = pool) {
-  return client.query(`INSERT INTO positions (id, username, account_name, account_id, code, name, price, quantity, cost, type, market, subtype, note)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'')`, params);
+  const padded = params.length >= 13 ? params : [...params, null];
+  return client.query(`INSERT INTO positions (id, username, account_name, account_id, code, name, price, quantity, cost, type, market, subtype, note, instrument_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'',$13::bigint)`, padded);
 }
 
 async function update_accounts(params, client = pool) {

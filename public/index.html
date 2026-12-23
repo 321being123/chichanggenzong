@@ -1329,15 +1329,16 @@
         <label>
           <input type="radio" name="amount-group" value="3">
           <span>千分位</span>
-          <span class="display-choice-sample">1,234,567.89</span>
+          <span class="display-choice-sample">12,345.67 / 1,234,567.89</span>
           <span class="display-choice-default">（默认）</span>
         </label>
         <label>
           <input type="radio" name="amount-group" value="4">
           <span>万分位</span>
-          <span class="display-choice-sample">123,4567.89</span>
+          <span class="display-choice-sample">1,2345.67 / 123,4567.89</span>
         </label>
       </div>
+      <p class="u-fs-12 u-c-muted u-m-0" id="display-group-live-sample">当前实时示例：¥12,345.67（12345.67 元） · ¥1,234,567.89</p>
     </div>
 
     <div class="profile-card" id="profile-analytics-card">
@@ -1815,6 +1816,12 @@ function paintAmountGroupChoice() {
   });
   const state = document.getElementById('display-group-state');
   if (state) state.textContent = size === '4' ? '当前：万分位' : '当前：千分位';
+  const liveSample = document.getElementById('display-group-live-sample');
+  if (liveSample) {
+    liveSample.textContent = size === '4'
+      ? '当前实时示例：¥1,2345.67（12345.67 元，每 4 位分隔） · ¥123,4567.89'
+      : '当前实时示例：¥12,345.67（12345.67 元，每 3 位分隔） · ¥1,234,567.89';
+  }
 }
 
 async function loadAmountGroupPreference() {
@@ -2271,7 +2278,8 @@ async function loadData(accountName, options) {
 
 // 12.3 B 持仓精简数据：进入持仓或刷新行情时只读取持仓、统一估值、现金、参考价与涨跌，
 // 不重读交易明细/完整净值历史/归因；已有完整数据时把持仓字段合并回现有对象，保留历史数组。
-async function loadHoldingsData(accountName) {
+async function loadHoldingsData(accountName, options) {
+  options = options || {};
   var owner = typeof username === 'string' ? username : '';
   var identity = typeof accountIdentity === 'string' ? accountIdentity : '';
   var inflightKey = owner + '|' + identity;
@@ -2294,7 +2302,8 @@ async function loadHoldingsData(accountName) {
       return err;
     }
     try {
-      var r = await window.siteApi.fetchResponse(api(`/api/data/${encodeURIComponent(accountName)}?scope=holdings`));
+      var holdingsUrl = '/api/data/' + encodeURIComponent(accountName) + '?scope=holdings' + (options.cacheOnly ? '&cacheOnly=1' : '');
+      var r = await window.siteApi.fetchResponse(api(holdingsUrl));
       if (!r || !r.ok) throw new Error('持仓数据读取失败');
       var received = await r.json();
       if (!currentLoad()) throw supersededError();
@@ -2369,6 +2378,30 @@ async function loadHoldingsData(accountName) {
         });
       }
       markDataStateAdvanced();
+      // F-05：若服务端行情预热超时，仅发一次只读本地缓存补读（cacheOnly=1，零外部请求），
+      // 补读成功后立即重绘持仓表格与资产统计，避免页面停留在旧价。
+      if (received.quotePrewarmTimedOut === true && !options._quoteRetryAttempted) {
+        var retryKey = owner + '|' + identity + '|' + accountName;
+        if (window._holdingsPrewarmRetryKey !== retryKey) {
+          window._holdingsPrewarmRetryKey = retryKey;
+          if (window._holdingsPrewarmRetryTimer) clearTimeout(window._holdingsPrewarmRetryTimer);
+          window._holdingsPrewarmRetryTimer = setTimeout(function () {
+            window._holdingsPrewarmRetryTimer = null;
+            if (!currentLoad()) return;
+            loadHoldingsData(accountName, Object.assign({}, options, { cacheOnly: true, _quoteRetryAttempted: true }))
+              .then(function () {
+                if (typeof renderAll === 'function') renderAll();
+                else {
+                  if (typeof renderPositions === 'function') renderPositions();
+                  if (typeof renderStats === 'function') renderStats();
+                }
+              })
+              .catch(function () {});
+          }, 1200);
+        }
+      } else if (!received.quotePrewarmTimedOut) {
+        window._holdingsPrewarmRetryKey = '';
+      }
       return data;
     } catch (e) {
       // F-12：任何失败（包括被更新请求取代）都必须让调用方知道，绝不能再返回旧数据当作读取成功。

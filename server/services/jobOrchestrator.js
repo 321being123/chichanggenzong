@@ -550,10 +550,11 @@ async function startManagedRun(slot, reason) {
   return runId;
 }
 
-async function finishManagedRun(runId, jobCode, ok, result = {}, failure = null) {
+async function finishManagedRun(runId, jobCode, ok, result = {}, failure = null, statusOverride = null) {
   if (!runId) return;
   const safeResult = sanitizeJobResult(result || {});
-  await repository.update_job_runs_1([runId, ok ? 'done' : 'failed', sanitizeJobError(failure ? failure.message : safeResult.error || '', 4000),
+  const runStatus = statusOverride || (ok ? 'done' : 'failed');
+  await repository.update_job_runs_1([runId, runStatus, sanitizeJobError(failure ? failure.message : safeResult.error || '', 4000),
       JSON.stringify(safeResult), Number(safeResult.externalCalls || 0),
       JSON.stringify(safeResult.externalSources || getJobDefinition(jobCode).externalSources || []),
       JSON.stringify(safeResult.datasets || []), failure ? failure.code : safeResult.errorCode || null,
@@ -687,7 +688,8 @@ async function failOrRetry(slot, error, runId, result = {}, executionToken = nul
   // 本次连上游请求都没发出。按普通 failed 处理会白吃失败预算（生产 2568029 两次即此），
   // 所以试点任务转 waiting_readiness/lock，到期由统一重验入口放行原槽。
   if (failure.code === 'DATASET_LOCKED' && definition.retryPolicy !== 'no_retry' && isReadinessPilot(definition)) {
-    await finishManagedRun(runId, slot.job_code, false, normalized, failure).catch(() => {});
+    // #312：锁争用属零外采等待，运行记录标为 waiting_lock（等待共享行情），避免误显示为红色失败。
+    await finishManagedRun(runId, slot.job_code, false, { ...normalized, waitingSharedQuote: true }, failure, 'waiting_lock').catch(() => {});
     const waiting = await waitForReadinessSlot(slot.slot_id, {
       waitKind: 'lock',
       errorMessage: message,

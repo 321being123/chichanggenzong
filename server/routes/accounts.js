@@ -373,28 +373,66 @@ router.post('/accounts/:name/cash-income/pending/:key',requireLogin,asyncHandler
   res.json({ok:true,result});
 }));
 
-// #302/#306：盘中首访若存在「昨收·行情更新中」持仓（市场缓存尚未落今日报价），
-// 先有界批量预热行情并重算一次统一估值，让现价、涨跌、市值与总资产同口径实时返回；
-// 热缓存（无 pending 持仓）零额外等待、零额外取数。
+// #302/#306 & F-05：盘中首访若存在「昨收·行情更新中」持仓（市场缓存尚未落今日报价），
+// 先有界批量预热行情并重算一次统一估值；options.cacheOnly=true 时严格只读本地缓存、零外部请求。
+async function readCachedQuotesAsMap(codes, changeToday) {
+  const extra = {};
+  if (!codes || !codes.length) return extra;
+  try {
+    const { readCachedRealtimeQuotes } = require('../dataAccess/marketDatasets');
+    const { todayChangeOf } = require('../domain/quoteFreshness');
+    const lookup = codes.flatMap(c => {
+      const ts = toTsCode(c);
+      return ts && ts !== c ? [c, ts] : [c];
+    });
+    const cachedMap = await readCachedRealtimeQuotes(lookup);
+    codes.forEach(c => {
+      const q = cachedMap.get(c) || cachedMap.get(toTsCode(c));
+      if (q) {
+        extra[c] = {
+          price: q.price,
+          change: todayChangeOf(q, changeToday),
+          quote_time: q.quote_time,
+          source: q.source_code || q.source || 'cache',
+        };
+      }
+    });
+  } catch (_) {}
+  return extra;
+}
+
 async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   let result = await loader(req.session.user, name);
   const positions = result && Array.isArray(result.positions) ? result.positions : [];
   if (!positions.length) return { result, preloadedQuotes: null };
   const changeToday = todayCN();
   const changeMarkets = await positionChangeMarketsForToday(changeToday);
+  // F-05：cacheOnly 补读模式绝不触发外部行情请求，仅从本地缓存读取涨跌。
+  if (options.cacheOnly === true) {
+    const codes = positions.map(p => p && p.code).filter(Boolean);
+    const cachedQuotes = await readCachedQuotesAsMap(codes, changeToday);
+    return { result, preloadedQuotes: { changeMarkets, changeToday, quotes: cachedQuotes, cacheOnly: true } };
+  }
   const pendingCodes = positions.filter(p => {
     if (!p || !p.code) return false;
     const market = holdingMarketOf(p);
     if (!changeMarkets[market]) return false;
-    return p.closeConfirmationStatus === 'intraday_quote_pending';
+    // F-05：所有缺少有效当日行情的持仓（含新持仓 missing、position_cache、无价/零价及 stale_close）均纳入首次预热。
+    const hasTodayValidQuote = (p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'after_close_pending' || p.priceKind === 'close')
+      && p.priceTradeDate && quoteDateCN(p.priceTradeDate) === changeToday;
+    return p.closeConfirmationStatus === 'intraday_quote_pending'
+      || p.priceKind === 'missing'
+      || p.priceKind === 'position_cache'
+      || (p.priceKind === 'stale_close' && !hasTodayValidQuote)
+      || !(Number(p.price) > 0);
   }).map(p => p.code);
   if (!pendingCodes.length) return { result, preloadedQuotes: null };
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 2500;
-  const allCodes = positions.map(p => p.code).filter(Boolean);
   let timer = null;
   let quotes = null;
   try {
-    const fetchPromise = fetchQuotesByCodes(allCodes);
+    // #302：首次加载仅对缺失或失效的 pendingCodes 进行批量补取，避免无谓重拉已热缓存证券。
+    const fetchPromise = fetchQuotesByCodes(pendingCodes);
     quotes = await Promise.race([
       fetchPromise,
       new Promise(resolve => {
@@ -411,6 +449,7 @@ async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   }
   // 超时或异常时仍标记 preloadedQuotes（空 quotes + timedOut/failed），防止 attachHoldingViewExtras 重复二次请求上游。
   if (!quotes) {
+    result.quotePrewarmTimedOut = true;
     return { result, preloadedQuotes: { changeMarkets, changeToday, quotes: {}, timedOut: true } };
   }
   const pendingSet = new Set(pendingCodes);
@@ -421,7 +460,7 @@ async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   if (refreshedAny) {
     result = await loader(req.session.user, name);
   }
-  return { result, preloadedQuotes: { changeMarkets, changeToday, quotes } };
+  return { result, preloadedQuotes: { changeMarkets, changeToday, quotes, partialPrewarm: pendingCodes.length < positions.length } };
 }
 
 // 12.3 B：持仓展示附加信息（券商单位、当前涨跌、转债估值对照、昨收价），完整读取与持仓精简投影共用。
@@ -445,22 +484,44 @@ async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null
     if (changeMarkets.CN || changeMarkets.HK) {
       const changeToday = preloadedQuotes ? preloadedQuotes.changeToday : todayCN();
       // 所有持仓一次批量取行情，避免按证券逐只访问上游；若外层刚为盘中缺缓存预热过（含超时/失败），直接复用不再重复发请求。
+      // 若仅对 pendingCodes 做了部分预热，则补读其余已缓存代码并合并，不重复打上游。
       try {
-        const quotes = preloadedQuotes
-          ? (preloadedQuotes.timedOut ? null : preloadedQuotes.quotes)
-          : await fetchQuotesByCodes(codes);
+        let quotes = null;
+        if (preloadedQuotes) {
+          if (preloadedQuotes.timedOut) {
+            quotes = null;
+          } else if (preloadedQuotes.partialPrewarm) {
+            const missingForChange = codes.filter(c => !Object.prototype.hasOwnProperty.call(preloadedQuotes.quotes || {}, c));
+            const extra = await readCachedQuotesAsMap(missingForChange, changeToday);
+            quotes = { ...extra, ...(preloadedQuotes.quotes || {}) };
+          } else {
+            quotes = preloadedQuotes.quotes;
+          }
+        } else {
+          quotes = await fetchQuotesByCodes(codes);
+        }
         if (quotes) {
           result.positions.forEach(p => {
             if (!p || !p.code) return;
             const market = holdingMarketOf(p);
             if (!changeMarkets[market]) return;
             const priceDate = p.priceTradeDate ? (quoteDateCN(p.priceTradeDate) || '') : '';
-            const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'close';
+            const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'after_close_pending' || p.priceKind === 'close';
             if (!eligibleKind || priceDate !== changeToday) return;
             const q = quotes[p.code];
-            const quoteDate = q && q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
+            if (!q || q.change == null) return;
+            const quoteDate = q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
             if (quoteDate && quoteDate !== priceDate) return;
-            if (q && q.change != null) result.changes[p.code] = q.change;
+            // F-05：严格绑定同一笔报价——若两者均带价格或报价时刻，必须一致，禁止旧价配新涨跌。
+            if (q.price != null && p.price != null && Number.isFinite(Number(q.price)) && Number.isFinite(Number(p.price))) {
+              if (Math.abs(Number(q.price) - Number(p.price)) > 1e-4) return;
+            }
+            if (q.quote_time && p.priceQuoteAt) {
+              const qt = Date.parse(q.quote_time);
+              const pt = Date.parse(p.priceQuoteAt);
+              if (Number.isFinite(qt) && Number.isFinite(pt) && Math.abs(qt - pt) > 1000) return;
+            }
+            result.changes[p.code] = q.change;
           });
         }
       } catch (e) {
@@ -516,7 +577,8 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     // 12.3 B 持仓精简投影：只返回持仓、统一估值、现金、参考价、涨跌、版本与来源证据，
   // 不读取交易明细、完整净值历史、指数历史，也不计算归因与历史业绩；历史图与归因由完整读取按需补齐。
   if (scope === 'holdings') {
-    const { result: summary, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountSummary);
+    const cacheOnly = String(req.query.cacheOnly || '') === '1';
+    const { result: summary, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountSummary, { cacheOnly });
     const holdings = await attachHoldingViewExtras(req, name, summary, preloadedQuotes);
     delete holdings.summary;
     delete holdings.trades;
@@ -528,7 +590,8 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     res.set('Cache-Control', 'private, no-cache');
     return res.json(holdings);
   }
-  const { result, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountData);
+  const cacheOnly = String(req.query.cacheOnly || '') === '1';
+  const { result, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountData, { cacheOnly });
   await attachHoldingViewExtras(req, name, result, preloadedQuotes);
   res.json(result);
 }));
@@ -1340,4 +1403,5 @@ router.post('/nav/import/preview', requireLogin, asyncHandler(assertOwnership), 
 // 管理员判定已统一收敛到 server/middleware/auth.js（AUTH-03），accounts 路由不再保留第二套逻辑。
 
 router.loadAccountWithIntradayQuotes = loadAccountWithIntradayQuotes;
+router.attachHoldingViewExtras = attachHoldingViewExtras;
 module.exports = router;

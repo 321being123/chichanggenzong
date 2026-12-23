@@ -43,7 +43,7 @@ async function finishJobRun(id, ok, detail) {
   );
 }
 
-const FREQUENT_COLLAPSIBLE_RUN_JOBS = new Set(['site_analytics_rollup']);
+const FREQUENT_COLLAPSIBLE_RUN_JOBS = new Set(['site_analytics_rollup', 'convertible_bond_quotes_refresh']);
 
 function cnDayOfTimestamp(ts) {
   if (!ts) return '';

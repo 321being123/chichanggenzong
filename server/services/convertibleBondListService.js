@@ -20,9 +20,47 @@ const {
 } = require('./convertibleBondAnalysis');
 
 const FORMULA_VERSION = '2';
+const BOND_QUOTE_MAX_AGE_MS = 5 * 60 * 1000;
 const LIST_IGNORED_MISSING_FIELDS = new Set([
   'expected_put_payment_date', 'put_yield_pre_tax', 'put_yield_after_tax',
 ]);
+
+// F-08：逐只判断可转债行情时效：
+//   - 拒绝未来报价（quoteMs > nowMs + 60s）
+//   - 明确区分 realtime / lunch_last / close / delayed / daily / missing
+//   - 盘后不得把 10:00 / 13:59 等盘中滞后报价标为 close 或计入 realtime
+function classifyBondQuoteFreshness(bondQuote, { now = new Date(), marketState = null, hasDailyPrice = false } = {}) {
+  if (!bondQuote || !bondQuote.quote_time) {
+    return { freshness: hasDailyPrice ? 'daily' : 'missing', ageSeconds: null };
+  }
+  const quoteMs = Date.parse(bondQuote.quote_time);
+  const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (!Number.isFinite(quoteMs) || !Number.isFinite(nowMs)) {
+    return { freshness: hasDailyPrice ? 'daily' : 'missing', ageSeconds: null };
+  }
+  if (quoteMs > nowMs + 60 * 1000) {
+    return { freshness: hasDailyPrice ? 'daily' : 'missing', ageSeconds: null };
+  }
+  const ageSeconds = Math.max(0, Math.round((nowMs - quoteMs) / 1000));
+  const quoteClock = new Date(quoteMs).toLocaleTimeString('en-GB', { timeZone: 'Asia/Shanghai', hour12: false }).slice(0, 5);
+  const quoteDay = new Date(quoteMs).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+  const nowDay = new Date(nowMs).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+  const state = marketState || null;
+  if (state && state.status === 'open') {
+    if (quoteDay !== nowDay) {
+      return { freshness: 'delayed', ageSeconds };
+    }
+    if (state.isAfterMarketClose === true) {
+      return { freshness: quoteClock >= '14:55' ? 'close' : 'delayed', ageSeconds };
+    }
+    if (state.isTradingNow === true) {
+      return { freshness: (nowMs - quoteMs) <= BOND_QUOTE_MAX_AGE_MS ? 'realtime' : 'delayed', ageSeconds };
+    }
+    // 午间休市期间：上午最后成交（>= 11:25 且 <= 11:35）标为 lunch_last，更早报价仍标为 delayed
+    return { freshness: (quoteClock >= '11:25' && quoteClock <= '11:35') ? 'lunch_last' : 'delayed', ageSeconds };
+  }
+  return { freshness: quoteClock >= '14:55' ? 'close' : 'delayed', ageSeconds };
+}
 
 function dateText(value) {
   const text = isoDate(value);
@@ -38,9 +76,9 @@ function numberOrNull(value) {
   return number == null ? null : number;
 }
 
-function withIntradayQuotes(row, quotes) {
-  const bondQuote = selectBondMarketQuote(quotes, normalizeBondCode(row.canonical_code), row.trade_date);
-  const stockQuote = selectBondMarketQuote(quotes, stockMarketCode(row.stock_code), row.stock_trade_date || row.trade_date);
+function withIntradayQuotes(row, quotes, now = new Date()) {
+  const bondQuote = selectBondMarketQuote(quotes, normalizeBondCode(row.canonical_code), row.trade_date, { now });
+  const stockQuote = selectBondMarketQuote(quotes, stockMarketCode(row.stock_code), row.stock_trade_date || row.trade_date, { now });
   const bondPrice = bondQuote ? numberOrNull(bondQuote.price) : numberOrNull(row.close);
   const stockPrice = stockQuote ? numberOrNull(stockQuote.price) : numberOrNull(row.stock_close);
   const convPrice = numberOrNull(row.current_conv_price);
@@ -64,11 +102,11 @@ function withIntradayQuotes(row, quotes) {
   };
 }
 
-async function loadIntradayContext(universe, force = false) {
+async function loadIntradayContext(universe, force = false, now = new Date()) {
   const codes = universe.flatMap(row => [row.canonical_code, row.stock_code]).filter(Boolean);
   const quotes = await readBondQuoteSnapshot(codes, { refresh: force });
   const { error } = quotes;
-  const liveRows = universe.map(row => withIntradayQuotes(row, quotes));
+  const liveRows = universe.map(row => withIntradayQuotes(row, quotes, now));
   const pricedRows = liveRows.filter(item => item.live).map(item => item.row);
   const liveCount = pricedRows.length;
   if (!liveCount) return { rows: liveRows, liveCount, error, stockHistory: new Map(), couponMap: new Map() };
@@ -388,7 +426,7 @@ async function resolveHistoricalMinMap(universe, metrics, date) {
   return histMinMap;
 }
 
-async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false } = {}) {
+async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false, now: nowInput = null } = {}) {
   const [readablePartition, publishedDate] = await Promise.all([
     tradeDate ? null : getLatestReadablePartition('bond_daily', 'CN'),
     tradeDate ? null : latestPublishedTradeDate(),
@@ -406,14 +444,23 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   if (!universe.length) return { trade_date: date, partition_status: readablePartition && readablePartition.status || null, updated_at: null, count: 0, data: [] };
   const metrics = new Map(metricRows.map(row => [String(row.instrument_id), row]));
   const histMinMap = await resolveHistoricalMinMap(universe, metrics, date);
+  const now = nowInput ? new Date(nowInput) : new Date();
   const shouldRefreshQuotes = refreshQuotes && !tradeDate;
   const intraday = tradeDate
     ? { rows: [], liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() }
-    : await loadIntradayContext(universe, shouldRefreshQuotes);
+    : await loadIntradayContext(universe, shouldRefreshQuotes, now);
   const intradayRows = new Map(intraday.rows.map(item => [String(item.row.instrument_id), item]));
   const futureDatesByTradeDate = intraday.liveCount ? buildFutureDatesCache(universe) : new Map();
   const q = String(query || '').trim().toLowerCase();
   const max = Math.max(1, Math.min(1000, Number(limit) || 500));
+  let cnMarketState = null;
+  if (!tradeDate) {
+    try {
+      const { getMarketState, shanghaiDateTime } = require('./marketState');
+      const { businessDate, time } = shanghaiDateTime(now);
+      cnMarketState = await getMarketState({ market: 'CN', businessDate, time });
+    } catch (_) { cnMarketState = null; }
+  }
   const data = universe.filter(row => {
     if (!q) return true;
     return [row.canonical_code, row.bond_short_name, row.instrument_name, row.stock_name, row.stock_code]
@@ -455,9 +502,16 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     const conversionPremium = numberOrNull(sourceRow.conversion_value) > 0 && numberOrNull(sourceRow.close) != null
       ? numberOrNull(sourceRow.close) / numberOrNull(sourceRow.conversion_value) - 1
       : numberOrNull(sourceRow.conversion_premium_pct) == null ? null : numberOrNull(sourceRow.conversion_premium_pct) / 100;
+    const quoteFreshness = classifyBondQuoteFreshness(live?.bondQuote || null, {
+      now,
+      marketState: cnMarketState,
+      hasDailyPrice: numberOrNull(row.close) != null,
+    });
     return {
       market_quote: live?.bondQuote || null,
       stock_market_quote: live?.stockQuote || null,
+      quote_freshness: quoteFreshness.freshness,
+      quote_age_seconds: quoteFreshness.ageSeconds,
       instrument_id: row.instrument_id, bond_code: bondCode && bondCode.split('.')[0], ts_code: bondCode,
       bond_name: row.bond_short_name || row.instrument_name || bondCode,
       price: numberOrNull(sourceRow.close), change_pct: liveBondChange != null
@@ -516,24 +570,57 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     };
   });
   const bondQuoteCount = intraday.rows.filter(item => item.bondQuote).length;
-  const latest = bondQuoteCount ? new Date().toISOString()
+  const freshnessCounts = { realtime: 0, lunch_last: 0, close: 0, delayed: 0, daily: 0, missing: 0 };
+  intraday.rows.forEach(item => {
+    const info = classifyBondQuoteFreshness(item.bondQuote || null, {
+      now,
+      marketState: cnMarketState,
+      hasDailyPrice: numberOrNull(item.row.close) != null,
+    });
+    freshnessCounts[info.freshness] = (freshnessCounts[info.freshness] || 0) + 1;
+  });
+  const totalCount = universe.length;
+  const realtimeCount = freshnessCounts.realtime;
+  const lunchLastCount = freshnessCounts.lunch_last;
+  const closeCount = freshnessCounts.close;
+  const delayedCount = freshnessCounts.delayed;
+  const missingOrDailyCount = freshnessCounts.daily + freshnessCounts.missing;
+  const validNowCount = realtimeCount + lunchLastCount + closeCount;
+  const latest = bondQuoteCount ? now.toISOString()
     : metricRows.reduce((maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate, null);
   const quoteTimes = intraday.rows.map(item => item.bondQuote)
-    .filter(Boolean).map(quote => new Date(quote.quote_time).toISOString()).sort();
+    .filter(Boolean)
+    .map(quote => Date.parse(quote.quote_time))
+    .filter(ms => Number.isFinite(ms) && ms <= now.getTime() + 60 * 1000)
+    .sort((a, b) => a - b)
+    .map(ms => new Date(ms).toISOString());
+  let quoteStatus = 'daily';
+  if (intraday.error) quoteStatus = 'partial';
+  else if (bondQuoteCount > 0) {
+    if (delayedCount > 0 && validNowCount === 0 && missingOrDailyCount === 0) quoteStatus = 'delayed';
+    else if (delayedCount > 0 || missingOrDailyCount > 0) quoteStatus = 'partial';
+    else if (closeCount === totalCount || lunchLastCount === totalCount) quoteStatus = 'close';
+    else quoteStatus = 'fresh';
+  }
   return {
     trade_date: date, requested_trade_date: requestedDate, stale,
     partition_status: readablePartition && readablePartition.status || null,
     partition_diagnostics: readablePartition && readablePartition.diagnostics || {},
     updated_at: latest,
-    count: data.length, total: universe.length, data, formula_version: FORMULA_VERSION,
+    count: data.length, total: totalCount, data, formula_version: FORMULA_VERSION,
     quote_source: bondQuoteCount ? 'tencent' : null,
-    quote_status: bondQuoteCount || intraday.error
-      ? (intraday.error || bondQuoteCount < universe.length ? 'partial' : 'fresh')
-      : 'daily',
+    quote_status: quoteStatus,
     quote_count: bondQuoteCount,
     bond_quote_count: bondQuoteCount,
+    quote_realtime_count: realtimeCount,
+    quote_lunch_last_count: lunchLastCount,
+    quote_close_count: closeCount,
+    quote_delayed_count: delayedCount,
+    quote_daily_count: freshnessCounts.daily,
+    quote_missing_count: freshnessCounts.missing,
     quote_time: quoteTimes.length ? quoteTimes[quoteTimes.length - 1] : null,
+    quote_min_time: quoteTimes.length ? quoteTimes[0] : null,
   };
 }
 
-module.exports = { FORMULA_VERSION, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };
+module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, classifyBondQuoteFreshness, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };

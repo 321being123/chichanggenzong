@@ -334,6 +334,25 @@ function ipoFirstDayProfitCell(it, fallback) {
   return ipoFmt(profit == null ? null : ipoNumFixed(profit, 2)) + ipoFirstDayQuoteLabel(it);
 }
 
+function ipoListingReminderButton(it) {
+  if (!it) return '-';
+  var code = String(it.security_code || it.code || '').trim();
+  if (/\.HK$/i.test(code) || /^\d{1,5}$/.test(code)) return '-';
+  var listing = String(it.listing_date || '').slice(0, 10);
+  var today = _ipoTodayStr();
+  if (listing && !it.listing_date_is_estimated && !it.is_estimated && listing < today) {
+    return '<span class="u-c-muted u-fs-11">提醒完成</span>';
+  }
+  var instId = it.instrument_id != null ? String(it.instrument_id).trim() : '';
+  if (!/^\d+$/.test(instId)) return '<span class="u-c-muted u-fs-11">-</span>';
+  var subscribed = typeof window.ipoIsListingReminderSubscribed === 'function' && window.ipoIsListingReminderSubscribed(instId);
+  var label = subscribed ? '已订阅 · 取消提醒' : '🔔 上市提醒';
+  var cls = subscribed ? 'btn btn-outline btn-xs active' : 'btn btn-outline btn-xs';
+  var hint = (listing && !it.listing_date_is_estimated && !it.is_estimated)
+    ? '<span class="u-c-muted u-fs-11" data-style="margin-left:4px;">预计 ' + escapeHtml(listing) + '</span>' : '';
+  return '<button type="button" class="' + cls + '" data-act="ipoToggleListingReminder" data-arg1="' + escapeHtml(instId) + '" data-arg2="' + (subscribed ? '1' : '0') + '">' + label + '</button>' + hint;
+}
+
 function ipoHistoryListingCell(it) {
   var listing = String(it.listing_date || '').slice(0, 10);
   if (listing) return escapeHtml(listing);
@@ -578,13 +597,13 @@ function ipoRenderCalendar(calendar, pendingHkStocks) {
 
     if (applyN > 0) {
       var applyItems = [];
-      (day.apply_stocks || []).forEach(function (it) { applyItems.push({ type: '新股', name: it.name, code: it.code }); });
+      (day.apply_stocks || []).forEach(function (it) { applyItems.push({ type: '新股', name: it.name, code: it.code, instrument_id: it.instrument_id, listing_date: it.listing_date, is_estimated: it.is_estimated }); });
       (day.apply_bonds || []).forEach(function (it) { applyItems.push({ type: '新债', name: it.name, code: it.code }); });
       html += ipoCalendarRow('申购', applyItems, '#d93025');
     }
     if (listN > 0) {
       var listItems = [];
-      (day.list_stocks || []).forEach(function (it) { listItems.push({ type: '新股', name: it.name, code: it.code, is_estimated: it.is_estimated }); });
+      (day.list_stocks || []).forEach(function (it) { listItems.push({ type: '新股', name: it.name, code: it.code, instrument_id: it.instrument_id, listing_date: day.date, is_estimated: it.is_estimated }); });
       (day.list_bonds || []).forEach(function (it) { listItems.push({ type: '新债', name: it.name, code: it.code }); });
       html += ipoCalendarRow('上市', listItems, '#137333');
     }
@@ -623,7 +642,9 @@ function ipoCalendarRow(label, items, color) {
     html += ' <span data-style="color:#bbb;font-size:11px;">' + escapeHtml(it.type) + '</span>';
     if (it.is_estimated) html += ' <span data-style="color:#a15c00;font-size:11px;">预计</span>';
     html += ipoBoardBadge(it.code, it.type);
-    html += ' <a href="ipo-report.html?code=' + encodeURIComponent(it.code || '') + '" target="_blank" data-style="color:#1a73e8;text-decoration:none;white-space:nowrap;margin-left:6px;">查看详情</a></div>';
+    html += ' <a href="ipo-report.html?code=' + encodeURIComponent(it.code || '') + '" target="_blank" data-style="color:#1a73e8;text-decoration:none;white-space:nowrap;margin-left:6px;">查看详情</a>';
+    if (it.type === '新股' && it.instrument_id) html += ' ' + ipoListingReminderButton(it);
+    html += '</div>';
   });
   html += '</div>';
   return html;
@@ -690,7 +711,7 @@ function ipoRenderHistory(type, rows) {
 
   // 新股历史（集思录式列）
   var headers = [
-    '代码', '名称', '申购日期', '上市日', '发行价', '发行PE', '行业PE', '行业',
+    '代码', '名称', '申购日期', '上市日', '上市提醒', '发行价', '发行PE', '行业PE', '行业',
     '发行总数(万股)', '网上发行量(万股)', '顶格申购上限(万股)', '顶格申购需配市值(万)',
     '中签率(万分之)', '募资(亿)', '公开发行市值(亿)', '预测涨幅%', '首日涨幅%', '单签收益(元)'
   ];
@@ -714,6 +735,7 @@ function ipoRenderHistory(type, rows) {
       ipoNameCell(it.security_name, it.security_code),
       ipoPending(it.ipo_date),
       ipoHistoryListingCell(it),
+      ipoListingReminderButton(it),
       ipoPending(it.issue_price),
       it.issue_pe != null ? ipoFmt(it.issue_pe) : (it.issue_pe_status === 'loss' ? '亏损' : '待补全'),
       ipoPending(it.industry_pe),

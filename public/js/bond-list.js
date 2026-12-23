@@ -2,7 +2,7 @@
 // 上市可转债列表 View（批次4：View／Presenter 分离）。
 // 职责：只做渲染、筛选排序与格式化，并把用户操作上报给全局入口；取数与列表状态在 presenters/bond-list-presenter.js。
 // 约定：本文件不直接发请求（静态门禁 frontend_api_client 校验），也不决定何时采集。
-var BOND_LIST_REFRESH_MS = 15 * 60 * 1000;
+var BOND_LIST_REFRESH_MS = 5 * 60 * 1000;
 // 兼容旧页面调用名：实际表头吸顶和底部滚动条已统一交给 BusinessTable。
 function bondListFloatingHead() { return null; }
 function bondListSyncFloatingHead() { if (window.BusinessTable) window.BusinessTable.sync(); }
@@ -459,13 +459,36 @@ function bondListShowUpdated(data, _forceRefresh) {
   var totalCount = bondListState.rows.length;
   var fullTotal = Number(data.total || totalCount);
   var quoteCount = Number(data.bond_quote_count != null ? data.bond_quote_count : (data.quote_count || 0));
+  var realtimeCount = data.quote_realtime_count != null ? Number(data.quote_realtime_count) : quoteCount;
+  var lunchLastCount = Number(data.quote_lunch_last_count || 0);
+  var closeCount = Number(data.quote_close_count || 0);
+  var delayedCount = Number(data.quote_delayed_count || 0);
+  var dailyFallbackCount = Number(data.quote_daily_count || 0);
+  var missingCount = Number(data.quote_missing_count || 0);
+  var absentCount = missingCount + dailyFallbackCount;
   var quoteText;
-  if (data.quote_status === 'partial') {
-    quoteText = quoteTime
-      ? '部分实时行情：' + quoteTime + '（仅 ' + quoteCount + '/' + fullTotal + ' 条为实时，其余为收盘数据）'
-      : '部分实时行情（其余为收盘数据）';
+  var breakdownParts = [];
+  if (realtimeCount > 0) breakdownParts.push('实时 ' + realtimeCount + ' 只');
+  if (lunchLastCount > 0) breakdownParts.push('午休最后价 ' + lunchLastCount + ' 只');
+  if (closeCount > 0) breakdownParts.push('收盘 ' + closeCount + ' 只');
+  if (delayedCount > 0) breakdownParts.push('延迟 ' + delayedCount + ' 只');
+  if (absentCount > 0) breakdownParts.push('暂缺 ' + absentCount + ' 只');
+  if (data.quote_status === 'delayed' || (data.quote_status === 'partial' && (delayedCount > 0 || lunchLastCount > 0 || closeCount > 0))) {
+    quoteText = '行情更新于 ' + (quoteTime || '--') + (breakdownParts.length ? '（' + breakdownParts.join('，') + '）' : '');
+  } else if (data.quote_status === 'close' && quoteTime) {
+    quoteText = '今日收盘行情：' + quoteTime + '（' + (closeCount + lunchLastCount) + '/' + fullTotal + ' 只）';
+  } else if (data.quote_status === 'partial') {
+    if (realtimeCount > 0) {
+      quoteText = quoteTime
+        ? '部分实时行情：' + quoteTime + '（仅 ' + realtimeCount + '/' + fullTotal + ' 条为实时，其余为收盘数据）'
+        : '部分实时行情（仅 ' + realtimeCount + '/' + fullTotal + ' 条为实时，其余为收盘数据）';
+    } else {
+      quoteText = '行情更新于 ' + (quoteTime || '--') + (breakdownParts.length ? '（' + breakdownParts.join('，') + '）' : '（当前无实时报价）');
+    }
   } else if (data.quote_status === 'fresh' && quoteTime) {
-    quoteText = '最新实时行情：' + quoteTime;
+    quoteText = (realtimeCount === 0 && (lunchLastCount > 0 || closeCount > 0))
+      ? '行情更新于 ' + quoteTime + (breakdownParts.length ? '（' + breakdownParts.join('，') + '）' : '')
+      : '最新实时行情：' + quoteTime;
   } else {
     quoteText = '收盘数据（非实时，点击“刷新行情”获取最新）';
   }

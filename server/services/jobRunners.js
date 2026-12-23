@@ -218,7 +218,25 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
     }
     case 'convertible_bond_valuation_refresh':
       return require('../jobs/convertibleBondRefresh').runRefreshChain(reason, businessDate);
+    case 'convertible_bond_quotes_refresh':
+      return require('../jobs/convertibleBondQuotesRefresh').runConvertibleBondQuotesRefresh(reason, {
+        ...context,
+        businessDate,
+      });
     case 'ipo_calendar_refresh': {
+      // F-04：08:15 listing_reminders 模式独立派发 A 股新股上市盘前站内提醒，不依赖日报生成且失败可被调度器重试。
+      if (context.mode === 'listing_reminders') {
+        const res = await require('../application/ipoListingReminderService').dispatchIpoListingReminders({
+          ...(context.now ? { now: context.now } : {}),
+        });
+        return {
+          ...res,
+          mode: 'listing_reminders',
+          externalCalls: 0,
+          skipDatasetPublication: true,
+          ...(res.ok ? {} : { error: `新股上市提醒派发存在失败：${(res.errors || []).map(e => e.error).join('; ')}` }),
+        };
+      }
       const { expectedDataDate } = require('./jobScheduleSlots');
       const targetDate = expectedDataDate('ipo_calendar_refresh', businessDate);
       return require('../jobs/ipoCalendarRefresh').runIpoCalendarRefresh(reason, {

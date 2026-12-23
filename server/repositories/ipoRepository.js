@@ -283,6 +283,9 @@ async function listCnCalendarWindow(params = {}, tx) {
               (timezone('Asia/Shanghai', now()))::date + ($1::int * INTERVAL '1 day') AS end_date
      ), stock_events AS (
        SELECT h.ipo_date AS event_date, 'apply' AS event_type,
+              h.instrument_id::text AS instrument_id,
+              h.listing_date,
+              (COALESCE(h.listing_date, '') !~ '^\\d{4}-\\d{2}-\\d{2}$') AS is_estimated,
               h.security_code AS code, COALESCE(NULLIF(h.security_name_cn,''),NULLIF(q.name,''),h.security_name) AS name
          FROM ipo_history h
          LEFT JOIN LATERAL (
@@ -297,6 +300,9 @@ async function listCnCalendarWindow(params = {}, tx) {
           AND ($2='HK' OR (COALESCE(h.market_type, '') <> '北交所' AND h.security_code !~ '^(920|82|83|87|43)'))
        UNION ALL
        SELECT h.listing_date AS event_date, 'listing' AS event_type,
+              h.instrument_id::text AS instrument_id,
+              h.listing_date,
+              false AS is_estimated,
               h.security_code AS code, COALESCE(NULLIF(h.security_name_cn,''),NULLIF(q.name,''),h.security_name) AS name
          FROM ipo_history h
          LEFT JOIN LATERAL (
@@ -310,7 +316,7 @@ async function listCnCalendarWindow(params = {}, tx) {
           AND h.listing_date < to_char(b.end_date, 'YYYY-MM-DD')
           AND ($2='HK' OR (COALESCE(h.market_type, '') <> '北交所' AND h.security_code !~ '^(920|82|83|87|43)'))
      )
-     SELECT event_date AS date,event_type,code,name
+     SELECT event_date AS date,event_type,instrument_id,listing_date,is_estimated,code,name
        FROM stock_events ORDER BY event_date,code,event_type`, [params.days, params.market]);
 }
 
@@ -614,6 +620,29 @@ async function findHkTargetCodes(codes, tx) {
 
 function attachFirstDayPerformanceQuery1(executor, ...args) { return executor("SELECT symbol,price,quote_time FROM market_quote_cache WHERE source='tencent' AND symbol=ANY($1::text[])", ...args); }
 
+// F-03：A 股已确认上市日期的新股提醒查询（集中于仓储层，不引用不存在的 listing_date_is_estimated 列）。
+async function listConfirmedUpcomingCnIpos(params = {}, tx) {
+  const runner = tx || pool;
+  return runner.query(
+    `SELECT h.instrument_id::text AS instrument_id,
+            h.security_code,
+            h.security_name,
+            h.market_code,
+            h.ipo_status,
+            h.listing_date,
+            false AS listing_date_is_estimated,
+            i.canonical_code
+       FROM ipo_history h
+       LEFT JOIN core.instruments i ON i.instrument_id = h.instrument_id
+      WHERE h.market_code = 'CN'
+        AND h.instrument_id IS NOT NULL
+        AND h.listing_date ~ '^\\d{4}-\\d{2}-\\d{2}$'
+        AND h.listing_date >= $1
+        AND h.listing_date <= $2`,
+    [params.fromDate, params.toDate]
+  );
+}
+
 module.exports = {
   attachFirstDayPerformanceQuery1,
   hkOfferPhaseSql,
@@ -643,5 +672,6 @@ module.exports = {
   countCnHistoryFiltered,
   listCnHistory,
   reportFactByCode,
+  listConfirmedUpcomingCnIpos,
   reportMarkdownByCode,
 };

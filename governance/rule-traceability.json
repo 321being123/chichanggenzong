@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-22T14:25:00+08:00",
+  "lastReviewed": "2026-12-23T21:35:00+08:00",
   "rules": [
     {
       "id": "NAV-LEDGER-GENESIS-ANCHOR-001",
@@ -8111,6 +8111,46 @@
         }
       ],
       "owner": "可转债分析",
+      "status": "implemented"
+    },
+    {
+      "id": "QUOTE-IDENTITY-AND-CLOSE-TRANSITION-001",
+      "title": "持仓估值全程传递 instrument_id 并在唯一无冲突前提下纠偏错误历史市场/类型标签（同码股票/指数与名称冲突严禁猜测）；收盘后正式收盘价未落库期间以当日最后有效报价作为 after_close_pending 供页面估值，同时保持 quality=candidate / isTrustworthyPrice=false 防止写入正式历史净值快照；可转债盘中共享刷新仅限交易时段及收盘 5 分钟缓冲内运行，逐只报告行情时效",
+      "implementation": {
+        "file": "server/services/effectivePrice.js",
+        "symbol": "resolveSubjectIdentity"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-299-314.test.js",
+          "pattern": "#306/F-01 错误标签纠偏、脏指数 ID 拒绝及 buildInstrumentIdMap 同码消歧"
+        },
+        {
+          "file": "server/test/feedback-online-299-314.test.js",
+          "pattern": "#311/F-06 15:23 收盘过渡期与未确认日价不得提升为正式收盘价或完整估值"
+        },
+        {
+          "file": "server/test/feedback-online-299-314.test.js",
+          "pattern": "#314/F-08 盘后滞后报价不误标实时、拒绝未来报价、双键 Map 按唯一证券准确判状态"
+        }
+      ],
+      "owner": "持仓估值与行情",
+      "status": "implemented"
+    },
+    {
+      "id": "IPO-LISTING-REMINDER-001",
+      "title": "A 股新股上市提醒复用 security_event_subscriptions（event_kind=ipo_listing）与站内通知中心，仅依据已确认且非延期/取消的上市日期在上市前一个交易日晚间与上市当日开盘前（08:15 独立调度）派发站内通知，幂等键含上市日期与阶段",
+      "implementation": {
+        "file": "server/application/ipoListingReminderService.js",
+        "symbol": "buildIpoListingReminderPlan"
+      },
+      "tests": [
+        {
+          "file": "server/test/feedback-online-299-314.test.js",
+          "pattern": "#299/F-03/F-04 盘前独立调度、跨周末文案与应用层接缝"
+        }
+      ],
+      "owner": "打新与通知",
       "status": "implemented"
     }
   ]

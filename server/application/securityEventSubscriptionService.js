@@ -7,7 +7,7 @@ const { withTransaction } = require('../db/transaction');
 const repo = require('../repositories/securityEventSubscriptionRepository');
 
 const ALLOWED_SCOPES = new Set(['holdings', 'watchlist', 'instrument']);
-const ALLOWED_EVENT_KINDS = new Set(['announcement', 'dividend', 'bond_date']);
+const ALLOWED_EVENT_KINDS = new Set(['announcement', 'dividend', 'bond_date', 'ipo_listing']);
 const ALLOWED_LEVELS = new Set(['normal', 'important']);
 const MAX_RULES_PER_SUBJECT = 200;
 

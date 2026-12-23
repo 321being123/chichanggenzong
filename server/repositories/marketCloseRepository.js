@@ -242,7 +242,17 @@ async function count_terminal_daily_bars(params, client = pool) {
   );
 }
 
+async function tryAcquireQuoteLock(lockKey, client = pool) {
+  return client.query("SELECT pg_try_advisory_lock(hashtext('market_close_quote:' || $1)) AS ok", [lockKey]);
+}
+
+async function releaseQuoteLock(lockKey, client = pool) {
+  return client.query("SELECT pg_advisory_unlock(hashtext('market_close_quote:' || $1))", [lockKey]);
+}
+
 module.exports = {
+  tryAcquireQuoteLock,
+  releaseQuoteLock,
   select_daily_prices,
   select_confirmed_daily_prices,
   select_published_daily_bar,

@@ -517,6 +517,12 @@ async function main() {
           return { getLatestReadablePartition: async () => ({ status: 'published', partition_key: '2026-12-16', diagnostics: {} }) };
         }
         if (id === './datasetCursors') return { recordQualityIssue: async () => {} };
+        if (id === './marketState') {
+          return {
+            getMarketState: async () => ({ status: 'open', isTradingNow: true, isAfterMarketClose: false }),
+            shanghaiDateTime: () => ({ businessDate: '2026-12-17', time: '14:32' }),
+          };
+        }
         return realRequire(id);
       },
     });
@@ -530,7 +536,7 @@ async function main() {
 
     // 7b. 仅 1/2 条转债有实时价 → 判为 partial，前端首次打开也必须展示「仅 1/2 条为实时，其余为收盘数据」
     cachedQuotesMap = new Map([['127089.SZ', { price: 113.0, change: 0.44, quote_time: '2026-12-17T14:31:00+08:00' }]]);
-    const partialList = await mod.exports.getBondList({ refreshQuotes: false });
+    const partialList = await mod.exports.getBondList({ refreshQuotes: false, now: '2026-12-17T14:32:00+08:00' });
     assert.strictEqual(partialList.quote_status, 'partial');
     assert.strictEqual(partialList.bond_quote_count, 1);
 

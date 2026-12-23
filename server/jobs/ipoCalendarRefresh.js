@@ -147,7 +147,16 @@ async function runIpoCalendarRefreshRaw(reason = 'scheduled', targetDate, busine
         const output = await runWith(executable, runtime, targetDate);
         await notifyTushareFailovers(output.failovers);
         console.log(`[ipo-calendar] ${reason} 更新完成 (${executable})`);
-        return { ok: true, executable, output: output.output, failovers: output.failovers, externalCalls: output.externalCalls, externalSources: output.externalSources };
+        // #299：新股日历更新完成后，按已确认上市日期派发上市前夜/当日盘前站内提醒（幂等、独立返回错误摘要）。
+        let reminderSummary = null;
+        try {
+          const { dispatchIpoListingReminders } = require('../application/ipoListingReminderService');
+          reminderSummary = await dispatchIpoListingReminders();
+        } catch (reminderError) {
+          reminderSummary = { ok: false, errors: [{ error: reminderError && reminderError.message ? reminderError.message : String(reminderError) }] };
+          console.warn('[ipo-listing-reminder] 派发失败（不影响日报）:', reminderError && reminderError.message ? reminderError.message : reminderError);
+        }
+        return { ok: true, executable, output: output.output, failovers: output.failovers, externalCalls: output.externalCalls, externalSources: output.externalSources, reminderSummary };
       } catch (error) { errors.push(`${executable}: ${summarizeIpoPythonError(error.message)}`); }
     }
     const failure = new Error(errors.length ? errors.join(' | ') : '未找到可用的 Python 解释器');

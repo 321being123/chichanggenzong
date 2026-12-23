@@ -715,8 +715,12 @@ function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherCh
   if (visibleDrift != null) {
     html += '<div class="u-badge-warn">未归因差额：' + sign(visibleDrift) + '（请检查行情、汇率或账本数据）</div>';
   }
+  var groupHint = (typeof getAmountGroupSize === 'function' && Number(getAmountGroupSize()) === 4)
+    ? '万分位（每4位分隔，如 1,2345.67）'
+    : '千分位（每3位分隔，如 12,345.67）';
   html += '</div>' +
-    '<div data-style="color:#9aa0a6;font-size:11px;margin-top:6px;">' + (attributionIncomplete
+    '<div data-style="color:#9aa0a6;font-size:11px;margin-top:6px;">当前金额显示：' + valuationEsc(groupHint) + '，可在「个人中心 → 金额显示设置」调整。</div>' +
+    '<div data-style="color:#9aa0a6;font-size:11px;margin-top:2px;">' + (attributionIncomplete
       ? '注：当前缺少上一基准日的完整行情或汇率，暂不拆分价格/汇率影响。'
       : '注：股价影响按昨日快照汇率算、汇率影响按今价×汇率差算，两者相加正好等于港股市值变动，不再有交叉项残差。「昨日快照汇率」指上一条净值记录里存的港币汇率（即上次记账时的实时汇率，通常为昨天打开网页那一刻）。') + '</div>';
   return html;
@@ -1121,19 +1125,31 @@ function renderPositionsTable(targetId, limit) {
     var priceDisplay = hasCachedPrice
       ? priceCurrency + Number(p.price).toFixed(3)
       : '<span class="muted-cell" title="无价格数据" aria-label="无价格数据">⟳ 无价</span>';
-    // 2026-11-22（#42）：价格能显示但资格不可信时标出日期和类型，解释估值为何不完整；
-    // 撮合中的实时候选价（candidate）属于当日有效价，不在此列。
+    // 2026-11-22（#42）& #311：明确标识午间休市、收盘待确认、今日收盘与行情暂不可用。
     var priceNoteDate = hasCachedPrice ? valuationSafeDate(p.priceTradeDate) : '';
     var closeStatus = p.closeConfirmationStatus;
+    var priceKind = p.priceKind;
     var closeNote = closeStatus === 'intraday_quote_pending' ? '昨收 · 行情更新中'
-      : closeStatus === 'close_updating' ? '昨收 · 今日收盘价更新中'
-      : closeStatus === 'close_price_missing' ? '昨收 · 今日收盘价暂缺'
-      : closeStatus === 'close_update_failed' ? '昨收 · 今日收盘价未确认' : '';
+      : closeStatus === 'close_updating' ? (priceKind === 'after_close_pending' ? '收盘待确认' : '昨收 · 今日收盘价更新中')
+      : closeStatus === 'close_price_missing' ? (priceKind === 'after_close_pending' ? '收盘待确认 · 正式价暂缺' : '昨收 · 今日收盘价暂缺')
+      : closeStatus === 'close_update_failed' ? (priceKind === 'after_close_pending' ? '收盘待确认 · 更新失败' : '昨收 · 今日收盘价未确认') : '';
     var closeNoteClass = ['intraday_quote_pending', 'close_updating', 'close_price_missing'].includes(closeStatus) ? ' pos-price-note-neutral' : '';
-    var priceNote = hasCachedPrice && p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate'
-      ? '<small class="pos-price-note' + closeNoteClass + '">' + priceNoteDate +
-        (priceNoteDate ? ' ' : '') +
-        valuationEsc(closeNote || POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价') + '</small>'
+    var stageNote = '';
+    var stageNoteClass = ' pos-price-note-neutral';
+    if (hasCachedPrice) {
+      if (priceKind === 'intraday_last') {
+        stageNote = '午间休市';
+      } else if (priceKind === 'after_close_pending') {
+        stageNote = closeNote || '收盘待确认';
+        stageNoteClass = closeStatus === 'close_update_failed' ? '' : ' pos-price-note-neutral';
+      } else if (p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate') {
+        stageNote = closeNote || (priceKind === 'stale_close' ? '行情暂不可用' : (POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价'));
+        stageNoteClass = closeNoteClass;
+      }
+    }
+    var priceNote = stageNote
+      ? '<small class="pos-price-note' + stageNoteClass + '">' + priceNoteDate +
+        (priceNoteDate ? ' ' : '') + valuationEsc(stageNote) + '</small>'
       : '';
     var chgDisplay = hasRealTime
       ? chgText

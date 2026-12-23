@@ -942,6 +942,7 @@ const JOB_LABELS = {
   holiday_sync: '休市日历同步',
   site_analytics_retention: '网站统计数据保留清理',
   site_analytics_rollup: '网站统计日级汇总',
+  convertible_bond_quotes_refresh: '可转债盘中共享行情刷新',
   storage_retention: '数据库存储保留清理',
   notification_dispatch: '站内通知投递',
   account_price_backfill: '账户补齐行情与持仓基准',
@@ -1152,7 +1153,7 @@ function jobActionLabel(action) {
 }
 function jobStatusLabel(status) {
   if (status === null || status === undefined || status === '') return '—';
-  return { done: '成功', succeeded: '成功', partial: '部分完成', failed: '失败', running: '运行中', pending: '待运行', blocked: '已阻塞', degraded: '降级', skipped: '已跳过', sent: '已发送', resolved: '已恢复', acknowledged: '已确认', sending: '发送中', send_failed: '发送失败', waiting_external: '等待外部数据', waiting_readiness: '等待数据就绪' }[status]
+  return { done: '成功', succeeded: '成功', auto_retry_succeeded: '已自动重试成功', partial: '部分完成', failed: '失败', running: '运行中', pending: '待运行', blocked: '已阻塞', degraded: '降级', skipped: '已跳过', sent: '已发送', resolved: '已恢复', acknowledged: '已确认', sending: '发送中', send_failed: '发送失败', waiting_external: '等待外部数据', waiting_readiness: '等待数据就绪', waiting_lock: '等待共享行情', waiting_retry: '等待自动重试' }[status]
     || JOB_VALUE_LABELS[status]
     || (typeof status === 'string' ? translateJobText(status) : String(status));
 }
@@ -1169,6 +1170,9 @@ const JOB_TEXT_CODE_LABELS = {
   insufficient_data: '数据不足',
   waiting_readiness: '等待数据就绪',
   waiting_external: '等待外部数据',
+  waiting_lock: '等待共享行情',
+  waiting_retry: '等待自动重试',
+  auto_retry_succeeded: '已自动重试成功',
   target_date_required: '缺少目标日期',
   source_not_disclosed: '来源未披露',
   gaps_pending: '仍有缺口',
@@ -1580,11 +1584,19 @@ function adminPaintJobsLegacy(d) {
     if (!d.recent || !d.recent.length) {
       tbody.innerHTML = '<tr><td colspan="6" class="biz-table-state-cell">暂无执行记录</td></tr>';
     } else {
+      const slotDoneSet = new Set();
+      d.recent.forEach(function (j) {
+        if (j.slot_id && (j.status === 'done' || j.status === 'succeeded')) slotDoneSet.add(String(j.slot_id));
+      });
       tbody.innerHTML = d.recent.map(function (j) {
+        const displayStatus = (j.status === 'waiting_lock' && j.slot_id && slotDoneSet.has(String(j.slot_id)))
+          ? 'waiting_lock'
+          : ((j.status === 'done' || j.status === 'succeeded') && Number(j.attempt_no) > 1 ? 'auto_retry_succeeded' : j.status);
+        const batchHint = j.slot_id ? ' · 批次#' + Number(j.slot_id) + (j.attempt_no ? '（第' + Number(j.attempt_no) + '次）' : '') : '';
         return '<tr>' +
-          '<td>' + escapeHtml(jobLabel(j.job)) + '</td>' +
+          '<td>' + escapeHtml(jobLabel(j.job)) + (batchHint ? '<small class="muted-cell" data-style="display:block">' + escapeHtml(batchHint) + '</small>' : '') + '</td>' +
           '<td class="biz-table-note-cell biz-table-note-cell--260">' + escapeHtml(jobDescription(j.job)) + '</td>' +
-          '<td>' + jobStatusTag(j.status) + '</td>' +
+          '<td>' + jobStatusTag(displayStatus) + '</td>' +
           '<td>' + fmtTime(j.started_at) + '</td>' +
           '<td>' + fmtTime(j.finished_at) + '</td>' +
           '<td class="biz-table-note-cell biz-table-note-cell--260 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td>' +
@@ -1599,6 +1611,9 @@ function adminPaintJobsLegacyError(network) {
 
 function jobSlotStatusTag(status, late, waiting) {
   if (status === 'waiting_readiness') return '<span class="tag tag-a">等待复查</span>';
+  if (status === 'waiting_lock') return '<span class="tag tag-a">等待共享行情</span>';
+  if (status === 'waiting_retry') return '<span class="tag tag-a">等待自动重试</span>';
+  if (status === 'auto_retry_succeeded') return '<span class="tag tag-ok">已自动重试成功</span>';
   if (waiting && status === 'pending') return '<span class="tag tag-a">等待复查</span>';
   if (late && status === 'pending') return '<span class="tag tag-over">超时待处理</span>';
   if (status === 'succeeded' || status === 'done') return '<span class="tag tag-ok">成功</span>';
@@ -1766,12 +1781,30 @@ function adminPaintJobs(data) {
     if (slotBody) slotBody.innerHTML = visibleSlots.length ? visibleSlots.map(renderJobSlotRow).join('') : '<tr><td colspan="7" class="biz-table-state-cell">暂无计划</td></tr>';
     const freshness = document.getElementById('jobs-freshness');
     if (freshness) freshness.innerHTML = '<div class="job-help-sub">数据日期：' + escapeHtml(slots.filter(function (slot) { return slot.data_as_of; }).map(function (slot) { return formatSlotDisplayName(slot) + ' ' + String(slot.data_as_of).slice(0, 10); }).join(' ｜ ') || '暂无可确认数据日期') + '</div>';
-    if (runBody) runBody.innerHTML = runs.recent && runs.recent.length ? runs.recent.map(function (j) {
-      const collapsedNote = Number(j.collapsed_count) > 1
-        ? ' <span class="job-collapsed-tag">（' + escapeHtml(j.collapsed_date || '') + ' 合并 ' + Number(j.collapsed_count) + ' 次）</span>'
-        : '';
-      return '<tr><td>' + escapeHtml(jobLabel(j.job)) + collapsedNote + '</td><td>' + jobStatusTag(j.status) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td>' + escapeHtml(jobTriggerLabel(j.trigger_type || 'scheduled')) + '</td><td class="biz-table-note-cell biz-table-note-cell--300 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
-    }).join('') : '<tr><td colspan="6" class="biz-table-state-cell">暂无运行记录</td></tr>';
+    if (runBody) {
+      if (runs.recent && runs.recent.length) {
+        const slotDoneSet = new Set();
+        runs.recent.forEach(function (j) {
+          if (j.slot_id && (j.status === 'done' || j.status === 'succeeded')) slotDoneSet.add(String(j.slot_id));
+        });
+        runBody.innerHTML = runs.recent.map(function (j) {
+          const collapsedNote = Number(j.collapsed_count) > 1
+            ? ' <span class="job-collapsed-tag">（' + escapeHtml(j.collapsed_date || '') + ' 合并 ' + Number(j.collapsed_count) + ' 次）</span>'
+            : '';
+          const slotKey = j.slot_id ? String(j.slot_id) : '';
+          const resolvedLater = j.status === 'waiting_lock' && slotKey && slotDoneSet.has(slotKey);
+          const displayStatus = ((j.status === 'done' || j.status === 'succeeded') && Number(j.attempt_no) > 1)
+            ? 'auto_retry_succeeded'
+            : j.status;
+          const batchHint = j.slot_id
+            ? '<small class="muted-cell" data-style="display:block">批次#' + Number(j.slot_id) + (j.attempt_no ? '（第' + Number(j.attempt_no) + '次）' : '') + (resolvedLater ? ' · 同批已重试成功' : '') + '</small>'
+            : '';
+          return '<tr><td>' + escapeHtml(jobLabel(j.job)) + collapsedNote + batchHint + '</td><td>' + jobStatusTag(displayStatus) + '</td><td>' + fmtTime(j.started_at) + '</td><td>' + fmtTime(j.finished_at) + '</td><td>' + escapeHtml(jobTriggerLabel(j.trigger_type || 'scheduled')) + '</td><td class="biz-table-note-cell biz-table-note-cell--300 biz-table-break-all">' + escapeHtml(jobDisplayText(j.detail || '', 500)) + '</td></tr>';
+        }).join('');
+      } else {
+        runBody.innerHTML = '<tr><td colspan="6" class="biz-table-state-cell">暂无运行记录</td></tr>';
+      }
+    }
     if (alertBody) alertBody.innerHTML = alerts.length ? alerts.map(function (alert) {
        return '<tr><td>' + fmtTime(alert.last_seen_at) + '</td><td>' + escapeHtml(jobLabel(alert.job_code)) + '</td><td class="biz-table-note-cell biz-table-note-cell--320 biz-table-break-word">' + renderGroupedAlertSummary(alert) + '</td><td>' + escapeHtml(jobStatusLabel(alert.status)) + '</td><td><button class="btn btn-outline btn-xs" data-act="resendJobAlert" data-arg1="' + Number(alert.alert_id) + '">重发</button> <button class="btn btn-outline btn-xs" data-act="acknowledgeJobAlert" data-arg1="' + Number(alert.alert_id) + '">确认</button></td></tr>';
     }).join('') : '<tr><td colspan="5" class="biz-table-state-cell">暂无待处理告警</td></tr>';

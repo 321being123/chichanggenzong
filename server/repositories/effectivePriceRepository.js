@@ -54,7 +54,10 @@ async function listQuoteCacheCandidates(params, client = pool) {
 // 统一证券主档身份候选（含供应商映射）：选价前先确认真实证券身份，
 // 避免同码股票与指数（如 000001.SZ / 000001.SH）共用行情缓存时串价。
 async function listInstrumentIdentityCandidates(params, client = pool) {
-  const [digitsList, canonicalCodes, asOf] = params;
+  const [digitsList, canonicalCodes, asOf, instrumentIds = []] = params;
+  const ids = Array.isArray(instrumentIds)
+    ? [...new Set(instrumentIds.map(v => String(v == null ? '' : v).trim()).filter(v => /^\d+$/.test(v)))]
+    : [];
   return client.query(
     `SELECT i.instrument_id, i.canonical_code, i.name, i.asset_class, i.market,
             i.exchange_code, i.currency_code,
@@ -67,8 +70,9 @@ async function listInstrumentIdentityCandidates(params, client = pool) {
        LEFT JOIN ops.data_sources d ON d.source_id = x.source_id
       WHERE regexp_replace(i.canonical_code, '\\D', '', 'g') = ANY($1::text[])
          OR upper(i.canonical_code) = ANY($2::text[])
+         OR ($4::bigint[] IS NOT NULL AND array_length($4::bigint[], 1) > 0 AND i.instrument_id = ANY($4::bigint[]))
       ORDER BY i.instrument_id, d.source_code, x.identifier_type, x.identifier_value`,
-    [digitsList, canonicalCodes, asOf]
+    [digitsList, canonicalCodes, asOf, ids]
   );
 }
 

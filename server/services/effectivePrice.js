@@ -266,6 +266,13 @@ function buildInstrumentIndex(rows) {
   return instruments;
 }
 
+function namesCompatible(a, b) {
+  const na = normalizedNameKey(a);
+  const nb = normalizedNameKey(b);
+  if (!na || !nb) return true;
+  return na === nb || na.includes(nb) || nb.includes(na);
+}
+
 function resolveSubjectIdentity(subject, instruments) {
   const rawCode = String(subject && subject.code || '').trim();
   const digits = rawCode.replace(/\D/g, '');
@@ -278,6 +285,40 @@ function resolveSubjectIdentity(subject, instruments) {
   }
   const exchange = subjectExchangeOf(subject);
   const assetHint = assetClassHintOf(subject);
+  const explicitToken = exchangeTokenOfCode(rawCode);
+  const declaredInstrumentId = subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())
+    ? String(subject.instrumentId).trim() : null;
+
+  // 1) F-01：优先使用统一证券 ID，但必须同时校验证券代码、显式交易所后缀、
+  // 市场归属（CN/HK）、资产类别与证券名称无冲突；任一冲突即拒绝采纳该脏 ID 并回到候选消歧。
+  if (declaredInstrumentId) {
+    const byId = instruments.filter(inst => String(inst.instrumentId) === declaredInstrumentId);
+    if (byId.length === 1) {
+      const inst = byId[0];
+      const instDigits = String(inst.digits || '');
+      const digitsMatch = instDigits === digits
+        || (inst.exchange === 'hk' && (instDigits === digits.slice(-5) || instDigits.padStart(6, '0') === digits));
+      const tokenOk = !explicitToken || explicitToken === inst.exchange;
+      const assetOk = assetClassAllowed(inst.assetClass, assetHint);
+      const nameOk = namesCompatible(subject && subject.name, inst.name);
+      const isHkInst = inst.exchange === 'hk';
+      const marketFamilyOk = !market || (market === 'HK') === isHkInst;
+      const shapeExchange = exchangeOfCodeShape(rawCode, subject && subject.name);
+      const exchangeOk = !exchange || exchange === inst.exchange
+        || (!explicitToken && !isHkInst && market !== 'HK' && shapeExchange === inst.exchange);
+      if (digitsMatch && tokenOk && assetOk && nameOk && marketFamilyOk && exchangeOk) {
+        return {
+          instrumentId: inst.instrumentId, canonicalCode: inst.canonicalCode,
+          name: inst.name || null,
+          exchange: inst.exchange || exchange, assetClass: inst.assetClass || assetHint,
+          identifiers: inst.identifiers, digits: inst.digits || digits, verified: true,
+          ambiguousCode: instruments.filter(cand => variants.has(cand.digits)).length > 1,
+          labelCorrected: Boolean(exchange && inst.exchange && exchange !== inst.exchange),
+        };
+      }
+    }
+  }
+
   const candidates = instruments.filter(inst => variants.has(inst.digits));
   if (!candidates.length) {
     if (!exchange) return { unresolved: true, exchange: null, assetClass: assetHint, identifiers: [], digits };
@@ -295,11 +336,43 @@ function resolveSubjectIdentity(subject, instruments) {
   }
   if (matched.length === 1) {
     const inst = matched[0];
+    // F-01：当数字代码在主档存在多候选（如 000001.SZ 股票 vs 000001.SH 指数）时，即使市场筛选后仅剩一条，
+    // 也必须再次校验名称兼容性，严禁将「平安银行（错标沪市）」绑到「上证指数」；
+    // 唯一无歧义的单候选证券（如股票更名或用户简称）不因名称差异误判冲突。
+    if (candidates.length > 1 && !namesCompatible(subject && subject.name, inst.name)) {
+      return {
+        unresolved: true, conflict: 'name_mismatch', instrumentId: null, canonicalCode: null,
+        exchange, assetClass: assetHint, identifiers: [], digits,
+      };
+    }
     return {
       instrumentId: inst.instrumentId, canonicalCode: inst.canonicalCode,
+      name: inst.name || null,
       exchange: inst.exchange || exchange, assetClass: inst.assetClass || assetHint,
       identifiers: inst.identifiers, digits: inst.digits || digits, verified: true,
+      ambiguousCode: candidates.length > 1,
     };
+  }
+  // #306：存量持仓历史市场/类型标签写错（如深市基金 161226/160719 被标为沪市/股票）时，
+  // 仅在“无显式交易所后缀、主档全库仅唯一候选、均为沪深京场内品种、代码形态与主档一致、且名称无冲突”
+  // 的严格条件下按主档纠正；同码股票/指数、港股/A股或名称冲突绝不猜测。
+  if (matched.length === 0 && !explicitToken && market !== 'HK' && candidates.length === 1) {
+    const inst = candidates[0];
+    const shapeExchange = exchangeOfCodeShape(rawCode, subject && subject.name);
+    const subjName = normalizedNameKey(subject && subject.name);
+    const instName = normalizedNameKey(inst.name);
+    const nameCompatible = !subjName || !instName || subjName === instName
+      || subjName.includes(instName) || instName.includes(subjName);
+    if (['sh', 'sz', 'bj'].includes(inst.exchange)
+      && shapeExchange === inst.exchange
+      && nameCompatible) {
+      return {
+        instrumentId: inst.instrumentId, canonicalCode: inst.canonicalCode,
+        exchange: inst.exchange, assetClass: inst.assetClass || assetHint,
+        identifiers: inst.identifiers, digits: inst.digits || digits, verified: true,
+        labelCorrected: true,
+      };
+    }
   }
   // 主档存在同码候选但无法唯一确认（或提示与主档冲突）：停止采用行情缓存，避免猜成指数或其他证券。
   return { unresolved: true, instrumentId: null, canonicalCode: null, exchange, assetClass: assetHint, identifiers: [], digits };
@@ -358,9 +431,13 @@ async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
   if (query) {
     const digits = new Set();
     const canonicalCodes = new Set();
+    const instrumentIds = new Set();
     for (const subject of subjects) {
       const code = String(subject && subject.code || '').trim();
       const rawDigits = code.replace(/\D/g, '');
+      if (subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())) {
+        instrumentIds.add(String(subject.instrumentId).trim());
+      }
       if (!rawDigits) continue;
       digits.add(rawDigits);
       if (normalizeMarket(subject.market) === 'HK') {
@@ -369,14 +446,14 @@ async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
       }
       if (/^\d{5,6}\.(SH|SZ|BJ|HK)$/.test(code.toUpperCase())) canonicalCodes.add(code.toUpperCase());
     }
-    if (digits.size || canonicalCodes.size) {
+    if (digits.size || canonicalCodes.size || instrumentIds.size) {
       const res = await repository.listInstrumentIdentityCandidates(
-        [[...digits], [...canonicalCodes], asOf], clientLike);
+        [[...digits], [...canonicalCodes], asOf, [...instrumentIds]], clientLike);
       instruments = buildInstrumentIndex(res && res.rows);
     }
   }
   for (const subject of subjects) {
-    const key = priceKey(subject.market, subject.code);
+    const key = subject._key || priceKey(subject.market, subject.code);
     if (!key) continue;
     map.set(key, resolveSubjectIdentity(subject, instruments));
   }
@@ -572,17 +649,18 @@ async function resolveEffectivePrices(options = {}) {
       && String(row.username || '') === String(username || '')
       && String(row.account_name || '') === String(accountName || ''));
     const closeJobCode = closeJobCodeFor(subject);
+    const subjectMapKey = subject._key || priceKey(market, code);
     const resolved = resolveOne({
       code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
       sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants,
-      identity: identityByKey.get(priceKey(market, code)) || null,
+      identity: identityByKey.get(subjectMapKey) || null,
       phase: phaseByMarket.get(market) || 'historical',
       previousCloseDate: closeJobCode ? previousCloseByMarket.get(market) : null,
       closeJobStatus: closeJobStatuses.get(closeJobCode),
     });
     if (resolved.conflict) conflicts.push(resolved.conflict);
     if (resolved.price) {
-      prices.set(priceKey(market, code), resolved.price);
+      prices.set(subjectMapKey, resolved.price);
     } else {
       missing.push(resolved.missing);
       reasonCodes.add(resolved.missing.reason);
@@ -643,7 +721,7 @@ async function resolveEffectivePrices(options = {}) {
 // 价格资格：已确认收盘一律可信；当日交易时段内的实时候选属于“当前价”，可参与当前估值；
 // 其余（收盘后仍未确认终盘的候选、遗留未核验、过期、兼容持仓价）都不可信。
 function isTrustworthyPrice(row, stateCache, mode, isToday, asOf) {
-  if (row.quality === 'confirmed') return true;
+  if (row.quality === 'confirmed') return row.isFinal !== false;
   // 退市债固定价只在当前估值生效：它来自本账户保留的最后退市价，不是市场收盘价，
   // 但对该账户的当前资产是有效依据；历史重建仍只认当时落库的已确认收盘事实。
   if (row.quality === 'manual_delisted') return mode === 'current';
@@ -655,18 +733,56 @@ function isTrustworthyPrice(row, stateCache, mode, isToday, asOf) {
   return live.isTradingNow === true || (row.priceKind === 'intraday_last' && live.isAfterMarketClose !== true);
 }
 
+function subjectIdentitySuffix(subject) {
+  if (subject && subject.subjectKey) return `sk:${String(subject.subjectKey)}`;
+  if (subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())) {
+    return `id:${String(subject.instrumentId).trim()}`;
+  }
+  const ex = exchangeOfLabel(subject && (subject.sourceMarket !== undefined ? subject.sourceMarket : subject.market)) || '';
+  const sub = String(subject && subject.subtype || '').trim();
+  const nm = normalizedNameKey(subject && subject.name);
+  return `ex:${ex}|sub:${sub}|nm:${nm}`;
+}
+
 function dedupeSubjects(subjects) {
-  const seen = new Map();
-  for (const subject of (subjects || [])) {
+  const normalized = (subjects || []).map(subject => {
     const code = String(subject && subject.code || '').trim();
-    if (!code) continue;
-    // 键必须带市场：6 位 A 股与补零同形港股是两只证券，不能合成一只。
+    if (!code) return null;
     const sourceMarket = subject.market;
     const market = normalizeMarket(subject.market) || marketOf(code, subject.subtype, subject.quoteCurrency);
-    const key = priceKey(market, code);
-    if (!seen.has(key)) seen.set(key, { ...subject, code, market, sourceMarket });
+    return { ...subject, code, market, sourceMarket, _baseKey: priceKey(market, code) };
+  }).filter(Boolean);
+
+  // 统计同一 CN|code 下是否出现多个不同身份的持仓（例如同账户同时持有 000001 平安银行与 000001 上证指数）。
+  const baseVariants = new Map();
+  for (const s of normalized) {
+    if (!baseVariants.has(s._baseKey)) baseVariants.set(s._baseKey, new Set());
+    baseVariants.get(s._baseKey).add(subjectIdentitySuffix(s));
+  }
+
+  const seen = new Map();
+  for (const s of normalized) {
+    const hasCollision = baseVariants.get(s._baseKey).size > 1;
+    const key = hasCollision ? `${s._baseKey}#${subjectIdentitySuffix(s)}` : s._baseKey;
+    if (!seen.has(key)) seen.set(key, { ...s, _key: key });
   }
   return [...seen.values()];
+}
+
+// 供账户估值层与 resolveEffectivePrices 共用同一套键判定，避免同码多身份互相覆盖。
+function subjectLookupKey(subject, allSubjects) {
+  const code = String(subject && subject.code || '').trim();
+  const market = normalizeMarket(subject && subject.market) || marketOf(code, subject && subject.subtype, subject && subject.quoteCurrency);
+  const baseKey = priceKey(market, code);
+  if (!Array.isArray(allSubjects) || allSubjects.length < 2) return baseKey;
+  const variants = new Set();
+  for (const item of allSubjects) {
+    const ic = String(item && item.code || '').trim();
+    if (!ic) continue;
+    const im = normalizeMarket(item && item.market) || marketOf(ic, item && item.subtype, item && item.quoteCurrency);
+    if (priceKey(im, ic) === baseKey) variants.add(subjectIdentitySuffix(item));
+  }
+  return variants.size > 1 ? `${baseKey}#${subjectIdentitySuffix(subject)}` : baseKey;
 }
 
 function countQuality(prices) {
@@ -700,14 +816,38 @@ function resolveOne(context) {
   const currency = isHk ? 'HKD' : 'CNY';
   const empty = reason => ({ missing: { code, market, currency, expectedCloseDate, reason }, conflict: null });
 
-  const shared = sharedRows.filter(row => variants.includes(String(row.code))).map(normalizeDailyRow);
+  const isIndexIdentity = Boolean(identity && identity.verified && identity.assetClass === 'index');
+  const shared = sharedRows
+    .filter(row => variants.includes(String(row.code)))
+    .filter(row => !(isIndexIdentity && /market_close_task:A股/.test(String(row.source || ''))))
+    .map(normalizeDailyRow);
   const derived = ownPrivateRows.filter(row => variants.includes(String(row.code))).map(normalizeDailyRow);
+
+  // F-01：若主档命中但名称明确冲突（如「平安银行」错标沪市撞上「上证指数」），拒绝错误绑定并标记估值不完整。
+  if (identity && identity.unresolved && identity.conflict === 'name_mismatch') {
+    return empty('identity_conflict');
+  }
 
   // 行情缓存必须通过证券身份核对：同码股票与指数（000001.SZ / 000001.SH）只认各自映射。
   const marketCacheRows = cacheRows.filter(row =>
     variants.includes(String(row.code)) && cacheRowMatchesIdentity(row, identity, market));
-  const marketPositionRows = positionRows.filter(row =>
-    variants.includes(String(row.code)) && positionMarketOf(row) === market);
+  const marketPositionRows = positionRows.filter(row => {
+    if (!variants.includes(String(row.code)) || positionMarketOf(row) !== market) return false;
+    // F-01：同账户同码多身份（股票 000001.SZ 与指数 000001.SH）不得互相借用 position_cache 参考价。
+    if (identity && identity.verified) {
+      if (row.instrument_id != null && identity.instrumentId != null && String(row.instrument_id) !== String(identity.instrumentId)) {
+        return false;
+      }
+      if (identity.ambiguousCode && row.name && identity.name && !namesCompatible(row.name, identity.name)) {
+        return false;
+      }
+      const rowAsset = assetClassHintOf(row);
+      if (rowAsset && !assetClassAllowed(identity.assetClass, rowAsset)) {
+        return false;
+      }
+    }
+    return true;
+  });
   // 明确退市债已没有后续行情：账户里保留的最后退市价是当前估值的唯一有效依据。
   // 只认本账户、本市场且为正价的持仓行，识别规则与净值归因/快照共用 delistedBond。
   // 历史模式不从当前持仓倒推价格，缺价仍按历史缺口处理。
@@ -740,18 +880,22 @@ function resolveOne(context) {
     marketState = stateCache.get(`${market}|${asOf}|live`) || null;
   }
 
-  // 盘中与盘中休息（午休/午后未开）都用当日最新有效报价：休息时最新报价就是上午最后成交价，
-  // 不能因为此刻不在连续竞价就退回上一交易日的收盘价。
-  const intraday = phase === 'in_session' || phase === 'break';
-  if (!selected && mode === 'current' && marketState && marketState.status === 'open' && intraday) {
-    // 只接受来源报价时刻落在当日、且报价时间不晚于估值截止的实时候选。
+  // 盘中与盘中休息（午休/午后未开）都用当日最新有效报价；
+  // #311：收盘后（after_close）若当日正式收盘价尚未写入 daily_prices，优先使用当日最后有效行情作为「收盘待确认」
+  // 供页面估值使用，避免 15:00-15:30 收盘过渡期无故退回昨收价；同时保持 quality='candidate' / isTrustworthyPrice=false，
+  // 绝不作为正式收盘价写入历史净值快照。
+  const pickTodayCacheRow = () => {
     const todayCache = marketCacheRows
       .filter(row => row.price > 0)
       .filter(row => dateKey(row.quote_time) === asOf)
       .filter(row => !row.quote_time || new Date(row.quote_time).getTime() <= nowAt.getTime())
       .sort((a, b) => new Date(b.quote_time || b.fetched_at).getTime() - new Date(a.quote_time || a.fetched_at).getTime());
-    if (todayCache.length) {
-      const row = todayCache[0];
+    return todayCache.length ? todayCache[0] : null;
+  };
+  const intraday = phase === 'in_session' || phase === 'break';
+  if (!selected && mode === 'current' && marketState && marketState.status === 'open' && intraday) {
+    const row = pickTodayCacheRow();
+    if (row) {
       selected = {
         price: Number(row.price), tradeDate: asOf, quoteAt: row.quote_time || row.fetched_at,
         sourceRef: `market_quote_cache:${row.source}`, quality: 'candidate', revision: 0,
@@ -761,19 +905,64 @@ function resolveOne(context) {
     }
   }
 
+  let afterClosePendingStatus = null;
   if (!selected) {
-    // 收盘/休市/历史：只认已落库的共享市场日价；当日确认收盘优先，其次最近有效收盘（标注过期）。
+    // 收盘/休市/历史：只认已落库的共享市场日价；
+    // F-06：正式收盘价必须同时满足 quality='confirmed' 且 is_final=true；
+    // 盘后过渡期若当日只有 candidate 或 is_final=false 的未确认日价，优先使用当日有效实时报价并标注收盘待确认，
+    // 绝不把未确认日价提升为正式收盘价或完整估值。
     const dayRows = shared.filter(row => dateKey(row.date) === expectedCloseDate);
-    const exact = pickBestByQuality(dayRows);
+    const confirmedFinalRows = dayRows.filter(row => row.quality === 'confirmed' && row.is_final === true);
+    const exact = pickBestByQuality(confirmedFinalRows);
+    const unconfirmedExact = exact ? null : pickBestByQuality(dayRows);
+    const isCurrentAfterClose = mode === 'current' && isToday && phase === 'after_close' && marketState && marketState.status === 'open';
     if (exact) {
       selected = {
         price: Number(exact.price), tradeDate: dateKey(exact.date),
         quoteAt: exact.quote_at || null, sourceRef: exact.source || 'daily_prices',
-        quality: exact.quality, revision: Number(exact.revision || 1),
+        quality: exact.quality, isFinal: true, revision: Number(exact.revision || 1),
         priceKind: 'close',
       };
       priceKind = 'close';
-    } else {
+      fromDaily = true;
+    } else if (isCurrentAfterClose) {
+      const row = pickTodayCacheRow();
+      if (row) {
+        selected = {
+          price: Number(row.price), tradeDate: asOf, quoteAt: row.quote_time || row.fetched_at,
+          sourceRef: `market_quote_cache:${row.source}`, quality: 'candidate', isFinal: false, revision: 0,
+          priceKind: 'after_close_pending',
+        };
+        priceKind = 'after_close_pending';
+        afterClosePendingStatus = (closeJobStatus === 'failed' || closeJobStatus === 'degraded')
+          ? 'close_update_failed'
+          : (closeJobStatus === 'succeeded' ? 'close_price_missing' : 'close_updating');
+      } else if (unconfirmedExact) {
+        selected = {
+          price: Number(unconfirmedExact.price), tradeDate: dateKey(unconfirmedExact.date),
+          quoteAt: unconfirmedExact.quote_at || null, sourceRef: unconfirmedExact.source || 'daily_prices',
+          quality: 'candidate', isFinal: false, revision: Number(unconfirmedExact.revision || 1),
+          priceKind: 'after_close_pending',
+        };
+        priceKind = 'after_close_pending';
+        afterClosePendingStatus = (closeJobStatus === 'failed' || closeJobStatus === 'degraded')
+          ? 'close_update_failed'
+          : (closeJobStatus === 'succeeded' ? 'close_price_missing' : 'close_updating');
+        fromDaily = true;
+      }
+    } else if (unconfirmedExact) {
+      selected = {
+        price: Number(unconfirmedExact.price), tradeDate: dateKey(unconfirmedExact.date),
+        quoteAt: unconfirmedExact.quote_at || null, sourceRef: unconfirmedExact.source || 'daily_prices',
+        quality: unconfirmedExact.quality === 'confirmed' ? 'candidate' : unconfirmedExact.quality,
+        isFinal: unconfirmedExact.is_final === true,
+        revision: Number(unconfirmedExact.revision || 1),
+        priceKind: 'close',
+      };
+      priceKind = 'close';
+      fromDaily = true;
+    }
+    if (!selected) {
       const fallback = pickLatestBestByQuality(shared);
       if (fallback && Number(fallback.price) > 0) {
         selected = {
@@ -786,8 +975,8 @@ function resolveOne(context) {
         previousCloseConfirmed = Boolean(previousCloseDate && previousCloseDate === selected.tradeDate
           && fallback.quality === 'confirmed' && fallback.is_final === true);
       }
+      fromDaily = Boolean(selected);
     }
-    fromDaily = Boolean(selected);
   }
 
   if (!selected) {
@@ -806,9 +995,8 @@ function resolveOne(context) {
 
   if (!selected && mode === 'current') {
     // 最后兜底：内部持仓兼容价。只在完全没有行情证据时使用，且明确标为未核实参考价，
-    // 不参与“完整估值”，也不作为收盘事实。
-    const cached = positionRows.find(row =>
-      variants.includes(String(row.code)) && row.price > 0 && positionMarketOf(row) === market);
+    // 不参与“完整估值”，也不作为收盘事实；必须使用已完成身份隔离的 marketPositionRows。
+    const cached = marketPositionRows.find(row => row.price > 0);
     if (cached) {
       selected = {
         price: Number(cached.price), tradeDate: null, quoteAt: null,
@@ -834,8 +1022,8 @@ function resolveOne(context) {
 
   const hasConfirmedPreviousClose = previousCloseConfirmed && !conflict
     && !detectConflictOnDate(code, market, shared, selected.tradeDate, 'confirmed');
-  let closeConfirmationStatus = null;
-  if (hasConfirmedPreviousClose) {
+  let closeConfirmationStatus = afterClosePendingStatus;
+  if (!closeConfirmationStatus && hasConfirmedPreviousClose) {
     if (phase !== 'after_close') closeConfirmationStatus = 'intraday_quote_pending';
     else if (closeJobStatus === 'failed' || closeJobStatus === 'degraded') closeConfirmationStatus = 'close_update_failed';
     else if (closeJobStatus === 'succeeded') closeConfirmationStatus = 'close_price_missing';
@@ -863,10 +1051,13 @@ function resolveOne(context) {
       quoteAt: selected.quoteAt,
       sourceRef: selected.sourceRef,
       quality: selected.quality,
+      isFinal: selected.isFinal === true,
       revision: selected.revision,
       expectedCloseDate: resolvedExpectedCloseDate,
       closeConfirmationStatus,
       market,
+      instrumentId: identity && identity.verified ? identity.instrumentId : null,
+      labelCorrected: Boolean(identity && identity.labelCorrected),
       reasonCodes,
     },
   };
@@ -1001,6 +1192,10 @@ function resolveSwapReference({ code, market, quantity, valuationDate, expectedC
 
 module.exports = {
   resolveEffectivePrices,
+  buildInstrumentIndex,
+  resolveSubjectIdentity,
+  namesCompatible,
+  subjectLookupKey,
   priceKey,
   marketFromSource,
   dailyRowMarketOf,

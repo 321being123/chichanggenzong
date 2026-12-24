@@ -250,6 +250,26 @@ check('港股收市竞价（CAS）16:08-16:10 与半日市 12:08-12:10 随机收
   // 半日市 12:08:05 -> confirmed；12:07:59 -> candidate
   assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-11-25T12:08:05+08:00', '2026-11-25', '12:10', runAt).quality, 'confirmed');
   assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-11-25T12:07:59+08:00', '2026-11-25', '12:10', runAt).reason, 'quote_before_close');
+  // 2026-12-24 平安夜半日市回归：腾讯实测在半日市固定返回 11:59:59（与同日日线收盘价一致）。
+  const halfDayRunAt = '2026-12-24T12:30:00+08:00';
+  const tencentHalfClose = mc.qualifyCloseQuote(hkHalfClosed, '2026-12-24T11:59:59+08:00', '2026-12-24', '12:10', halfDayRunAt, 'tencent');
+  assert.strictEqual(tencentHalfClose.quality, 'confirmed');
+  assert.strictEqual(tencentHalfClose.isFinal, true);
+  assert.strictEqual(mc.quoteNeedsCloseRefresh({ price: 359, quote_time: '2026-12-24T11:59:59+08:00', source_code: 'tencent' }, hkHalfClosed, '2026-12-24', halfDayRunAt), false);
+  const builtHalfClose = mc.buildCloseRecord({
+    row: { code: '00700', name: '腾讯控股', price: 359, quote_time: '2026-12-24T11:59:59+08:00', source_code: 'tencent' },
+    market: 'HK', label: '港股', state: hkHalfClosed, cnDate: '2026-12-24', now: halfDayRunAt,
+  });
+  assert.strictEqual(builtHalfClose.quality, 'confirmed');
+  assert.strictEqual(builtHalfClose.is_final, true);
+  assert.strictEqual(builtHalfClose.evidence.priceBasis, 'tencent_post_close_quote');
+  // 负向收口：11:59:58、12:07:59、未收市、非 tencent 来源、全日市 15:59:59 全部必须拒绝。
+  assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-12-24T11:59:58+08:00', '2026-12-24', '12:10', halfDayRunAt, 'tencent').reason, 'quote_before_close');
+  assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-12-24T12:07:59+08:00', '2026-12-24', '12:10', halfDayRunAt, 'tencent').reason, 'quote_before_close');
+  assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-12-24T11:59:59+08:00', '2026-12-24', '12:10', halfDayRunAt, 'sina').reason, 'quote_source_not_admitted');
+  assert.strictEqual(mc.qualifyCloseQuote(hkHalfClosed, '2026-12-24T11:59:59+08:00', '2026-12-24', '12:10', halfDayRunAt, null).reason, 'quote_before_close');
+  assert.strictEqual(mc.qualifyCloseQuote({ ...hkHalfClosed, isAfterMarketClose: false }, '2026-12-24T11:59:59+08:00', '2026-12-24', '12:10', '2026-12-24T12:05:00+08:00', 'tencent').reason, 'market_not_closed');
+  assert.strictEqual(mc.qualifyCloseQuote(hkClosed, '2026-12-24T15:59:59+08:00', '2026-12-24', '16:10', '2026-12-24T16:30:00+08:00', 'tencent').reason, 'quote_before_close');
 });
 check('补漏缺口按身份判定：同形证券不得互相顶替', () => {
   // 与 MARKET_CLOSE_TIMES 一致的规则形状：A 股要求 6 位及以上，港股按 5 位

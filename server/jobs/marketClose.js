@@ -129,13 +129,23 @@ function quoteParts(value) {
 }
 
 // 港交所收市竞价时段（CAS）在收市前 2 分钟随机收市（全日市 16:08–16:10，半日市 12:08–12:10），
-// 腾讯行情接口返回最后一笔成交/收市时刻通常落在 16:08:xx（或 12:08:xx），市场已过收市时刻后应视为有效终盘报价。
+// 腾讯行情接口在全日市通常返回 16:08:xx，但在半日市（平安夜/除夕等 closeTime=12:10）实测固定把收市报价时间
+// 截断为 11:59:59（与腾讯未复权日线同日收盘价、成交量逐位一致）；仅在已过收市时刻且来源明确为 tencent 时放行。
 const HK_CAS_RANDOM_CLOSE_WINDOW_MINUTES = 2;
+const HK_HALF_DAY_MAX_CLOSE_MINUTE = 13 * 60;
+const HK_HALF_DAY_TENCENT_CLOSE_STAMP = '11:59:59';
 
-function isQuoteBeforeClose(state, quoteClock, closeTime) {
+function isQuoteBeforeClose(state, quoteClock, closeTime, quoteSource = null) {
   const closeMinute = parseClock(closeTime);
   if (closeMinute === null) return false;
   if (String(state && state.market || '').toUpperCase() === 'HK') {
+    const normalizedSource = quoteSource ? String(quoteSource).trim().toLowerCase() : null;
+    if (closeMinute <= HK_HALF_DAY_MAX_CLOSE_MINUTE
+      && state && state.isAfterMarketClose === true
+      && normalizedSource === 'tencent'
+      && quoteClock === HK_HALF_DAY_TENCENT_CLOSE_STAMP) {
+      return false;
+    }
     const cutoffMinute = Math.max(0, closeMinute - HK_CAS_RANDOM_CLOSE_WINDOW_MINUTES);
     const cutoffClock = `${String(Math.floor(cutoffMinute / 60)).padStart(2, '0')}:${String(cutoffMinute % 60).padStart(2, '0')}:00`;
     return quoteClock < cutoffClock;
@@ -145,13 +155,14 @@ function isQuoteBeforeClose(state, quoteClock, closeTime) {
 
 // 收盘写入准入（合同 8.3.1-4）：一条报价要写成“已确认终盘价”，必须同时满足
 // ①当日是该市场交易日且任务执行时已过当地收市时刻；②这条报价的报价时刻属于当日；
-// ③报价时刻晚于当地收市时刻（港股含收市前 2 分钟 CAS 随机收市窗口）；④报价时刻不得晚于本次取价/任务运行时刻。
+// ③报价时刻晚于当地收市时刻（港股含收市前 2 分钟 CAS 随机收市窗口，及半日市腾讯固定 11:59:59 收市戳）；④报价时刻不得晚于本次取价/任务运行时刻。
 // 收市前或异常未来时刻缓存只能写候选，等待重新取价。
 // F-02：正式收盘价仅准入已核验的腾讯终盘来源；新浪/雪球等备用源严禁写入 confirmed/is_final 收盘价。
 const ALLOWED_CLOSE_QUOTE_SOURCES = new Set(['tencent']);
 
 function qualifyCloseQuote(state, quoteTime, cnDate, closeTime, nowInput, quoteSource = null) {
-  if (quoteSource && !ALLOWED_CLOSE_QUOTE_SOURCES.has(String(quoteSource).trim().toLowerCase())) {
+  const normalizedSource = quoteSource ? String(quoteSource).trim().toLowerCase() : null;
+  if (normalizedSource && !ALLOWED_CLOSE_QUOTE_SOURCES.has(normalizedSource)) {
     return { quality: 'candidate', isFinal: null, reason: 'quote_source_not_admitted' };
   }
   if (state.status !== 'open' || state.isAfterMarketClose !== true) {
@@ -161,7 +172,7 @@ function qualifyCloseQuote(state, quoteTime, cnDate, closeTime, nowInput, quoteS
   if (!parts) return { quality: 'candidate', isFinal: null, reason: 'quote_time_missing' };
   if (parts.date !== cnDate) return { quality: 'candidate', isFinal: null, reason: 'quote_not_same_day' };
   if (parseClock(closeTime) === null) return { quality: 'candidate', isFinal: null, reason: 'close_time_unknown' };
-  if (isQuoteBeforeClose(state, parts.time, closeTime)) return { quality: 'candidate', isFinal: null, reason: 'quote_before_close' };
+  if (isQuoteBeforeClose(state, parts.time, closeTime, normalizedSource)) return { quality: 'candidate', isFinal: null, reason: 'quote_before_close' };
   const nowMs = nowInput !== undefined ? new Date(nowInput).getTime() : Date.now();
   if (!Number.isFinite(nowMs)) return { quality: 'candidate', isFinal: null, reason: 'run_time_invalid' };
   if (parts.epochMs > nowMs) return { quality: 'candidate', isFinal: null, reason: 'quote_in_future' };

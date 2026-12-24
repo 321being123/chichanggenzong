@@ -282,10 +282,21 @@ async function publishDatasetSnapshot(datasetCode, options = {}, executor = pool
   return { ...snapshot, scopeKey, dataAsOf, rowCount, published: Boolean(published), partitionKey };
 }
 
-// 允许"本阶段无发布对象"的任务/阶段白名单：目前只有回购利率在历史休市日会出现。
+// 允许"本阶段无发布对象"的任务/阶段白名单：
+// - convertible_bond_universe_refresh/repo_daily：仅限历史休市日跳过（强制独立核验休市）；
+// - convertible_bond_quotes_refresh/core：仅刷新共享行情缓存，producesDatasets=[]，允许非交易时段/无基准日/空样本跳过；
+// - ipo_calendar_refresh/listing_reminders：仅派发盘前新股上市站内提醒，无数据集产出，允许交易日跳过。
 // 其他任务或阶段即使自报 skipDatasetPublication 也必须正常走发布门禁。
 const SKIP_PUBLICATION_CONTRACT = Object.freeze({
-  convertible_bond_universe_refresh: Object.freeze(['repo_daily']),
+  convertible_bond_universe_refresh: Object.freeze({
+    repo_daily: Object.freeze({ requireNonTradingDay: true }),
+  }),
+  convertible_bond_quotes_refresh: Object.freeze({
+    core: Object.freeze({ requireNonTradingDay: false }),
+  }),
+  ipo_calendar_refresh: Object.freeze({
+    listing_reminders: Object.freeze({ requireNonTradingDay: false }),
+  }),
 });
 
 // 严格校验业务日：必须是真实存在的 YYYY-MM-DD（13 月、2 月 30 日、平年 2 月 29 日都不算）。
@@ -330,8 +341,11 @@ async function publishJobDatasets(jobCode, businessDate, result) {
   // 不能只凭 Runner 自报，否则任何任务都能拿这个标记绕过发布门禁。
   // 同时必须提交空发布清单，防止"声明跳过却仍在真发布"。
   if (result && result.skipDatasetPublication === true) {
-    const allowedPhases = SKIP_PUBLICATION_CONTRACT[jobCode] || [];
-    if (!allowedPhases.includes(phaseMode)) {
+    const jobRules = SKIP_PUBLICATION_CONTRACT[jobCode] || null;
+    const phaseRule = jobRules && Object.prototype.hasOwnProperty.call(jobRules, phaseMode)
+      ? jobRules[phaseMode]
+      : null;
+    if (!phaseRule) {
       throw new Error(`${jobCode}/${phaseMode} 未登记可跳过发布，不能以 skipDatasetPublication 绕过发布门禁`);
     }
     // 必须显式提交空数组：省略字段或传非数组（字符串/对象/null）一律拒绝，
@@ -342,12 +356,12 @@ async function publishJobDatasets(jobCode, businessDate, result) {
     if (result.publishDatasetCodes.length) {
       throw new Error(`${jobCode}/${phaseMode} 声明跳过发布却仍提交了发布清单`);
     }
-    // 日期先严格校验真伪，再交给交易日历：非法日期不能借"休市"名义通过。
+    // 日期先严格校验真伪；要求休市日的阶段再交给交易日历独立核验。
     const businessDay = strictBusinessDate(businessDate);
     if (!businessDay) {
       throw new Error(`${jobCode}/${phaseMode} 业务日无效（${businessDate}），不得跳过发布`);
     }
-    if (isTradingBusinessDate(businessDay)) {
+    if (phaseRule.requireNonTradingDay === true && isTradingBusinessDate(businessDay)) {
       throw new Error(`${jobCode}/${phaseMode} 业务日 ${businessDay} 是交易日，不得跳过发布`);
     }
     return [];

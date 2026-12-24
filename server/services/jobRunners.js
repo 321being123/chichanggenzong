@@ -234,6 +234,7 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
           mode: 'listing_reminders',
           externalCalls: 0,
           skipDatasetPublication: true,
+          publishDatasetCodes: [],
           ...(res.ok ? {} : { error: `新股上市提醒派发存在失败：${(res.errors || []).map(e => e.error).join('; ')}` }),
         };
       }

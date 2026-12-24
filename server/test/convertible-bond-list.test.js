@@ -393,6 +393,146 @@ require('node:test')('手动采集后的同一份报价由不同页面读出，�
   assert.strictEqual(providerCalls, 1);
 });
 
+require('node:test')('方案A：shouldAutoRefreshBondQuotes 仅在交易窗口且缓存过期未冷却时返回 true', () => {
+  const { shouldAutoRefreshBondQuotes } = require('../services/convertibleBondListService');
+  const tradingNow = new Date('2026-12-24T10:00:00+08:00');
+  const tradingState = { status: 'open', isTradingNow: true };
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 100,
+    realtimeCount: 0, missingOrDailyCount: 100, latestQuoteMs: null,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '盘中无实时行情且未冷却应触发自动刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 100,
+    realtimeCount: 95, delayedCount: 2, missingOrDailyCount: 3,
+    latestQuoteMs: tradingNow.getTime() - 2 * 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), false, '5 分钟内已有新鲜实时批次不得重复自动刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 100,
+    realtimeCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: true, inFlight: false },
+  }), false, '冷却期内不得重复自动刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 100,
+    realtimeCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: false, inFlight: true },
+  }), false, '正在刷新中不得重复提示自动刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false },
+    now: new Date('2026-12-24T20:00:00+08:00'), totalCount: 100,
+    realtimeCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), false, '非交易时段不得自动刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false },
+    now: new Date('2026-12-24T11:32:00+08:00'), totalCount: 100,
+    lunchLastCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '午休初段缺上午终价允许刷新一次');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false },
+    now: new Date('2026-12-24T15:02:00+08:00'), totalCount: 100,
+    closeCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '收盘初段缺收盘价允许刷新一次');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'closed', isTradingNow: false },
+    now: new Date('2026-12-26T10:00:00+08:00'), totalCount: 100,
+    realtimeCount: 0, missingOrDailyCount: 100,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), false, '周末休市不得自动刷新');
+});
+
+require('node:test')('方案A：readBondQuoteSnapshot 并发单飞合并 + 5 分钟自动冷却 + 手动强刷', async () => {
+  const { createRequire } = require('module');
+  const { runInNewContext } = require('vm');
+  const servicePath = path.join(__dirname, '..', 'services', 'convertibleBondQuotes.js');
+  const realRequire = createRequire(servicePath);
+  const code = '113070.SH';
+  let providerCalls = 0;
+  let releasePending;
+  const mod = { exports: {} };
+  runInNewContext(fs.readFileSync(servicePath, 'utf8'), {
+    module: mod,
+    require(id) {
+      if (id === '../dataAccess/marketDatasets') return {
+        readCachedRealtimeQuotes: async () => new Map(),
+        readRealtimeQuotes: async () => {
+          providerCalls++;
+          await new Promise(resolve => { releasePending = resolve; });
+          return new Map([[code, { price: 120 + providerCalls, quote_time: '2026-12-24T10:00:00+08:00' }]]);
+        },
+      };
+      return realRequire(id);
+    },
+  });
+  const { readBondQuoteSnapshot, __resetBondQuoteRefreshStateForTest } = mod.exports;
+  __resetBondQuoteRefreshStateForTest();
+  const t0 = new Date('2026-12-24T10:00:00+08:00');
+  const p1 = readBondQuoteSnapshot([code], { refresh: true, auto: true, now: t0 });
+  const p2 = readBondQuoteSnapshot([code], { refresh: true, auto: true, now: t0 });
+  const p3 = readBondQuoteSnapshot([code], { refresh: true, auto: false, now: t0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(providerCalls, 1, '并发请求必须单飞合并为 1 次外采');
+  releasePending();
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.strictEqual(r1.fresh.get(code).price, 121);
+  assert.strictEqual(r2.coalesced, true);
+  assert.strictEqual(r3.coalesced, true);
+
+  // 2 分钟后的自动刷新命中冷却，零外采
+  const cooled = await readBondQuoteSnapshot([code], { refresh: true, auto: true, now: new Date(t0.getTime() + 2 * 60 * 1000) });
+  assert.strictEqual(cooled.skippedByCooldown, true);
+  assert.strictEqual(providerCalls, 1, '5 分钟冷却期内 auto 刷新不得外采');
+
+  // 2 分钟后的手动强刷不受自动冷却限制
+  const manualP = readBondQuoteSnapshot([code], { refresh: true, auto: false, now: new Date(t0.getTime() + 2 * 60 * 1000) });
+  await new Promise(resolve => setImmediate(resolve));
+  releasePending();
+  const manualRes = await manualP;
+  assert.strictEqual(providerCalls, 2, '手动强刷不受自动冷却限制');
+  assert.strictEqual(manualRes.fresh.get(code).price, 122);
+
+  // 超过 5 分钟后自动刷新再次允许触发
+  const afterP = readBondQuoteSnapshot([code], { refresh: true, auto: true, now: new Date(t0.getTime() + 8 * 60 * 1000) });
+  await new Promise(resolve => setImmediate(resolve));
+  releasePending();
+  await afterP;
+  assert.strictEqual(providerCalls, 3, '超过 5 分钟冷却后自动刷新应重新生效');
+});
+
+require('node:test')('方案A：前端打开列表秒开本地缓存后自动补一次 refresh=1&auto=1 且不死循环', async () => {
+  const { runInNewContext } = require('vm');
+  const presenterPath = path.join(__dirname, '..', '..', 'public', 'js', 'presenters', 'bond-list-presenter.js');
+  const urls = [];
+  const renderedPrices = [];
+  const sandbox = {
+    Date: { now: () => 2_000_000 },
+    BOND_LIST_REFRESH_MS: 5 * 60 * 1000,
+    bondListApplyFilters() {},
+    bondListSetRefreshButton() {},
+    bondListShowUpdated(data) { renderedPrices.push(data.data[0].price); },
+    bondListShowError(error) { throw error; },
+    bondListStartAutoRefresh() {},
+    window: { siteApi: { async get(url) {
+      urls.push(url);
+      if (url.includes('auto=1')) {
+        // 即使服务端依然返回 should_auto_refresh: true，前端也绝不得死循环。
+        return { ok: true, payload: { data: [{ price: 130 }], should_auto_refresh: true } };
+      }
+      return { ok: true, payload: { data: [{ price: 120 }], should_auto_refresh: true } };
+    } } },
+  };
+  runInNewContext(fs.readFileSync(presenterPath, 'utf8'), sandbox);
+  await sandbox.loadBondList(false);
+  assert.deepStrictEqual(urls, [
+    '/api/bond-analysis/bonds?limit=1000',
+    '/api/bond-analysis/bonds?limit=1000&refresh=1&auto=1',
+  ]);
+  assert.deepStrictEqual(renderedPrices, [120, 130], '须先渲染缓存再自动更新为最新价');
+});
+
 const pass = tests.filter(item => item[0] === 'PASS').length;
 const fail = tests.filter(item => item[0] === 'FAIL').length;
 console.log('\n===== convertible-bond-list 测试汇总 =====');

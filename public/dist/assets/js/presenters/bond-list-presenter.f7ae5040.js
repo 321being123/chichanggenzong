@@ -159,8 +159,9 @@ function bondListResetAccount() {
 }
 window.bondListResetAccount = bondListResetAccount;
 
-async function loadBondList(forceRefresh, scheduledRead = false) {
+async function loadBondList(forceRefresh, scheduledRead = false, isAutoRefresh = false) {
   forceRefresh = Boolean(forceRefresh);
+  isAutoRefresh = Boolean(isAutoRefresh);
   var identity = bondListCurrentAuthIdentity();
   if (!forceRefresh && !scheduledRead && bondListState.loaded && Date.now() - bondListState.lastRefreshAt < BOND_LIST_REFRESH_MS) {
     if (identity && bondListState.prefLoadedFor !== identity) {
@@ -178,14 +179,15 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
   var seq = (bondListState.seq = (bondListState.seq || 0) + 1);
   bondListState.loading = true;
   bondListSetRefreshButton(true);
+  var triggerAutoRefresh = false;
   try {
-    var url = '/api/bond-analysis/bonds?limit=1000' + (forceRefresh ? '&refresh=1' : '');
+    var url = '/api/bond-analysis/bonds?limit=1000' + (forceRefresh ? ('&refresh=1' + (isAutoRefresh ? '&auto=1' : '')) : '');
     // 批次4：取数统一走 siteApi（View 不直接 fetch），错误与 JSON 解析由客户端归一。
     var needPref = Boolean(identity && bondListState.prefLoadedFor !== identity);
     var fetched = await Promise.all([
       window.siteApi.get(url, { cache: 'no-store' }),
       needPref ? fetchBondListFilterPreference(identity) : Promise.resolve({ applied: false }),
-      ensureHeldBondCodes(forceRefresh),
+      ensureHeldBondCodes(forceRefresh && !isAutoRefresh),
     ]);
     var result = fetched[0];
     var prefOutcome = fetched[1];
@@ -201,6 +203,9 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
     }
     bondListShowUpdated(data, forceRefresh);
     bondListApplyFilters();
+    // 2026-12-24 方案 A：首屏先秒开渲染本地缓存；交易时段且服务端判定共享缓存过期时，
+    // 自动复用同一受控刷新入口发起一次单飞共享刷新（带 auto=1 遵守 5 分钟冷却）。
+    triggerAutoRefresh = !forceRefresh && !isAutoRefresh && data && data.should_auto_refresh === true;
   } catch (error) {
     if (bondListState.seq !== seq) return;
     bondListShowError(error);
@@ -210,6 +215,9 @@ async function loadBondList(forceRefresh, scheduledRead = false) {
       bondListSetRefreshButton(false);
       bondListStartAutoRefresh();
     }
+  }
+  if (triggerAutoRefresh && bondListState.seq === seq) {
+    return loadBondList(true, false, true);
   }
 }
 

@@ -637,8 +637,8 @@ assert.strictEqual(validateJobDefinitionSources({
     }
     assert.deepStrictEqual(
       definitionList.filter(item => item.disabled).map(item => item.jobCode).sort(),
-      ['hk_ipo_enrichment', 'hk_ipo_postclose', 'hk_ipo_preopen'],
-      '退役任务只有三个已下线港股任务'
+      ['convertible_bond_quotes_refresh', 'hk_ipo_enrichment', 'hk_ipo_postclose', 'hk_ipo_preopen'],
+      '退役任务只有三个已下线港股任务及方案 A 下线的转债盘中定时刷新任务'
     );
   }
 

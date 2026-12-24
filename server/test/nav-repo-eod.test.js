@@ -151,29 +151,19 @@ const {loadCandidates}=require('../services/hkDailyCoverage');
       {mode:'repo_daily',skipDatasetPublication:true,publishDatasetCodes:[],ok:true}),
     /是交易日，不得跳过发布/,
   );
-  // 2026-12-24 回归：允许跳过发布的无数据集阶段（转债盘中共享刷新非交易窗口跳过、新股上市盘前提醒）
-  // 必须通过真实 Runner 返回形状 + publishJobDatasets 接缝，且其他阶段或非空清单仍被拒绝。
+  // 2026-12-24 方案 A 回归：convertible_bond_quotes_refresh 已停排（disabled: true）并移出跳过发布白名单，
+  // 门禁须拒绝其跳过请求；ipo_calendar_refresh/listing_reminders 仍允许交易日跳过。
+  const { getJobDefinition } = require('../services/jobDefinitions');
+  assert.strictEqual(getJobDefinition('convertible_bond_quotes_refresh').disabled, true, '转债盘中定时刷新任务必须已停排');
   const { runConvertibleBondQuotesRefresh } = require('../jobs/convertibleBondQuotesRefresh');
   const cbNonTrading = await runConvertibleBondQuotesRefresh('scheduled', { now: '2026-12-24T15:10:00+08:00' }, {
     getMarketState: async () => ({ market: 'CN', status: 'open', isTradingNow: false }),
   });
   assert.strictEqual(cbNonTrading.skipDatasetPublication, true);
   assert.deepStrictEqual(cbNonTrading.publishDatasetCodes, []);
-  assert.deepStrictEqual(await publishJobDatasets('convertible_bond_quotes_refresh', '2026-12-24', cbNonTrading), []);
-  const cbNoDate = await runConvertibleBondQuotesRefresh('scheduled', { now: '2026-12-24T10:00:00+08:00' }, {
-    getMarketState: async () => ({ market: 'CN', status: 'open', isTradingNow: true }),
-    loadDate: async () => null,
-  });
-  assert.deepStrictEqual(await publishJobDatasets('convertible_bond_quotes_refresh', '2026-12-24', cbNoDate), []);
-  const cbEmpty = await runConvertibleBondQuotesRefresh('scheduled', { now: '2026-12-24T10:00:00+08:00' }, {
-    getMarketState: async () => ({ market: 'CN', status: 'open', isTradingNow: true }),
-    loadDate: async () => '2026-12-23',
-    loadUniverse: async () => [],
-  });
-  assert.deepStrictEqual(await publishJobDatasets('convertible_bond_quotes_refresh', '2026-12-24', cbEmpty), []);
   await assert.rejects(
-    () => publishJobDatasets('convertible_bond_quotes_refresh', '2026-12-24', { ...cbNonTrading, publishDatasetCodes: ['bond_daily'] }),
-    /声明跳过发布却仍提交了发布清单/,
+    () => publishJobDatasets('convertible_bond_quotes_refresh', '2026-12-24', cbNonTrading),
+    /未登记可跳过发布/,
   );
   // ipo_calendar_refresh/listing_reminders 交易日跳过允许，但 core 阶段仍被拒绝。
   assert.deepStrictEqual(

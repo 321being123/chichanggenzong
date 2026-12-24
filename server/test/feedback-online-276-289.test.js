@@ -508,6 +508,7 @@ async function main() {
               return Date.parse(q.quote_time) > cutoff ? q : null;
             },
             stockMarketCode: (c) => c,
+            getBondQuoteAutoRefreshState: () => ({ coolingDown: false, inFlight: false }),
           };
         }
         if (id === './convertibleBondRedemptionService' || id === './convertibleBondCallStateService') {

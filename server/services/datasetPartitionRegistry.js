@@ -284,15 +284,12 @@ async function publishDatasetSnapshot(datasetCode, options = {}, executor = pool
 
 // 允许"本阶段无发布对象"的任务/阶段白名单：
 // - convertible_bond_universe_refresh/repo_daily：仅限历史休市日跳过（强制独立核验休市）；
-// - convertible_bond_quotes_refresh/core：仅刷新共享行情缓存，producesDatasets=[]，允许非交易时段/无基准日/空样本跳过；
 // - ipo_calendar_refresh/listing_reminders：仅派发盘前新股上市站内提醒，无数据集产出，允许交易日跳过。
+// （convertible_bond_quotes_refresh 已按 2026-12-24 方案 A 停排，改为列表按需共享刷新。）
 // 其他任务或阶段即使自报 skipDatasetPublication 也必须正常走发布门禁。
 const SKIP_PUBLICATION_CONTRACT = Object.freeze({
   convertible_bond_universe_refresh: Object.freeze({
     repo_daily: Object.freeze({ requireNonTradingDay: true }),
-  }),
-  convertible_bond_quotes_refresh: Object.freeze({
-    core: Object.freeze({ requireNonTradingDay: false }),
   }),
   ipo_calendar_refresh: Object.freeze({
     listing_reminders: Object.freeze({ requireNonTradingDay: false }),

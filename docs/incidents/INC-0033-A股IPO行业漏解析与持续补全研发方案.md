@@ -1,5 +1,7 @@
 # INC-0033：A 股 IPO 行业漏解析与持续补全研发方案
 
+> 2026-12-24 方案 A 核对（0.9.6.63）：`jobDefinitions.js` 仅停排 `convertible_bond_quotes_refresh`（`disabled: true`），不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。
+
 > 2026-12-24 后台告警热修（0.9.6.62）核对：`jobOrchestrator.js` 仅修正 `hasSkipped` + `skipDatasetPublication` 跳过收尾分流与无数据集成功阶段收尾状态，不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。
 
 > 2026-12-14 核对。北交所新股暂停已上线，两个公告阶段原槽续跑成功。范围见 [ADR-0004](../decisions/ADR-0004-A股IPO行业事实与PE口径隔离.md#决策)。

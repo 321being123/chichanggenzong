@@ -4,15 +4,59 @@ const { readCachedRealtimeQuotes, readRealtimeQuotes } = require('../dataAccess/
 const { canonicalizeSecurityCode } = require('./securityIdentity');
 const { isoDate, normalizeBondCode } = require('./convertibleBondAnalysisCore');
 
-async function readBondQuoteSnapshot(codes, { refresh = false } = {}) {
+const BOND_QUOTE_AUTO_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+let inFlightRefresh = null;
+let lastAutoRefreshAtMs = 0;
+
+function getBondQuoteAutoRefreshState(now = new Date()) {
+  const nowMs = now instanceof Date ? now.getTime() : (typeof now === 'number' ? now : Date.parse(now));
+  const coolingDown = Number.isFinite(nowMs)
+    && lastAutoRefreshAtMs > 0
+    && (nowMs - lastAutoRefreshAtMs) < BOND_QUOTE_AUTO_REFRESH_COOLDOWN_MS;
+  return {
+    inFlight: Boolean(inFlightRefresh),
+    lastAutoRefreshAtMs,
+    coolingDown,
+    cooldownMs: BOND_QUOTE_AUTO_REFRESH_COOLDOWN_MS,
+  };
+}
+
+function __resetBondQuoteRefreshStateForTest() {
+  inFlightRefresh = null;
+  lastAutoRefreshAtMs = 0;
+}
+
+// 2026-12-24 方案 A：公开共享可转债实时行情缓存按需刷新。
+// - refresh=false：纯读本地缓存（零外采）；
+// - refresh=true && auto=true：5 分钟冷却 + 进程内单飞锁，避免并发打开页面重复外采；
+// - refresh=true && auto=false（手动点击刷新）：复用单飞锁合并并发，不受自动冷却限制。
+async function readBondQuoteSnapshot(codes, { refresh = false, auto = false, now = new Date() } = {}) {
   const uniqueCodes = [...new Set(codes.filter(Boolean))];
   const cached = await readCachedRealtimeQuotes(uniqueCodes).catch(() => new Map());
   if (!refresh || !uniqueCodes.length) return { cached, fresh: new Map(), error: null };
+  const nowMs = now instanceof Date ? now.getTime() : (typeof now === 'number' ? now : Date.parse(now));
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  if (inFlightRefresh) {
+    try {
+      const fresh = await inFlightRefresh;
+      return { cached, fresh, error: null, coalesced: true };
+    } catch (error) {
+      return { cached, fresh: new Map(), error, coalesced: true };
+    }
+  }
+  if (auto && lastAutoRefreshAtMs > 0 && (safeNowMs - lastAutoRefreshAtMs) < BOND_QUOTE_AUTO_REFRESH_COOLDOWN_MS) {
+    return { cached, fresh: new Map(), error: null, skippedByCooldown: true };
+  }
+  const request = readRealtimeQuotes({ codes: uniqueCodes, force: true });
+  inFlightRefresh = request;
   try {
-    const fresh = await readRealtimeQuotes({ codes: uniqueCodes, force: true });
+    const fresh = await request;
+    lastAutoRefreshAtMs = safeNowMs;
     return { cached, fresh, error: null };
   } catch (error) {
     return { cached, fresh: new Map(), error };
+  } finally {
+    if (inFlightRefresh === request) inFlightRefresh = null;
   }
 }
 
@@ -67,4 +111,12 @@ async function attachBondMarketQuotes(rows, closeDate, { includeStock = false, n
   });
 }
 
-module.exports = { readBondQuoteSnapshot, selectBondMarketQuote, stockMarketCode, attachBondMarketQuotes };
+module.exports = {
+  BOND_QUOTE_AUTO_REFRESH_COOLDOWN_MS,
+  getBondQuoteAutoRefreshState,
+  __resetBondQuoteRefreshStateForTest,
+  readBondQuoteSnapshot,
+  selectBondMarketQuote,
+  stockMarketCode,
+  attachBondMarketQuotes,
+};

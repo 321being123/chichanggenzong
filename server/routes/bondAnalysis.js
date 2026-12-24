@@ -76,7 +76,8 @@ router.get('/bonds', asyncHandler(async (req, res) => {
   }
   const tradeDate = requestedDate || null;
   const refreshQuotes = !requestedDate && ['1', 'true', 'yes'].includes(String(req.query.refresh || '').toLowerCase());
-  const result = await getBondList({ tradeDate, query, limit: req.query.limit, refreshQuotes });
+  const autoRefresh = refreshQuotes && ['1', 'true', 'yes'].includes(String(req.query.auto || '').toLowerCase());
+  const result = await getBondList({ tradeDate, query, limit: req.query.limit, refreshQuotes, autoRefresh });
   res.json(result);
 }));
 

@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 // 实时报价属于「行情数据集」：经数据层中立需求接口取，服务不直接依赖供应商适配层。
-const { readBondQuoteSnapshot, selectBondMarketQuote, stockMarketCode } = require('./convertibleBondQuotes');
+const { readBondQuoteSnapshot, selectBondMarketQuote, stockMarketCode, getBondQuoteAutoRefreshState } = require('./convertibleBondQuotes');
 const { todayChangeOf } = require('../domain/quoteFreshness');
 const { getLatestReadablePartition } = require('./datasetPartitions');
 const { getLatestCallStateMap } = require('./convertibleBondRedemptionService');
@@ -102,9 +102,39 @@ function withIntradayQuotes(row, quotes, now = new Date()) {
   };
 }
 
-async function loadIntradayContext(universe, force = false, now = new Date()) {
+// 2026-12-24 方案 A：判断是否应在本次打开页面时自动触发一次共享实时行情刷新。
+// 仅在 A 股交易时段（含 11:30–11:35 午休初段与 15:00–15:05 收盘初段）、不在 5 分钟冷却内，
+// 且当前共享缓存尚无 5 分钟内新鲜行情时返回 true；其余时段（盘前/晚上/周末/节假日）一律返回 false。
+function shouldAutoRefreshBondQuotes({
+  marketState, now = new Date(), totalCount = 0,
+  realtimeCount = 0, lunchLastCount = 0, closeCount = 0,
+  delayedCount = 0, missingOrDailyCount = 0, latestQuoteMs = null,
+  autoRefreshState = null,
+} = {}) {
+  if (!totalCount || !marketState || marketState.status !== 'open') return false;
+  const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (!Number.isFinite(nowMs)) return false;
+  const hhmm = new Date(nowMs).toLocaleTimeString('en-GB', { timeZone: 'Asia/Shanghai', hour12: false }).slice(0, 5);
+  const inTrading = marketState.isTradingNow === true;
+  const inLunchEdge = hhmm >= '11:30' && hhmm <= '11:35';
+  const inCloseEdge = hhmm >= '15:00' && hhmm <= '15:05';
+  if (!inTrading && !inLunchEdge && !inCloseEdge) return false;
+  const state = autoRefreshState || getBondQuoteAutoRefreshState(nowMs);
+  if (state && (state.coolingDown || state.inFlight)) return false;
+  const hasRecentFreshBatch = Number.isFinite(latestQuoteMs) && (nowMs - latestQuoteMs) <= BOND_QUOTE_MAX_AGE_MS;
+  if (inTrading && realtimeCount > 0 && hasRecentFreshBatch) return false;
+  if (inLunchEdge && lunchLastCount > 0 && hasRecentFreshBatch) return false;
+  if (inCloseEdge && closeCount > 0 && hasRecentFreshBatch) return false;
+  return Boolean(
+    (inTrading && (realtimeCount === 0 || delayedCount > 0 || missingOrDailyCount > 0))
+    || (inLunchEdge && (lunchLastCount === 0 || delayedCount > 0 || missingOrDailyCount > 0))
+    || (inCloseEdge && (closeCount === 0 || delayedCount > 0 || missingOrDailyCount > 0))
+  );
+}
+
+async function loadIntradayContext(universe, force = false, now = new Date(), autoRefresh = false) {
   const codes = universe.flatMap(row => [row.canonical_code, row.stock_code]).filter(Boolean);
-  const quotes = await readBondQuoteSnapshot(codes, { refresh: force });
+  const quotes = await readBondQuoteSnapshot(codes, { refresh: force, auto: autoRefresh, now });
   const { error } = quotes;
   const liveRows = universe.map(row => withIntradayQuotes(row, quotes, now));
   const pricedRows = liveRows.filter(item => item.live).map(item => item.row);
@@ -426,7 +456,7 @@ async function resolveHistoricalMinMap(universe, metrics, date) {
   return histMinMap;
 }
 
-async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false, now: nowInput = null } = {}) {
+async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false, autoRefresh = false, now: nowInput = null } = {}) {
   const [readablePartition, publishedDate] = await Promise.all([
     tradeDate ? null : getLatestReadablePartition('bond_daily', 'CN'),
     tradeDate ? null : latestPublishedTradeDate(),
@@ -448,7 +478,7 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   const shouldRefreshQuotes = refreshQuotes && !tradeDate;
   const intraday = tradeDate
     ? { rows: [], liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() }
-    : await loadIntradayContext(universe, shouldRefreshQuotes, now);
+    : await loadIntradayContext(universe, shouldRefreshQuotes, now, autoRefresh);
   const intradayRows = new Map(intraday.rows.map(item => [String(item.row.instrument_id), item]));
   const futureDatesByTradeDate = intraday.liveCount ? buildFutureDatesCache(universe) : new Map();
   const q = String(query || '').trim().toLowerCase();
@@ -588,12 +618,24 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   const validNowCount = realtimeCount + lunchLastCount + closeCount;
   const latest = bondQuoteCount ? now.toISOString()
     : metricRows.reduce((maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate, null);
-  const quoteTimes = intraday.rows.map(item => item.bondQuote)
+  const quoteTimeMsList = intraday.rows.map(item => item.bondQuote)
     .filter(Boolean)
     .map(quote => Date.parse(quote.quote_time))
     .filter(ms => Number.isFinite(ms) && ms <= now.getTime() + 60 * 1000)
-    .sort((a, b) => a - b)
-    .map(ms => new Date(ms).toISOString());
+    .sort((a, b) => a - b);
+  const quoteTimes = quoteTimeMsList.map(ms => new Date(ms).toISOString());
+  const latestQuoteMs = quoteTimeMsList.length ? quoteTimeMsList[quoteTimeMsList.length - 1] : null;
+  const shouldAutoRefresh = !tradeDate && !shouldRefreshQuotes && shouldAutoRefreshBondQuotes({
+    marketState: cnMarketState,
+    now,
+    totalCount,
+    realtimeCount,
+    lunchLastCount,
+    closeCount,
+    delayedCount,
+    missingOrDailyCount,
+    latestQuoteMs,
+  });
   let quoteStatus = 'daily';
   if (intraday.error) quoteStatus = 'partial';
   else if (bondQuoteCount > 0) {
@@ -620,7 +662,8 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     quote_missing_count: freshnessCounts.missing,
     quote_time: quoteTimes.length ? quoteTimes[quoteTimes.length - 1] : null,
     quote_min_time: quoteTimes.length ? quoteTimes[0] : null,
+    should_auto_refresh: shouldAutoRefresh,
   };
 }
 
-module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, classifyBondQuoteFreshness, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };
+module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, classifyBondQuoteFreshness, shouldAutoRefreshBondQuotes, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };

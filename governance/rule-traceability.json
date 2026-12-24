@@ -6616,6 +6616,10 @@
         {
           "file": "server/test/nav-repo-eod.test.js",
           "pattern": "转债非交易时段跳过不得误判为占用锁延后"
+        },
+        {
+          "file": "server/test/convertible-bond-list.test.js",
+          "pattern": "方案A：readBondQuoteSnapshot 并发单飞合并"
         }
       ],
       "owner": "WorkBuddy",

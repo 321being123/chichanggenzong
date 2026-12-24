@@ -23,7 +23,7 @@ INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_cod
 VALUES
   ('601198.SH','东兴证券','stock','CN','SSE','CNY','listed'),
   ('601995.SH','中金公司','stock','CN','SSE','CNY','listed'),
-  ('600000.SH','测试正股','stock','CN','SSE','CNY','listed')
+  ('600000.SH','浦发银行','stock','CN','SSE','CNY','listed')
 ON CONFLICT(canonical_code) DO NOTHING;
 
 -- 可转债主档：list_date 留空表示「尚未确知上市日」，

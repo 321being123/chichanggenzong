@@ -58,13 +58,13 @@ async function cleanup() {
   await pool.query('DELETE FROM users WHERE username=$1', [USER]);
 }
 
-async function seed(positionPrice) {
+async function seed(positionPrice, name = '浦发银行') {
   await pool.query('DELETE FROM daily_prices WHERE username=$1', [USER]);
   await pool.query('DELETE FROM positions WHERE username=$1', [USER]);
   await pool.query(
     `INSERT INTO positions (id, username, account_name, account_id, code, name, price, quantity, cost, type, subtype)
-     VALUES ($1,$2,$3,$4,'600000','测试证券',$5,100,5,'股权','沪市')`,
-    [crypto.randomUUID(), USER, ACCOUNT, ACCOUNT_ID, positionPrice]
+     VALUES ($1,$2,$3,$4,'600000',$5,$6,100,5,'股权','沪市')`,
+    [crypto.randomUUID(), USER, ACCOUNT, ACCOUNT_ID, name, positionPrice]
   );
 }
 
@@ -132,6 +132,14 @@ async function main() {
   assert.ok(String(unverifiedRow[3]).includes('未确认'), '未确认价格必须在导出里标注');
   assert.strictEqual(unverifiedRow[5], null, '未确认价格不得输出市值');
   assert.strictEqual(unverifiedRow[6], null, '未确认价格不得输出比例');
+
+  // 1b-conflict. 名称与主档 600000.SH（浦发银行）不符时，即便存在兼容持仓价也不得采纳，必须标为 identity_conflict。
+  await seed(12, '测试证券');
+  const nameMismatch = await loadAccountData(USER, ACCOUNT);
+  const mismatchPosition = nameMismatch.positions.find(position => position.code === '600000');
+  assert.strictEqual(nameMismatch.totalAssetComplete, false, '名称冲突不得构成完整估值');
+  assert.strictEqual(mismatchPosition.price, null, '名称冲突不得回退兼容持仓价');
+  assert.strictEqual(mismatchPosition.priceMissingReason, 'identity_conflict', '名称冲突必须标为 identity_conflict');
 
   // 1c. 明确退市债：本账户保留的 2.362 是当前有效估值，压过 legacy_unverified 旧日价；
   // 质量单独计数，导出允许输出市值与比例，且不回写 daily_prices。

@@ -1101,15 +1101,19 @@ function renderPositionsTable(targetId, limit) {
     const subtypeLabel = posSubtypeOf(p);
     const subtypeTag = getSubtypeTag(subtypeLabel);
 
-    // 判断行情数据状态
-    //   priceChangeMap[p.code] === undefined → 完全没有获取过（显示 ⟳）
-    //   priceChangeMap[p.code] === null     → 有缓存价格但无实时涨跌（灰色显示）
-    //   priceChangeMap[p.code] !== null     → 有实时行情数据（红/绿着色）
-    var todayChange = getPositionTodayChange(p);
-    var hasRealTime = todayChange !== undefined && todayChange !== null;
+    // F-04/F-09：身份冲突优先级最高，且按具体原因区分文案（名称冲突 / 主档缺失 / 身份待确认）。
+    var IDENTITY_MISSING_LABELS = {
+      identity_conflict: { title: '持仓名称与主档不一致，请编辑核对名称', aria: '身份冲突，名称与主档不一致', note: '名称与主档不一致' },
+      identity_master_missing: { title: '暂无对应市场证券主档资料，暂不计价', aria: '暂无对应市场证券资料', note: '暂无对应市场证券资料' },
+      identity_ambiguous: { title: '存在多条候选证券，身份待确认', aria: '证券身份待确认', note: '证券身份待确认' },
+    };
     var hasCachedPrice = p.price != null && p.price > 0;
+    var identityMeta = !hasCachedPrice ? (IDENTITY_MISSING_LABELS[p.priceMissingReason] || null) : null;
+    var isIdentityConflict = Boolean(identityMeta);
+    var todayChange = isIdentityConflict ? null : getPositionTodayChange(p);
+    var hasRealTime = !isIdentityConflict && todayChange !== undefined && todayChange !== null;
 
-    var priceClass = getPositionTrendClass(priceChangeMap[p.code], hasCachedPrice && hasRealTime);
+    var priceClass = isIdentityConflict ? 'muted-cell' : getPositionTrendClass(priceChangeMap[p.code], hasCachedPrice && hasRealTime);
     var chgClass = 'muted-cell';
     var chgText = '-';
     if (hasRealTime) {
@@ -1120,12 +1124,14 @@ function renderPositionsTable(targetId, limit) {
         : '--';
     }
 
-    // 价格显示：有缓存价就显示，无任何数据才显示 ⟳（审查 U-6：状态不依赖悬停，补可见短文案）
+    // 价格显示：有缓存价就显示，身份冲突给出明确核对提示，其余无任何数据才显示 ⟳（审查 U-6：状态不依赖悬停，补可见短文案）
     var priceCurrency = marketLabel === '港股' ? 'HK$' : (marketLabel === '美股' ? 'US$' : '¥');
     var priceDisplay = hasCachedPrice
       ? priceCurrency + Number(p.price).toFixed(3)
-      : '<span class="muted-cell" title="无价格数据" aria-label="无价格数据">⟳ 无价</span>';
-    // 2026-11-22（#42）& #311：明确标识午间休市、收盘待确认、今日收盘与行情暂不可用。
+      : (isIdentityConflict
+        ? '<span class="muted-cell pos-price-conflict" title="' + valuationEsc(identityMeta.title) + '" aria-label="' + valuationEsc(identityMeta.aria) + '">⚠ 待核对</span>'
+        : '<span class="muted-cell" title="无价格数据" aria-label="无价格数据">⟳ 无价</span>');
+    // 2026-11-22（#42）& #311：明确标识午间休市、收盘待确认、今日收盘、身份冲突与行情暂不可用。
     var priceNoteDate = hasCachedPrice ? valuationSafeDate(p.priceTradeDate) : '';
     var closeStatus = p.closeConfirmationStatus;
     var priceKind = p.priceKind;
@@ -1136,7 +1142,10 @@ function renderPositionsTable(targetId, limit) {
     var closeNoteClass = ['intraday_quote_pending', 'close_updating', 'close_price_missing'].includes(closeStatus) ? ' pos-price-note-neutral' : '';
     var stageNote = '';
     var stageNoteClass = ' pos-price-note-neutral';
-    if (hasCachedPrice) {
+    if (isIdentityConflict) {
+      stageNote = identityMeta.note;
+      stageNoteClass = '';
+    } else if (hasCachedPrice) {
       if (priceKind === 'intraday_last') {
         stageNote = '午间休市';
       } else if (priceKind === 'after_close_pending') {
@@ -1151,15 +1160,19 @@ function renderPositionsTable(targetId, limit) {
       ? '<small class="pos-price-note' + stageNoteClass + '">' + priceNoteDate +
         (priceNoteDate ? ' ' : '') + valuationEsc(stageNote) + '</small>'
       : '';
-    var chgDisplay = hasRealTime
-      ? chgText
-      : (hasCachedPrice ? '<span class="muted-cell">--</span>' : '<span class="muted-cell data-pending" title="无涨跌数据" aria-label="无涨跌数据">⟳ 无跌</span>');
-    var todayProfit = getTodayProfit(p);
+    var chgDisplay = isIdentityConflict
+      ? '<span class="muted-cell">--</span>'
+      : (hasRealTime
+        ? chgText
+        : (hasCachedPrice ? '<span class="muted-cell">--</span>' : '<span class="muted-cell data-pending" title="无涨跌数据" aria-label="无涨跌数据">⟳ 无跌</span>'));
+    var todayProfit = isIdentityConflict ? null : getTodayProfit(p);
     var displayedProfit = todayProfit == null ? null : Number(todayProfit.toFixed(2));
     var todayProfitDisplay = todayProfit == null
       ? '<span class="muted-cell">--</span>'
       : (displayedProfit > 0 ? '+' : '') + fmt(displayedProfit);
-    var todayProfitClass = getPositionTrendClass(displayedProfit, todayProfit != null, true);
+    var todayProfitClass = isIdentityConflict ? 'muted-cell' : getPositionTrendClass(displayedProfit, todayProfit != null, true);
+    var mvDisplay = isIdentityConflict ? '<span class="muted-cell">--</span>' : fmt(mv);
+    var pctDisplay = isIdentityConflict ? '<span class="muted-cell">--</span>' : (pct + '%');
 
     html += '<tr>' +
       '<td class="pos-index-cell muted-cell">' + (idx + 1) + '</td>' +
@@ -1169,8 +1182,8 @@ function renderPositionsTable(targetId, limit) {
       '<td class="text-right ' + chgClass + '">' + chgDisplay + '</td>' +
       '<td class="' + todayProfitClass + '">' + todayProfitDisplay + '</td>' +
       '<td class="text-right">' + (p.quantity != null ? fmtQty(p.quantity) : 0) + '</td>' +
-      '<td class="text-right num">' + fmt(mv) + '</td>' +
-      '<td class="text-right">' + pct + '%</td>' +
+      '<td class="text-right num">' + mvDisplay + '</td>' +
+      '<td class="text-right">' + pctDisplay + '</td>' +
       '<td>' + typeTag + '</td>' +
       '<td>' + marketTag + '</td>' +
       '<td>' + subtypeTag + '</td>' +

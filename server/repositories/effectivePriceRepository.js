@@ -11,10 +11,10 @@ const { pool } = require('../db/connection');
 async function listRecentDailyPriceCandidates(params, client = pool) {
   const [username, codes, upperDate, privateSources, dateWindow] = params;
   return client.query(
-    `SELECT code, market, to_char(price_date, 'YYYY-MM-DD') AS date, price::float8 AS price, username, account_name,
+    `SELECT code, name, market, to_char(price_date, 'YYYY-MM-DD') AS date, price::float8 AS price, username, account_name,
             quality, is_final, source, quote_at, revision, evidence
        FROM (
-         SELECT code, market, price_date, price, username, account_name, quality, is_final, source, quote_at, revision, evidence,
+         SELECT code, name, market, price_date, price, username, account_name, quality, is_final, source, quote_at, revision, evidence,
                 DENSE_RANK() OVER (PARTITION BY market, code ORDER BY price_date DESC) AS date_rank
            FROM daily_prices
           WHERE code = ANY($2::text[])

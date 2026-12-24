@@ -71,16 +71,16 @@ async function cleanup() {
 
     // 账户 B：沿用净值写入基准夹具（导入锚点 + 历史两条 + 收盘证据）。
     await pool.query(`INSERT INTO positions(id,username,account_name,code,name,quantity,price,cost,type,subtype)
-      VALUES('nav-b-sh',$1,$2,'600000','测试证券',10,12,10,'股权','沪市')`, [U, B]);
+      VALUES('nav-b-sh',$1,$2,'600000','浦发银行',10,12,10,'股权','沪市')`, [U, B]);
     await pool.query(`INSERT INTO nav_history(username,account_name,nav_date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
       VALUES($1,$2,'2026-09-22',2,200,100,1,'2026-09-22T07:00:00Z','imported',100,true,100,100,100),
             ($1,$2,'2026-09-23',2.04,200,100,1,'2026-09-23T07:00:00Z','legacy',0,false,NULL,NULL,NULL)`, [U, B]);
     await pool.query(`INSERT INTO nav_position_snapshots(snapshot_id,username,account_name,snapshot_date,instrument_code,quantity,price,quote_currency,fx_rate_to_cny,market_value_cny,source)
       VALUES('perf-nav-anchor',$1,$2,'2026-09-22','600000',10,10,'CNY',1,100,'manual_reconciliation')`, [U, B]);
     await pool.query(`INSERT INTO daily_prices(username,account_name,price_date,code,name,price,quality,is_final,source,market)
-      VALUES($1,$2,'2026-09-22','600000','测试证券',10,'confirmed',true,'test_close','CN'),
-             ($1,$2,'2026-09-23','600000','测试证券',11,'confirmed',true,'test_close','CN'),
-             ($1,$2,'2026-09-24','600000','测试证券',12,'confirmed',true,'test_close','CN')`, [U, B]);
+      VALUES($1,$2,'2026-09-22','600000','浦发银行',10,'confirmed',true,'test_close','CN'),
+             ($1,$2,'2026-09-23','600000','浦发银行',11,'confirmed',true,'test_close','CN'),
+             ($1,$2,'2026-09-24','600000','浦发银行',12,'confirmed',true,'test_close','CN')`, [U, B]);
 
     // 行情外部调用替换为离线夹具，避免测试触达外网。
     const marketService = require('../services/market');

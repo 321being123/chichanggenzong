@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const repository = require('../repositories/effectivePriceRepository');
 const { getMarketState } = require('./marketState');
 const classifyCode = require('../../public/js/code-classify');
-const { canonicalizeSecurityCode } = require('./securityIdentity');
+const { canonicalizeSecurityCode, normalizeNameText, normalizeInstrumentName, isInvalidNormalizedName, isCrossScriptNamePair, filterTrustedCorroboratedNames, namesCompatible: sharedNamesCompatible } = require('./securityIdentity');
 const { isDelistedBond } = require('../domain/delistedBond');
 
 const POLICY_VERSION = 'effective-price-v2';
@@ -160,7 +160,7 @@ function exchangeOfCodeShape(rawCode, rawName) {
 }
 
 function normalizedNameKey(value) {
-  return String(value == null ? '' : value).trim().replace(/\s+/g, '').toUpperCase();
+  return normalizeNameText(value);
 }
 
 function assetClassHintOf(subject) {
@@ -267,30 +267,67 @@ function buildInstrumentIndex(rows) {
 }
 
 function namesCompatible(a, b) {
-  const na = normalizedNameKey(a);
-  const nb = normalizedNameKey(b);
-  if (!na || !nb) return true;
-  return na === nb || na.includes(nb) || nb.includes(na);
+  return sharedNamesCompatible(a, b);
 }
 
-function resolveSubjectIdentity(subject, instruments) {
+// F-11：复用 securityIdentity.isCrossScriptNamePair / filterTrustedCorroboratedNames 单一规则。
+
+// F-12：判断非空输入是否混合了多个不同证券名称（如「天能动力岳阳兴长」/「天能動力/岳陽興長」）。
+// 仅当同一份名称同时非精确命中 2 个以上不同规范名候选时才判混写歧义，绝不误伤携带脏 ID 的合法单名持仓。
+function isMixedCandidateName(rawName, candidates) {
+  const normSubj = normalizeInstrumentName(rawName);
+  if (!normSubj || !Array.isArray(candidates) || candidates.length < 2) return false;
+  const matching = candidates.filter(cand => namesCompatible(rawName, cand.name));
+  const uniqueNames = new Set(matching.map(cand => normalizeInstrumentName(cand.name)).filter(Boolean));
+  if (uniqueNames.size <= 1) return false;
+  return !matching.some(cand => normalizeInstrumentName(cand.name) === normSubj);
+}
+
+function nameMatchesWithAlias(rawSubjectName, inst, options = {}) {
+  if (namesCompatible(rawSubjectName, inst && inst.name)) return true;
+  if (!isCrossScriptNamePair(rawSubjectName, inst && inst.name)) return false;
+  const aliases = Array.isArray(options.corroboratedNames)
+    ? options.corroboratedNames.map(v => String(v == null ? '' : v).trim()).filter(Boolean)
+    : [];
+  if (!aliases.length) return false;
+  return aliases.some(alias => namesCompatible(rawSubjectName, alias));
+}
+
+function resolveSubjectIdentity(subject, instruments, options = {}) {
   const rawCode = String(subject && subject.code || '').trim();
   const digits = rawCode.replace(/\D/g, '');
   if (!digits) return null;
   const market = normalizeMarket(subject && subject.market);
+  // F-08：五位港股与六位补零代码双向扩展候选（不仅限 market==='HK'），
+  // 防止「000819 标为深市却填了天能动力」跳过跨市场候选而误取岳阳兴长报价。
   const variants = new Set([digits]);
-  if (market === 'HK') {
-    if (digits.length === 5) variants.add(digits.padStart(6, '0'));
-    if (digits.length === 6 && digits.startsWith('0')) variants.add(digits.slice(-5));
-  }
+  if (digits.length === 5) variants.add(digits.padStart(6, '0'));
+  if (digits.length === 6 && digits.startsWith('0')) variants.add(digits.slice(-5));
+  const rawSubjectName = subject && subject.name;
+  const invalidSubjectName = isInvalidNormalizedName(rawSubjectName);
   const exchange = subjectExchangeOf(subject);
   const assetHint = assetClassHintOf(subject);
   const explicitToken = exchangeTokenOfCode(rawCode);
   const declaredInstrumentId = subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())
     ? String(subject.instrumentId).trim() : null;
 
-  // 1) F-01：优先使用统一证券 ID，但必须同时校验证券代码、显式交易所后缀、
-  // 市场归属（CN/HK）、资产类别与证券名称无冲突；任一冲突即拒绝采纳该脏 ID 并回到候选消歧。
+  const candidates = instruments.filter(inst => variants.has(inst.digits));
+  // F-07/F-12：无效名称（ST/退/港股/N/C）与混合名称歧义检查必须置于所有成功返回路径（含 ID 优先分支）之前。
+  if (invalidSubjectName) {
+    return {
+      unresolved: true, conflict: 'name_mismatch', instrumentId: null, canonicalCode: null,
+      exchange, assetClass: assetHint, identifiers: [], digits,
+    };
+  }
+  if (isMixedCandidateName(rawSubjectName, candidates)) {
+    return {
+      unresolved: true, conflict: 'identity_ambiguous', instrumentId: null, canonicalCode: null,
+      exchange, assetClass: assetHint, identifiers: [], digits,
+    };
+  }
+
+  // 1) F-01/F-11/F-12：优先使用统一证券 ID，但必须同时校验证券代码、显式交易所后缀、
+  // 市场归属（CN/HK）、资产类别与证券名称/跨语种可信别名无冲突；任一冲突即拒绝采纳该脏 ID 并回到候选消歧。
   if (declaredInstrumentId) {
     const byId = instruments.filter(inst => String(inst.instrumentId) === declaredInstrumentId);
     if (byId.length === 1) {
@@ -300,7 +337,7 @@ function resolveSubjectIdentity(subject, instruments) {
         || (inst.exchange === 'hk' && (instDigits === digits.slice(-5) || instDigits.padStart(6, '0') === digits));
       const tokenOk = !explicitToken || explicitToken === inst.exchange;
       const assetOk = assetClassAllowed(inst.assetClass, assetHint);
-      const nameOk = namesCompatible(subject && subject.name, inst.name);
+      const nameOk = nameMatchesWithAlias(rawSubjectName, inst, options);
       const isHkInst = inst.exchange === 'hk';
       const marketFamilyOk = !market || (market === 'HK') === isHkInst;
       const shapeExchange = exchangeOfCodeShape(rawCode, subject && subject.name);
@@ -312,14 +349,13 @@ function resolveSubjectIdentity(subject, instruments) {
           name: inst.name || null,
           exchange: inst.exchange || exchange, assetClass: inst.assetClass || assetHint,
           identifiers: inst.identifiers, digits: inst.digits || digits, verified: true,
-          ambiguousCode: instruments.filter(cand => variants.has(cand.digits)).length > 1,
+          ambiguousCode: candidates.length > 1,
           labelCorrected: Boolean(exchange && inst.exchange && exchange !== inst.exchange),
         };
       }
     }
   }
 
-  const candidates = instruments.filter(inst => variants.has(inst.digits));
   if (!candidates.length) {
     if (!exchange) return { unresolved: true, exchange: null, assetClass: assetHint, identifiers: [], digits };
     return { instrumentId: null, canonicalCode: null, exchange, assetClass: assetHint, identifiers: [], digits, verified: false };
@@ -336,10 +372,16 @@ function resolveSubjectIdentity(subject, instruments) {
   }
   if (matched.length === 1) {
     const inst = matched[0];
-    // F-01：当数字代码在主档存在多候选（如 000001.SZ 股票 vs 000001.SH 指数）时，即使市场筛选后仅剩一条，
-    // 也必须再次校验名称兼容性，严禁将「平安银行（错标沪市）」绑到「上证指数」；
-    // 唯一无歧义的单候选证券（如股票更名或用户简称）不因名称差异误判冲突。
-    if (candidates.length > 1 && !namesCompatible(subject && subject.name, inst.name)) {
+    // F-12：再次核对混合名称歧义（无 ID 路径）。
+    if (isMixedCandidateName(rawSubjectName, candidates)) {
+      return {
+        unresolved: true, conflict: 'identity_ambiguous', instrumentId: null, canonicalCode: null,
+        exchange, assetClass: assetHint, identifiers: [], digits,
+      };
+    }
+    // F-01/F-08/F-11：无论单候选还是多候选，只要调用方提供了非空名称，就必须与主档名称或同代码可信跨语种别名兼容；
+    // 防止单侧主档缺失时冒名证券错误取价，同时放行 07489.HK「岚图汽车」vs 英文主档「VOYAH ...」的佐证场景。
+    if (!nameMatchesWithAlias(rawSubjectName, inst, options)) {
       return {
         unresolved: true, conflict: 'name_mismatch', instrumentId: null, canonicalCode: null,
         exchange, assetClass: assetHint, identifiers: [], digits,
@@ -373,6 +415,21 @@ function resolveSubjectIdentity(subject, instruments) {
         labelCorrected: true,
       };
     }
+  }
+  // F-02/F-09：主档仅命中异市场候选、缺少本市场主档（如仅有 000819.SZ 而缺 00819.HK）时显式标 missing_market_master，
+  // 禁止后续日价兜底冒充确认价，并让前端提示“暂无对应市场证券资料”而非误导用户改名。
+  if (exchange && candidates.some(cand => (cand.exchange === 'hk') !== (exchange === 'hk'))) {
+    return {
+      unresolved: true, conflict: 'missing_market_master', instrumentId: null, canonicalCode: null,
+      exchange, assetClass: assetHint, identifiers: [], digits,
+    };
+  }
+  // 主档存在多个无法唯一确认的候选时显式标 identity_ambiguous。
+  if (matched.length > 1) {
+    return {
+      unresolved: true, conflict: 'identity_ambiguous', instrumentId: null, canonicalCode: null,
+      exchange, assetClass: assetHint, identifiers: [], digits,
+    };
   }
   // 主档存在同码候选但无法唯一确认（或提示与主档冲突）：停止采用行情缓存，避免猜成指数或其他证券。
   return { unresolved: true, instrumentId: null, canonicalCode: null, exchange, assetClass: assetHint, identifiers: [], digits };
@@ -411,7 +468,7 @@ function exchangeOfQuoteRow(row) {
   return exchangeOfCodeShape(row && row.code, row && row.name);
 }
 
-function cacheRowMatchesIdentity(row, identity, market) {
+function cacheRowMatchesIdentity(row, identity, market, subjectName) {
   if (!identity || identity.unresolved) return false;
   const rowExchange = exchangeOfQuoteRow(row);
   if (identity.exchange && rowExchange && identity.exchange !== rowExchange) return false;
@@ -421,10 +478,35 @@ function cacheRowMatchesIdentity(row, identity, market) {
     const expected = identityExpectedSymbols(identity, row.source);
     if (expected.size && !expected.has(symbol.toUpperCase())) return false;
   }
+  if (row && row.name && subjectName && !namesCompatible(subjectName, row.name)) return false;
   return normalizeMarket(row && row.market) === market;
 }
 
-async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
+function collectCorroboratedNamesForSubject(subject, cacheRows, dailyRows) {
+  const market = normalizeMarket(subject && subject.market);
+  const isHk = market === 'HK';
+  const variants = codeVariants(subject.code, isHk);
+  const exchange = subjectExchangeOf(subject);
+  const rawNames = [];
+  for (const row of cacheRows || []) {
+    if (!row || !row.name || !variants.includes(String(row.code))) continue;
+    if (normalizeMarket(row.market) !== market) continue;
+    const rowEx = exchangeOfQuoteRow(row);
+    if (exchange && rowEx && exchange !== rowEx) continue;
+    rawNames.push(String(row.name).trim());
+  }
+  for (const row of dailyRows || []) {
+    if (!row || !row.name || !variants.includes(String(row.code))) continue;
+    if (dailyRowMarketOf(row) !== market) continue;
+    if (PRIVATE_SOURCES.includes(String(row.source || ''))) continue;
+    // F-08/F-11：仅已确认终盘日价名称可作跨语种可信别名佐证，禁止未确认/候选/过期旧价背书。
+    if (row.quality !== 'confirmed' || row.is_final !== true) continue;
+    rawNames.push(String(row.name).trim());
+  }
+  return filterTrustedCorroboratedNames(rawNames);
+}
+
+async function loadSubjectIdentities(subjects, asOf, query, clientLike, cacheRows = [], dailyRows = []) {
   const map = new Map();
   if (!subjects.length) return map;
   let instruments = [];
@@ -440,10 +522,9 @@ async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
       }
       if (!rawDigits) continue;
       digits.add(rawDigits);
-      if (normalizeMarket(subject.market) === 'HK') {
-        if (rawDigits.length === 5) digits.add(rawDigits.padStart(6, '0'));
-        if (rawDigits.length === 6 && rawDigits.startsWith('0')) digits.add(rawDigits.slice(-5));
-      }
+      // F-08：双向扩展 5 位港股与 6 位前导零代码，确保标为深市/沪市的补零代码也能查到对应港股主档。
+      if (rawDigits.length === 5) digits.add(rawDigits.padStart(6, '0'));
+      if (rawDigits.length === 6 && rawDigits.startsWith('0')) digits.add(rawDigits.slice(-5));
       if (/^\d{5,6}\.(SH|SZ|BJ|HK)$/.test(code.toUpperCase())) canonicalCodes.add(code.toUpperCase());
     }
     if (digits.size || canonicalCodes.size || instrumentIds.size) {
@@ -455,7 +536,8 @@ async function loadSubjectIdentities(subjects, asOf, query, clientLike) {
   for (const subject of subjects) {
     const key = subject._key || priceKey(subject.market, subject.code);
     if (!key) continue;
-    map.set(key, resolveSubjectIdentity(subject, instruments));
+    const corroboratedNames = collectCorroboratedNamesForSubject(subject, cacheRows, dailyRows);
+    map.set(key, resolveSubjectIdentity(subject, instruments, { corroboratedNames }));
   }
   return map;
 }
@@ -596,8 +678,6 @@ async function resolveEffectivePrices(options = {}) {
 
   // 仓储层接受外层事务连接；调用方传入的是 SQL 执行器，这里包一层保持同一事务快照。
   const clientLike = query ? { query } : undefined;
-  const identityByKey = await loadSubjectIdentities(subjects, asOf, query, clientLike);
-
   const lookupCodes = new Set();
   for (const subject of subjects) {
     codeVariants(subject.code, subject.market === 'HK').forEach(code => lookupCodes.add(code));
@@ -627,6 +707,9 @@ async function resolveEffectivePrices(options = {}) {
   const cacheRows = cacheRes.rows || [];
   const positionRows = positionRes.rows || [];
 
+  // F-11：将同代码同市场的缓存/日价名称作为跨语种可信别名佐证传入身份解析（如 07489.HK 岚图汽车 vs 英文主档 VOYAH ...）。
+  const identityByKey = await loadSubjectIdentities(subjects, asOf, query, clientLike, cacheRows, dailyRows);
+
   const prices = new Map();
   const missing = [];
   const conflicts = [];
@@ -651,7 +734,7 @@ async function resolveEffectivePrices(options = {}) {
     const closeJobCode = closeJobCodeFor(subject);
     const subjectMapKey = subject._key || priceKey(market, code);
     const resolved = resolveOne({
-      code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
+      code, subjectName: subject.name || '', market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
       sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants,
       identity: identityByKey.get(subjectMapKey) || null,
       phase: phaseByMarket.get(market) || 'historical',
@@ -662,7 +745,7 @@ async function resolveEffectivePrices(options = {}) {
     if (resolved.price) {
       prices.set(subjectMapKey, resolved.price);
     } else {
-      missing.push(resolved.missing);
+      missing.push({ ...resolved.missing, key: subjectMapKey });
       reasonCodes.add(resolved.missing.reason);
     }
   }
@@ -735,13 +818,13 @@ function isTrustworthyPrice(row, stateCache, mode, isToday, asOf) {
 
 function subjectIdentitySuffix(subject) {
   if (subject && subject.subjectKey) return `sk:${String(subject.subjectKey)}`;
-  if (subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())) {
-    return `id:${String(subject.instrumentId).trim()}`;
-  }
+  const id = subject && subject.instrumentId != null && /^\d+$/.test(String(subject.instrumentId).trim())
+    ? String(subject.instrumentId).trim() : '';
   const ex = exchangeOfLabel(subject && (subject.sourceMarket !== undefined ? subject.sourceMarket : subject.market)) || '';
   const sub = String(subject && subject.subtype || '').trim();
   const nm = normalizedNameKey(subject && subject.name);
-  return `ex:${ex}|sub:${sub}|nm:${nm}`;
+  // F-02：即使两条持仓携带相同 instrumentId，只要名称/市场/细类不同也必须分别参与身份校验，严禁提前合并造成结果依赖顺序。
+  return `id:${id}|ex:${ex}|sub:${sub}|nm:${nm}`;
 }
 
 function dedupeSubjects(subjects) {
@@ -810,7 +893,7 @@ function buildRevision({ username, accountName, mode, asOf, prices, policy }) {
 
 // 单只证券的取价判定：按合同 8.3 的时段表给出价格类型，缺证据时明确缺失原因。
 function resolveOne(context) {
-  const { code, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
+  const { code, subjectName, market, isHk, expectedCloseDate, mode, asOf, nowAt, isToday,
     sharedRows, ownPrivateRows, cacheRows, positionRows, stateCache, variants, identity,
     phase, previousCloseDate, closeJobStatus } = context;
   const currency = isHk ? 'HKD' : 'CNY';
@@ -823,14 +906,47 @@ function resolveOne(context) {
     .map(normalizeDailyRow);
   const derived = ownPrivateRows.filter(row => variants.includes(String(row.code))).map(normalizeDailyRow);
 
-  // F-01：若主档命中但名称明确冲突（如「平安银行」错标沪市撞上「上证指数」），拒绝错误绑定并标记估值不完整。
-  if (identity && identity.unresolved && identity.conflict === 'name_mismatch') {
-    return empty('identity_conflict');
+  // F-01/F-02/F-07/F-09：保留可区分的身份缺口原因，并阻断全部价格回退（实时缓存、日价、持仓兜底）。
+  if (identity && identity.unresolved) {
+    if (identity.conflict === 'name_mismatch') return empty('identity_conflict');
+    if (identity.conflict === 'missing_market_master') return empty('identity_master_missing');
+    if (identity.conflict === 'identity_ambiguous') return empty('identity_ambiguous');
+  }
+  // F-08：主档未确认时，对真正选中的价格记录（实时缓存、共享日价、私有导入锚点、持仓缓存）逐行统一校验名称一致性；
+  // 跨市场易混淆代码（5 位或 0 开头 6 位）在持仓名与价格名同时为空且无已确认主档时，同样返回 identity_master_missing。
+  const unverifiedIdentity = Boolean(!identity || !identity.verified);
+  const unverifiedWithName = Boolean(unverifiedIdentity && subjectName);
+  const bareDigits = String(code || '').replace(/\D/g, '');
+  const crossMarketShape = bareDigits.length === 5 || (bareDigits.length === 6 && bareDigits.startsWith('0'));
+  const checkSelectedPriceRow = (row) => {
+    if (!unverifiedIdentity || !row) return null;
+    const rName = row.name ? String(row.name).trim() : '';
+    if (subjectName) {
+      if (rName) {
+        return namesCompatible(subjectName, rName) ? null : 'identity_conflict';
+      }
+      return crossMarketShape ? 'identity_master_missing' : null;
+    }
+    if (!rName && crossMarketShape) {
+      return 'identity_master_missing';
+    }
+    return null;
+  };
+  const checkSelectedDailyRow = checkSelectedPriceRow;
+  if (unverifiedWithName) {
+    const rawSameMarketCache = cacheRows.filter(row =>
+      variants.includes(String(row.code))
+      && normalizeMarket(row && row.market) === market
+      && (!identity || !identity.exchange || exchangeOfQuoteRow(row) === identity.exchange)
+      && row && row.name);
+    if (rawSameMarketCache.length > 0 && rawSameMarketCache.every(row => !namesCompatible(subjectName, row.name))) {
+      return empty('identity_conflict');
+    }
   }
 
   // 行情缓存必须通过证券身份核对：同码股票与指数（000001.SZ / 000001.SH）只认各自映射。
   const marketCacheRows = cacheRows.filter(row =>
-    variants.includes(String(row.code)) && cacheRowMatchesIdentity(row, identity, market));
+    variants.includes(String(row.code)) && cacheRowMatchesIdentity(row, identity, market, subjectName));
   const marketPositionRows = positionRows.filter(row => {
     if (!variants.includes(String(row.code)) || positionMarketOf(row) !== market) return false;
     // F-01：同账户同码多身份（股票 000001.SZ 与指数 000001.SH）不得互相借用 position_cache 参考价。
@@ -896,6 +1012,8 @@ function resolveOne(context) {
   if (!selected && mode === 'current' && marketState && marketState.status === 'open' && intraday) {
     const row = pickTodayCacheRow();
     if (row) {
+      const cacheErr = checkSelectedPriceRow(row);
+      if (cacheErr) return empty(cacheErr);
       selected = {
         price: Number(row.price), tradeDate: asOf, quoteAt: row.quote_time || row.fetched_at,
         sourceRef: `market_quote_cache:${row.source}`, quality: 'candidate', revision: 0,
@@ -917,6 +1035,8 @@ function resolveOne(context) {
     const unconfirmedExact = exact ? null : pickBestByQuality(dayRows);
     const isCurrentAfterClose = mode === 'current' && isToday && phase === 'after_close' && marketState && marketState.status === 'open';
     if (exact) {
+      const exactErr = checkSelectedDailyRow(exact);
+      if (exactErr) return empty(exactErr);
       selected = {
         price: Number(exact.price), tradeDate: dateKey(exact.date),
         quoteAt: exact.quote_at || null, sourceRef: exact.source || 'daily_prices',
@@ -928,6 +1048,8 @@ function resolveOne(context) {
     } else if (isCurrentAfterClose) {
       const row = pickTodayCacheRow();
       if (row) {
+        const cacheErr = checkSelectedPriceRow(row);
+        if (cacheErr) return empty(cacheErr);
         selected = {
           price: Number(row.price), tradeDate: asOf, quoteAt: row.quote_time || row.fetched_at,
           sourceRef: `market_quote_cache:${row.source}`, quality: 'candidate', isFinal: false, revision: 0,
@@ -938,6 +1060,8 @@ function resolveOne(context) {
           ? 'close_update_failed'
           : (closeJobStatus === 'succeeded' ? 'close_price_missing' : 'close_updating');
       } else if (unconfirmedExact) {
+        const unconfErr = checkSelectedDailyRow(unconfirmedExact);
+        if (unconfErr) return empty(unconfErr);
         selected = {
           price: Number(unconfirmedExact.price), tradeDate: dateKey(unconfirmedExact.date),
           quoteAt: unconfirmedExact.quote_at || null, sourceRef: unconfirmedExact.source || 'daily_prices',
@@ -951,6 +1075,8 @@ function resolveOne(context) {
         fromDaily = true;
       }
     } else if (unconfirmedExact) {
+      const unconfErr = checkSelectedDailyRow(unconfirmedExact);
+      if (unconfErr) return empty(unconfErr);
       selected = {
         price: Number(unconfirmedExact.price), tradeDate: dateKey(unconfirmedExact.date),
         quoteAt: unconfirmedExact.quote_at || null, sourceRef: unconfirmedExact.source || 'daily_prices',
@@ -965,6 +1091,8 @@ function resolveOne(context) {
     if (!selected) {
       const fallback = pickLatestBestByQuality(shared);
       if (fallback && Number(fallback.price) > 0) {
+        const fbErr = checkSelectedDailyRow(fallback);
+        if (fbErr) return empty(fbErr);
         selected = {
           price: Number(fallback.price), tradeDate: dateKey(fallback.date),
           quoteAt: fallback.quote_at || null, sourceRef: fallback.source || 'daily_prices',
@@ -981,8 +1109,11 @@ function resolveOne(context) {
 
   if (!selected) {
     // 账户私有派生价（导入锚点固化价等）：仅本账户可用，且明确标为派生参考价，不构成完整估值。
+    // F-08：同样执行逐行身份名称校验，禁止名称冲突或跨市场无名记录借私有锚点绕过。
     const anchor = pickLatestBestByQuality(derived);
     if (anchor && Number(anchor.price) > 0) {
+      const anchorErr = checkSelectedPriceRow(anchor);
+      if (anchorErr) return empty(anchorErr);
       selected = {
         price: Number(anchor.price), tradeDate: dateKey(anchor.date),
         quoteAt: anchor.quote_at || null, sourceRef: anchor.source || 'nav_import_anchor',
@@ -995,9 +1126,11 @@ function resolveOne(context) {
 
   if (!selected && mode === 'current') {
     // 最后兜底：内部持仓兼容价。只在完全没有行情证据时使用，且明确标为未核实参考价，
-    // 不参与“完整估值”，也不作为收盘事实；必须使用已完成身份隔离的 marketPositionRows。
+    // 不参与“完整估值”，也不作为收盘事实；必须使用已完成身份隔离与名称校验的 marketPositionRows。
     const cached = marketPositionRows.find(row => row.price > 0);
     if (cached) {
+      const posErr = checkSelectedPriceRow(cached);
+      if (posErr) return empty(posErr);
       selected = {
         price: Number(cached.price), tradeDate: null, quoteAt: null,
         sourceRef: 'positions.price', quality: 'unverified_reference', revision: 0,

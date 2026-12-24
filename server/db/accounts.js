@@ -87,6 +87,20 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
     subjects,
   });
   const rate = Number(hkRate) > 0 ? Number(hkRate) : null;
+  const missingByKey = new Map();
+  const resolvedMissingKeys = new Set();
+  for (const item of (resolved.missing || [])) {
+    if (!item) continue;
+    if (item.key) {
+      missingByKey.set(item.key, item);
+      resolvedMissingKeys.add(item.key);
+    }
+    if (item.code) {
+      const codeKey = priceKey(item.market, item.code);
+      missingByKey.set(codeKey, item);
+      resolvedMissingKeys.add(codeKey);
+    }
+  }
   let marketValue = 0;
   let unpricedCodes = [];
   let missingFxCodes = [];
@@ -103,10 +117,11 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       quoteCurrency: position.quoteCurrency || position.quote_currency,
     }, subjects) : '';
     const priceRow = code ? resolved.prices.get(lookupKey) : null;
+    const missingRow = !priceRow && code ? (missingByKey.get(lookupKey) || null) : null;
     const quantity = Number(position.quantity) || 0;
     if (!priceRow && quantity > 0) {
       // 没有统一价格时不得继续对外返回旧持仓价：那等于给同一证券留了第二套正式价格，
-      // 导出/比例计算会直接把它当成有效市值。价格字段留空并标明缺失。
+      // 导出/比例计算会直接把它当成有效市值。价格字段留空并标明缺失原因。
       position.price = null;
       position.priceKind = 'missing';
       position.priceQuality = null;
@@ -114,6 +129,7 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.closeConfirmationStatus = null;
       position.priceQuoteAt = null;
       position.priceSource = null;
+      position.priceMissingReason = missingRow && missingRow.reason ? missingRow.reason : null;
     }
     if (priceRow) {
       // 兼容响应语义：positions[].price 统一映射为同批 effectivePrice，并附质量与日期。
@@ -124,9 +140,14 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.closeConfirmationStatus = priceRow.closeConfirmationStatus;
       position.priceQuoteAt = priceRow.quoteAt;
       position.priceSource = priceRow.sourceRef;
+      position.priceMissingReason = null;
     }
     if (!(quantity > 0)) continue; // 零数量持仓不需要当前价格，缺价不能阻断当前资产
-    if (!priceRow) { unpricedCodes.push(code); continue; }
+    if (!priceRow) {
+      // F-06：已由 resolveEffectivePrices 登记在 resolved.missing 的同一持仓不再重复计入 unpricedCodes，避免 missingCount 双倍统计。
+      if (!resolvedMissingKeys.has(lookupKey)) unpricedCodes.push(code);
+      continue;
+    }
     const isHk = classifyCode.isHkMarketOrSubtype(position) || priceRow.currency === 'HKD';
     if (isHk && !rate) { missingFxCodes.push(code); continue; }
     marketValue += priceRow.price * quantity * (isHk ? rate : 1);
@@ -499,6 +520,7 @@ async function buildInstrumentIdMap(items) {
       [canonicalList, [...new Set(digitsList)]]
     );
     const { buildInstrumentIndex, resolveSubjectIdentity } = require('../services/effectivePrice');
+    const { isCrossScriptNamePair, loadTrustedCrossScriptAliases } = require('../services/securityIdentity');
     const instruments = buildInstrumentIndex(rows);
     if (!isObjectMode) {
       for (const c of uniqueCodes) {
@@ -514,23 +536,42 @@ async function buildInstrumentIdMap(items) {
       }
       return map;
     }
-    list.forEach((item, idx) => {
+    const aliasCache = new Map();
+    for (let idx = 0; idx < list.length; idx++) {
+      const item = list[idx];
       const key = item.id != null ? String(item.id) : `${String(item.code || '').trim()}#${idx}`;
       const code = String(item.code || '').trim();
-      if (!code) { map.set(key, null); return; }
+      if (!code) { map.set(key, null); continue; }
       const assetClass = item.subtype === '可转债' ? 'convertible_bond'
         : (['ETF', 'LOF', '债券基金'].includes(item.subtype) ? 'fund'
           : (item.subtype === '指数' ? 'index'
             : (item.subtype === '股票' ? 'stock' : null)));
-      const identity = resolveSubjectIdentity({
+      const subject = {
         code,
         name: item.name || '',
         market: item.market,
         subtype: item.subtype,
         assetClass,
-      }, instruments);
+      };
+      // F-11：若持仓名与同码主档构成纯英文 vs 汉字跨语种组合（如 07489.HK 岚图汽车），加载可信别名佐证。
+      const corroboratedNames = [];
+      if (subject.name) {
+        const digits = code.replace(/\D/g, '');
+        const padSet = new Set([digits]);
+        if (digits.length === 5) padSet.add(digits.padStart(6, '0'));
+        if (digits.length === 6 && digits.startsWith('0')) padSet.add(digits.slice(-5));
+        for (const inst of instruments) {
+          if (!padSet.has(inst.digits) || !isCrossScriptNamePair(subject.name, inst.name)) continue;
+          const ck = inst.canonicalCode;
+          if (!aliasCache.has(ck)) {
+            aliasCache.set(ck, await loadTrustedCrossScriptAliases({ canonical_code: ck }, pool.query.bind(pool)));
+          }
+          corroboratedNames.push(...aliasCache.get(ck));
+        }
+      }
+      const identity = resolveSubjectIdentity(subject, instruments, { corroboratedNames });
       map.set(key, identity && identity.verified && identity.instrumentId ? identity.instrumentId : null);
-    });
+    }
   } catch (e) {
     // 映射失败不阻断保存（positions 仍可写 NULL），由每日回填补偿
   }
@@ -1596,6 +1637,7 @@ module.exports = {
   loadAccountSummary,
   saveAccountData,
   buildInstrumentIdMap,
+  applyUnifiedValuation,
   resolveHkRateEvidence,
   saveDailyPrices,
   syncConfirmedCloseToPositions,

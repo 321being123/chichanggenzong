@@ -82,11 +82,14 @@ async function run() {
         { code: '00001', date: EARLIER_DATE, price: 50, quality: 'confirmed', isFinal: true },
         { code: '123001', date: EARLIER_DATE, price: 100, quality: 'confirmed', isFinal: true },
       ];
+      const closeTestInstruments = [
+        { instrument_id: 90001, canonical_code: '00001.HK', name: '长和', asset_class: 'stock', market: 'HK', exchange_code: 'HKEX', currency_code: 'HKD' },
+      ];
       const resolveAt = (time, daily = previousClose, cache = [], closeJobs = {}) => resolveEffectivePrices({
         username: 'fixture-user', accountName: '账户甲', asOf: today, mode: 'current',
         at: today + 'T' + time + ':00+08:00',
         subjects: [...subjects(['600000']), { code: '00001', subtype: '港股' }, { code: '123001', subtype: '可转债' }],
-        query: fakeQuery({ daily, cache, closeJobs }),
+        query: fakeQuery({ daily, cache, closeJobs, instruments: closeTestInstruments }),
       });
       const key = priceKey('CN', '600000');
       const intraday = await resolveAt('14:59', previousClose, [
@@ -407,10 +410,16 @@ async function run() {
     const hkOnly = await resolveEffectivePrices({
       username: 'fixture-user', accountName: '账户甲', asOf: WEEKEND, mode: 'current',
       subjects: [{ code: '00001', subtype: '港股' }],
-      query: fakeQuery({ daily: [
-        { code: '00001', date: CLOSE_DATE, price: 55, quality: 'confirmed', isFinal: true, market: 'HK' },
-        { code: '000001', date: CLOSE_DATE, price: 12, quality: 'confirmed', isFinal: true, market: 'CN' },
-      ] }),
+      query: fakeQuery({
+        daily: [
+          { code: '00001', date: CLOSE_DATE, price: 55, quality: 'confirmed', isFinal: true, market: 'HK' },
+          { code: '000001', date: CLOSE_DATE, price: 12, quality: 'confirmed', isFinal: true, market: 'CN' },
+        ],
+        instruments: [
+          { instrument_id: 90001, canonical_code: '00001.HK', name: '长和', asset_class: 'stock', market: 'HK', exchange_code: 'HKEX', currency_code: 'HKD' },
+          { instrument_id: 90002, canonical_code: '000001.SZ', name: '平安银行', asset_class: 'stock', market: 'CN', exchange_code: 'SZSE', currency_code: 'CNY' },
+        ],
+      }),
     });
     assert.strictEqual(hkOnly.prices.get(priceKey('HK', '00001')).price, 55, '港股必须取港股自己的收盘价');
     assert.strictEqual(hkOnly.status.complete, true);
@@ -442,12 +451,18 @@ async function run() {
         { code: '000001', subtype: '深市' },
         { code: '000001', subtype: '港股' },
       ],
-      query: fakeQuery({ daily: [
-        // 迁移回填会为同形 A 股代码写入 market_basis（行情缓存/持仓核实），这里保持一致。
-        { code: '000001', market: 'CN', date: CLOSE_DATE, price: 12, quality: 'confirmed', isFinal: true,
-          evidence: { market_basis: 'quote_cache' } },
-        { code: '00001', market: 'HK', date: CLOSE_DATE, price: 55, quality: 'confirmed', isFinal: true },
-      ] }),
+      query: fakeQuery({
+        daily: [
+          // 迁移回填会为同形 A 股代码写入 market_basis（行情缓存/持仓核实），这里保持一致。
+          { code: '000001', market: 'CN', date: CLOSE_DATE, price: 12, quality: 'confirmed', isFinal: true,
+            evidence: { market_basis: 'quote_cache' } },
+          { code: '00001', market: 'HK', date: CLOSE_DATE, price: 55, quality: 'confirmed', isFinal: true },
+        ],
+        instruments: [
+          { instrument_id: 90001, canonical_code: '00001.HK', name: '长和', asset_class: 'stock', market: 'HK', exchange_code: 'HKEX', currency_code: 'HKD' },
+          { instrument_id: 90002, canonical_code: '000001.SZ', name: '平安银行', asset_class: 'stock', market: 'CN', exchange_code: 'SZSE', currency_code: 'CNY' },
+        ],
+      }),
     });
     assert.strictEqual(resolved.prices.size, 2, '同形代码必须各自取价，不能只返回一只：' + JSON.stringify([...resolved.prices.keys()]));
     assert.strictEqual(resolved.prices.get(priceKey('CN', '000001')).price, 12, 'A 股用 A 股价格');
@@ -480,7 +495,10 @@ async function run() {
     const hkFromSource = await resolveEffectivePrices({
       username: 'fixture-user', accountName: '账户甲', asOf: WEEKEND, mode: 'current',
       subjects: [{ code: '00002', subtype: '港股' }],
-      query: fakeQuery({ daily: [{ ...conflicted, code: '00002', market: null }] }),
+      query: fakeQuery({
+        daily: [{ ...conflicted, code: '00002', market: null }],
+        instruments: [{ instrument_id: 90003, canonical_code: '00002.HK', name: '中电控股', asset_class: 'stock', market: 'HK', exchange_code: 'HKEX', currency_code: 'HKD' }],
+      }),
     });
     assert.strictEqual(hkFromSource.prices.get(priceKey('HK', '00002')).price, 30, '来源标明港股的行应归港股');
   }
@@ -500,10 +518,13 @@ async function run() {
     const verified = await resolveEffectivePrices({
       username: 'fixture-user', accountName: '账户甲', asOf: WEEKEND, mode: 'current',
       subjects: [{ code: '000003', subtype: '深市' }],
-      query: fakeQuery({ daily: [
-        { code: '000003', market: 'CN', date: CLOSE_DATE, price: 8, quality: 'confirmed', isFinal: true,
-          evidence: { market_basis: 'quote_cache' } },
-      ] }),
+      query: fakeQuery({
+        daily: [
+          { code: '000003', market: 'CN', date: CLOSE_DATE, price: 8, quality: 'confirmed', isFinal: true,
+            evidence: { market_basis: 'quote_cache' } },
+        ],
+        instruments: [{ instrument_id: 90004, canonical_code: '000003.SZ', name: '测试深股', asset_class: 'stock', market: 'CN', exchange_code: 'SZSE', currency_code: 'CNY' }],
+      }),
     });
     assert.strictEqual(verified.prices.get(priceKey('CN', '000003')).price, 8, '有核实依据的 A 股行可以正常使用');
   }

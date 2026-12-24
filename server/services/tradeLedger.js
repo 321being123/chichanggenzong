@@ -19,7 +19,7 @@ const { round } = require('../db/util');
 const { todayCN, fetchQuotesByCodes } = require('../services/market');
 const CoreDate = require('../../public/shared/core-date.js');
 const classifyCode = require('../../public/js/code-classify');
-const { resolveAmbiguousSecurity, detectCodeNameConflicts } = require('./securityIdentity');
+const { resolveAmbiguousSecurity, detectCodeNameConflicts, explicitMarketOfHints, isCrossScriptNamePair, loadTrustedCrossScriptAliases, namesCompatible } = require('./securityIdentity');
 const txControl = require('../repositories/transactionControl');
 const { heldQuantity } = require('../repositories/tradeLedgerRepository.js');
 const repository = require('../repositories/tradeLedgerRepository.js');
@@ -85,11 +85,55 @@ function validateTrade(t) {
 // ⚠️ cost 允许为负数（用户确认 2026-08-03）：反复做 T（高抛低吸摊薄）会把持仓成本摊到负数，
 //    这是正常现象，绝不强制 cost>=0（仅 price/amount/费用约束非负）。
 // ⚠️ strict 模式下若出现"卖出超过可卖数量"（重放遇历史超卖），抛错——避免超卖被静默截断掩盖账本错误
-async function recomputeSecurity(client, username, accountName, code, strict = false) {
-  const { rows: trs } = await repository.select_trades([username, accountName, code], client);
+function effectiveTradeName(name, code) {
+  const n = String(name == null ? '' : name).trim();
+  const c = String(code == null ? '' : code).trim();
+  if (!n || (c && n.toUpperCase() === c.toUpperCase())) return '';
+  return n;
+}
+
+function marketFamilyOfLabel(label, rawSubtype = '', rawType = '', rawMarket = '') {
+  // F-10-A/B：非交易所细类（现金/场外基金）与显式市场短码（HKEX/SEHK/HK/US/NASDAQ/NYSE）
+  // 必须优先于 classifyCode 兜底标签（如六位代码默认返回的「深市」），保持与 SQL 市场谓词一致。
+  const s = String(rawSubtype || '').trim();
+  const sUpper = s.toUpperCase();
+  const m = String(rawMarket || '').trim().toUpperCase();
+  if (s === '现金' || m === '现金') return 'CASH';
+  if (s === '场外基金' || m === '场外基金') return 'OTC_FUND';
+  if (['US', 'USA', 'NASDAQ', 'NYSE', 'AMEX', '美股', '美交所'].includes(m) || ['US', 'USA', '美股'].includes(sUpper)) return 'US';
+  if (['HK', 'HKEX', 'SEHK', '港股', '港交所', '香港交易所'].includes(m) || ['HK', 'HKEX', 'SEHK', '港股'].includes(sUpper)) return 'HK';
+  if (['CN', 'A股', 'A-SHARE', 'ASHARE', 'SH', 'SZ', 'BJ', 'SSE', 'SHSE', 'SZSE', 'BSE', '沪市', '深市', '京市', '上交所', '深交所', '北交所'].includes(m)) return 'CN';
+  if (label === '港股') return 'HK';
+  if (label === '沪市' || label === '深市' || label === '京市') return 'CN';
+  if (label === '美股') return 'US';
+  return null;
+}
+
+function marketLabelOfFamilyOrRaw(rawMarket, rawSubtype, code) {
+  const m = String(rawMarket || '').trim().toUpperCase();
+  if (['HK', 'HKEX', 'SEHK', '港股', '港交所', '香港交易所'].includes(m)) return '港股';
+  if (['SH', 'SSE', 'SHSE', '沪市', '上交所', 'KCB', '科创板'].includes(m)) return '沪市';
+  if (['SZ', 'SZSE', '深市', '深交所'].includes(m)) return '深市';
+  if (['BJ', 'BSE', '京市', '北交所'].includes(m)) return '京市';
+  if (['US', 'USA', 'NASDAQ', 'NYSE', 'AMEX', '美股', '美交所'].includes(m)) return '美股';
+  return classifyCode.normalizeMarketLabel(rawMarket, rawSubtype, code);
+}
+
+function exchangeOfMarketLabel(label) {
+  if (label === '沪市') return 'sh';
+  if (label === '深市') return 'sz';
+  if (label === '京市') return 'bj';
+  if (label === '港股') return 'hk';
+  return null;
+}
+
+async function recomputeSecurityWithIds(client, username, accountName, code, strict = false, marketFamily = null) {
+  const { rows: trs } = await repository.select_trades([username, accountName, code], client, marketFamily);
   let qty = 0;
   let cost = 0; // 移动加权单位成本（买入/期初参与加权）
+  const replayedIds = new Set();
   for (const t of trs) {
+    if (t.id != null) replayedIds.add(String(t.id));
     const q = Number(t.quantity) || 0;
     const p = Number(t.price) || 0;
     if (t.direction === 'buy' || t.direction === 'open') {
@@ -113,7 +157,12 @@ async function recomputeSecurity(client, username, accountName, code, strict = f
       qty = Math.max(0, qty - q);
     }
   }
-  return { quantity: qty, cost: qty > 0 ? round(cost, 4) : 0 };
+  return { quantity: qty, cost: qty > 0 ? round(cost, 4) : 0, replayedIds };
+}
+
+async function recomputeSecurity(client, username, accountName, code, strict = false, marketFamily = null) {
+  const res = await recomputeSecurityWithIds(client, username, accountName, code, strict, marketFamily);
+  return { quantity: res.quantity, cost: res.cost };
 }
 
 // 交易净额（买入减/卖出加，含费用）—— 与 loadAccountData 现金公式一致
@@ -171,7 +220,35 @@ async function checkVersionInTxn(client, username, accountName, expectedVersion)
 async function applyTrade(username, accountName, trade, externalClient = null, expectedVersion = null) {
   const t = Object.assign({}, trade);
   const rawCode = String(t.code == null ? '' : t.code).trim();
-  const identity = await resolveAmbiguousSecurity(rawCode, t.name, externalClient ? externalClient.query.bind(externalClient) : null);
+  // F-10-A：在代码规范化覆盖 t.subtype 之前锁定原始市场与资产细类提示，
+  // 杜绝「000819.SZ + 深市 + 现金」「000819 + 天能动力 + 港股 + 现金」等带后缀/可归一代码绕过细类冲突检查。
+  const origRawSubtype = String(t.subtype || '').trim();
+  const origRawMarket = String(t.market || '').trim();
+  const origRawCurrency = String(t.quote_currency || t.quoteCurrency || '').trim().toUpperCase();
+  const hasExplicitCodeEx = /\.(SH|SZ|BJ|HK)$/i.test(rawCode) || /^(SH|SZ|BJ|HK)\d{5,6}$/i.test(rawCode);
+  if (origRawSubtype === '现金' || origRawSubtype === '场外基金') {
+    const origMarketUpper = origRawMarket.toUpperCase();
+    const isExchangeMarketHint = ['沪市', '深市', '京市', '港股', '美股', 'SH', 'SZ', 'BJ', 'HK', 'HKEX', 'SEHK', 'SSE', 'SHSE', 'SZSE', 'BSE', 'CN', 'A股', 'US', 'USA', 'NASDAQ', 'NYSE'].includes(origMarketUpper);
+    if (hasExplicitCodeEx || isExchangeMarketHint) {
+      throw bizError(`证券 ${rawCode} 的市场/代码后缀与资产细类「${origRawSubtype}」冲突，请核对后再提交`, 400);
+    }
+  }
+  // F-10：显式后缀/市场/细类/币种互相冲突（如 000921.SZ 配 HKD、000921.SZ 标港股、00921.HK 配 CNY）时，
+  // 必须在写入交易、修改持仓和扣减现金之前立即拒绝，严禁继续按币种换算入账。
+  const explicitMarket = explicitMarketOfHints(rawCode, {
+    market: origRawMarket,
+    subtype: origRawSubtype,
+    currency: origRawCurrency,
+  });
+  if (explicitMarket === 'CONFLICT') {
+    throw bizError(`证券代码 ${rawCode} 的市场、细类与币种相互冲突，请核对后再提交`, 400);
+  }
+  const identity = await resolveAmbiguousSecurity(
+    rawCode,
+    t.name,
+    externalClient ? externalClient.query.bind(externalClient) : null,
+    { market: origRawMarket, subtype: origRawSubtype, currency: origRawCurrency }
+  );
   const normalizedCode = identity ? identity.code : classifyCode.normalizeCode(rawCode, t.name);
   if (normalizedCode) {
     t.code = normalizedCode;
@@ -207,62 +284,31 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
         return { ok: true, id: t.id, code: t.code, skipped: 'duplicate', cash: null, tradeDate: tradeDate };
       }
     }
-    if (t.code && t.name && String(t.name).trim() !== String(t.code).trim()) {
+    const effName = effectiveTradeName(t.name, t.code);
+    // F-10-D：即使名称为空或等于代码，也必须校验代码、市场、交易所与主档之间是否已存在冲突。
+    if (t.code) {
       const conflictCode = identity ? identity.code : (/\.(SH|SZ|BJ|HK)$/i.test(rawCode) ? rawCode : t.code);
-      const checked = await detectCodeNameConflicts([{ code: conflictCode, name: t.name }], client.query.bind(client), { throwOnError: true });
+      const checked = await detectCodeNameConflicts([{
+        code: conflictCode,
+        name: effName,
+        market: t.market,
+        subtype: t.subtype,
+        quote_currency: t.quote_currency || t.quoteCurrency,
+      }], client.query.bind(client), { throwOnError: true });
       const conflict = checked[0] && checked[0]._identityConflict;
       if (conflict) {
         const hint = conflict.nameCandidates && conflict.nameCandidates.length
           ? `（名称对应 ${conflict.nameCandidates.join(' / ')}）`
           : '';
-        const err = new Error(`代码 ${conflict.code} 对应「${conflict.codeName}」，与证券名称「${conflict.itemName}」不符，请核对后再提交${hint}`);
+        const err = new Error(`代码 ${conflict.code} 对应「${conflict.codeName}」，与证券名称/市场「${conflict.itemName}」不符，请核对后再提交${hint}`);
         err.status = 400;
         throw err;
       }
     }
-    // 乐观锁：独立事务时校验版本（外部事务由调用方统一校验一次）
-    if (ownTxn) await checkVersionInTxn(client, username, accountName, expectedVersion);
-    // P0-4（验收修复）：账户级并发锁——同账户的交易写入串行化。
-    // 若账户行不存在（新账户首笔交易），INSERT ... ON CONFLICT 兜底建行并锁住；
-    // 用 pg_advisory_xact_lock 按 (username,account_name) 哈希串行，保证两笔并发卖出不会同时通过校验。
-    const { rows: lockRows } = await repository.select_accounts([username, accountName], client);
-    let accountId = lockRows.length ? lockRows[0].id : null;
-    if (lockRows.length === 0) {
-      const acctId = require('crypto').createHash('sha256').update(username + '\n' + accountName).digest('hex');
-      await repository.insert_accounts([acctId, username, accountName], client);
-      const re = await repository.select_accounts([username, accountName], client);
-      accountId = re.rows[0].id;
-    }
-    // 卖出校验：可卖数量 = 当前持仓 + 本笔卖出自身数量（若为替换已有卖出，则 + 被替换卖出量）
-    if (t.direction === 'sell') {
-      const held = await heldQuantity(client, username, accountName, t.code);
-      let avail = held;
-      if (t.id) {
-        const old = await repository.select_trades_2([username, accountName, t.id], client);
-        if (old.rows[0]) {
-          const o = old.rows[0];
-          if (o.direction === 'sell') avail += Number(o.quantity) || 0; // 被替换的旧卖出不算占用
-          else avail -= Number(o.quantity) || 0; // 旧买入先回滚再重放
-        }
-      }
-      if (avail < quantity) {
-        throw bizError('卖出数量超过当前可用持仓（可卖 ' + Math.max(0, avail) + '，卖出 ' + quantity + '）');
-      }
-    }
-    // 写交易（替换走 UPDATE，新增走 INSERT；ON CONFLICT 兜底幂等）
-    const tradeId = t.id || require('crypto').randomBytes(8).toString('hex');
-    // P1-4 服务端导入幂等：同账户+同批次+代码+交易日+方向+价格+数量 视为重复导入，跳过（不新增、不重算）
-    // 验收修复：查重必须限定 username/account_name，防相同批次号跨账户互相冲突
-    if (t.import_batch_id) {
-      const dup = await repository.select_trades_3([username, accountName, t.import_batch_id, t.code, tradeDate, t.direction, price, quantity], client);
-      if (dup.rows[0]) {
-        if (ownTxn) await txControl.commit(client);
-        return { ok: true, id: dup.rows[0].id, code: t.code, skipped: 'duplicate', cash: null, tradeDate: tradeDate };
-      }
-    }
-    const classifyCode = require('../../public/js/code-classify');
+    // F-10：最终解析出的证券市场与用户显式传入的市场/币种冲突时，必须在锁表、建户、写交易、改持仓和扣现金前拒绝，
+    // 禁止出现「600000.SH 自动纠偏成沪市却仍按原始 HKD 扣款 873 元」或裸代码未查到主档时漏检。
     const codeClass = classifyCode(t.code, t.name);
-    let normMarket = classifyCode.normalizeMarketLabel(t.market, t.subtype, t.code);
+    let normMarket = marketLabelOfFamilyOrRaw(origRawMarket || t.market, t.subtype, t.code);
     let normSubtype = classifyCode.normalizeSubtype(t.subtype);
     let normType = t.type || '';
     // #306：场内基金/可转债/无歧义代码在录入或导入时若市场或类型标签与代码规则冲突（如 161226 被误标为沪市/股票），
@@ -284,8 +330,162 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
         normType = codeClass.type;
       }
     }
-    const isHk = normMarket === '港股' || String(t.quote_currency || t.quoteCurrency || '').toUpperCase() === 'HKD';
-    const quoteCurrency = isHk ? 'HKD' : 'CNY';
+    const rawCurrencyHint = String(t.quote_currency || t.quoteCurrency || '').trim().toUpperCase();
+    const expectedCurrency = normMarket === '港股' ? 'HKD' : 'CNY';
+    if (rawCurrencyHint && (rawCurrencyHint === 'HKD' || rawCurrencyHint === 'CNY') && rawCurrencyHint !== expectedCurrency) {
+      throw bizError(`证券 ${t.code} 属于${normMarket}（应为 ${expectedCurrency}），与传入币种 ${rawCurrencyHint} 冲突，请核对后再提交`, 400);
+    }
+    const rawMarketHint = String(t.market || '').trim();
+    const rawMarketUpper = rawMarketHint.toUpperCase();
+    if (rawMarketHint) {
+      const rawHintFamily = marketFamilyOfLabel(
+        ['港股', '沪市', '深市', '京市', '美股'].includes(rawMarketHint) ? rawMarketHint : '',
+        '', '', rawMarketHint
+      );
+      const normFamilyCheck = marketFamilyOfLabel(normMarket, normSubtype, normType, '');
+      if (rawHintFamily && normFamilyCheck && rawHintFamily !== normFamilyCheck) {
+        throw bizError(`证券 ${t.code} 属于${normMarket}，与传入市场 ${rawMarketHint} 冲突，请核对后再提交`, 400);
+      }
+      if (rawMarketUpper === 'US' || rawMarketUpper === 'USA' || rawMarketHint === '美股') {
+        if (normMarket && normMarket !== '美股') {
+          throw bizError(`证券 ${t.code} 属于${normMarket}，与传入市场 ${rawMarketHint} 冲突，请核对后再提交`, 400);
+        }
+      }
+    }
+    // F-10-A：市场标签与非交易所资产细类（现金/场外基金）冲突时（如 深市 + 现金），必须在入账前拒绝。
+    if ((origRawSubtype === '现金' || origRawSubtype === '场外基金' || normSubtype === '现金' || normSubtype === '场外基金')
+      && ['沪市', '深市', '京市', '港股', '美股'].includes(normMarket)) {
+      throw bizError(`证券 ${t.code} 的市场「${normMarket}」与资产细类「${origRawSubtype || normSubtype}」冲突，请核对后再提交`, 400);
+    }
+    const quoteCurrency = expectedCurrency;
+    const incomingFamily = marketFamilyOfLabel(normMarket, origRawSubtype || normSubtype, normType, origRawMarket || t.market);
+    const incomingExchange = exchangeOfMarketLabel(normMarket);
+    // 乐观锁：独立事务时校验版本（外部事务由调用方统一校验一次）
+    if (ownTxn) await checkVersionInTxn(client, username, accountName, expectedVersion);
+    // P0-4（验收修复）：账户级并发锁——同账户的交易写入串行化。
+    // 若账户行不存在（新账户首笔交易），INSERT ... ON CONFLICT 兜底建行并锁住；
+    // 用 pg_advisory_xact_lock 按 (username,account_name) 哈希串行，保证两笔并发卖出不会同时通过校验。
+    const { rows: lockRows } = await repository.select_accounts([username, accountName], client);
+    // F-10-A/C：先按原始代码核对已有持仓，防跨市场/跨资产类别（含 美股/us/场外基金/现金）借用或清仓已有持仓；
+    // 再解析主档身份；若确认属于同一 HK 主档且原始代码是 6 位补零形式（且无同码 CN 持仓冲突），统一归一为 5 位代码。
+    const rawExistingRes = await repository.select_positions_for_identity([username, accountName, t.code], client);
+    let existingPositions = (rawExistingRes && Array.isArray(rawExistingRes.rows)) ? rawExistingRes.rows : [];
+    const assertPositionCompatible = (positionsList, checkCodeLabel, targetInstId = null) => {
+      const matchedList = [];
+      for (const ep of positionsList) {
+        const epMarket = marketLabelOfFamilyOrRaw(ep.market, ep.subtype, ep.code);
+        const epFamily = marketFamilyOfLabel(epMarket, ep.subtype, ep.type, ep.market);
+        const epEx = exchangeOfMarketLabel(epMarket);
+        const epName = effectiveTradeName(ep.name, ep.code);
+        // F-10-A：只要任一方识别出市场族/资产族，就严禁与不同族或未识别族混用（禁止 美股/us/现金/场外基金 借用港股或 A 股持仓）
+        if ((epFamily || incomingFamily) && epFamily !== incomingFamily) {
+          throw bizError(`证券 ${checkCodeLabel} 与已有持仓身份冲突（已有：${epMarket || ep.market || ep.subtype || '未知'}/${ep.name || ep.code}，本次：${normMarket || t.market || normSubtype || '未知'}/${t.name || checkCodeLabel}），请核对后再提交`, 400);
+        }
+        const isLegacyCnLabelFix = !ep.instrument_id && isUnambiguousCnCode && codeClass && epEx && epEx !== exchangeOfMarketLabel(codeClass.marketLabel);
+        if (epEx && incomingExchange && epEx !== incomingExchange && !isLegacyCnLabelFix) {
+          throw bizError(`证券 ${checkCodeLabel} 与已有持仓交易所冲突（已有：${epMarket || ep.market}/${ep.name || ep.code}，本次：${normMarket}/${t.name || checkCodeLabel}），请核对后再提交`, 400);
+        }
+        if (ep.instrument_id != null && targetInstId != null && String(ep.instrument_id) !== String(targetInstId)) {
+          throw bizError(`证券 ${checkCodeLabel} 与已有持仓主档 ID 冲突（已有：${ep.instrument_id}，本次：${targetInstId}），请核对后再提交`, 400);
+        }
+        if (effName && epName && !namesCompatible(effName, epName)) {
+          const sameVerifiedInstrument = ep.instrument_id != null && targetInstId != null && String(ep.instrument_id) === String(targetInstId);
+          if (!sameVerifiedInstrument) {
+            throw bizError(`证券 ${checkCodeLabel} 与已有持仓名称冲突（已有：「${epName}」，本次：「${effName}」），请核对后再提交`, 400);
+          }
+        }
+        matchedList.push(ep);
+      }
+      return matchedList;
+    };
+    let resolvedInstrumentId = null;
+    let resolvedCanonicalCode = null;
+    if (existingPositions.length > 0 || t.direction !== 'sell' || incomingFamily === 'HK') {
+      try {
+        const effPrice = require('./effectivePrice');
+        const effRepo = require('../repositories/effectivePriceRepository');
+        const digits = String(t.code || '').replace(/\D/g, '');
+        const digitSet = new Set([digits].filter(Boolean));
+        if (digits.length === 5) digitSet.add(digits.padStart(6, '0'));
+        if (digits.length === 6 && digits.startsWith('0')) digitSet.add(digits.slice(-5));
+        const candRes = await effRepo.listInstrumentIdentityCandidates([[...digitSet], [], tradeDate, []], client);
+        const instruments = effPrice.buildInstrumentIndex(candRes && candRes.rows);
+        // F-11：中文别名建仓（如 07489.HK 岚图汽车 vs 英文主档 VOYAH ...）复用统一可信别名佐证，
+        // 确保与 buildInstrumentIdMap 及英文主档建仓关联到相同的 instrument_id。
+        const corroboratedNames = [];
+        if (effName) {
+          const seenCanonical = new Set();
+          for (const inst of instruments) {
+            if (!digitSet.has(inst.digits) || !isCrossScriptNamePair(effName, inst.name)) continue;
+            if (seenCanonical.has(inst.canonicalCode)) continue;
+            seenCanonical.add(inst.canonicalCode);
+            const aliases = await loadTrustedCrossScriptAliases({ canonical_code: inst.canonicalCode }, client.query.bind(client));
+            corroboratedNames.push(...aliases);
+          }
+        }
+        const matched = effPrice.resolveSubjectIdentity({
+          code: t.code,
+          name: effName,
+          market: normMarket,
+          subtype: normSubtype,
+        }, instruments, { corroboratedNames });
+        if (matched && matched.verified && matched.instrumentId) {
+          resolvedInstrumentId = matched.instrumentId;
+          resolvedCanonicalCode = matched.canonicalCode || null;
+        }
+      } catch (_) {}
+    }
+    // 先校验当前原始代码上的已有持仓（拦截 000819.SZ 持仓被 000819 HK 交易改写）
+    let matchingExistingPositions = assertPositionCompatible(existingPositions, t.code, resolvedInstrumentId);
+    // F-10-C：若主档已确认是 HK 五位代码（如 00819.HK）且输入为六位补零（如 000819），
+    // 在确认原始代码无冲突持仓后统一归一为五位规范代码，并同步查找历史六位补零 HK 持仓，杜绝重复建仓与虚假可卖 0。
+    if (incomingFamily === 'HK' && resolvedCanonicalCode && /^\d{5}\.HK$/i.test(resolvedCanonicalCode)) {
+      const hkPlainCode = resolvedCanonicalCode.slice(0, 5);
+      if (t.code !== hkPlainCode && matchingExistingPositions.length === 0) {
+        t.code = hkPlainCode;
+        const canonExistingRes = await repository.select_positions_for_identity([username, accountName, t.code], client, incomingFamily);
+        existingPositions = (canonExistingRes && Array.isArray(canonExistingRes.rows)) ? canonExistingRes.rows : [];
+        matchingExistingPositions = assertPositionCompatible(existingPositions, t.code, resolvedInstrumentId);
+      } else if (t.code === hkPlainCode && matchingExistingPositions.length === 0) {
+        const hkExistingRes = await repository.select_positions_for_identity([username, accountName, t.code], client, incomingFamily);
+        existingPositions = (hkExistingRes && Array.isArray(hkExistingRes.rows)) ? hkExistingRes.rows : [];
+        matchingExistingPositions = assertPositionCompatible(existingPositions, t.code, resolvedInstrumentId);
+      }
+    }
+    let accountId = lockRows.length ? lockRows[0].id : null;
+    if (lockRows.length === 0) {
+      const acctId = require('crypto').createHash('sha256').update(username + '\n' + accountName).digest('hex');
+      await repository.insert_accounts([acctId, username, accountName], client);
+      const re = await repository.select_accounts([username, accountName], client);
+      accountId = re.rows[0].id;
+    }
+    // 卖出校验：可卖数量 = 当前持仓（同市场族） + 本笔卖出自身数量（若为替换已有卖出，则 + 被替换卖出量）
+    if (t.direction === 'sell') {
+      const held = await heldQuantity(client, username, accountName, t.code, incomingFamily);
+      let avail = held;
+      if (t.id) {
+        const old = await repository.select_trades_2([username, accountName, t.id], client);
+        if (old.rows[0]) {
+          const o = old.rows[0];
+          if (o.direction === 'sell') avail += Number(o.quantity) || 0; // 被替换的旧卖出不算占用
+          else avail -= Number(o.quantity) || 0; // 旧买入先回滚再重放
+        }
+      }
+      if (avail < quantity) {
+        throw bizError('卖出数量超过当前可用持仓（可卖 ' + Math.max(0, avail) + '，卖出 ' + quantity + '）');
+      }
+    }
+    // 写交易（替换走 UPDATE，新增走 INSERT；ON CONFLICT 兜底幂等）
+    const tradeId = t.id || require('crypto').randomBytes(8).toString('hex');
+    // P1-4 服务端导入幂等：同账户+同批次+代码+交易日+方向+价格+数量 视为重复导入，跳过（不新增、不重算）
+    // 验收修复：查重必须限定 username/account_name，防相同批次号跨账户互相冲突
+    if (t.import_batch_id) {
+      const dup = await repository.select_trades_3([username, accountName, t.import_batch_id, t.code, tradeDate, t.direction, price, quantity], client, incomingFamily);
+      if (dup.rows[0]) {
+        if (ownTxn) await txControl.commit(client);
+        return { ok: true, id: dup.rows[0].id, code: t.code, skipped: 'duplicate', cash: null, tradeDate: tradeDate };
+      }
+    }
     let fxRate = quoteCurrency === 'CNY' ? 1 : Number(t.fx_rate_to_cny || t.fxRateToCny);
     if (quoteCurrency === 'HKD' && !(fxRate > 0)) {
       const fx = await repository.select_market_fx_rates([tradeDate], client);
@@ -300,49 +500,37 @@ async function applyTrade(username, accountName, trade, externalClient = null, e
        round(Number(t.commission) || 0, 4), round(Number(t.stamp_tax) || 0, 4),
        round(Number(t.transfer_fee) || 0, 4), round(Number(t.other_fee) || 0, 4),
        normType, normMarket, normSubtype, t.note || ''], client);
-    // 重算该证券持仓：数量 + 移动加权成本（写 cost，不写 price）
-    const sec = await recomputeSecurity(client, username, accountName, t.code);
-    // F-01：交易写入/建仓同步复用统一证券身份规则关联 instrument_id（严禁裸代码取第一条，失败不阻断记账）。
-    let resolvedInstrumentId = null;
-    if (sec.quantity > 0) {
-      try {
-        const effPrice = require('./effectivePrice');
-        const effRepo = require('../repositories/effectivePriceRepository');
-        const digits = String(t.code || '').replace(/\D/g, '');
-        const digitSet = new Set([digits].filter(Boolean));
-        if (isHk && digits.length === 5) digitSet.add(digits.padStart(6, '0'));
-        if (isHk && digits.length === 6 && digits.startsWith('0')) digitSet.add(digits.slice(-5));
-        const candRes = await effRepo.listInstrumentIdentityCandidates([[...digitSet], [], tradeDate, []], client);
-        const instruments = effPrice.buildInstrumentIndex(candRes && candRes.rows);
-        const matched = effPrice.resolveSubjectIdentity({
-          code: t.code,
-          name: t.name || '',
-          market: normMarket,
-          subtype: normSubtype,
-        }, instruments);
-        if (matched && matched.verified && matched.instrumentId) {
-          resolvedInstrumentId = matched.instrumentId;
-        }
-      } catch (_) {}
+    // 重算该证券持仓（限定同市场族与同主档 HK 五/六位代码变体）：数量 + 移动加权成本（写 cost，不写 price）
+    // F-10-A：卖出交易启用 strict=true 重放，防止补录早于买入日期的历史卖出被静默截断为 0 而现金虚增。
+    const sec = await recomputeSecurityWithIds(client, username, accountName, t.code, t.direction === 'sell', incomingFamily);
+    // F-10-A 账实一致性硬约束：刚写入的交易必须进入同身份重算范围，否则整笔回滚，杜绝扣款成功但持仓不变/为 0。
+    if (!sec.replayedIds.has(String(tradeId))) {
+      throw bizError(`证券 ${t.code} 新写入交易未能参与同身份持仓重算，已回滚本次交易`, 409);
     }
-    // 更新或新建持仓行（保持现有行的 price=当前行情价不动；仅更新 quantity/cost）
-    const pos = await repository.select_positions([username, accountName, t.code], client);
-    if (pos.rows[0]) {
+    // 更新或新建持仓行（保持现有行的 price=当前行情价不动；仅更新 quantity/cost，且限定同市场族并核对影响行数）
+    if (matchingExistingPositions.length > 0) {
       if (sec.quantity > 0) {
         // 2026-08-04 阻断修复：adjust 时同步名称/类型/市场/细类/备注（非空才更新，防覆盖已有值），
-        // 否则服务器返回后会把页面上刚改的元数据恢复成旧值
-        await repository.update_positions([username, accountName, t.code, sec.quantity, sec.cost,
-           t.name || '', normType, normSubtype, t.note || '', normMarket, resolvedInstrumentId], client);
+        // 否则服务器返回后会把页面上刚改的元数据恢复成旧值；名称等于代码时不覆盖已有证券名称。
+        const updRes = await repository.update_positions([username, accountName, t.code, sec.quantity, sec.cost,
+           effName, normType, normSubtype, t.note || '', normMarket, resolvedInstrumentId], client, incomingFamily);
+        if (updRes && typeof updRes.rowCount === 'number' && updRes.rowCount === 0) {
+          throw bizError(`证券 ${t.code} 持仓更新未命中同市场记录，已取消本次交易`, 409);
+        }
       } else {
-        // 全部卖出 → 持仓归零删除
-        await repository.delete_positions([username, accountName, t.code], client);
+        // 全部卖出 → 持仓归零删除（仅限同市场族）
+        const delRes = await repository.delete_positions([username, accountName, t.code], client, incomingFamily);
+        if (delRes && typeof delRes.rowCount === 'number' && delRes.rowCount === 0) {
+          throw bizError(`证券 ${t.code} 持仓删除未命中同市场记录，已取消本次交易`, 409);
+        }
       }
-      // 多余同 code 行（历史重复）合并删除：保留一行，其余删除
-      await repository.delete_positions_1([username, accountName, t.code], client);
+      // 多余同 code 同市场族行（历史重复）合并删除：保留一行，其余删除
+      await repository.delete_positions_1([username, accountName, t.code], client, incomingFamily);
     } else if (sec.quantity > 0) {
-      // 首次建仓：cost=移动加权成本；当前价等待交易提交后的行情刷新，不能把成交价当行情价。
+      // 首次建仓：cost=移动加权成本；当前价等待交易提交后的行情刷新，不能把成交价当行情价；
+      // 名称等于代码（effName 为空）时不得写入代码充当证券名称，防估值误报 identity_conflict。
       const posId = require('crypto').randomBytes(8).toString('hex');
-      await repository.insert_positions([posId, username, accountName, accountId, t.code, t.name || '', 0, sec.quantity, sec.cost, normType || '股权', normMarket, normSubtype, resolvedInstrumentId], client);
+      await repository.insert_positions([posId, username, accountName, accountId, t.code, effName, 0, sec.quantity, sec.cost, normType || '股权', normMarket, normSubtype, resolvedInstrumentId], client);
     }
     // 标记净值边界 + 同步提升 account_data 总版本/交易版本（P0-1：防旧页面全量保存覆盖）
     await markNavDirty(client, username, accountName, tradeDate, 'trade');
@@ -394,7 +582,15 @@ async function refreshPositionPrices(username, accountName, codes, options = {})
         unavailable.push(code);
         continue;
       }
-      const result = await repository.update_positions_1([round(price, 4), username, accountName, code], client);
+      const quoteMarketHint = quote && (quote.market || quote.quote_market || (quote.currency === 'HKD' ? '港股' : (quote.currency === 'CNY' ? '沪市' : '')));
+      const quoteSymbol = String(quote && (quote.symbol || quote.quote_symbol || '') || '').toLowerCase();
+      const quoteFamily = marketFamilyOfLabel(
+        marketLabelOfFamilyOrRaw(quoteMarketHint, '', code),
+        '',
+        '',
+        quoteMarketHint || (quoteSymbol.startsWith('hk') ? 'HK' : (quoteSymbol.startsWith('sh') || quoteSymbol.startsWith('sz') || quoteSymbol.startsWith('bj') ? 'CN' : ''))
+      );
+      const result = await repository.update_positions_1([round(price, 4), username, accountName, code], client, quoteFamily);
       if (result.rowCount > 0) refreshed.push({ code, price: round(price, 4), quoteTime: quote.quote_time || null });
       else unavailable.push(code);
     }
@@ -453,15 +649,51 @@ async function deleteTrade(username, accountName, tradeId, expectedVersion = nul
     const del = await repository.delete_trades([username, accountName, tradeId], client);
     if (del.rowCount === 0) throw bizError('交易不存在', 404);
     const code = del.rows[0].code;
-    // 重放该证券：剩余交易若出现超卖（历史缺口/后续依赖）→ strict 抛错拒绝删除，改用冲正交易
-    const sec = await recomputeSecurity(client, username, accountName, code, true);
-    const pos = await repository.select_positions([username, accountName, code], client);
-    if (pos.rows[0]) {
+    const delMarketLabel = marketLabelOfFamilyOrRaw(del.rows[0].market, del.rows[0].subtype, code);
+    const delFamily = marketFamilyOfLabel(delMarketLabel, del.rows[0].subtype, del.rows[0].type, del.rows[0].market);
+    // 重放该证券（限定同市场族）：剩余交易若出现超卖（历史缺口/后续依赖）→ strict 抛错拒绝删除，改用冲正交易
+    const sec = await recomputeSecurity(client, username, accountName, code, true, delFamily);
+    const posRes = await repository.select_positions_for_identity([username, accountName, code], client, delFamily);
+    const matchingPos = (posRes.rows || []).filter(r => {
+      const pf = marketFamilyOfLabel(marketLabelOfFamilyOrRaw(r.market, r.subtype, r.code), r.subtype, r.type, r.market);
+      return !delFamily || !pf || pf === delFamily;
+    });
+    if (matchingPos[0]) {
       if (sec.quantity > 0) {
-        await repository.update_positions_2([username, accountName, code, sec.quantity, sec.cost], client);
+        await repository.update_positions_2([username, accountName, code, sec.quantity, sec.cost], client, delFamily);
+        // F-10-C：合并删除历史五/六位重复 HK 持仓行，避免重算后出现多条各 100 股的持仓
+        await repository.delete_positions_1([username, accountName, code], client, delFamily);
       } else {
-        await repository.delete_positions([username, accountName, code], client);
+        await repository.delete_positions([username, accountName, code], client, delFamily);
       }
+    } else if (sec.quantity > 0) {
+      // F-10-C：撤销清仓卖出后持仓行已不存在，必须按重算结果重新建回持仓行（并尽量关联主档 ID）
+      const restoreCode = (delFamily === 'HK' && /^0\d{5}$/.test(String(code || ''))) ? String(code).slice(-5) : code;
+      const restoreName = effectiveTradeName(del.rows[0].name, restoreCode);
+      let restoreInstId = null;
+      try {
+        const effPrice = require('./effectivePrice');
+        const effRepo = require('../repositories/effectivePriceRepository');
+        const digits = String(restoreCode || '').replace(/\D/g, '');
+        const digitSet = new Set([digits].filter(Boolean));
+        if (digits.length === 5) digitSet.add(digits.padStart(6, '0'));
+        if (digits.length === 6 && digits.startsWith('0')) digitSet.add(digits.slice(-5));
+        const candRes = await effRepo.listInstrumentIdentityCandidates([[...digitSet], [], del.rows[0].trade_date || todayCN(), []], client);
+        const instruments = effPrice.buildInstrumentIndex(candRes && candRes.rows);
+        const matched = effPrice.resolveSubjectIdentity({
+          code: restoreCode,
+          name: restoreName,
+          market: delMarketLabel,
+          subtype: del.rows[0].subtype || '股票',
+        }, instruments);
+        if (matched && matched.verified && matched.instrumentId) restoreInstId = matched.instrumentId;
+      } catch (_) {}
+      const posId = require('crypto').randomBytes(8).toString('hex');
+      await repository.insert_positions([
+        posId, username, accountName, del.rows[0].account_id || null,
+        restoreCode, restoreName, 0, sec.quantity, sec.cost,
+        del.rows[0].type || '股权', delMarketLabel, del.rows[0].subtype || '股票', restoreInstId,
+      ], client);
     }
     // 重算现金 + 修订号
     const fromDate = del.rows[0].trade_date || todayCN();

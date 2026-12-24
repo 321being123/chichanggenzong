@@ -4,7 +4,45 @@ const { pool } = require('../db/connection');
 
 // 自 server/services/tradeLedger.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
 
-async function heldQuantity(client, username, accountName, code) {
+// F-10-B：统一 SQL 市场族谓词，兼容历史短码（hk/HK/HKEX/SEHK/us/sh/sz/bj/CN/A股）与空市场五位港股代码。
+const HK_ROW_PREDICATE = `(lower(trim(COALESCE(market, ''))) IN ('港股', 'hk', 'hkex', 'sehk') OR lower(trim(COALESCE(subtype, ''))) IN ('港股', 'hk', 'hkex', 'sehk') OR (trim(COALESCE(market, '')) = '' AND trim(COALESCE(subtype, '')) NOT IN ('美股', 'us', '现金', '场外基金') AND code ~ '^\\d{5}$'))`;
+const US_ROW_PREDICATE = `(lower(trim(COALESCE(market, ''))) IN ('美股', 'us', 'usa', 'nasdaq', 'nyse') OR lower(trim(COALESCE(subtype, ''))) IN ('美股', 'us'))`;
+const CASH_ROW_PREDICATE = `(trim(COALESCE(subtype, '')) = '现金' OR trim(COALESCE(market, '')) = '现金')`;
+const OTC_FUND_ROW_PREDICATE = `(trim(COALESCE(subtype, '')) = '场外基金' OR trim(COALESCE(market, '')) = '场外基金')`;
+const CN_ROW_PREDICATE = `(NOT ${HK_ROW_PREDICATE} AND NOT ${US_ROW_PREDICATE} AND NOT ${CASH_ROW_PREDICATE} AND NOT ${OTC_FUND_ROW_PREDICATE})`;
+
+function marketPredicateOf(marketFamily) {
+  if (marketFamily === 'HK') return HK_ROW_PREDICATE;
+  if (marketFamily === 'CN') return CN_ROW_PREDICATE;
+  if (marketFamily === 'US') return US_ROW_PREDICATE;
+  if (marketFamily === 'CASH') return CASH_ROW_PREDICATE;
+  if (marketFamily === 'OTC_FUND') return OTC_FUND_ROW_PREDICATE;
+  return null;
+}
+
+function codeScopeOf(code, marketFamily) {
+  const c = String(code == null ? '' : code).trim().toUpperCase();
+  if (!c) return { isArray: false, param: c, variants: [] };
+  if (marketFamily === 'HK') {
+    if (/^\d{5}$/.test(c)) return { isArray: true, param: [c, c.padStart(6, '0')], variants: [c, c.padStart(6, '0')] };
+    if (/^0\d{5}$/.test(c)) return { isArray: true, param: [c, c.slice(-5)], variants: [c, c.slice(-5)] };
+  }
+  return { isArray: false, param: c, variants: [c] };
+}
+
+async function heldQuantity(client, username, accountName, code, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(code, marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    const { rows } = await client.query(
+      `SELECT COALESCE(SUM(quantity), 0) AS qty FROM positions
+        WHERE username=$1 AND account_name=$2 AND ${codeCond}
+          AND ${pred}`,
+      [username, accountName, scope.param]
+    );
+    return Number(rows[0] ? rows[0].qty : 0);
+  }
   const { rows } = await client.query(
     `SELECT COALESCE(SUM(quantity), 0) AS qty FROM positions
       WHERE username=$1 AND account_name=$2 AND code=$3`,
@@ -13,7 +51,16 @@ async function heldQuantity(client, username, accountName, code) {
   return Number(rows[0] ? rows[0].qty : 0);
 }
 
-async function select_trades(params, client = pool) {
+async function select_trades(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    return client.query(`SELECT id, direction, price, quantity, amount, commission, stamp_tax, transfer_fee, other_fee, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, executed_at, date, created_at
+         FROM trades WHERE username=$1 AND account_name=$2 AND ${codeCond}
+           AND ${pred}
+        ORDER BY trade_date_d ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`, [params[0], params[1], scope.param]);
+  }
   return client.query(`SELECT id, direction, price, quantity, amount, commission, stamp_tax, transfer_fee, other_fee, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date, executed_at, date, created_at
        FROM trades WHERE username=$1 AND account_name=$2 AND code=$3
       ORDER BY trade_date_d ASC, COALESCE(executed_at, date, created_at) ASC, created_at ASC, id ASC`, params);
@@ -41,7 +88,16 @@ async function select_trades_2(params, client = pool) {
   return client.query(`SELECT direction, quantity FROM trades WHERE username=$1 AND account_name=$2 AND id=$3`, params);
 }
 
-async function select_trades_3(params, client = pool) {
+async function select_trades_3(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[3], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($4::text[])' : 'code=$4';
+    const nextParams = [...params];
+    nextParams[3] = scope.param;
+    return client.query(`SELECT id FROM trades WHERE username=$1 AND account_name=$2 AND import_batch_id=$3
+             AND ${codeCond} AND ${pred} AND trade_date_d=$5::date AND direction=$6 AND price=$7 AND quantity=$8 LIMIT 1`, nextParams);
+  }
   return client.query(`SELECT id FROM trades WHERE username=$1 AND account_name=$2 AND import_batch_id=$3
            AND code=$4 AND trade_date_d=$5::date AND direction=$6 AND price=$7 AND quantity=$8 LIMIT 1`, params);
 }
@@ -73,8 +129,45 @@ async function select_positions(params, client = pool) {
   return client.query(`SELECT id FROM positions WHERE username=$1 AND account_name=$2 AND code=$3 LIMIT 1`, params);
 }
 
-async function update_positions(params, client = pool) {
+async function select_positions_for_identity(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    return client.query(
+      `SELECT id, code, name, market, subtype, type, instrument_id, quantity
+         FROM positions
+        WHERE username=$1 AND account_name=$2 AND ${codeCond}
+          AND ${pred}`,
+      [params[0], params[1], scope.param]
+    );
+  }
+  return client.query(
+    `SELECT id, code, name, market, subtype, type, instrument_id, quantity
+       FROM positions
+      WHERE username=$1 AND account_name=$2 AND code=$3`,
+    params
+  );
+}
+
+async function update_positions(params, client = pool, marketFamily = null) {
   const padded = params.length >= 11 ? params : [...params, null];
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(padded[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    const nextParams = [...padded];
+    nextParams[2] = scope.param;
+    return client.query(`UPDATE positions SET quantity=$4, cost=$5,
+               name=CASE WHEN $6<>'' THEN $6 ELSE name END,
+               type=CASE WHEN $7<>'' THEN $7 ELSE type END,
+               subtype=CASE WHEN $8<>'' THEN $8 ELSE subtype END,
+               note=CASE WHEN $9<>'' THEN $9 ELSE note END,
+               market=CASE WHEN $10<>'' THEN $10 ELSE market END,
+               instrument_id=COALESCE($11::bigint, instrument_id)
+             WHERE username=$1 AND account_name=$2 AND ${codeCond}
+               AND ${pred}`, nextParams);
+  }
   return client.query(`UPDATE positions SET quantity=$4, cost=$5,
              name=CASE WHEN $6<>'' THEN $6 ELSE name END,
              type=CASE WHEN $7<>'' THEN $7 ELSE type END,
@@ -85,11 +178,25 @@ async function update_positions(params, client = pool) {
            WHERE username=$1 AND account_name=$2 AND code=$3`, padded);
 }
 
-async function delete_positions(params, client = pool) {
+async function delete_positions(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    return client.query(`DELETE FROM positions WHERE username=$1 AND account_name=$2 AND ${codeCond} AND ${pred}`, [params[0], params[1], scope.param]);
+  }
   return client.query(`DELETE FROM positions WHERE username=$1 AND account_name=$2 AND code=$3`, params);
 }
 
-async function delete_positions_1(params, client = pool) {
+async function delete_positions_1(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    return client.query(`DELETE FROM positions WHERE username=$1 AND account_name=$2 AND ${codeCond}
+             AND ${pred}
+             AND id <> (SELECT id FROM positions WHERE username=$1 AND account_name=$2 AND ${codeCond} AND ${pred} LIMIT 1)`, [params[0], params[1], scope.param]);
+  }
   return client.query(`DELETE FROM positions WHERE username=$1 AND account_name=$2 AND code=$3
            AND id <> (SELECT id FROM positions WHERE username=$1 AND account_name=$2 AND code=$3 LIMIT 1)`, params);
 }
@@ -105,7 +212,16 @@ async function update_accounts(params, client = pool) {
         WHERE username=$1 AND account_name=$2`, params);
 }
 
-async function update_positions_1(params, client = pool) {
+async function update_positions_1(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[3], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($4::text[])' : 'code=$4';
+    const nextParams = [...params];
+    nextParams[3] = scope.param;
+    return client.query(`UPDATE positions SET price=$1
+             WHERE username=$2 AND account_name=$3 AND ${codeCond} AND ${pred} AND quantity > 0`, nextParams);
+  }
   return client.query(`UPDATE positions SET price=$1
            WHERE username=$2 AND account_name=$3 AND code=$4 AND quantity > 0`, params);
 }
@@ -119,10 +235,18 @@ async function insert_account_data(params, client = pool) {
 }
 
 async function delete_trades(params, client = pool) {
-  return client.query(`DELETE FROM trades WHERE username=$1 AND account_name=$2 AND id=$3 RETURNING code, date, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date`, params);
+  return client.query(`DELETE FROM trades WHERE username=$1 AND account_name=$2 AND id=$3 RETURNING code, name, account_id, market, subtype, type, date, to_char(trade_date_d, 'YYYY-MM-DD') AS trade_date`, params);
 }
 
-async function update_positions_2(params, client = pool) {
+async function update_positions_2(params, client = pool, marketFamily = null) {
+  const pred = marketPredicateOf(marketFamily);
+  if (pred) {
+    const scope = codeScopeOf(params[2], marketFamily);
+    const codeCond = scope.isArray ? 'code = ANY($3::text[])' : 'code=$3';
+    const nextParams = [...params];
+    nextParams[2] = scope.param;
+    return client.query(`UPDATE positions SET quantity=$4, cost=$5 WHERE username=$1 AND account_name=$2 AND ${codeCond} AND ${pred}`, nextParams);
+  }
   return client.query(`UPDATE positions SET quantity=$4, cost=$5 WHERE username=$1 AND account_name=$2 AND code=$3`, params);
 }
 
@@ -181,6 +305,7 @@ module.exports = {
   select_market_fx_rates,
   insert_trades,
   select_positions,
+  select_positions_for_identity,
   update_positions,
   delete_positions,
   delete_positions_1,

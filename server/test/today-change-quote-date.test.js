@@ -85,7 +85,7 @@ async function run() {
       if (existed) continue;
       const isHk = canonical.endsWith('.HK');
       const info = isHk
-        ? { asset: 'stock', market: 'HK', exchange: 'HKEX', currency: 'HKD', name: '阿里测试' }
+        ? { asset: 'stock', market: 'HK', exchange: 'HKEX', currency: 'HKD', name: '阿里巴巴-W' }
         : canonical.startsWith('118999')
           ? { asset: 'convertible_bond', market: 'CN', exchange: 'SSE', currency: 'CNY', name: '转债测试' }
           : canonical.startsWith('519999')
@@ -111,7 +111,7 @@ async function run() {
 
     await pool.query('DELETE FROM market_quote_cache WHERE symbol = ANY($1::text[])', [SYMBOLS]);
     // 昨日行情缓存（抓取时间为今日 10:30，报价时间仍为昨日）：港股/股票/转债
-    await putCache({ symbol: 'hk09988', source: 'tencent', code: '09988', market: 'hk', name: '阿里测试', price: 345, change: 5, quote_time: '2026-09-24T16:09:31+08:00', fetched_at: fixedTime });
+    await putCache({ symbol: 'hk09988', source: 'tencent', code: '09988', market: 'hk', name: '阿里巴巴-W', price: 345, change: 5, quote_time: '2026-09-24T16:09:31+08:00', fetched_at: fixedTime });
     await putCache({ symbol: 'sh603999', source: 'tencent', code: '603999', market: 'sh', name: '股票测试', price: 10.5, change: 2.3, quote_time: '2026-09-24T15:00:00+08:00', fetched_at: fixedTime });
     await putCache({ symbol: 'sh118999', source: 'tencent', code: '118999', market: 'sh', name: '转债测试', price: 101.2, change: 1.1, quote_time: '2026-09-24T15:00:00+08:00', fetched_at: fixedTime });
     // 今日有效报价（基金，涨 0.2%）
@@ -156,11 +156,11 @@ async function run() {
     await pool.query('DELETE FROM positions WHERE username=$1', [U]);
     await pool.query(
       `INSERT INTO positions(id,username,account_name,code,name,quantity,price,cost,type,subtype,market)
-       VALUES($1,$2,$3,'09988','阿里测试',100,345,300,'股权','港股','港股')`, ['f05-pos', U, A]);
+       VALUES($1,$2,$3,'09988','阿里巴巴-W',100,345,300,'股权','港股','港股')`, ['f05-pos', U, A]);
     await pool.query("DELETE FROM daily_prices WHERE username=$1 AND account_name=$2", [U, A]);
     await pool.query(
       `INSERT INTO daily_prices(username,account_name,price_date,code,name,price,quality,is_final,source,market)
-       VALUES($1,$2,'2026-09-24','09988','阿里测试',345,'confirmed',true,'test_close_task','HK')`, [U, A]);
+       VALUES($1,$2,'2026-09-24','09988','阿里巴巴-W',345,'confirmed',true,'test_close_task','HK')`, [U, A]);
 
     const app = express();
     app.use(express.json());
@@ -171,7 +171,7 @@ async function run() {
 
     for (const [source, change, price] of [['tencent', 5, 345], ['xueqiu', 4, 344], ['sina', 3, 343]]) {
       await pool.query("DELETE FROM market_quote_cache WHERE symbol='hk09988'");
-      await putCache({ symbol: 'hk09988', source, code: '09988', market: 'hk', name: '阿里测试', price, change, quote_time: '2026-09-24T16:09:31+08:00', fetched_at: fixedTime });
+      await putCache({ symbol: 'hk09988', source, code: '09988', market: 'hk', name: '阿里巴巴-W', price, change, quote_time: '2026-09-24T16:09:31+08:00', fetched_at: fixedTime });
       const response = await fetch(base + '/api/data/' + encodeURIComponent(A));
       const body = await response.json();
       assert.equal(response.status, 200, JSON.stringify(body));
@@ -181,7 +181,7 @@ async function run() {
 
     // 当日真实平盘：正常返回 0.00%
     await pool.query("DELETE FROM market_quote_cache WHERE symbol='hk09988'");
-    await putCache({ symbol: 'hk09988', source: 'tencent', code: '09988', market: 'hk', name: '阿里测试', price: 346, change: 0, quote_time: '2026-09-25T10:29:31+08:00', fetched_at: fixedTime });
+    await putCache({ symbol: 'hk09988', source: 'tencent', code: '09988', market: 'hk', name: '阿里巴巴-W', price: 346, change: 0, quote_time: '2026-09-25T10:29:31+08:00', fetched_at: fixedTime });
     const flatResponse = await fetch(base + '/api/data/' + encodeURIComponent(A));
     const flatBody = await flatResponse.json();
     assert.equal(flatResponse.status, 200, JSON.stringify(flatBody));

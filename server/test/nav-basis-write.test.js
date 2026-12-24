@@ -24,7 +24,7 @@ let server;
     VALUES($1,$2,$3,100,1,0,'2026-09-24 15:30:00')`, [id,U,A]);
   await pool.query(`INSERT INTO account_data(username,account_name,data,version) VALUES($1,$2,'{}',0)`,[U,A]);
   await pool.query(`INSERT INTO positions(id,username,account_name,code,name,quantity,price,cost,type,subtype)
-    VALUES('canonical-p',$1,$2,'600000','测试证券',10,12,10,'股权','沪市')`,[U,A]);
+    VALUES('canonical-p',$1,$2,'600000','浦发银行',10,12,10,'股权','沪市')`,[U,A]);
   await pool.query(`INSERT INTO nav_history(username,account_name,nav_date,nav,total_asset,invested,hk_rate,snapshot_at,snapshot_source,source_priority,is_locked,cash_cny,market_value_cny,system_market_value_at_snapshot)
     VALUES($1,$2,'2026-09-22',2,200,100,1,'2026-09-22T07:00:00Z','imported',100,true,100,100,100),
       ($1,$2,'2026-09-23',2.04,200,100,1,'2026-09-23T07:00:00Z','legacy',0,false,NULL,NULL,NULL)`,[U,A]);
@@ -33,9 +33,9 @@ let server;
   // 已确认收盘价：历史资产重建只接受具备收盘证据的价格。
   // market 必须显式声明：该列默认为 UNKNOWN（身份不明），按真实写入契约（收盘任务）声明市场才可参与重建。
   await pool.query(`INSERT INTO daily_prices(username,account_name,price_date,code,name,price,quality,is_final,source,market)
-    VALUES($1,$2,'2026-09-22','600000','测试证券',10,'confirmed',true,'test_close_task','CN'),
-          ($1,$2,'2026-09-23','600000','测试证券',11,'confirmed',true,'test_close_task','CN'),
-          ($1,$2,'2026-09-24','600000','测试证券',12,'confirmed',true,'test_close_task','CN')`,[U,A]);
+    VALUES($1,$2,'2026-09-22','600000','浦发银行',10,'confirmed',true,'test_close_task','CN'),
+          ($1,$2,'2026-09-23','600000','浦发银行',11,'confirmed',true,'test_close_task','CN'),
+          ($1,$2,'2026-09-24','600000','浦发银行',12,'confirmed',true,'test_close_task','CN')`,[U,A]);
   const app = express();app.use(express.json());
   app.use(async (req,res,next)=>{ try { req.session = await testSession(U); next(); } catch (e) { next(e); } }); app.use('/api',router);
   server = await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});

@@ -232,6 +232,7 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
         return {
           ...res,
           mode: 'listing_reminders',
+          status: res.ok ? 'succeeded' : 'failed',
           externalCalls: 0,
           skipDatasetPublication: true,
           publishDatasetCodes: [],

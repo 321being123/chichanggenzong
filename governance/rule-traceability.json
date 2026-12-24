@@ -6612,6 +6612,10 @@
         {
           "file": "server/test/job-readiness-wait.test.js",
           "pattern": "编排器收尾必须按跳过写 skipped"
+        },
+        {
+          "file": "server/test/nav-repo-eod.test.js",
+          "pattern": "转债非交易时段跳过不得误判为占用锁延后"
         }
       ],
       "owner": "WorkBuddy",

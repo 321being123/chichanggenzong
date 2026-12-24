@@ -276,6 +276,23 @@ function reasonForSlot(slot) {
   return 'scheduled';
 }
 
+function resolveSkippedSlotOutcome(result) {
+  if (!hasSkippedSignal(result)) return null;
+  if (['failed', 'error'].includes(result.reason)) return 'fail';
+  if (['fresh', 'already-ran-today'].includes(result.reason)) return 'fresh';
+  if (result.ok === true && result.skipDatasetPublication === true) return 'skip_phase';
+  if (result.reason === 'not_configured') return 'not_configured';
+  return 'defer';
+}
+
+function isSkippedPhaseResult(result) {
+  return Boolean(result && (
+    result.partitionPublication === 'skipped_non_trading_day'
+    || result.skipped === true
+    || result.status === 'skipped'
+  ));
+}
+
 function hasSkippedSignal(value) {
   if (!value || !value.skipped) return false;
   return !Array.isArray(value.skipped) || value.skipped.length > 0;
@@ -975,23 +992,31 @@ async function runSlot(slot, reason = reasonForSlot(slot)) {
       await completeSlot(claimed.slot_id, 'blocked', result, result.error, runId, executionToken);
       return result;
     }
-    if (hasSkipped && ['failed', 'error'].includes(result.reason)) {
+    const skippedOutcome = resolveSkippedSlotOutcome(result);
+    if (skippedOutcome === 'fail') {
       await failOrRetry(claimed, result.error || result.reason, runId, result, executionToken);
       return result;
     }
-    if (hasSkipped && ['fresh', 'already-ran-today'].includes(result.reason)) {
+    if (skippedOutcome === 'fresh') {
       result.status = 'fresh';
       await finishManagedRun(runId, claimed.job_code, true, result);
       await completeSlot(claimed.slot_id, 'succeeded', result, null, runId, executionToken);
       return result;
     }
-    if (hasSkipped && result.reason !== 'not_configured') {
+    if (skippedOutcome === 'skip_phase') {
+      await finishManagedRun(runId, claimed.job_code, true, result);
+      await completeSlot(claimed.slot_id, 'skipped', result,
+        result.skipReason || result.reason || '本阶段无需发布数据集，按跳过收尾',
+        runId, executionToken);
+      return { ok: true, result };
+    }
+    if (skippedOutcome === 'defer') {
       const failure = classifyFailure(result.error || result.reason, result);
       await finishManagedRun(runId, claimed.job_code, false, result, failure);
       await deferSlot(claimed.slot_id, result.reason || '任务被其他实例占用', result, 5, runId, executionToken);
       return result;
     }
-    if (hasSkipped && result.reason === 'not_configured') {
+    if (skippedOutcome === 'not_configured') {
       await finishManagedRun(runId, claimed.job_code, true, result);
       await completeSlot(claimed.slot_id, 'skipped', result, '当前任务未配置，保留上一份有效数据', runId, executionToken);
       return result;
@@ -1061,12 +1086,16 @@ async function runSlot(slot, reason = reasonForSlot(slot)) {
     }
     await finishManagedRun(runId, claimed.job_code, true, result);
     await notifyDatasetDiagnostics(claimed, result);
-    // 本阶段按"正常跳过"收尾时（回购利率落在休市日）不能记成 succeeded：
-    // 后台要能区分"确实采到并发布了"与"这天本来无需采集"。
-    const skippedPhase = Boolean(result && (result.skipDatasetPublication === true
-      || result.partitionPublication === 'skipped_non_trading_day'));
+    // 本阶段按"正常跳过"收尾时（休市日回购利率、非交易时段转债刷新等）不能记成 succeeded：
+    // 后台要能区分"确实执行并完成"与"无需执行直接跳过"。
+    // 已真实执行成功、仅无数据集产出的阶段（如新股上市盘前提醒）仍按 succeeded 收尾，确保正常触发告警恢复。
+    const skippedPhase = isSkippedPhaseResult(result);
+    const skipMessage = result && (result.skipReason
+      || (result.partitionPublication === 'skipped_non_trading_day'
+        ? '目标日休市：本阶段无需发布数据集，按跳过收尾'
+        : '本阶段无需发布数据集，按跳过收尾'));
     await completeSlot(claimed.slot_id, skippedPhase ? 'skipped' : 'succeeded', result || { ok: true },
-      skippedPhase ? (result.skipReason || '目标日休市：本阶段无需发布数据集，按跳过收尾') : null,
+      skippedPhase ? skipMessage : null,
       runId, executionToken);
     return { ok: true, result };
   } catch (error) {
@@ -1185,4 +1214,4 @@ async function stopDurableExecutor(timeoutMs = 5000) {
   }
 }
 
-module.exports = { startDurableExecutor, stopDurableExecutor, runDueSlots, runSlot, JOB_DEFINITIONS, touchSlot, runJobInIsolatedProcess, childErrorFromMessage, classifyFailure, recoverySchedule, resolveMaxAttempts, hasSkippedSignal, datasetPartitionKeyForSlot, buildDatasetDiagnosticAlerts, createDispatchScheduler, executionTier, slotTier, selectionContextOf, resolveContinuationWait, EXECUTOR_CAPACITY, HISTORY_CAPACITY };
+module.exports = { startDurableExecutor, stopDurableExecutor, runDueSlots, runSlot, JOB_DEFINITIONS, touchSlot, runJobInIsolatedProcess, childErrorFromMessage, classifyFailure, recoverySchedule, resolveMaxAttempts, hasSkippedSignal, resolveSkippedSlotOutcome, isSkippedPhaseResult, datasetPartitionKeyForSlot, buildDatasetDiagnosticAlerts, createDispatchScheduler, executionTier, slotTier, selectionContextOf, resolveContinuationWait, EXECUTOR_CAPACITY, HISTORY_CAPACITY };

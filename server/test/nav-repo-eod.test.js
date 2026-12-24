@@ -191,6 +191,15 @@ const {loadCandidates}=require('../services/hkDailyCoverage');
       { mode: 'listing_reminders', ok: true, skipDatasetPublication: true }),
     /跳过发布必须显式提交空发布清单/,
   );
+  // 2026-12-24 0.9.6.62 回归：编排器对"非交易时段跳过"与"已执行成功无数据集"分流，不误进 deferSlot/failed。
+  const { resolveSkippedSlotOutcome, isSkippedPhaseResult } = require('../services/jobOrchestrator');
+  assert.strictEqual(resolveSkippedSlotOutcome(cbNonTrading), 'skip_phase', '转债非交易时段跳过不得误判为占用锁延后');
+  assert.strictEqual(resolveSkippedSlotOutcome({ ok: true, skipped: true, reason: 'already_running' }), 'defer', '并发占用锁仍须延后');
+  assert.strictEqual(resolveSkippedSlotOutcome({ ok: false, skipped: true, reason: 'non_trading_window', skipDatasetPublication: true }), 'defer', 'ok:false 不得按跳过终态收尾');
+  assert.strictEqual(resolveSkippedSlotOutcome({ skipped: true, reason: 'not_configured' }), 'not_configured');
+  assert.strictEqual(isSkippedPhaseResult({ mode: 'listing_reminders', ok: true, status: 'succeeded', skipDatasetPublication: true, publishDatasetCodes: [] }), false, '已执行成功无数据集的提醒任务须落为 succeeded 以触发告警恢复');
+  assert.strictEqual(isSkippedPhaseResult({ ok: true, partitionPublication: 'skipped_non_trading_day', skipDatasetPublication: true }), true);
+  assert.strictEqual(isSkippedPhaseResult(cbNonTrading), true);
 
   // 历史缺口必须继续留痕并可续跑：remaining 不能按目标日裁剪，重试间隔仍为 15 分钟。
   const repoDailyRatesSource=require('fs').readFileSync(require('path').join(__dirname,'../services/repoDailyRates.js'),'utf8');

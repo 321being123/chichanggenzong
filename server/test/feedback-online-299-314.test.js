@@ -79,7 +79,7 @@ async function test(name, fn) {
     const origJobs = repo.listCloseJobStatuses;
     const marketState = require('../services/marketState');
     const origMarketState = marketState.getMarketState;
-    const { resolveEffectivePrices, priceKey } = require('../services/effectivePrice');
+    const epPath = require.resolve('../services/effectivePrice');
     const { pool } = require('../db');
     const origPoolQuery = pool.query;
     const { buildInstrumentIdMap } = require('../db/accounts');
@@ -97,6 +97,8 @@ async function test(name, fn) {
       market, businessDate, status: 'open', sessionType: 'full_day', closeTime: '15:00',
       isOpen: true, isTradingNow: true, isAfterMarketClose: false,
     });
+    delete require.cache[epPath];
+    const { resolveEffectivePrices, priceKey } = require(epPath);
     repo.listRecentDailyPriceCandidates = async () => ({
       rows: [
         { code: '161226', market: 'CN', date: '2026-12-22', price: 1.289, quality: 'confirmed', is_final: true, source: 'market_close_task:LOF/ETF' },
@@ -247,6 +249,7 @@ async function test(name, fn) {
       repo.listInstrumentIdentityCandidates = origInst;
       repo.listCloseJobStatuses = origJobs;
       marketState.getMarketState = origMarketState;
+      delete require.cache[epPath];
       pool.query = origPoolQuery;
     }
   });
@@ -261,13 +264,15 @@ async function test(name, fn) {
     const origJobs = repo.listCloseJobStatuses;
     const marketState = require('../services/marketState');
     const origMarketState = marketState.getMarketState;
-    const { resolveEffectivePrices, priceKey } = require('../services/effectivePrice');
+    const epPath = require.resolve('../services/effectivePrice');
     const today = require('../../public/shared/core-date').todayInZone('Asia/Shanghai');
 
     marketState.getMarketState = async ({ market, businessDate, time }) => ({
       market, businessDate, status: 'open', sessionType: 'full_day', closeTime: '15:00',
       isOpen: true, isTradingNow: false, isAfterMarketClose: time >= '15:00',
     });
+    delete require.cache[epPath];
+    const { resolveEffectivePrices, priceKey } = require(epPath);
     repo.listPositionPriceCache = async () => ({ rows: [] });
     repo.listInstrumentIdentityCandidates = async () => ({
       rows: [{ instrument_id: 3001, canonical_code: '600519.SH', name: '贵州茅台', asset_class: 'stock', market: 'CN', exchange_code: 'SSE', currency_code: 'CNY', source_code: 'tencent', identifier_type: 'quote_symbol', identifier_value: 'sh600519' }],
@@ -328,6 +333,7 @@ async function test(name, fn) {
       repo.listInstrumentIdentityCandidates = origInst;
       repo.listCloseJobStatuses = origJobs;
       marketState.getMarketState = origMarketState;
+      delete require.cache[epPath];
     }
   });
 
@@ -1521,7 +1527,7 @@ async function test(name, fn) {
       repo.listRecentDailyPriceCandidates = async () => ({ rows: [] });
       repo.listPositionPriceCache = async () => ({ rows: [] });
       const emptyBothCache = await resolveEffectivePrices({
-        mode: 'current', asOf: today, now: new Date(`${today}T03:00:00.000Z`),
+        mode: 'current', asOf: today, at: `${today}T03:00:00.000Z`,
         subjects: [{ code: '99887', name: '', market: 'HK', subtype: '股票' }],
         query: async () => ({ rows: [] }),
       });
@@ -1559,7 +1565,7 @@ async function test(name, fn) {
         rows: [{ code: '99887', name: '', market: '港股', subtype: '股票', quantity: 100, price: 2.77 }],
       });
       const emptyBothPos = await resolveEffectivePrices({
-        mode: 'current', asOf: today, now: new Date(`${today}T03:00:00.000Z`),
+        mode: 'current', asOf: today, at: `${today}T03:00:00.000Z`,
         username: 'tester', accountName: 'a',
         subjects: [{ code: '99887', name: '', market: 'HK', subtype: '股票' }],
         query: async () => ({ rows: [] }),
@@ -1573,7 +1579,7 @@ async function test(name, fn) {
         rows: [{ code: '00819', symbol: 'hk00819', source: 'tencent', market: 'hk', name: '', price: 2.94, change: 0, quote_time: new Date(`${today}T02:56:38.000Z`), fetched_at: new Date(`${today}T02:57:00.000Z`) }],
       });
       const verifiedEmptyOk = await resolveEffectivePrices({
-        mode: 'current', asOf: today, now: new Date(`${today}T03:00:00.000Z`),
+        mode: 'current', asOf: today, at: `${today}T03:00:00.000Z`,
         subjects: [{ code: '00819', name: '', market: 'HK', subtype: '股票', instrumentId: 14519 }],
         query: async () => ({ rows: [] }),
       });

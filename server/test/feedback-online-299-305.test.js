@@ -171,6 +171,8 @@ test('#302 accounts 路由拒绝把当日实时涨跌混搭到退回昨收的持
   const accountsRepo = require('../repositories/accountsRepository');
   const marketSvc = require('../services/market');
   const today = marketSvc.todayCN();
+  // 同日且不晚于当前时刻（避免上午运行测试时 13:00 报价被未来时刻防护拦截）
+  const quoteAt = new Date(Math.max(Date.parse(`${today}T00:00:00+08:00`), Math.min(Date.now() - 2000, Date.parse(`${today}T13:00:00+08:00`))));
 
   const origPoolQuery = pool.query;
   const origLoadSummary = db.loadAccountSummary;
@@ -196,16 +198,16 @@ test('#302 accounts 路由拒绝把当日实时涨跌混搭到退回昨收的持
     accountsRepo.listRecentNavDates = async () => [];
     accountsRepo.listDailyPricesAt = async () => [];
     marketSvc.fetchQuotesByCodes = async () => ({
-      '510900': { price: 0.940, change: 1.29, quote_time: new Date(`${today}T13:00:00+08:00`), source: 'tencent' },
-      '01919': { price: 14.50, change: 2.15, quote_time: new Date(`${today}T13:00:00+08:00`), source: 'tencent' },
+      '510900': { price: 0.940, change: 1.29, quote_time: quoteAt, source: 'tencent' },
+      '01919': { price: 14.50, change: 2.15, quote_time: quoteAt, source: 'tencent' },
       '600519': { price: 1500.0, change: -0.5, quote_time: new Date('2026-12-18T15:00:00+08:00'), source: 'tencent' },
     });
     db.loadAccountSummary = async () => ({
       positions: [
         // 退回昨收：价格日期 != today → 禁止附带今日涨跌
         { code: '510900', name: 'H股ETF', subtype: 'etf', price: 0.928, priceKind: 'stale_close', priceTradeDate: '2026-12-18', quantity: 100 },
-        // 当日盘中价：允许附带同日实时涨跌
-        { code: '01919', name: '中远海控', market: 'HK', subtype: 'stock', quoteCurrency: 'HKD', price: 14.50, priceKind: 'realtime', priceTradeDate: today, quantity: 500 },
+        // 当日盘中价：允许附带同日实时涨跌（#320 起需同一笔报价时间戳与可信来源）
+        { code: '01919', name: '中远海控', market: 'HK', subtype: 'stock', quoteCurrency: 'HKD', price: 14.50, priceKind: 'realtime', priceTradeDate: today, priceQuoteAt: quoteAt, priceSource: 'tencent', quantity: 500 },
         // 当日价但行情时间戳是旧日：禁止附带旧日涨跌
         { code: '600519', name: '贵州茅台', market: 'CN', subtype: 'stock', price: 1500.0, priceKind: 'realtime', priceTradeDate: today, quantity: 10 },
       ],

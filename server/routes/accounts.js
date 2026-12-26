@@ -389,11 +389,16 @@ async function readCachedQuotesAsMap(codes, changeToday) {
     codes.forEach(c => {
       const q = cachedMap.get(c) || cachedMap.get(toTsCode(c));
       if (q) {
+        const src = q.source_code || q.source || 'cache';
+        const change = todayChangeOf(q, changeToday);
         extra[c] = {
           price: q.price,
-          change: todayChangeOf(q, changeToday),
+          change,
           quote_time: q.quote_time,
-          source: q.source_code || q.source || 'cache',
+          source: src,
+          changeSource: change != null ? src : null,
+          market: q.market || (String(toTsCode(c) || '').endsWith('.HK') ? 'hk' : 'cn'),
+          symbol: q.symbol || toTsCode(c),
         };
       }
     });
@@ -463,6 +468,151 @@ async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   return { result, preloadedQuotes: { changeMarkets, changeToday, quotes, partialPrewarm: pendingCodes.length < positions.length } };
 }
 
+const TRUSTED_REALTIME_QUOTE_SOURCES = new Set(['tencent', 'sina', 'xueqiu']);
+
+function normalizeQuoteSourceTag(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.startsWith('market_quote_cache:')) return s.slice('market_quote_cache:'.length).trim();
+  if (s.startsWith('tencent')) return 'tencent';
+  if (s.startsWith('sina')) return 'sina';
+  if (s.startsWith('xueqiu')) return 'xueqiu';
+  if (s.startsWith('tushare')) return 'tushare_daily';
+  if (s.startsWith('market_close_task:')) return 'market_close_task';
+  return s;
+}
+
+function quoteMarketFamily(raw) {
+  const m = String(raw || '').trim().toLowerCase();
+  if (!m) return '';
+  if (m === 'hk') return 'HK';
+  if (m === 'sh' || m === 'sz' || m === 'bj' || m === 'cn' || m === 'kcb') return 'CN';
+  return m.toUpperCase();
+}
+
+function shanghaiMinuteOfDay(isoOrDate) {
+  const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Shanghai',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const h = Number((parts.find(p => p.type === 'hour') || {}).value);
+    const m = Number((parts.find(p => p.type === 'minute') || {}).value);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return (h === 24 ? 0 : h) * 60 + m;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isCompatibleChangeSource(priceSourceRaw, changeSourceTag, isConfirmedFinalClose) {
+  if (!changeSourceTag || changeSourceTag === 'cache') return false;
+  const priceTag = normalizeQuoteSourceTag(priceSourceRaw);
+  if (changeSourceTag === 'tushare_daily') {
+    return priceTag === 'tushare_daily';
+  }
+  if (!TRUSTED_REALTIME_QUOTE_SOURCES.has(changeSourceTag)) {
+    return Boolean(priceTag && priceTag === changeSourceTag);
+  }
+  if (isConfirmedFinalClose) {
+    // 正式收盘价来源为 market_close_task:*（现役统一采集源为腾讯，亦兼容历史已核验的同源实时缓存）
+    if (priceTag === 'market_close_task') return changeSourceTag === 'tencent';
+    if (!priceTag) return false;
+    return priceTag === changeSourceTag;
+  }
+  if (!priceTag) return false;
+  return priceTag === changeSourceTag;
+}
+
+function parseTimestampMs(value) {
+  if (value == null || value === '') return NaN;
+  if (value instanceof Date) return value.getTime();
+  return Date.parse(value);
+}
+
+function exchangePrefixOf(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s === 'SH' || s === 'SSE' || s === '沪市' || s === '上交所' || s === 'KCB') return 'SH';
+  if (s === 'SZ' || s === 'SZSE' || s === '深市' || s === '深交所') return 'SZ';
+  if (s === 'BJ' || s === 'BSE' || s === '京市' || s === '北交所') return 'BJ';
+  if (s === 'HK' || s === 'HKEX' || s === 'SEHK' || s === '港股' || s === '港交所') return 'HK';
+  const m = /^(SH|SZ|BJ|HK)\d/.exec(s) || /\.(SH|SZ|BJ|HK)$/.exec(s);
+  return m ? m[1] : '';
+}
+
+function expectedExchangePrefixOf(p) {
+  if (!p) return '';
+  const fromCanonical = exchangePrefixOf(p.priceCanonicalCode) || exchangePrefixOf(p.priceExchange);
+  if (fromCanonical) return fromCanonical;
+  const fromCode = exchangePrefixOf(p.code);
+  if (fromCode) return fromCode;
+  // #306 兼容：仅当统一估值未将该持仓标为 labelCorrected 纠偏时，才采用原始持仓市场/细类标签判定交易所。
+  if (p.priceLabelCorrected) return '';
+  return exchangePrefixOf(p.market) || exchangePrefixOf(p.subtype);
+}
+
+// 严格判定单条持仓是否可以挂载某笔报价的今日涨跌幅（#302/#320）。
+function canBindPositionChange(p, q, { market, changeToday, nowMs }) {
+  if (!p || !q || !market || !changeToday) return false;
+  if (q.change == null || !Number.isFinite(Number(q.change))) return false;
+  const pPrice = Number(p.price);
+  const qPrice = Number(q.price);
+  // 缺失价格或非正价一律不放行，严禁跳过同价校验。
+  if (p.price == null || !Number.isFinite(pPrice) || pPrice <= 0) return false;
+  if (q.price == null || !Number.isFinite(qPrice) || qPrice <= 0) return false;
+  // 缺失报价时刻或持仓价格日期一律不放行，严禁跳过日期/时间校验。
+  if (!q.quote_time || !p.priceTradeDate) return false;
+  const qt = parseTimestampMs(q.quote_time);
+  if (!Number.isFinite(qt) || qt > nowMs + 60000) return false;
+  const priceDate = quoteDateCN(p.priceTradeDate) || '';
+  const quoteDate = quoteDateCN(q.quote_time) || '';
+  if (!priceDate || !quoteDate || priceDate !== changeToday || quoteDate !== priceDate) return false;
+  // 同码不同证券/市场/交易所防护（含裸代码 SH vs SZ vs BJ，F-01）
+  const qMarket = quoteMarketFamily(q.market);
+  if (qMarket && qMarket !== market) return false;
+  const expectedExchange = expectedExchangePrefixOf(p);
+  const qExchange = exchangePrefixOf(q.symbol) || exchangePrefixOf(q.market);
+  if (expectedExchange && qExchange && expectedExchange !== qExchange) return false;
+  if (q.symbol) {
+    const sym = String(q.symbol).trim().toUpperCase();
+    const expectedCode = String(p.code || '').trim().toUpperCase().replace(/\.(SH|SZ|BJ|HK)$/i, '').replace(/^(SH|SZ|BJ|HK)/i, '');
+    const actualCode = sym.replace(/\.(SH|SZ|BJ|HK)$/i, '').replace(/^(SH|SZ|BJ|HK)/i, '');
+    if (expectedCode && actualCode && expectedCode.replace(/^0+/, '') !== actualCode.replace(/^0+/, '')) return false;
+    const symMarketMatch = /^(SH|SZ|BJ|HK)/i.exec(sym) || /\.(SH|SZ|BJ|HK)$/i.exec(sym);
+    if (symMarketMatch && quoteMarketFamily(symMarketMatch[1]) !== market) return false;
+    const posCodeMatch = /^(SH|SZ|BJ|HK)/i.exec(String(p.code || '').trim()) || /\.(SH|SZ|BJ|HK)$/i.exec(String(p.code || '').trim());
+    if (symMarketMatch && posCodeMatch && symMarketMatch[1].toUpperCase() !== posCodeMatch[1].toUpperCase()) return false;
+  }
+  // 必须同价
+  if (Math.abs(qPrice - pPrice) > 1e-4) return false;
+  // 必须具有可核实且与价格口径一致的涨跌来源（拒绝实时缺失涨跌时悄悄混入 tushare_daily）
+  const changeSourceTag = normalizeQuoteSourceTag(q.changeSource || q.source);
+  const isConfirmedFinalClose = p.priceKind === 'close' && p.priceQuality === 'confirmed' && p.priceIsFinal === true;
+  const isIntradayOrPending = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'after_close_pending';
+  if (!isConfirmedFinalClose && !isIntradayOrPending) return false;
+  if (!isCompatibleChangeSource(p.priceSource, changeSourceTag, isConfirmedFinalClose)) return false;
+
+  const pt = parseTimestampMs(p.priceQuoteAt);
+  if (isConfirmedFinalClose) {
+    // 正式已确认收盘价：允许腾讯盘后时间戳后移（如 15:02 -> 16:14），但必须是同日收盘后的有效报价。
+    if (Number.isFinite(pt)) {
+      return qt >= pt - 1000;
+    }
+    const minuteOfDay = shanghaiMinuteOfDay(qt);
+    // F-05：港交所全日市收市竞价（CAS）下限为 16:08。
+    const minCloseMinute = market === 'HK' ? (16 * 60 + 8) : (15 * 60);
+    return minuteOfDay !== null && minuteOfDay >= minCloseMinute;
+  }
+  // 盘中实时价 / 午休最后价 / 收盘待确认价：严格绑定同一笔报价（≤1 秒），缺 priceQuoteAt 一律拒绝。
+  if (!Number.isFinite(pt)) return false;
+  return Math.abs(qt - pt) <= 1000;
+}
+
 // 12.3 B：持仓展示附加信息（券商单位、当前涨跌、转债估值对照、昨收价），完整读取与持仓精简投影共用。
 async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null) {
   if (!result || !Array.isArray(result.positions)) return result;
@@ -501,27 +651,14 @@ async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null
           quotes = await fetchQuotesByCodes(codes);
         }
         if (quotes) {
+          const nowMs = Date.now();
           result.positions.forEach(p => {
             if (!p || !p.code) return;
             const market = holdingMarketOf(p);
             if (!changeMarkets[market]) return;
-            const priceDate = p.priceTradeDate ? (quoteDateCN(p.priceTradeDate) || '') : '';
-            const eligibleKind = p.priceKind === 'realtime' || p.priceKind === 'intraday_last' || p.priceKind === 'after_close_pending' || p.priceKind === 'close';
-            if (!eligibleKind || priceDate !== changeToday) return;
             const q = quotes[p.code];
-            if (!q || q.change == null) return;
-            const quoteDate = q.quote_time ? (quoteDateCN(q.quote_time) || '') : '';
-            if (quoteDate && quoteDate !== priceDate) return;
-            // F-05：严格绑定同一笔报价——若两者均带价格或报价时刻，必须一致，禁止旧价配新涨跌。
-            if (q.price != null && p.price != null && Number.isFinite(Number(q.price)) && Number.isFinite(Number(p.price))) {
-              if (Math.abs(Number(q.price) - Number(p.price)) > 1e-4) return;
-            }
-            if (q.quote_time && p.priceQuoteAt) {
-              const qt = Date.parse(q.quote_time);
-              const pt = Date.parse(p.priceQuoteAt);
-              if (Number.isFinite(qt) && Number.isFinite(pt) && Math.abs(qt - pt) > 1000) return;
-            }
-            result.changes[p.code] = q.change;
+            if (!canBindPositionChange(p, q, { market, changeToday, nowMs })) return;
+            result.changes[p.code] = Number(q.change);
           });
         }
       } catch (e) {
@@ -1404,4 +1541,5 @@ router.post('/nav/import/preview', requireLogin, asyncHandler(assertOwnership), 
 
 router.loadAccountWithIntradayQuotes = loadAccountWithIntradayQuotes;
 router.attachHoldingViewExtras = attachHoldingViewExtras;
+router.canBindPositionChange = canBindPositionChange;
 module.exports = router;

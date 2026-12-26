@@ -2052,13 +2052,6 @@ input[type="search"] {
 .home-risk-track { height: 7px; overflow: hidden; border-radius: var(--r-full); background: var(--bg-muted); }
 .home-risk-fill { height: 100%; border-radius: var(--r-full); }
 
-.home-capabilities { margin-top: 28px; }
-.home-capability-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.home-capability-card { min-width: 0; padding: 18px; border: 1px solid var(--border-default); border-radius: var(--r-lg); background: var(--bg-surface); box-shadow: var(--shadow-xs); }
-.home-capability-card > span { display: block; margin-bottom: 12px; color: var(--primary-text); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
-.home-capability-card b { display: block; margin-bottom: 6px; color: var(--text-primary); font-size: var(--fs-base); }
-.home-capability-card p { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.7; }
-
 .home-loading,
 .home-overview-empty {
   padding: 44px 0;
@@ -2081,10 +2074,6 @@ input[type="search"] {
   }
 
   .home-side-stack {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .home-capability-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -2122,8 +2111,7 @@ input[type="search"] {
     flex-direction: column;
   }
 
-  .home-side-stack,
-  .home-capability-grid {
+  .home-side-stack {
     grid-template-columns: 1fr;
   }
 
@@ -2663,7 +2651,7 @@ input[type="search"] {
   .qty-stepper .qty-step-btn { width: 44px; min-height: 44px; font-size: 16px; }
   .qty-stepper .qty-stepper-input { width: 72px; height: 44px; font-size: 16px; }
   .trade-secondary-actions .btn { min-height: 44px; }
-  .chart-grid, .home-hero-article-grid, .home-market-cycle-grid, .home-capability-grid,
+  .chart-grid, .home-hero-article-grid, .home-market-cycle-grid,
   .home-content-grid-secondary .home-side-stack { grid-template-columns: minmax(0,1fr); }
   .home-latest-feature, .home-detail-card, .home-cycle-card, .chart-box { padding: 16px; }
   .home-latest-feature-head, .home-detail-title { flex-wrap: wrap; gap: 10px; }
@@ -2875,7 +2863,6 @@ input[type="search"] {
 .pc-empty-cell { text-align: center; padding: 20px; }
 
 /* Items 06/11/21：首页工作台条、旧快照提示与统一数据状态组件（复用设计令牌，适配 760px 手机端） */
-button.home-capability-card { text-align: left; width: 100%; cursor: pointer; font: inherit; background: var(--bg-surface); border: 1px solid var(--border-default); }
 .home-workbench-strip { margin: var(--section-gap, 20px) auto 0; max-width: 1200px; padding: 0 16px; }
 .home-wb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .home-wb-card { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px 16px; border-radius: var(--r-lg, 10px); border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-primary); cursor: pointer; min-height: 44px; font: inherit; }

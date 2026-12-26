@@ -19,7 +19,23 @@
 .stock-analysis-section h3{margin:0 0 14px;font-size:16px;color:#202636}
 .stock-analysis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .stock-analysis-grid>.stock-analysis-cashflow-note{grid-column:1/-1;font-size:12px;line-height:1.6}
-.stock-analysis-info-group{margin-top:18px}.stock-analysis-info-group:first-child{margin-top:0}.stock-analysis-info-group h4{margin:0 0 9px;padding-bottom:7px;border-bottom:1px solid #e8ebf0;color:#526173;font-size:13px;font-weight:600}
+.stock-analysis-info-group{margin-top:12px}.stock-analysis-info-group:first-child{margin-top:0}.stock-analysis-info-group h4{margin:0 0 6px;padding-bottom:4px;border-bottom:1px solid #e8ebf0;color:#526173;font-size:12px;font-weight:600}
+.stock-analysis-info-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 20px;margin:0;padding:0}
+.stock-analysis-info-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:6px 4px;border-bottom:1px dashed #edf0f5;min-width:0}
+.stock-analysis-info-item dt{margin:0;color:var(--text-secondary,#5c6676);font-size:13px;white-space:nowrap;flex:0 0 auto}
+.stock-analysis-info-item dd{margin:0;display:flex;align-items:baseline;justify-content:flex-end;gap:6px;flex-wrap:wrap;text-align:right;min-width:0;font-variant-numeric:tabular-nums}
+.stock-analysis-info-item dd strong{font-size:13px;font-weight:600;color:var(--text-primary,#1f2937);overflow-wrap:anywhere}
+.stock-analysis-info-item dd strong.stock-analysis-info-missing{color:var(--text-muted,#94a3b8);font-weight:500}
+.stock-analysis-info-tags{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.stock-analysis-info-tag{display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:11px;line-height:1.35;background:#f1f5f9;color:#475569;white-space:nowrap}
+.stock-analysis-info-tag--est{background:#fef3c7;color:#92400e}
+.stock-analysis-info-tag--warn{background:#fee2e2;color:#b91c1c}
+.stock-analysis-info-tag--note{background:#eff6ff;color:#1d4ed8}
+.stock-analysis-info-item .analysis-help{display:inline-block;width:auto}
+@media (max-width:760px){
+  .stock-analysis-info-list{grid-template-columns:1fr;gap:0}
+  .stock-analysis-info-item{padding:9px 2px;min-height:40px}
+}
 .stock-analysis-metric{padding:12px;border-radius:9px;background:#f7f9fc;border:1px solid #edf0f5}
 .stock-analysis-metric span{display:block;color:#6e6e6e;font-size:12px;margin-bottom:5px}.stock-analysis-metric strong{font-size:17px;color:#222}.stock-analysis-metric small{display:block;margin-top:5px;color:#6e6e6e;line-height:1.45}
 .stock-analysis-note{padding:10px 12px;margin-bottom:12px;background:#fff8e6;border-left:3px solid #e7a726;color:#745b20;font-size:12px;line-height:1.6}

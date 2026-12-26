@@ -1190,6 +1190,8 @@ function resolveOne(context) {
       closeConfirmationStatus,
       market,
       instrumentId: identity && identity.verified ? identity.instrumentId : null,
+      canonicalCode: identity && identity.verified ? (identity.canonicalCode || null) : null,
+      verifiedExchange: identity && identity.verified ? (identity.exchange || null) : null,
       labelCorrected: Boolean(identity && identity.labelCorrected),
       reasonCodes,
     },

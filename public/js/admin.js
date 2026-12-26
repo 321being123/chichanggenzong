@@ -942,7 +942,7 @@ const JOB_LABELS = {
   holiday_sync: '休市日历同步',
   site_analytics_retention: '网站统计数据保留清理',
   site_analytics_rollup: '网站统计日级汇总',
-  convertible_bond_quotes_refresh: '可转债盘中共享行情刷新',
+  convertible_bond_quotes_refresh: '可转债盘中共享行情刷新（已停排）',
   storage_retention: '数据库存储保留清理',
   notification_dispatch: '站内通知投递',
   account_price_backfill: '账户补齐行情与持仓基准',
@@ -1090,6 +1090,9 @@ const JOB_PURPOSE = {
   arbitrage_reparse: ['套利机会', '重新解析套利公告条款'],
   holiday_sync: ['交易日历', '同步每年的休市日'],
   site_analytics_retention: ['站点统计', '清理过期的网站访问统计'],
+  site_analytics_rollup: ['站点统计', '把每小时访问统计汇总成按日记录，方便查看长期趋势'],
+  convertible_bond_quotes_refresh: ['可转债行情（已停排历史任务）', '原盘中定时刷新任务，已停排；现改为打开上市可转债列表时按需自动刷新'],
+  classroom_window_backfill: ['模拟沙盘', '补齐模拟沙盘历史行情窗口，供练习回放使用'],
   storage_retention: ['系统维护', '清理过期的数据库存储数据'],
   notification_dispatch: ['站内通知', '把产生的通知投递给对应账号'],
   account_price_backfill: ['持仓与收益', '补账户缺失的行情和持仓基准数据'],
@@ -1187,21 +1190,41 @@ const JOB_TEXT_CODE_LABELS = {
   stock_selection_daily_cn: 'A股日度选股', stock_selection_daily_hk: '港股日度选股',
   stock_selection_weekly_cn: 'A股周度选股', stock_selection_weekly_hk: '港股周度选股',
   repoDailyRates: '逆回购日利率', analysis_inputs: '可转债资料输入',
+  prediction_ready: '上市前预测准备',
+  listing_reminders: '新股上市盘前提醒',
+  enrichment: '资料补全',
+  core: '核心数据同步',
+  non_trading_window: '当前不在交易时段，已跳过本次执行',
+  DATASET_LOCKED: '同一数据集正在被其他后台任务使用',
+  DATASET_INCOMPLETE: '数据尚未补齐，本阶段未完成',
+  JOB_FAILED: '任务执行失败',
+  skipDatasetPublication: '跳过数据发布标记',
 };
 Object.assign(JOB_TEXT_CODE_LABELS, JOB_REASON_CODE_LABELS);
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 // 只替换完整词边界内的内部码；禁止把 stock_selection_daily_hk 的中间子串
-// selection_daily 单独替换成「日度选股」，否则会出现 stock_日度选股_hk（F-05）。
+// selection_daily 单独替换成「日度选股」，也不得破坏 SQL 表名如 core.instruments（F-03/F-05）。
 function replaceWholeCode(text, code, label) {
-  const matcher = new RegExp('(^|[^A-Za-z0-9_])' + escapeRegExp(code) + '(?![A-Za-z0-9_])', 'g');
+  const matcher = new RegExp('(^|[^A-Za-z0-9_.])' + escapeRegExp(code) + '(?![A-Za-z0-9_.])', 'g');
   return text.replace(matcher, function (all, prefix) { return prefix + label; });
 }
-// 后台任务常见技术错误 → 中文大白话（反馈 #108）。这里只处理可稳定识别的
+// 后台任务常见技术错误 → 中文大白话（反馈 #108/#315）。这里只处理可稳定识别的
 // 完整句式/错误码；未命中的原文继续原样保留，并可在折叠的原始技术详情中查看。
 function replaceTechnicalErrorText(text) {
   return String(text || '')
+    .replace(/(^|[\s:：;；，,（(])(market_close:LOF\/ETF|market_close:[^/\s#、，,]+|[a-z0-9_:]+)\/([a-z0-9_]+)\s*未登记可跳过发布，不能以\s*skipDatasetPublication\s*绕过发布门禁/gi, function (all, prefix, job, stage) {
+      const jobText = JOB_LABELS[job] || (job.indexOf('market_close:') === 0 ? jobLabel(job) : '该后台任务');
+      const stageText = (stage === 'core' ? '核心数据同步' : '') || JOB_MODE_LABELS[stage] || JOB_TEXT_CODE_LABELS[stage] || stage;
+      return prefix + '「' + jobText + '」（' + stageText + '）未允许跳过数据发布，已阻止绕过发布检查';
+    })
+    .replace(/\bskipDatasetPublication\b/g, '跳过数据发布标记')
+    .replace(/\bnon_trading_window\b/gi, '当前不在交易时段，已跳过本次执行')
+    .replace(/\bDATASET_LOCKED\b/g, '同一数据集正在被其他后台任务使用')
+    .replace(/\bDATASET_INCOMPLETE\b/g, '数据尚未补齐，本阶段未完成')
+    .replace(/\bJOB_FAILED\b/g, '任务执行失败')
+    .replace(/\bprediction_ready\s*阶段未完成/g, '上市前预测准备阶段未完成')
     .replace(/job child process exited (?:null|undefined) without result/gi, '后台任务子进程异常退出，没有返回执行结果')
     .replace(/job child process exited (-?\d+) without result/gi, function (all, code) {
       return '后台任务子进程异常退出（退出码 ' + code + '），没有返回执行结果';
@@ -1277,9 +1300,13 @@ function jobErrorHtml(value, limit) {
 }
 function translateJobText(value) {
   let text = replaceTechnicalErrorText(String(value || ''))
-    .replace(/\bmarket_close:([^#、，\s]+)#(\d+)/g, function (all, market, id) { return jobLabel('market_close:' + market) + '#' + id; });
+    .replace(/\bmarket_close:LOF\/ETF#(\d+)/g, function (all, id) { return jobLabel('market_close:LOF/ETF') + '#' + id; })
+    .replace(/\bmarket_close:LOF\/ETF(?![A-Za-z0-9_])/g, function () { return jobLabel('market_close:LOF/ETF'); })
+    .replace(/\bmarket_close:([^#、，\s/]+)#(\d+)/g, function (all, market, id) { return jobLabel('market_close:' + market) + '#' + id; })
+    .replace(/\bmarket_close:([^#、，\s/]+)/g, function (all, market) { return jobLabel('market_close:' + market); });
   Object.keys(JOB_LABELS).forEach(function (code) {
     text = text.split(code + '#').join(JOB_LABELS[code] + '#');
+    text = replaceWholeCode(text, code, JOB_LABELS[code]);
   });
   Object.keys(JOB_TEXT_CODE_LABELS)
     .sort(function (a, b) { return b.length - a.length; })
@@ -1965,7 +1992,7 @@ function adminPaintJobSlotDetail(d) {
     const purpose = jobPurpose(d.job_code || d.job);
     const purposeHtml = purpose
       ? '<p><b>用途：</b>服务「' + escapeHtml(purpose[0]) + '」——' + escapeHtml(purpose[1]) + '</p>'
-      : '<p><b>用途：</b>该任务还没有登记用途说明，请按任务代码核对（' + escapeHtml(String(d.job_code || d.job || '未知代码')) + '）</p>';
+      : '<p><b>用途：</b>该任务暂未登记用途说明，可在下方原始技术详情中核对</p>';
     const html = '<div class="job-detail"><p><b>任务：</b>' + escapeHtml(formatSlotDisplayName(d)) + '</p>' + purposeHtml + '<p><b>计划时间：</b>' + fmtTime(d.scheduled_for) + '</p><p><b>业务执行结果：</b></p>' + renderJobResultHtml(d.business_execution || d.result_summary || {}) + '<p><b>续批与止损：</b>' + escapeHtml(continuation) + '</p><p><b>等待复查：</b>' + escapeHtml(waitingText) + '</p><p><b>数据新鲜度校验：</b>' + escapeHtml(freshness.status === 'passed' ? '通过' : freshness.status === 'not_required' ? '无需核对数据日期' : freshness.status === 'degraded' ? '未达到目标日期' : '待校验') + '；数据日期 ' + escapeHtml(freshness.dataAsOf ? String(freshness.dataAsOf).slice(0, 10) : '-') + '；业务日期 ' + escapeHtml(freshness.businessDate || '-') + '</p><p><b>计划状态：</b>' + jobSlotStatusTag(d.status, false, Boolean(waitingState)) + '</p><div class="job-detail-row"><b>最近错误：</b>' + jobErrorHtml(d.last_error || '', 1000) + '</div><p><b>执行尝试：</b></p><ul>' + runs + '</ul><p><b>依赖：</b></p><ul>' + deps + '</ul><p><b>邮件告警：</b></p><ul>' + alerts + '</ul><p><b>人工审计：</b></p><ul>' + audits + '</ul></div>';
     openAdminModal('任务详情', html, '<button class="btn btn-outline" data-act="closeAdminModal">关闭</button>');
 }

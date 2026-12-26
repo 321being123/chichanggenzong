@@ -307,6 +307,7 @@ async function main() {
     '../application/stockSelection/changesService': { getRunChanges: async () => ({ comparable: false, incomparableReason: 'no_previous_run' }) },
     '../db': { auditEvent: async () => {}, getUserAuth: async () => ({}) },
     '../services/jobScheduleSlots': {},
+    '../services/requestTiming': { current: () => null, measure: (_n, fn) => fn(), nowMs: () => Date.now(), addSince: () => {}, summary: () => null },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'server', 'routes', 'stockSelection.js'), 'utf8'), {
     require: name => { if (!(name in routeModules)) throw Error(name); return routeModules[name]; },

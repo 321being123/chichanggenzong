@@ -730,11 +730,22 @@ async function withCrossProcessQuoteLock(lockKey, fn, options = {}) {
   if (pool && typeof pool.connect === 'function') {
     try {
       client = await pool.connect();
-    } catch (_) {
-      return fn();
+    } catch (connectErr) {
+      // #312：获取协调锁数据库连接失败时严禁回退到无锁采集，抛出可重试的 DATASET_LOCKED 交由调度器等待重试。
+      const lockError = new Error(`获取跨进程共享行情协调锁连接失败：${lockKey}${connectErr && connectErr.message ? `（${connectErr.message}）` : ''}`);
+      lockError.code = 'DATASET_LOCKED';
+      lockError.errorType = 'in_progress';
+      lockError.dataset = 'tencent_quote';
+      lockError.retryable = true;
+      throw lockError;
     }
   } else {
-    return fn();
+    const lockError = new Error(`跨进程共享行情协调锁不可用（缺少数据库连接入口）：${lockKey}`);
+    lockError.code = 'DATASET_LOCKED';
+    lockError.errorType = 'in_progress';
+    lockError.dataset = 'tencent_quote';
+    lockError.retryable = true;
+    throw lockError;
   }
   let acquired = false;
   const deadline = Date.now() + Math.max(0, waitMs);
@@ -759,10 +770,15 @@ async function withCrossProcessQuoteLock(lockKey, fn, options = {}) {
     }
     return await fn();
   } finally {
+    let releaseErr = null;
     if (acquired) {
-      await repository.releaseQuoteLock(lockKey, client).catch(() => {});
+      await repository.releaseQuoteLock(lockKey, client).catch(err => {
+        releaseErr = err || new Error('release_quote_lock_failed');
+      });
     }
-    client.release();
+    // F-08：若解锁失败，必须传 error 给 client.release(err) 销毁连接，避免把仍持会话级咨询锁的连接归还连接池。
+    if (releaseErr) client.release(releaseErr);
+    else client.release();
   }
 }
 

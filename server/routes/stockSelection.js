@@ -13,6 +13,7 @@ const readinessService = require('../services/stockSelectionReadiness');
 const backtestService = require('../services/stockSelectionBacktest');
 const { auditEvent, getUserAuth } = require('../db');
 const { enqueueManualJob, enqueueSelectionPeriodJob } = require('../services/jobScheduleSlots');
+const requestTiming = require('../services/requestTiming');
 
 const MAX_PAGE_SIZE = 200;
 const PERIOD_TYPES = ['day', 'week', 'quarter'];
@@ -196,7 +197,7 @@ router.post('/screen', requireLogin, asyncHandler(async (req, res) => {
   const limit = intParam(body.limit, 50, MAX_PAGE_SIZE) || 50;
   const offset = intParam(body.offset, 0);
   try {
-    const stored = await service.getSettings(req.session.user);
+    const stored = await requestTiming.measure('screen_settings', () => service.getSettings(req.session.user));
     const settings = stored.settings || {};
     const exclusion = service.exclusionOf(settings, market);
     const ratioSource = market === 'CN' ? settings.positionRatioA : settings.positionRatioHk;
@@ -206,7 +207,32 @@ router.post('/screen', requireLogin, asyncHandler(async (req, res) => {
       limit, offset, filterStatus, orderBy: body.orderBy === 'code' ? 'code' : 'rank',
       personalFlags: true,
     });
-    res.json(Object.assign({ ok: true }, result));
+    const serializeStart = requestTiming.nowMs();
+    const payload = JSON.stringify(Object.assign({ ok: true }, result));
+    requestTiming.addSince('screen_serialize', serializeStart);
+    const rawSlowMs = process.env.SCREEN_SLOW_LOG_MS;
+    const parsedSlowMs = rawSlowMs === undefined || rawSlowMs === '' ? NaN : Number(rawSlowMs);
+    const slowThresholdMs = Number.isFinite(parsedSlowMs) && parsedSlowMs >= 0 ? parsedSlowMs : 2000;
+    const activeTimingCtx = req.timing || requestTiming.current();
+    const timingSummary = requestTiming.summary(activeTimingCtx);
+    if (timingSummary && timingSummary.totalMs >= slowThresholdMs) {
+      const meta = (activeTimingCtx && activeTimingCtx.screenMeta) || {};
+      console.info('[stock-selection] screen_slow ' + JSON.stringify({
+        totalMs: timingSummary.totalMs,
+        market: meta.market || market,
+        asOfDate: meta.asOfDate || asOfDate,
+        strategyCode: meta.strategyCode || strategyCode || null,
+        cacheHit: Boolean(meta.cacheHit),
+        singleFlight: Boolean(meta.singleFlight),
+        cacheable: meta.cacheable !== false,
+        extrasMissCount: meta.extrasMissCount ?? null,
+        memberCount: meta.memberCount ?? null,
+        candidateCount: meta.candidateCount ?? null,
+        phases: timingSummary.phases,
+      }));
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(payload);
   } catch (error) {
     res.status(error.status || 500).json(errorPayload(error));
   }

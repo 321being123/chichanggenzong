@@ -125,10 +125,14 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.price = null;
       position.priceKind = 'missing';
       position.priceQuality = null;
+      position.priceIsFinal = false;
       position.priceTradeDate = null;
       position.closeConfirmationStatus = null;
       position.priceQuoteAt = null;
       position.priceSource = null;
+      position.priceCanonicalCode = null;
+      position.priceExchange = null;
+      position.priceLabelCorrected = false;
       position.priceMissingReason = missingRow && missingRow.reason ? missingRow.reason : null;
     }
     if (priceRow) {
@@ -136,10 +140,14 @@ async function applyUnifiedValuation({ username, accountName, positions, query, 
       position.price = priceRow.price;
       position.priceKind = priceRow.priceKind;
       position.priceQuality = priceRow.quality;
+      position.priceIsFinal = priceRow.isFinal === true;
       position.priceTradeDate = priceRow.tradeDate;
       position.closeConfirmationStatus = priceRow.closeConfirmationStatus;
       position.priceQuoteAt = priceRow.quoteAt;
       position.priceSource = priceRow.sourceRef;
+      position.priceCanonicalCode = priceRow.canonicalCode || null;
+      position.priceExchange = priceRow.verifiedExchange || null;
+      position.priceLabelCorrected = Boolean(priceRow.labelCorrected);
       position.priceMissingReason = null;
     }
     if (!(quantity > 0)) continue; // 零数量持仓不需要当前价格，缺价不能阻断当前资产

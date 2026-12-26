@@ -267,6 +267,7 @@
         ".agents/skills/site-release-closeout/**",
         ".agents/skills/site-monthly-review/**",
         ".agents/skills/delivery-acceptance/**",
+        ".agents/skills/auto-review-loop/**",
         ".agents/skills/workbuddy-executor/**"
       ],
       "keywords": [

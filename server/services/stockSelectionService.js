@@ -16,6 +16,7 @@ const {
   withTransaction, createReadOnlyTimeoutExecutor, normalizeQueryConcurrency, normalizeReadOnlyWorkMem,
 } = require('../db/transaction');
 const CoreDate = require('../../public/shared/core-date.js');
+const requestTiming = require('./requestTiming');
 
 const STRATEGY_VERSION = 'v1';
 const STRATEGY_CODES = Object.freeze([RULES.STRATEGY_CODE, RULES_V2.STRATEGY_CODE_V2, GRAHAM_RULES.STRATEGY_CODE_GRAHAM]);
@@ -3199,16 +3200,16 @@ async function attachCandidateExtras(candidates, { market, asOfDate, cacheKey = 
       if (pb !== null && pb > 0) pbPairs.push({ id, pb });
     });
     const windowStart = shiftYears(asOfDate, 10);
-    const [indicatorRows, percentileRows, closeRows, marketCapRows] = await Promise.all([
-      repo.loadCandidateIndicatorAnnual({ instrumentIds, asOfDate }),
-      pbPairs.length ? repo.loadCandidatePbPercentiles({
+    const [indicatorRows, percentileRows, closeRows, marketCapRows] = await requestTiming.measure('screen_extras_total', () => Promise.all([
+      requestTiming.measure('screen_extras_indicators', () => repo.loadCandidateIndicatorAnnual({ instrumentIds, asOfDate })),
+      pbPairs.length ? requestTiming.measure('screen_extras_pb_pct', () => repo.loadCandidatePbPercentiles({
         instrumentIds: pbPairs.map(pair => pair.id), currentPbPairs: pbPairs.map(pair => pair.pb), market, windowStart, asOfDate,
-      }) : Promise.resolve([]),
-      repo.loadCandidateLatestCloses({ instrumentIds, asOfDate }),
+      })) : Promise.resolve([]),
+      requestTiming.measure('screen_extras_closes', () => repo.loadCandidateLatestCloses({ instrumentIds, asOfDate })),
       typeof repo.loadCandidateLatestMarketCaps === 'function'
-        ? repo.loadCandidateLatestMarketCaps({ instrumentIds, asOfDate })
+        ? requestTiming.measure('screen_extras_mc', () => repo.loadCandidateLatestMarketCaps({ instrumentIds, asOfDate }))
         : Promise.resolve([]),
-    ]);
+    ]));
     const indicator = new Map();
     indicatorRows.forEach(row => indicator.set(String(row.instrument_id) + '|' + row.metric_code, row));
     const percentileById = new Map();
@@ -3339,27 +3340,27 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
     throw error;
   }
   const resolvedStrategy = normalizeStrategyCode(strategyCode);
-  const watermark = await repo.loadSelectionPartitionWatermark({
+  const watermark = await requestTiming.measure('screen_watermark', () => repo.loadSelectionPartitionWatermark({
     market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
-  });
+  }));
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey);
   if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null };
   if (screenInflight.has(cacheKey)) {
-    const entry = await screenInflight.get(cacheKey);
+    const entry = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
     return {
       entry, cacheKey, cacheHit: false, singleFlight: true,
       cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,
     };
   }
   const promise = (async () => {
-    const release = await acquireScreenComputeSlot({ maxConcurrent, waitMs });
+    const release = await requestTiming.measure('screen_slot_wait', () => acquireScreenComputeSlot({ maxConcurrent, waitMs }));
     try {
       const timeoutMs = screenStatementTimeoutMs();
       // 请求级硬中止 + 受控并行只读：每条 SQL 独立套用 READ ONLY 与 statement_timeout，
       // 既不拖垮 Web 进程与连接池，又避免 7 段全市场查询在单连接上串行叠加到 70 秒。
       const readExecutor = createReadOnlyTimeoutExecutor(timeoutMs, { workMem: screenLocalWorkMem() });
-      const computed = await computeSelection({
+      const computed = await requestTiming.measure('screen_compute', () => computeSelection({
         market: normalizedMarket,
         asOfDate: date,
         strategyCode: resolvedStrategy,
@@ -3368,15 +3369,15 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         allowUniverseDrift: true,
         queryConcurrency: screenQueryConcurrency(),
         funnelMode: screenFunnelEnabled() ? 'realtime' : 'off',
-      }, readExecutor);
+      }, readExecutor));
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
       // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
       let watermarkAfter = null;
       let watermarkError = null;
       try {
-        watermarkAfter = await repo.loadSelectionPartitionWatermark({
+        watermarkAfter = await requestTiming.measure('screen_watermark_recheck', () => repo.loadSelectionPartitionWatermark({
           market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
-        }, readExecutor);
+        }, readExecutor));
       } catch (_) {
         watermarkError = 'SCREEN_WATERMARK_RECHECK_FAILED';
       }
@@ -3503,8 +3504,8 @@ async function screenStocksRealtime(input = {}, options = {}) {
   let rows = page.rows;
   // #310：并行完成组合基本面补齐与当前页明细注水，再合并成员与候选一次去重查询 attachCandidateExtras（消除重复 10 年 PB 百分位扫描）。
   await Promise.all([
-    enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate }),
-    hydrateProjectionRows(entry, rows),
+    requestTiming.measure('screen_members', () => enrichRealtimePortfolioMembers(portfolio, entry, { market, asOfDate: entry.asOfDate || asOfDate })),
+    requestTiming.measure('screen_hydrate', () => hydrateProjectionRows(entry, rows)),
   ]);
   // 按需明细：分页响应仍包含 detail，只对当前页（≤50 行）生成，不把全市场投影留在响应链路里。
   rows.forEach(ensureRowDetail);
@@ -3519,11 +3520,41 @@ async function screenStocksRealtime(input = {}, options = {}) {
   }
   const candidateEnvelopes = rows.map(screenCandidateEnvelope);
   const combinedExtrasTargets = (portfolio.members || []).concat(candidateEnvelopes);
+  const extrasMissCount = (() => {
+    const seen = new Set();
+    let miss = 0;
+    combinedExtrasTargets.forEach(item => {
+      const id = Number(item && item.instrumentId);
+      if (!Number.isFinite(id) || seen.has(id)) return;
+      seen.add(id);
+      if (load.cacheable === false) {
+        miss++;
+        return;
+      }
+      const ck = extrasCacheKey(load.cacheKey, entry.market, entry.asOfDate || asOfDate, id, candidateExtraNumber(item.currentPb));
+      if (!CANDIDATE_EXTRAS_CACHE.has(ck)) miss++;
+    });
+    return miss;
+  })();
   await attachCandidateExtras(combinedExtrasTargets, {
     market: entry.market,
     asOfDate: entry.asOfDate || asOfDate,
     cacheKey: load.cacheable !== false ? load.cacheKey : null,
   });
+  const activeTiming = requestTiming.current();
+  if (activeTiming) {
+    activeTiming.screenMeta = {
+      market: entry.market,
+      asOfDate: entry.asOfDate,
+      strategyCode: entry.strategyCode,
+      cacheHit: Boolean(load.cacheHit),
+      singleFlight: Boolean(load.singleFlight),
+      cacheable: load.cacheable !== false,
+      extrasMissCount,
+      memberCount: Array.isArray(portfolio.members) ? portfolio.members.length : 0,
+      candidateCount: candidateEnvelopes.length,
+    };
+  }
   const summaryUniverseCount = Number(
     entry.quality && entry.quality.universeCount != null
       ? entry.quality.universeCount

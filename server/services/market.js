@@ -296,21 +296,31 @@ async function fetchQuotesByCodes(codes, options = {}) {
     const dailyChange = d && d.pct_chg != null && !isNaN(d.pct_chg)
       ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }, today) : null;
     const change = quoteChange != null ? quoteChange : dailyChange;
+    const changeSource = quoteChange != null
+      ? (quote && quote.source ? quote.source : null)
+      : (dailyChange != null ? 'tushare_daily' : null);
     result[c] = {
       price: price != null && !isNaN(price) ? price : null,
       name: names.get(ts) || (quote && quote.name) || '', code: c,
       change: change != null && !isNaN(change) ? change : null,
       quote_time: quote ? quote.quote_time : (d && d.quote_time || null),
       source: quote ? quote.source : 'tushare_daily',
+      changeSource,
+      market: quote && quote.market ? quote.market : 'cn',
+      symbol: quote && quote.symbol ? quote.symbol : ts,
     };
   });
   fundCodes.concat(bondCodes, hkCodes).forEach(c => {
     const ts = toTsCode(c);
     const quote = pickMatchedQuote(tencent, c, ts) || cachedBonds.get(ts);
+    const quoteChange = quote ? todayChangeOf(quote, today) : null;
     result[c] = quote ? {
-      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote, today),
+      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: quoteChange,
       quote_time: quote.quote_time, source: quote.source,
-    } : { price: null, name: '', code: c, change: null };
+      changeSource: quoteChange != null ? (quote.source || null) : null,
+      market: quote.market || (ts.endsWith('.HK') ? 'hk' : 'cn'),
+      symbol: quote.symbol || ts,
+    } : { price: null, name: '', code: c, change: null, changeSource: null };
   });
   if (requested.includes('404002')) result['404002'] = { price: null, name: '搜特退债', code: '404002', change: 0 };
   return result;

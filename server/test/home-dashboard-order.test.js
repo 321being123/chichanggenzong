@@ -16,7 +16,7 @@ const { window } = dom;
 window.eval(js);
 const doc = window.document;
 
-const EXPECT_ORDER = ['home-section-indices', 'home-section-cycle', 'home-section-articles', 'home-section-secondary', 'home-section-capabilities'];
+const EXPECT_ORDER = ['home-section-indices', 'home-section-cycle', 'home-section-articles', 'home-section-secondary'];
 function sectionOrder() {
   return Array.from(doc.querySelector('.home-dashboard-shell').children).map(c => c.id);
 }
@@ -26,6 +26,7 @@ for (const width of [320, 360, 390, 430, 760, 768, 900, 1024, 1440]) {
     window.applyHomeOrder(doc, loggedIn);
     assert.deepStrictEqual(sectionOrder(), EXPECT_ORDER, '首页剩余区块顺序应一致');
     assert.strictEqual(doc.getElementById('home-section-modules'), null, '首页不应保留常用工具区域');
+    assert.strictEqual(doc.getElementById('home-section-capabilities'), null, '首页不应保留能力概览区域（#317）');
     assert.strictEqual(doc.querySelectorAll('.main-nav .main-tab').length, 11, '主导航为 11 个正式入口（含在线课程，#172 仍不含模拟股市）');
     assert.strictEqual(doc.querySelector('.main-nav a[href="/classroom.html"]'), null, '主导航不得私自增加模拟股市入口（#172）');
   }

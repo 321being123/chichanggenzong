@@ -435,7 +435,7 @@ assert.ok(valuationChartScript.includes('valuation-negative'), '分位图缺少�
 assert.ok(valuationChartScript.includes('mainPath=rows.map') && valuationChartScript.includes('markerRuns(function(v){return v>max}') && !valuationChartScript.includes("'<circle class=\"'+(v<=0"), '正常曲线必须连续，极值颜色只能标在坐标边界');
 assert.ok(valuationChartScript.includes('min=Math.min.apply(null,normals),max=Math.max.apply(null,normals)') && !valuationChartScript.includes('normals.concat(bandValues)'), '异常值和历史分位高值不能拉伸纵坐标');
 assert.ok(valuationChartScript.includes("markerRuns(function(v){return v>max},'valuation-outlier-line',T)") && valuationChartScript.includes("v>max?'异常高值，超出纵坐标范围'"), '只有超出纵坐标最高值的数据才能标为异常高值');
-for (const title of ['公司与证券资料','估值水平','收益、盈利与分红','市值结构','报告与业绩预期']) assert.ok(script.includes(title), '股票基本信息缺少分类：'+title);
+for (const title of ['公司资料','估值水平','分红与股息','盈利与回报','市值结构','报告与预期']) assert.ok(script.includes(title), '股票基本信息缺少分类：'+title);
 assert.ok(script.includes('历史累计分红') && script.includes('历史累计盈利'), '累计分红率缺少分子分母说明');
 assert.ok(script.includes('平均股息率') && script.includes('最近12个月归母净利润'), '缺少平均股息率及公式说明');
 assert.ok(script.includes('(late-early)/early') && script.includes('近期三年均值－十年前三年均值'), '十年三年均值增长必须按两组三年均值的总增长率计算');

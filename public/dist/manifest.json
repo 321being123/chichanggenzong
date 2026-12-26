@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.62",
+  "version": "0.9.6.63",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -18,7 +18,7 @@
     "/css/market-volatility.css": "/dist/assets/css/market-volatility.27b2906e.css",
     "/css/membership-join.css": "/dist/assets/css/membership-join.c8e6b1e5.css",
     "/css/share.css": "/dist/assets/css/share.ae8777ae.css",
-    "/css/stock-analysis.css": "/dist/assets/css/stock-analysis.90d6cde5.css",
+    "/css/stock-analysis.css": "/dist/assets/css/stock-analysis.3d67662d.css",
     "/css/stock-selection.css": "/dist/assets/css/stock-selection.78996c50.css",
     "/js/access-policy.js": "/dist/assets/js/access-policy.8b53357b.js",
     "/js/admin-access.js": "/dist/assets/js/admin-access.e8dc3c93.js",
@@ -27,7 +27,7 @@
     "/js/admin-holdings-review.js": "/dist/assets/js/admin-holdings-review.8624a2ef.js",
     "/js/admin-membership.js": "/dist/assets/js/admin-membership.e04e1cba.js",
     "/js/admin-notifications.js": "/dist/assets/js/admin-notifications.b874792b.js",
-    "/js/admin.js": "/dist/assets/js/admin.26d6386c.js",
+    "/js/admin.js": "/dist/assets/js/admin.f0651ef9.js",
     "/js/api/account-nav-api.js": "/dist/assets/js/api/account-nav-api.27147b92.js",
     "/js/api/classroom-api.js": "/dist/assets/js/api/classroom-api.b09ef67f.js",
     "/js/api/client.js": "/dist/assets/js/api/client.bdedeb9d.js",
@@ -51,7 +51,7 @@
     "/js/feedback-fab.js": "/dist/assets/js/feedback-fab.92b4455f.js",
     "/js/feedback.js": "/dist/assets/js/feedback.8e152874.js",
     "/js/holdings-review.js": "/dist/assets/js/holdings-review.2ad4e24d.js",
-    "/js/home-dashboard.js": "/dist/assets/js/home-dashboard.abb50f3d.js",
+    "/js/home-dashboard.js": "/dist/assets/js/home-dashboard.398155a0.js",
     "/js/ipo.js": "/dist/assets/js/ipo.cdda1433.js",
     "/js/knowledge.js": "/dist/assets/js/knowledge.e0092e16.js",
     "/js/market-cycle-indices.js": "/dist/assets/js/market-cycle-indices.579428a1.js",
@@ -99,7 +99,7 @@
     "/js/stock-analysis-chart.js": "/dist/assets/js/stock-analysis-chart.9552cb08.js",
     "/js/stock-analysis-statements.js": "/dist/assets/js/stock-analysis-statements.d2a3b186.js",
     "/js/stock-analysis-valuation-chart.js": "/dist/assets/js/stock-analysis-valuation-chart.2a37778a.js",
-    "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.07a2485d.js",
+    "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.68d84a63.js",
     "/js/stock-selection.js": "/dist/assets/js/stock-selection.297b1736.js",
     "/js/utils.js": "/dist/assets/js/utils.a1f7de7b.js",
     "/js/views/admin-courses-view.js": "/dist/assets/js/views/admin-courses-view.ba92a8d0.js",
@@ -129,7 +129,7 @@
     "/shared/nav-math.js": "/dist/assets/shared/nav-math.cbd1fd57.js",
     "/shared/pager.js": "/dist/assets/shared/pager.848711c9.js",
     "/shared/share.js": "/dist/assets/shared/share.6d4fa124.js",
-    "/shared/style.css": "/dist/assets/shared/style.39132104.css",
+    "/shared/style.css": "/dist/assets/shared/style.74e54d76.css",
     "/shared/telemetry.js": "/dist/assets/shared/telemetry.365ad607.js",
     "/shared/ui-actions.js": "/dist/assets/shared/ui-actions.7cc60296.js"
   }

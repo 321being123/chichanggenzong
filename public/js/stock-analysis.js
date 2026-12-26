@@ -214,7 +214,34 @@ function stockAnalysisRender(d) {
   var report=d.latest_report||{},forecast=d.performance_forecast;
   var forecastValue=forecast?(forecast.type||'业绩预告'):'暂无有效业绩预告';
   var forecastNote=forecast?('报告期 '+stockAnalysisDate(forecast.end_date)+(forecast.profit_min!=null||forecast.profit_max!=null?' · 利润区间 '+stockAnalysisMoney(forecast.profit_min)+' 至 '+stockAnalysisMoney(forecast.profit_max):'')):'以最新已披露数据为准';
-  function infoGroup(title,items){return '<div class="stock-analysis-info-group"><h4>'+escapeHtml(title)+'</h4><div class="stock-analysis-grid">'+items.join('')+'</div></div>'}
+  function infoGroup(title,items){
+    var filtered = (items || []).filter(Boolean);
+    if (!filtered.length) return '';
+    return '<div class="stock-analysis-info-group"><h4>'+escapeHtml(title)+'</h4><dl class="stock-analysis-info-list">'+filtered.join('')+'</dl></div>';
+  }
+  function infoItem(label, value, note, opts){
+    opts = opts || {};
+    var strVal = value == null ? '--' : String(value);
+    var isMissing = strVal === '--' || strVal === '';
+    var reasonText = opts.reason ? stockAnalysisFormatReason(opts.reason) : '';
+    var tipParts = [];
+    var baseHelp = stockAnalysisLabelHelp(label);
+    if (baseHelp) tipParts.push(baseHelp);
+    if (note) tipParts.push('口径：' + note);
+    if (reasonText) tipParts.push((isMissing ? '缺数原因：' : '说明：') + reasonText);
+    var helpText = tipParts.join('；');
+    var labelHtml = helpText ? analysisHelp(label, helpText) : escapeHtml(label);
+    var cls = opts.negative ? ' class="stock-analysis-negative"' : (isMissing ? ' class="stock-analysis-info-missing"' : '');
+    var tags = (opts.tags || []).filter(Boolean).map(function(t){
+      var tCls = t.kind ? ' stock-analysis-info-tag--' + t.kind : '';
+      var tInner = t.help ? analysisHelp(t.text, t.help) : escapeHtml(t.text);
+      return '<span class="stock-analysis-info-tag'+tCls+'">'+tInner+'</span>';
+    }).join('');
+    if (isMissing && reasonText) {
+      tags += '<span class="stock-analysis-info-tag stock-analysis-info-tag--warn">'+analysisHelp('缺数', reasonText)+'</span>';
+    }
+    return '<div class="stock-analysis-info-item"><dt>'+labelHtml+'</dt><dd><strong'+cls+'>'+escapeHtml(strVal)+'</strong>'+(tags?'<span class="stock-analysis-info-tags">'+tags+'</span>':'')+'</dd></div>';
+  }
   var isHk = (d.market === 'HK' || display.market === 'HK');
   var fs = display.field_status || {};
   var reasonOf = function (k) { return (fs[k] && fs[k].reason) ? fs[k].reason : ''; };
@@ -224,41 +251,51 @@ function stockAnalysisRender(d) {
       : ('上市至今（起算日 ' + stockAnalysisDate(v.return_start_date) + '）'))
     : ('复权价格 · 起始 ' + stockAnalysisDate(v.return_start_date));
   var estSuffix = (isHk && v.dividend_is_estimated) ? ' · 按股本估算' : '';
+  var estTag = (isHk && v.dividend_is_estimated) ? [{ text: '估算', kind: 'est', help: '港股按股本估算' }] : [];
+  var returnTags = [];
+  if (isHk && v.return_start_mode === 'range') returnTags.push({ text: '区间年化', kind: 'note', help: returnNote });
+  var controllerTags = (controller.name && controller.type) ? [{ text: controller.type, kind: 'note' }] : [];
+  var reportText = (stockAnalysisDate(report.end_date) + ' ' + (report.type || '')).trim();
+  var forecastTags = (forecast && forecast.end_date) ? [{ text: stockAnalysisDate(forecast.end_date), kind: 'note', help: forecastNote }] : [];
+  var marketCapTags = [];
+  if (isHk && v.circulating_market_cap == null) marketCapTags.push({ text: '无口径', kind: 'note', help: '港股暂无可靠等价字段' });
   if (valuation) valuation.innerHTML = [
-    infoGroup('公司与证券资料',[
-      stockAnalysisMetric('所属行业',industryLabel,'行业体系与级别以数据源为准'),
-      stockAnalysisMetric('上市日期',stockAnalysisDate(d.list_date),'年-月-日'),
-      stockAnalysisMetric('实际控制人',controller.name||'待核实',controller.name?(controller.type||'类型待核实'):'暂无可靠数据')
+    infoGroup('公司资料',[
+      infoItem('所属行业', industryLabel, '行业体系与级别以数据源为准'),
+      infoItem('上市日期', stockAnalysisDate(d.list_date), '年-月-日'),
+      infoItem('实际控制人', controller.name || '待核实', controller.name ? (controller.type || '类型待核实') : '暂无可靠数据', { tags: controllerTags })
     ].concat(isHk ? [
-      stockAnalysisMetric('交易币种',display.currency_label||stockAnalysisCurrencyLabel(display.currency)||'--','金额卡片与图表按交易币种展示'),
-      stockAnalysisMetric('财报币种',display.report_currency_label||stockAnalysisCurrencyLabel(display.report_currency)||'--','利润/净资产原币；跨币种比值按已落库汇率折算')
+      infoItem('交易币种', display.currency_label || stockAnalysisCurrencyLabel(display.currency) || '--', '金额卡片与图表按交易币种展示'),
+      infoItem('财报币种', display.report_currency_label || stockAnalysisCurrencyLabel(display.report_currency) || '--', '利润/净资产原币；跨币种比值按已落库汇率折算')
     ] : [])),
     infoGroup('估值水平',[
-    stockAnalysisMetric('滚动市盈率',stockAnalysisNumber(v.pe_ttm,2),'最近12个月利润',v.pe_ttm<0,reasonOf('pe_ttm')),
-    stockAnalysisMetric('静态市盈率',stockAnalysisNumber(v.pe_static,2),'最新完整年报',v.pe_static<0,reasonOf('pe_static')),
-    stockAnalysisMetric('动态市盈率',stockAnalysisNumber(v.pe_forecast,2),isHk?'最新中报/季报年化':(v.pe_forecast_basis==='annualized_report'?'最新报告期年化':'业绩预告区间中值'),v.pe_forecast<0,reasonOf('pe_forecast')),
-    stockAnalysisMetric('三年平均市盈率',stockAnalysisNumber(v.pe_three_year_avg,2),'最近三个年报平均利润',v.pe_three_year_avg<0,reasonOf('pe_three_year_avg')),
-    stockAnalysisMetric('市净率',stockAnalysisNumber(v.pb,2),'最新归母净资产',v.pb<0,reasonOf('pb')),
-    stockAnalysisMetric('扣除商誉市净率',stockAnalysisNumber(v.pb_ex_goodwill,2),'净资产扣除商誉',v.pb_ex_goodwill<0,reasonOf('pb_ex_goodwill'))
+      infoItem('滚动市盈率', stockAnalysisNumber(v.pe_ttm,2), '最近12个月利润', { negative: v.pe_ttm<0, reason: reasonOf('pe_ttm') }),
+      infoItem('静态市盈率', stockAnalysisNumber(v.pe_static,2), '最新完整年报', { negative: v.pe_static<0, reason: reasonOf('pe_static') }),
+      infoItem('动态市盈率', stockAnalysisNumber(v.pe_forecast,2), isHk?'最新中报/季报年化':(v.pe_forecast_basis==='annualized_report'?'最新报告期年化':'业绩预告区间中值'), { negative: v.pe_forecast<0, reason: reasonOf('pe_forecast') }),
+      infoItem('三年平均市盈率', stockAnalysisNumber(v.pe_three_year_avg,2), '最近三个年报平均利润', { negative: v.pe_three_year_avg<0, reason: reasonOf('pe_three_year_avg') }),
+      infoItem('市净率', stockAnalysisNumber(v.pb,2), '最新归母净资产', { negative: v.pb<0, reason: reasonOf('pb') }),
+      infoItem('扣除商誉市净率', stockAnalysisNumber(v.pb_ex_goodwill,2), '净资产扣除商誉', { negative: v.pb_ex_goodwill<0, reason: reasonOf('pb_ex_goodwill') })
     ]),
-    infoGroup('收益、盈利与分红',[
-    stockAnalysisMetric('股息率',stockAnalysisPercent(v.dividend_yield),'最近12个月税前现金分红',false,reasonOf('dividend_yield')),
-    stockAnalysisMetric('分红率',stockAnalysisPercent(v.payout_ratio),'最新年度'+estSuffix,false,reasonOf('payout_ratio')),
-    stockAnalysisMetric('累计分红率',stockAnalysisPercent(v.cumulative_payout_ratio),'历史累计分红 '+stockAnalysisMoney(v.cumulative_dividend,display.currency)+' ÷ 历史累计盈利 '+stockAnalysisMoney(v.cumulative_profit,display.currency)+estSuffix,false,reasonOf('cumulative_payout_ratio')),
-    stockAnalysisMetric('平均股息率',stockAnalysisPercent(v.average_dividend_yield),'累计分红率 × 最近12个月归母净利润 ÷ 当前市值'+estSuffix,false,reasonOf('average_dividend_yield')),
-    stockAnalysisMetric('ROE',v.roe==null?'--':stockAnalysisNumber(v.roe,2)+'%','最新完整年报'),
-    stockAnalysisMetric('ROA',v.roa==null?'--':stockAnalysisNumber(v.roa,2)+'%',v.roa_source||'最新完整年报'),
-    stockAnalysisMetric('上市至今年化收益率',stockAnalysisPercent(v.annualized_return_since_listing),returnNote,v.annualized_return_since_listing<0,reasonOf('annualized_return_since_listing'))
+    infoGroup('分红与股息',[
+      infoItem('股息率', stockAnalysisPercent(v.dividend_yield), '最近12个月税前现金分红', { reason: reasonOf('dividend_yield') }),
+      infoItem('分红率', stockAnalysisPercent(v.payout_ratio), '最新年度'+estSuffix, { reason: reasonOf('payout_ratio'), tags: estTag }),
+      infoItem('累计分红率', stockAnalysisPercent(v.cumulative_payout_ratio), '历史累计分红 '+stockAnalysisMoney(v.cumulative_dividend,display.currency)+' ÷ 历史累计盈利 '+stockAnalysisMoney(v.cumulative_profit,display.currency)+estSuffix, { reason: reasonOf('cumulative_payout_ratio'), tags: estTag }),
+      infoItem('平均股息率', stockAnalysisPercent(v.average_dividend_yield), '累计分红率 × 最近12个月归母净利润 ÷ 当前市值'+estSuffix, { reason: reasonOf('average_dividend_yield'), tags: estTag })
+    ]),
+    infoGroup('盈利与回报',[
+      infoItem('ROE', v.roe==null?'--':stockAnalysisNumber(v.roe,2)+'%', '最新完整年报'),
+      infoItem('ROA', v.roa==null?'--':stockAnalysisNumber(v.roa,2)+'%', v.roa_source||'最新完整年报'),
+      infoItem('上市至今年化收益率', stockAnalysisPercent(v.annualized_return_since_listing), returnNote, { negative: v.annualized_return_since_listing<0, reason: reasonOf('annualized_return_since_listing'), tags: returnTags })
     ]),
     infoGroup('市值结构',[
-    stockAnalysisMetric(display.market_cap_label||'总市值',stockAnalysisMoney(v.market_cap,display.currency),display.market==='HK'?'来源已验证的同一范围、同一币种估值，不用H股价格乘公司全体股本':'当前价格 × 总股本'),
-    display.market==='HK'?'':stockAnalysisMetric('A股市值',stockAnalysisMoney(v.a_share_market_cap),'A股价格 × A股总股本'),
-    stockAnalysisMetric(display.circulating_market_cap_label||'流通市值',stockAnalysisMoney(v.circulating_market_cap),display.market==='HK'?'港股暂无可靠等价字段':'当前价格 × 流通股本'),
-    display.market==='HK'?'':stockAnalysisMetric('自由流通市值',stockAnalysisMoney(v.free_float_market_cap),'当前价格 × 自由流通股本')
+      infoItem(display.market_cap_label||'总市值', stockAnalysisMoney(v.market_cap,display.currency), isHk?'来源已验证的同一范围、同一币种估值，不用H股价格乘公司全体股本':'当前价格 × 总股本'),
+      isHk ? '' : infoItem('A股市值', stockAnalysisMoney(v.a_share_market_cap), 'A股价格 × A股总股本'),
+      infoItem(display.circulating_market_cap_label||'流通市值', stockAnalysisMoney(v.circulating_market_cap), isHk?'港股暂无可靠等价字段':'当前价格 × 流通股本', { tags: marketCapTags }),
+      isHk ? '' : infoItem('自由流通市值', stockAnalysisMoney(v.free_float_market_cap), '当前价格 × 自由流通股本')
     ]),
-    infoGroup('报告与业绩预期',[
-    stockAnalysisMetric('最新报告',stockAnalysisDate(report.end_date)+' '+(report.type||''),'公告日期 '+stockAnalysisDate(report.ann_date)),
-    stockAnalysisMetric('业绩预期',forecastValue,forecastNote)
+    infoGroup('报告与预期',[
+      infoItem('最新报告', reportText || '--', '公告日期 '+stockAnalysisDate(report.ann_date)),
+      infoItem('业绩预期', forecastValue, forecastNote, { tags: forecastTags })
     ])
   ].join('');
   // 区块隔离：任一区块渲染异常只影响自身，不得中断其余区块（规范要求"一个区块缺资料不清空其他区块"）。

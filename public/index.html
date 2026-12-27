@@ -1351,12 +1351,13 @@
 
     <div class="profile-card" id="profile-api-tokens-card" hidden>
       <div class="profile-card-head">
-        <h3>外部发文密钥（API Key）</h3>
+        <h3>API 密钥管理</h3>
         <button type="button" class="btn btn-outline btn-sm" id="profile-api-token-create-btn" data-act="openCreateApiTokenModal">+ 生成新密钥</button>
       </div>
-      <p class="u-fs-12 u-c-muted u-m-0">供本地或外部自动发文脚本一键推送文章至知识分享并绑定标的；仅含文章写作与配图权限，不能查看持仓或进入后台。</p>
+      <p class="u-fs-12 u-c-muted u-m-0">供本地脚本按最小权限访问知识分享发文或读取已授权的本人持仓；发文与持仓授权分离，每个账户独立设置禁止、仅脱敏或完整读取，可随时调整或吊销。</p>
       <div id="profile-api-tokens-status" class="u-fs-12 u-c-muted profile-token-status" hidden></div>
       <div id="profile-api-tokens-list" class="profile-token-list"></div>
+      <div id="profile-api-tokens-logs" class="profile-token-logs" hidden></div>
     </div>
 
     <div class="profile-card">

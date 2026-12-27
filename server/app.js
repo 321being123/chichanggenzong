@@ -33,6 +33,7 @@ const bondAnalysisRouter = require('./routes/bondAnalysis');
 const securityHubRouter = require('./routes/securityHub');
 const knowledgeRouter = require('./routes/knowledge');
 const openKnowledgeRouter = require('./routes/openKnowledge');
+const openPortfolioRouter = require('./routes/openPortfolio');
 const marketVolatilityRouter = require('./routes/marketVolatility');
 const positionComparisonRouter = require('./routes/positionComparison');
 const arbitrageRouter = require('./routes/arbitrage');
@@ -205,6 +206,7 @@ async function start() {
   app.use('/api/bond-revision', bondRevisionRouter); // 可转债下修监控：统一状态只读查询
   app.use('/api/knowledge', knowledgeRouter);    // 知识分享：文章/分类/评论/公开分享
   app.use('/api/open/knowledge', openKnowledgeRouter); // 知识分享开放接口：外部脚本 Bearer 密钥发文与转存配图
+  app.use('/api/open/portfolio', openPortfolioRouter); // 本人持仓开放接口：外部脚本 Bearer 密钥脱敏/完整只读
   app.use('/api/market-volatility', marketVolatilityRouter); // 股市波动：格雷厄姆指数与仓位纪律
   app.use('/api', positionComparisonRouter);     // 仓位对比：公开状态/标杆列表/对比/复制测算
   app.use('/api/arbitrage', arbitrageRouter);     // 套利机会：A 股套利/港股私有化/港股供股权

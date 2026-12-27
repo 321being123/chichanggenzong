@@ -2,68 +2,30 @@
 'use strict';
 
 const express = require('express');
-const crypto = require('crypto');
 const multer = require('multer');
 const asyncHandler = require('../middleware/async');
 const rateLimit = require('../middleware/rateLimit');
-const apiTokenService = require('../application/apiTokenService');
+const {
+  tokenSubjectKey,
+  createOpenAuthIpLimiter,
+  createRequireOpenApiToken,
+  sendKnownError,
+  setOpenApiHeaders,
+} = require('../middleware/openApiAuth');
 const openKnowledgeService = require('../application/openKnowledgeService');
 const knowledgeAttachmentService = require('../application/knowledgeAttachmentService');
-const contract = require('../domain/openKnowledgeContract');
 const { resolveSafeTarget, createPinnedDispatcher } = require('./knowledge');
 
 const router = express.Router();
 
-function clientIp(req) {
-  return req.ip || (req.connection && req.connection.remoteAddress) || '0.0.0.0';
-}
+// 鉴权失败限流与严格 Bearer 鉴权（复用公共开放 API 中间件，禁止读取 req.session）
+const openAuthIpLimiter = createOpenAuthIpLimiter('open-ks-auth', 60);
+const requireOpenApiToken = createRequireOpenApiToken({ namespace: 'open-ks' });
 
-function hashIp(ip) {
-  return crypto.createHash('sha256').update('open-ks:' + (ip || '0.0.0.0')).digest('hex').slice(0, 32);
-}
-
-// 鉴权失败限流（防暴力枚举 Bearer 密钥）：按 IP 统计，仅在校验失败时扣次
-const openAuthIpLimiter = rateLimit({
-  prefix: 'open-ks-auth',
-  windowMs: 15 * 60 * 1000,
-  max: 60,
-  getKey: req => clientIp(req),
-  message: '开放接口请求过于频繁，请稍后再试',
-});
-
-// 统一响应头与严格 Bearer 鉴权（明确禁止读取 req.session）
-const requireOpenApiToken = asyncHandler(async (req, res, next) => {
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.setHeader('Vary', 'Authorization');
-
-  const rawToken = contract.extractBearerToken(req.headers && req.headers.authorization);
-  if (!rawToken) {
-    return res.status(401).json({
-      error: '缺少有效的 Authorization: Bearer 密钥',
-      code: 'MISSING_API_TOKEN',
-    });
-  }
-
-  const auth = await apiTokenService.authenticateBearerToken(rawToken, {
-    ipHash: hashIp(clientIp(req)),
-  });
-  if (!auth.ok) {
-    return res.status(auth.status || 401).json({
-      error: auth.error || 'API 密钥无效',
-      code: auth.code || 'INVALID_API_TOKEN',
-    });
-  }
-
-  req.openAuthUser = auth.user;
-  req.apiToken = auth.token;
+router.use((_req, res, next) => {
+  setOpenApiHeaders(res);
   return next();
 });
-
-function tokenSubjectKey(req) {
-  return (req.openAuthUser && req.openAuthUser.subject_identity)
-    || (req.apiToken && req.apiToken.tokenId)
-    || clientIp(req);
-}
 
 const upsertLimiter = rateLimit({
   prefix: 'open-ks-upsert',
@@ -100,16 +62,6 @@ function attachmentUploadMiddleware(req, res, next) {
     if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '单张图片不能超过 5MB' });
     return res.status(400).json({ error: '图片上传内容无法解析' });
   });
-}
-
-function sendKnownError(res, err, fallbackMessage) {
-  if (err && err.status) {
-    const payload = { error: err.message };
-    if (err.code) payload.code = err.code;
-    if (err.extra && typeof err.extra === 'object') Object.assign(payload, err.extra);
-    return res.status(err.status).json(payload);
-  }
-  return res.status(500).json({ error: fallbackMessage });
 }
 
 router.use(openAuthIpLimiter, requireOpenApiToken);

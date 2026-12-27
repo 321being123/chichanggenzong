@@ -10,6 +10,10 @@ const { Client } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 process.env.SITE_ANALYTICS_SECRET = process.env.SITE_ANALYTICS_SECRET || 'a'.repeat(32);
 
+const baseMinuteMs = Math.floor((Date.now() - 2 * 3600 * 1000) / 60000) * 60000;
+const ts = (minuteOffset, secondOffset = 0) =>
+  new Date(baseMinuteMs + minuteOffset * 60000 + secondOffset * 1000).toISOString();
+
 const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
   `${iso} rid=abc123 "GET ${url} HTTP/2.0" status=${status} request_time=${seconds} upstream_connect_time=0.001 upstream_response_time=${seconds} bytes=10 gzip_ratio=- protocol=http/2 ssl_protocol=- ssl_session_reused=-`;
 
@@ -38,7 +42,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
   process.env.NGINX_ACCESS_LOG_PATH = logPath;
   let passed = 0;
   try {
-    fs.writeFileSync(logPath, line('2026-12-20T02:00:00.000Z') + '\n' + line('2026-12-20T02:00:01.000Z') + '\n');
+    fs.writeFileSync(logPath, line(ts(0, 0)) + '\n' + line(ts(0, 1)) + '\n');
     const db = require('../db');
     await db.runMigrations();
     const collector = require('../services/nginxRuntimeCollector');
@@ -63,7 +67,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
     step('首次从文件尾部初始化');
 
     // 2. 正常读取：写入完整分钟行，状态 ok
-    fs.appendFileSync(logPath, line('2026-12-20T02:01:00.000Z') + '\n');
+    fs.appendFileSync(logPath, line(ts(1, 0)) + '\n');
     const ok1 = await collector.collectNginxRuntime();
     assert.strictEqual(ok1.status, 'ok');
     assert.strictEqual(ok1.processed, 1);
@@ -76,7 +80,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
 
     // 3. 打开失败（文件属性可读但 openSync 报 EACCES）：状态设为不可读，偏移不变，不得保持 ok
     const beforeFail = Number((await readCursor()).cursor_payload.offset);
-    fs.appendFileSync(logPath, line('2026-12-20T02:02:00.000Z') + '\n');
+    fs.appendFileSync(logPath, line(ts(2, 0)) + '\n');
     const realOpenSync = fs.openSync;
     fs.openSync = () => { const err = new Error('EACCES: permission denied'); err.code = 'EACCES'; throw err; };
     let failed;
@@ -99,7 +103,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
 
     // 5. 轮转：旧文件尾部未核对 → 状态持续为 rotated_gap，分钟行标为不完整
     fs.renameSync(logPath, logPath + '.1');
-    fs.writeFileSync(logPath, line('2026-12-20T02:03:00.000Z') + '\n');
+    fs.writeFileSync(logPath, line(ts(3, 0)) + '\n');
     const rotated = await collector.collectNginxRuntime();
     assert.strictEqual(rotated.status, 'rotated_gap');
     cursor = await readCursor();
@@ -131,7 +135,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
     step('全坏行记录解析失败并保留缺口');
 
     // 8. 恢复正常读取后仍保留轮转缺口（不可追回的旧文件尾部），但本次行已解析
-    fs.appendFileSync(logPath, line('2026-12-20T02:04:00.000Z') + '\n');
+    fs.appendFileSync(logPath, line(ts(4, 0)) + '\n');
     const okAfterRotate = await collector.collectNginxRuntime();
     assert.strictEqual(okAfterRotate.status, 'rotated_gap');
     assert.strictEqual(okAfterRotate.processed, 1);
@@ -142,10 +146,10 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
     fs.rmSync(logPath + '.1', { force: true });
     await pool.query("DELETE FROM ops.sync_cursors WHERE scope_key='site_analytics:nginx'");
     await pool.query("DELETE FROM ops.site_runtime_minute WHERE layer='nginx'");
-    fs.writeFileSync(logPath, line('2026-12-20T02:10:00.000Z') + '\n');
+    fs.writeFileSync(logPath, line(ts(10, 0)) + '\n');
     const fresh = await collector.collectNginxRuntime();
     assert.strictEqual(fresh.status, 'initialized_at_tail', '新文件无游标时重新从尾部开始');
-    fs.appendFileSync(logPath, line('2026-12-20T02:11:00.000Z') + '\n' + 'broken line here\n');
+    fs.appendFileSync(logPath, line(ts(11, 0)) + '\n' + 'broken line here\n');
     const partial = await collector.collectNginxRuntime();
     assert.strictEqual(partial.status, 'partial');
     cursor = await readCursor();
@@ -157,7 +161,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
     assert.strictEqual(emptyAfterPartial.status, 'partial', '空轮询不得把部分解析缺口覆盖成 ok');
     cursor = await readCursor();
     assert.strictEqual(cursor.cursor_payload.status, 'partial');
-    fs.appendFileSync(logPath, line('2026-12-20T02:12:00.000Z') + '\n');
+    fs.appendFileSync(logPath, line(ts(12, 0)) + '\n');
     const recoveredPartial = await collector.collectNginxRuntime();
     assert.strictEqual(recoveredPartial.status, 'ok', '后续干净读取后从部分解析缺口恢复');
     cursor = await readCursor();
@@ -189,7 +193,7 @@ const line = (iso, seconds = 0.05, url = '/api/data/demo', status = 200) =>
       const html = env.window.analyticsHealthHtml({
         range: '30d', coverage: { status: 'complete' }, config: { enabled: true, secretConfigured: true, retentionDays: 30, nginxConfigured: true },
         events: {}, runtime: {}, dependency: {}, budgets: [], circuits: [], datasets: [], quality: [], jobs: [], alerts: [],
-        nginxCursor: { last_error: '日志文件已轮转，旧文件尾部未核对', cursor_payload: { status: 'rotated_gap', generation: 1, offset: 1024, gapKind: 'rotated', gapAt: '2026-12-20T15:00:00.000Z', lastParseFailures: 2 } },
+        nginxCursor: { last_error: '日志文件已轮转，旧文件尾部未核对', cursor_payload: { status: 'rotated_gap', generation: 1, offset: 1024, gapKind: 'rotated', gapAt: ts(5, 0), lastParseFailures: 2 } },
       });
       assert.ok(html.includes('旧文件尾部未核对'), '健康页必须展示轮转缺口');
       assert.ok(html.includes('上次无法解析 2 行'), '健康页必须展示无法解析行数');

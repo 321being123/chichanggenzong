@@ -1,10 +1,10 @@
 // ========== 知识分享开放发文 API 领域契约（纯函数，无 SQL / 无联网） ==========
 'use strict';
 
-const crypto = require('crypto');
+const tokenContract = require('./apiTokenContract');
 
-const TOKEN_PREFIX = 'cz_pat_';
-const MAX_ACTIVE_TOKENS_PER_USER = 10;
+const TOKEN_PREFIX = tokenContract.TOKEN_PREFIX;
+const MAX_ACTIVE_TOKENS_PER_USER = tokenContract.MAX_ACTIVE_TOKENS_PER_USER;
 const ALLOWED_SOURCES = Object.freeze(['yuque']);
 const DEFAULT_RESEARCH_CATEGORY_NAME = '证券分析';
 const MAX_SECURITIES = 10;
@@ -13,129 +13,29 @@ const MAX_TITLE_LENGTH = 255;
 const MAX_EXTERNAL_ID_LENGTH = 128;
 const MAX_EXTERNAL_URL_LENGTH = 1024;
 
-// 开放 API 最小作用域目录：每个作用域对应站内既有 RBAC 权限编码，调用时双轨实时复核
-const TOKEN_SCOPES = Object.freeze({
-  'knowledge.research.write': {
-    label: '研究讨论草稿与编辑',
-    requiredPermissions: ['research.write_own'],
-  },
-  'knowledge.research.publish': {
-    label: '研究讨论发布与更新',
-    requiredPermissions: ['research.write_own', 'research.publish_own'],
-  },
-  'knowledge.notes.write': {
-    label: '投资笔记草稿与编辑',
-    requiredPermissions: ['notes.write_own'],
-  },
-  'knowledge.notes.publish': {
-    label: '投资笔记发布与更新',
-    requiredPermissions: ['notes.write_own', 'notes.publish_own'],
-  },
-  'knowledge.attachments.upload': {
-    label: '文章配图上传与转存',
-    anyPermissions: ['research.write_own', 'notes.write_own'],
-  },
-});
+// 开放发文最小作用域目录（复用通用密钥契约中的 legacy 发文作用域，确保旧调用绝不扩权）
+const TOKEN_SCOPES = tokenContract.LEGACY_KNOWLEDGE_SCOPES;
+const ALL_TOKEN_SCOPE_KEYS = tokenContract.LEGACY_KNOWLEDGE_SCOPE_KEYS;
 
-const ALL_TOKEN_SCOPE_KEYS = Object.freeze(Object.keys(TOKEN_SCOPES));
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function createDomainError(status, message, code, extra) {
-  const err = new Error(message);
-  err.status = status;
-  if (code) err.code = code;
-  if (extra && typeof extra === 'object') Object.assign(err, extra);
-  return err;
-}
-
-function sha256Hex(text) {
-  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
-}
-
-function computeTokenHash(rawToken) {
-  return sha256Hex(rawToken);
-}
-
-function computeTokenPrefix(rawToken) {
-  const s = String(rawToken || '');
-  return s.slice(0, 14);
-}
-
-function extractBearerToken(authorizationHeader) {
-  const raw = String(authorizationHeader || '').trim();
-  const match = raw.match(/^Bearer\s+([^\s]+)$/i);
-  if (!match) return null;
-  const token = match[1].trim();
-  if (!token.startsWith(TOKEN_PREFIX) || token.length < 30 || token.length > 128) return null;
-  if (!/^cz_pat_[0-9a-fA-F]+$/.test(token)) return null;
-  return token;
-}
+const createDomainError = tokenContract.createDomainError;
+const sha256Hex = tokenContract.sha256Hex;
+const computeTokenHash = tokenContract.computeTokenHash;
+const computeTokenPrefix = tokenContract.computeTokenPrefix;
+const extractBearerToken = tokenContract.extractBearerToken;
+const hasTokenScope = tokenContract.hasTokenScope;
+const isValidUuid = tokenContract.isValidUuid;
 
 function isScopeAllowedForUser(scope, grantedPermissions) {
-  const def = TOKEN_SCOPES[scope];
-  if (!def) return false;
-  const granted = Array.isArray(grantedPermissions) ? grantedPermissions : [];
-  if (Array.isArray(def.requiredPermissions)) {
-    return def.requiredPermissions.every(p => granted.includes(p));
-  }
-  if (Array.isArray(def.anyPermissions)) {
-    return def.anyPermissions.some(p => granted.includes(p));
-  }
-  return false;
+  return tokenContract.isScopeAllowedForUser(scope, grantedPermissions, TOKEN_SCOPES);
 }
 
 function listAvailableScopesForUser(grantedPermissions) {
-  return ALL_TOKEN_SCOPE_KEYS
-    .filter(scope => isScopeAllowedForUser(scope, grantedPermissions))
-    .map(scope => ({
-      scope,
-      label: TOKEN_SCOPES[scope].label,
-    }));
+  return tokenContract.listAvailableLegacyKnowledgeScopesForUser(grantedPermissions);
 }
 
 function validateTokenCreateInput(body, grantedPermissions) {
-  const input = body && typeof body === 'object' ? body : {};
-  const name = String(input.name || '').trim();
-  if (!name) throw createDomainError(400, '请填写密钥名称', 'INVALID_TOKEN_NAME');
-  if (name.length > 80) throw createDomainError(400, '密钥名称不能超过 80 字', 'INVALID_TOKEN_NAME');
-
-  const available = listAvailableScopesForUser(grantedPermissions).map(item => item.scope);
-  if (!available.length) {
-    throw createDomainError(403, '当前账号没有文章写作权限，无法创建发文密钥', 'NO_WRITE_PERMISSION');
-  }
-
-  let requestedScopes;
-  if (input.scopes === undefined || input.scopes === null) {
-    requestedScopes = available.slice();
-  } else {
-    if (!Array.isArray(input.scopes) || !input.scopes.length) {
-      throw createDomainError(400, '请至少选择一项密钥权限范围', 'INVALID_SCOPES');
-    }
-    requestedScopes = [...new Set(input.scopes.map(s => String(s || '').trim()).filter(Boolean))];
-    for (const s of requestedScopes) {
-      if (!TOKEN_SCOPES[s]) {
-        throw createDomainError(400, '包含不支持的密钥作用域：' + s, 'INVALID_SCOPES');
-      }
-      if (!available.includes(s)) {
-        throw createDomainError(403, '当前账号无权申请该作用域：' + s, 'SCOPE_FORBIDDEN');
-      }
-    }
-  }
-
-  let expiresAt = null;
-  if (input.expiresInDays !== undefined && input.expiresInDays !== null && input.expiresInDays !== '') {
-    const days = Number(input.expiresInDays);
-    if (!Number.isInteger(days) || days < 1 || days > 3650) {
-      throw createDomainError(400, '有效天数需为 1～3650 的整数，或留空表示长期有效', 'INVALID_EXPIRES_IN_DAYS');
-    }
-    expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-  }
-
-  return { name, scopes: requestedScopes, expiresAt };
-}
-
-function hasTokenScope(tokenScopes, requiredScope) {
-  return Array.isArray(tokenScopes) && tokenScopes.includes(requiredScope);
+  const result = tokenContract.validateTokenCreateInput(body, grantedPermissions, { includePortfolio: false });
+  return { name: result.name, scopes: result.scopes, expiresAt: result.expiresAt };
 }
 
 function requiredScopeForArticle(articleKind, action) {
@@ -301,10 +201,6 @@ function buildArticleUrls(origin, articleId, shareToken) {
     article_url: base ? base + articlePath : articlePath,
     share_url: sharePath ? (base ? base + sharePath : sharePath) : null,
   };
-}
-
-function isValidUuid(value) {
-  return UUID_RE.test(String(value || '').trim());
 }
 
 const SUMMARY_LIMIT = 500;

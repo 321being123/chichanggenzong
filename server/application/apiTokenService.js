@@ -6,7 +6,18 @@ const { SECRET } = require('../config');
 const { auditLog } = require('../db');
 const accessControl = require('../services/accessControl');
 const apiTokenRepository = require('../repositories/apiTokenRepository');
-const contract = require('../domain/openKnowledgeContract');
+const contract = require('../domain/apiTokenContract');
+
+const AUDIT_ACTION_LABELS = Object.freeze({
+  ks_api_token_create: '创建密钥',
+  ks_api_token_rename: '重命名密钥',
+  ks_api_token_rotate: '换发密钥',
+  ks_api_token_reveal: '复制密钥',
+  ks_api_token_revoke: '吊销密钥',
+  api_token_grants_update: '更新账户授权',
+  open_portfolio_list_accounts: '查询授权账户',
+  open_portfolio_read_holdings: '读取持仓',
+});
 
 function tokenCipherKey() {
   const seed = process.env.API_TOKEN_ENCRYPTION_KEY || SECRET || '';
@@ -41,7 +52,8 @@ function grantedOf(authUser) {
 }
 
 function canManageOwnTokens(authUser) {
-  return contract.listAvailableScopesForUser(grantedOf(authUser)).length > 0;
+  // 任何已登录用户均可管理本人账户的持仓读取密钥，无需写作或标杆发布权限
+  return Boolean(authUser && authUser.subject_identity && authUser.username);
 }
 
 function toIsoOrNull(value) {
@@ -50,19 +62,27 @@ function toIsoOrNull(value) {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function projectTokenRow(row, now = Date.now()) {
+function projectTokenRow(row, accountGrants = [], now = Date.now()) {
   const expiresAtIso = toIsoOrNull(row.expires_at);
   const revokedAtIso = toIsoOrNull(row.revoked_at);
   const isRevoked = !!revokedAtIso;
   const isExpired = !isRevoked && !!expiresAtIso && new Date(expiresAtIso).getTime() <= now;
   const status = isRevoked ? 'revoked' : (isExpired ? 'expired' : 'active');
   const scopes = Array.isArray(row.scopes) ? row.scopes : [];
+  const normalizedGrants = (Array.isArray(accountGrants) ? accountGrants : []).map(g => ({
+    account_id: String(g.account_id),
+    account_name: g.account_name || String(g.account_id),
+    access: g.access || g.access_level,
+    access_label: contract.ACCESS_LEVEL_LABELS[g.access || g.access_level] || (g.access || g.access_level),
+  }));
   return {
     token_id: row.token_id,
     name: row.name,
     token_prefix: row.token_prefix,
     scopes,
     scope_labels: scopes.map(s => (contract.TOKEN_SCOPES[s] ? contract.TOKEN_SCOPES[s].label : s)),
+    account_grants: normalizedGrants,
+    grant_summary: contract.buildGrantSummary(normalizedGrants),
     status,
     can_copy: status === 'active' && Boolean(row.has_ciphertext),
     expires_at: expiresAtIso,
@@ -72,22 +92,60 @@ function projectTokenRow(row, now = Date.now()) {
   };
 }
 
+function projectAuditLogRow(row) {
+  return {
+    action: row.action,
+    action_label: AUDIT_ACTION_LABELS[row.action] || row.action,
+    target: row.target || '',
+    detail: row.detail || '',
+    created_at: toIsoOrNull(row.created_at),
+  };
+}
+
+function safeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 async function listMyTokens(authUser) {
-  const availableScopes = contract.listAvailableScopesForUser(grantedOf(authUser));
   const subjectId = authUser && authUser.subject_identity;
-  if (!subjectId || !availableScopes.length) {
+  const username = authUser && authUser.username;
+  if (!subjectId || !username) {
     return {
       canManage: false,
       availableScopes: [],
+      ownedAccounts: [],
       items: [],
+      recentLogs: [],
       maxActiveTokens: contract.MAX_ACTIVE_TOKENS_PER_USER,
     };
   }
-  const rows = await apiTokenRepository.listTokensBySubject({ subjectId });
+  const availableScopes = contract.listAvailableScopesForUser(grantedOf(authUser));
+  const [rows, ownedAccounts, recentLogs] = await Promise.all([
+    apiTokenRepository.listTokensBySubject({ subjectId }),
+    apiTokenRepository.listOwnedAccountsByUsername({ username }),
+    apiTokenRepository.listTokenAuditLogsByActor({ username, limit: 20 }).catch(() => []),
+  ]);
+  const tokenIds = rows.map(r => r.token_id);
+  const allGrants = await apiTokenRepository.listTokenAccountGrants({ tokenIds });
+  const grantsByToken = new Map();
+  for (const g of allGrants) {
+    const list = grantsByToken.get(g.token_id) || [];
+    list.push(g);
+    grantsByToken.set(g.token_id, list);
+  }
   return {
     canManage: true,
     availableScopes,
-    items: rows.map(r => projectTokenRow(r)),
+    ownedAccounts: ownedAccounts.map(a => ({
+      account_id: String(a.account_id),
+      account_name: a.account_name,
+      data_updated_at: a.data_updated_at || null,
+    })),
+    items: rows.map(r => projectTokenRow(r, grantsByToken.get(r.token_id) || [])),
+    recentLogs: recentLogs.map(projectAuditLogRow),
     maxActiveTokens: contract.MAX_ACTIVE_TOKENS_PER_USER,
   };
 }
@@ -98,7 +156,12 @@ async function createMyToken(authUser, body) {
   if (!subjectId || !username) {
     throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
   }
-  const validated = contract.validateTokenCreateInput(body, grantedOf(authUser));
+  const ownedAccounts = await apiTokenRepository.listOwnedAccountsByUsername({ username });
+  const ownedAccountIds = new Set(ownedAccounts.map(a => String(a.account_id)));
+  const validated = contract.validateTokenCreateInput(body, grantedOf(authUser), {
+    includePortfolio: true,
+    ownedAccountIds,
+  });
   const activeCount = await apiTokenRepository.countActiveTokensBySubject({ subjectId });
   if (activeCount >= contract.MAX_ACTIVE_TOKENS_PER_USER) {
     throw contract.createDomainError(
@@ -123,20 +186,103 @@ async function createMyToken(authUser, body) {
     tokenHash,
     tokenCiphertext,
     scopes: validated.scopes,
+    accountGrants: validated.accountGrants,
     expiresAt: validated.expiresAt,
   });
+
+  const nameById = new Map(ownedAccounts.map(a => [String(a.account_id), a.account_name]));
+  const projectedGrants = validated.accountGrants.map(g => ({
+    account_id: g.account_id,
+    account_name: nameById.get(g.account_id) || g.account_id,
+    access: g.access,
+  }));
+  const grantAudit = projectedGrants
+    .map(g => `${contract.formatAuditAccountRef(g.account_id)}:${g.access}`)
+    .join(',');
 
   await auditLog(
     username,
     'ks_api_token_create',
     tokenPrefix,
-    `创建外部发文密钥「${validated.name}」（${tokenPrefix}...）`,
+    `创建 API 密钥「${validated.name}」（${tokenPrefix}...，作用域 ${validated.scopes.length} 项${grantAudit ? '，账户授权 ' + grantAudit : ''}）`,
   ).catch(() => {});
 
   return {
     token: rawToken,
-    item: projectTokenRow(inserted),
+    item: projectTokenRow(inserted, projectedGrants),
   };
+}
+
+async function updateMyTokenGrants(authUser, tokenId, body) {
+  const subjectId = authUser && authUser.subject_identity;
+  const username = authUser && authUser.username;
+  if (!subjectId || !username) {
+    throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
+  }
+  if (!contract.isValidUuid(tokenId)) {
+    throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
+  }
+  const existing = await apiTokenRepository.findTokenCipherByIdAndSubject({
+    tokenId: String(tokenId).trim(),
+    subjectId,
+  });
+  if (!existing) {
+    throw contract.createDomainError(404, '密钥不存在或无权操作', 'TOKEN_NOT_FOUND');
+  }
+  if (existing.revoked_at) {
+    throw contract.createDomainError(400, '已吊销的密钥无法修改账户授权', 'REVOKED_API_TOKEN');
+  }
+
+  const ownedAccounts = await apiTokenRepository.listOwnedAccountsByUsername({ username });
+  const ownedAccountIds = new Set(ownedAccounts.map(a => String(a.account_id)));
+  const input = body && typeof body === 'object' ? body : {};
+  const rawGrants = input.account_grants !== undefined ? input.account_grants : input.accountGrants;
+  const confirmFullAccess = input.confirm_full_access === true || input.confirmFullAccess === true;
+  const validatedGrants = contract.validateAccountGrants(rawGrants || [], ownedAccountIds, {
+    confirmFullAccess,
+    requireFullConfirm: true,
+  });
+
+  const existingScopes = Array.isArray(existing.scopes) ? existing.scopes.slice() : [];
+  let nextScopes = existingScopes.slice();
+  if (!validatedGrants.length) {
+    nextScopes = nextScopes.filter(s => s !== contract.PORTFOLIO_READ_SCOPE);
+  } else if (!nextScopes.includes(contract.PORTFOLIO_READ_SCOPE)) {
+    nextScopes.push(contract.PORTFOLIO_READ_SCOPE);
+  }
+
+  const updated = await apiTokenRepository.replaceTokenAccountGrantsBySubject({
+    tokenId: String(tokenId).trim(),
+    subjectId,
+    scopes: nextScopes,
+    accountGrants: validatedGrants,
+  });
+  if (!updated || !updated.ok) {
+    throw contract.createDomainError(
+      updated && updated.reason === 'revoked' ? 400 : 404,
+      updated && updated.reason === 'revoked' ? '已吊销的密钥无法修改账户授权' : '密钥不存在或无权操作',
+      updated && updated.reason === 'revoked' ? 'REVOKED_API_TOKEN' : 'TOKEN_NOT_FOUND',
+    );
+  }
+
+  const nameById = new Map(ownedAccounts.map(a => [String(a.account_id), a.account_name]));
+  const projectedGrants = validatedGrants.map(g => ({
+    account_id: g.account_id,
+    account_name: nameById.get(g.account_id) || g.account_id,
+    access: g.access,
+  }));
+  const grantAudit = projectedGrants
+    .map(g => `${contract.formatAuditAccountRef(g.account_id)}:${g.access}`)
+    .join(',') || 'none';
+
+  await auditLog(
+    username,
+    'api_token_grants_update',
+    updated.item.token_prefix,
+    `更新密钥账户授权（${updated.item.token_prefix}...，授权 ${grantAudit}）`,
+  ).catch(() => {});
+
+  return { ok: true, item: projectTokenRow(updated.item, projectedGrants) };
 }
 
 async function renameMyToken(authUser, tokenId, body) {
@@ -144,9 +290,6 @@ async function renameMyToken(authUser, tokenId, body) {
   const username = authUser && authUser.username;
   if (!subjectId || !username) {
     throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
-  }
-  if (!canManageOwnTokens(authUser)) {
-    throw contract.createDomainError(403, '当前账号没有文章写作权限', 'FORBIDDEN');
   }
   if (!contract.isValidUuid(tokenId)) {
     throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
@@ -166,13 +309,14 @@ async function renameMyToken(authUser, tokenId, body) {
   if (!updated) {
     throw contract.createDomainError(404, '有效密钥不存在或无权操作', 'TOKEN_NOT_FOUND');
   }
+  const grants = await apiTokenRepository.listTokenAccountGrants({ tokenIds: [updated.token_id] });
   await auditLog(
     username,
     'ks_api_token_rename',
     updated.token_prefix,
-    `重命名外部发文密钥为「${updated.name}」（${updated.token_prefix}...）`,
+    `重命名 API 密钥为「${updated.name}」（${updated.token_prefix}...）`,
   ).catch(() => {});
-  return { ok: true, item: projectTokenRow(updated) };
+  return { ok: true, item: projectTokenRow(updated, grants) };
 }
 
 async function rotateMyToken(authUser, tokenId, body) {
@@ -180,9 +324,6 @@ async function rotateMyToken(authUser, tokenId, body) {
   const username = authUser && authUser.username;
   if (!subjectId || !username) {
     throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
-  }
-  if (!canManageOwnTokens(authUser)) {
-    throw contract.createDomainError(403, '当前账号没有文章写作权限', 'FORBIDDEN');
   }
   if (!contract.isValidUuid(tokenId)) {
     throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
@@ -200,11 +341,18 @@ async function rotateMyToken(authUser, tokenId, body) {
   const available = contract.listAvailableScopesForUser(grantedOf(authUser)).map(item => item.scope);
   const existingScopes = Array.isArray(existing.scopes) ? existing.scopes : [];
   const nextScopes = existingScopes.filter(s => available.includes(s));
-  const finalScopes = nextScopes.length ? nextScopes : available.slice();
+  // 严禁在交集为空时回退到可用权限，避免意外扩权
+  if (!nextScopes.length) {
+    throw contract.createDomainError(
+      409,
+      '原密钥授权已全部失效或无交集，请新建密钥并重新选择权限范围',
+      'TOKEN_SCOPE_INTERSECTION_EMPTY',
+    );
+  }
 
   const rawProvidedName = body && body.name !== undefined ? String(body.name || '').trim() : '';
   const cleanedOldName = String(existing.name || '').replace(/语雀/g, '').replace(/\s+/g, ' ').trim();
-  const nextName = rawProvidedName || cleanedOldName || '本地发文脚本';
+  const nextName = rawProvidedName || cleanedOldName || '本地 API 脚本';
   if (nextName.length > 80) {
     throw contract.createDomainError(400, '密钥名称不能超过 80 字', 'INVALID_TOKEN_NAME');
   }
@@ -224,23 +372,33 @@ async function rotateMyToken(authUser, tokenId, body) {
     tokenPrefix,
     tokenHash,
     tokenCiphertext,
-    scopes: finalScopes,
+    scopes: nextScopes,
+    allowedScopes: available,
+    portfolioScope: contract.PORTFOLIO_READ_SCOPE,
     hasExplicitExpiresAt: false,
   });
   if (!rotated || !rotated.ok) {
+    if (rotated && rotated.reason === 'empty_intersection') {
+      throw contract.createDomainError(
+        409,
+        '原密钥作用域或账户授权已无有效交集，请新建密钥并重新选择权限范围',
+        'TOKEN_SCOPE_INTERSECTION_EMPTY',
+      );
+    }
     throw contract.createDomainError(409, '原密钥已变更或已吊销，请刷新后重试', 'TOKEN_ROTATE_CONFLICT');
   }
+  const grants = await apiTokenRepository.listTokenAccountGrants({ tokenIds: [rotated.created.token_id] });
   await auditLog(
     username,
     'ks_api_token_rotate',
     tokenPrefix,
-    `换发外部发文密钥「${nextName}」（旧 ${rotated.previous.token_prefix}... → 新 ${tokenPrefix}...）`,
+    `换发 API 密钥「${nextName}」（旧 ${rotated.previous.token_prefix}... → 新 ${tokenPrefix}...）`,
   ).catch(() => {});
 
   return {
     ok: true,
     token: rawToken,
-    item: projectTokenRow(rotated.created),
+    item: projectTokenRow(rotated.created, grants),
     revoked_token_id: rotated.previous.token_id,
   };
 }
@@ -262,7 +420,7 @@ async function revokeMyToken(authUser, tokenId) {
     username,
     'ks_api_token_revoke',
     revoked.token_prefix,
-    `吊销外部发文密钥「${revoked.name}」（${revoked.token_prefix}...）`,
+    `吊销 API 密钥「${revoked.name}」（${revoked.token_prefix}...）`,
   ).catch(() => {});
   return { ok: true, token_id: revoked.token_id, revoked_at: toIsoOrNull(revoked.revoked_at) };
 }
@@ -272,9 +430,6 @@ async function revealMyToken(authUser, tokenId) {
   const username = authUser && authUser.username;
   if (!subjectId || !username) {
     throw contract.createDomainError(401, '登录态已失效，请重新登录', 'UNAUTHORIZED');
-  }
-  if (!canManageOwnTokens(authUser)) {
-    throw contract.createDomainError(403, '当前账号没有文章写作权限', 'FORBIDDEN');
   }
   if (!contract.isValidUuid(tokenId)) {
     throw contract.createDomainError(400, '密钥编号格式无效', 'INVALID_TOKEN_ID');
@@ -300,21 +455,15 @@ async function revealMyToken(authUser, tokenId) {
     username,
     'ks_api_token_reveal',
     row.token_prefix,
-    `复制外部发文密钥「${row.name}」（${row.token_prefix}...）`,
+    `复制 API 密钥「${row.name}」（${row.token_prefix}...）`,
   ).catch(() => {});
   return {
     ok: true,
     token_id: row.token_id,
     name: row.name,
+    scopes: Array.isArray(row.scopes) ? row.scopes : [],
     token: plain,
   };
-}
-
-function safeHexEqual(a, b) {
-  const bufA = Buffer.from(String(a || ''), 'utf8');
-  const bufB = Buffer.from(String(b || ''), 'utf8');
-  if (bufA.length !== bufB.length || bufA.length === 0) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 async function authenticateBearerToken(rawToken, options = {}) {
@@ -369,6 +518,7 @@ module.exports = {
   canManageOwnTokens,
   listMyTokens,
   createMyToken,
+  updateMyTokenGrants,
   renameMyToken,
   rotateMyToken,
   revealMyToken,

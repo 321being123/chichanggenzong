@@ -216,7 +216,7 @@ async function main() {
         await env.window.loadProfileApiTokens();
         const card = env.document.getElementById('profile-api-tokens-card');
         assert.strictEqual(card.hidden, false, '有写作权限账号必须显示密钥管理卡片');
-        assert.ok(env.document.getElementById('profile-api-tokens-list').textContent.includes('暂无外部发文密钥'));
+        assert.ok(env.document.getElementById('profile-api-tokens-list').textContent.includes('暂无 API 密钥'));
 
         // 2. 通过真实点击打开 projectModal 创建表单
         const createBtn = env.document.getElementById('profile-api-token-create-btn');
@@ -230,6 +230,10 @@ async function main() {
         const expSelect = env.document.getElementById('api-token-expires-select');
         userEvents.typeInput(env.window, nameInput, '本地个股分析直推');
         userEvents.selectOption(env.window, expSelect, '90');
+        // 新建密钥默认不勾选任何权限，需显式勾选所需的发文作用域
+        env.document.querySelectorAll('input[name="api-token-scope"]').forEach((cb) => {
+          if (cb.value.startsWith('knowledge.')) userEvents.click(env.window, cb);
+        });
 
         // 3. 点击确定提交真实 siteApi.post('/api/profile/api-tokens')
         const confirmBtn = env.document.getElementById('project-modal-confirm');

@@ -1,5 +1,5 @@
 {
-  "version": "0.9.6.63",
+  "version": "0.9.6.64",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -92,7 +92,7 @@
     "/js/presenters/stock-analysis-statements-presenter.js": "/dist/assets/js/presenters/stock-analysis-statements-presenter.d8f4e3c0.js",
     "/js/presenters/stock-selection-presenter.js": "/dist/assets/js/presenters/stock-selection-presenter.b2e0310d.js",
     "/js/presenters/utils-presenter.js": "/dist/assets/js/presenters/utils-presenter.568d4283.js",
-    "/js/profile-api-tokens.js": "/dist/assets/js/profile-api-tokens.7c589000.js",
+    "/js/profile-api-tokens.js": "/dist/assets/js/profile-api-tokens.4ee6275d.js",
     "/js/security-hub.js": "/dist/assets/js/security-hub.cfc4ad4b.js",
     "/js/session.js": "/dist/assets/js/session.63a0265f.js",
     "/js/site-auth.js": "/dist/assets/js/site-auth.df254b1b.js",
@@ -129,7 +129,7 @@
     "/shared/nav-math.js": "/dist/assets/shared/nav-math.cbd1fd57.js",
     "/shared/pager.js": "/dist/assets/shared/pager.848711c9.js",
     "/shared/share.js": "/dist/assets/shared/share.6d4fa124.js",
-    "/shared/style.css": "/dist/assets/shared/style.74e54d76.css",
+    "/shared/style.css": "/dist/assets/shared/style.07f81ac1.css",
     "/shared/telemetry.js": "/dist/assets/shared/telemetry.365ad607.js",
     "/shared/ui-actions.js": "/dist/assets/shared/ui-actions.7cc60296.js"
   }

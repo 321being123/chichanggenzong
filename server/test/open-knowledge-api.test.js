@@ -260,10 +260,11 @@ async function main() {
     let firstShareToken = null;
     const externalId = `cunzai/dkzk12:test_${suffix}`;
 
-    await run('1. 个人中心密钥权限与哈希落库：普通用户不可建，研究作者创建后库内仅存 SHA-256 哈希', async () => {
+    await run('1. 个人中心密钥权限与哈希落库：普通用户仅可见持仓作用域且禁建发文密钥，研究作者创建后库内仅存 SHA-256 哈希', async () => {
       const plainList = await httpRequest(baseUrl, 'GET', '/api/profile/api-tokens', { cookie: plainCookie });
       assert.strictEqual(plainList.status, 200);
-      assert.strictEqual(plainList.json.canManage, false);
+      assert.strictEqual(plainList.json.canManage, true);
+      assert.ok((plainList.json.availableScopes || []).every(s => s.scope === 'portfolio.accounts.read'), '普通用户不得看到任何发文作用域');
 
       const plainCreate = await httpRequest(baseUrl, 'POST', '/api/profile/api-tokens', {
         cookie: plainCookie,
@@ -271,6 +272,13 @@ async function main() {
         body: { name: '非法尝试' },
       });
       assert.strictEqual(plainCreate.status, 403);
+
+      const plainKnowledgeCreate = await httpRequest(baseUrl, 'POST', '/api/profile/api-tokens', {
+        cookie: plainCookie,
+        headers: { Origin: baseUrl },
+        body: { name: '越权申请发文', scopes: ['knowledge.research.write'] },
+      });
+      assert.strictEqual(plainKnowledgeCreate.status, 403);
 
       const created = await httpRequest(baseUrl, 'POST', '/api/profile/api-tokens', {
         cookie: writerCookie,

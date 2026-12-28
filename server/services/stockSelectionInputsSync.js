@@ -775,11 +775,13 @@ async function resolveHkTargetPool({ asOfDate, fsTableTypes = ['non_financial', 
     merged.set(row.code, { code: row.code, name: row.name || null, fsTableType: null, sources: ['hsi'] });
   });
   let mutualCount = 0;
+  const fullMutualConnectCodes = [];
   mutual.forEach(row => {
     if (!row || !row.code) return;
     // 只认官方明确的互联互通标记：false 或缺失都不算港股通标的。
-    if (row.mutualMarketFlag === false) return;
+    if (row.mutualMarketFlag !== true) return;
     mutualCount += 1;
+    fullMutualConnectCodes.push(row.code);
     const existing = merged.get(row.code);
     if (existing) {
       if (!existing.sources.includes('mutual_market')) existing.sources.push('mutual_market');
@@ -791,6 +793,28 @@ async function resolveHkTargetPool({ asOfDate, fsTableTypes = ['non_financial', 
       code: row.code, name: row.name || null, fsTableType: row.fsTableType || null, sources: ['mutual_market'],
     });
   });
+  // #321：在财报类型过滤与恒生成分合并之前，把完整官方港股通名单落库供套利列表复用（失败不阻断选股）。
+  if (!mutualError && fullMutualConnectCodes.length > 0 && asOfDate) {
+    try {
+      const CoreDate = require('../../public/shared/core-date');
+      const normalizedAsOf = CoreDate.normalizeBusinessDate
+        ? CoreDate.normalizeBusinessDate(asOfDate)
+        : (asOfDate instanceof Date ? CoreDate.dateInZone(asOfDate, 'Asia/Shanghai') : String(asOfDate).slice(0, 10));
+      if (normalizedAsOf) {
+        const { saveHkMutualMarketSnapshot } = require('../repositories/arbitrageServiceRepository');
+        const sourceCode = (mutual.find(r => r && r.source_code) || {}).source_code || 'lixinger_official';
+        await saveHkMutualMarketSnapshot({
+          sourceCode,
+          asOfDate: normalizedAsOf,
+          codes: fullMutualConnectCodes,
+          complete: true,
+        });
+      }
+    } catch (snapErr) {
+      // 名单缓存落库失败不影响选股主流程；套利页会按未知状态（—）显示。
+      console.warn('[resolveHkTargetPool] 保存港股通名单快照失败:', snapErr && snapErr.message ? snapErr.message : snapErr);
+    }
+  }
   // 财报类型决定财报端点与指标口径，必须在入池前确认；指数成分不返回该字段，这里批量补查一次（≤100 只/次，有缓存）。
   const unknownType = Array.from(merged.values()).filter(row => !row.fsTableType).map(row => row.code);
   if (unknownType.length && typeof readCompanyProfiles === 'function') {

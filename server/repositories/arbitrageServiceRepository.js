@@ -277,6 +277,71 @@ async function updateArbitrageCase(params, client = pool) {
   );
 }
 
+const HK_MUTUAL_MARKET_DATASET = 'hk_mutual_market_universe';
+
+function normalizeHkCode(code) {
+  const raw = String(code || '').trim().toUpperCase();
+  const m = raw.match(/^(?:HK)?0*(\d{1,5})(?:\.HK)?$/);
+  if (!m) return null;
+  return `${m[1].padStart(5, '0')}.HK`;
+}
+
+// #321：保存财报类型过滤前的完整官方港股通名单（复用 ops.raw_records，不新增平行事实表）。
+// 空名单或不完整名单拒绝覆盖上一份有效快照。
+async function saveHkMutualMarketSnapshot({ sourceCode = 'lixinger_official', asOfDate, codes, complete = true, sourceUpdatedAt = null } = {}, client = pool) {
+  const normalizedCodes = [...new Set((codes || []).map(normalizeHkCode).filter(Boolean))].sort();
+  if (!complete || !normalizedCodes.length || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) {
+    return { saved: false, reason: 'incomplete_or_empty' };
+  }
+  const srcRes = await client.query(
+    `SELECT source_id FROM ops.data_sources WHERE source_code = $1 LIMIT 1`,
+    [sourceCode],
+  );
+  const sourceId = srcRes.rows[0] ? srcRes.rows[0].source_id : null;
+  if (!sourceId) return { saved: false, reason: 'source_not_registered' };
+  const fetchedAt = sourceUpdatedAt || new Date().toISOString();
+  const canonical = {
+    asOfDate: String(asOfDate),
+    complete: true,
+    count: normalizedCodes.length,
+    codes: normalizedCodes,
+    source: sourceCode,
+  };
+  const payload = { ...canonical, fetchedAt };
+  const payloadHash = require('crypto').createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+  await client.query(
+    `INSERT INTO ops.raw_records(source_id, dataset_code, source_key, source_updated_at, payload, payload_hash)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+     ON CONFLICT (source_id, dataset_code, source_key, payload_hash)
+     DO UPDATE SET source_updated_at = EXCLUDED.source_updated_at,
+                   ingested_at = now()`,
+    [sourceId, HK_MUTUAL_MARKET_DATASET, String(asOfDate), fetchedAt, JSON.stringify(payload), payloadHash],
+  );
+  return { saved: true, count: normalizedCodes.length, asOfDate: String(asOfDate) };
+}
+
+async function readLatestHkMutualMarketSnapshot(client = pool) {
+  const { rows } = await client.query(
+    `SELECT source_key, source_updated_at, payload
+       FROM ops.raw_records
+      WHERE dataset_code = $1
+        AND COALESCE((payload->>'complete')::boolean, false) = true
+      ORDER BY source_key DESC, COALESCE(source_updated_at, ingested_at) DESC, raw_record_id DESC
+      LIMIT 1`,
+    [HK_MUTUAL_MARKET_DATASET],
+  );
+  const row = rows[0];
+  if (!row || !row.payload || !Array.isArray(row.payload.codes) || !row.payload.codes.length) return null;
+  return {
+    asOfDate: row.payload.asOfDate || row.source_key || null,
+    complete: row.payload.complete === true,
+    count: Number(row.payload.count) || row.payload.codes.length,
+    codes: row.payload.codes,
+    source: row.payload.source || null,
+    fetchedAt: row.payload.fetchedAt || row.source_updated_at || null,
+  };
+}
+
 module.exports = {
   updateArbitrageCase,
   buildCaseFilter,
@@ -291,4 +356,7 @@ module.exports = {
   select_event_arbitrage_cases,
   select_event_arbitrage_case_documents,
   select_event_arbitrage_cases_1,
+  normalizeHkCode,
+  saveHkMutualMarketSnapshot,
+  readLatestHkMutualMarketSnapshot,
 };

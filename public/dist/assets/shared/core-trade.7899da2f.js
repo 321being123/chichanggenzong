@@ -209,13 +209,7 @@ async function addTrade() {
       return;
     }
     if (j.data) {
-      data = j.data;
-      dataVersion = j.data.version || dataVersion;
-      if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
-      if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
-      if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
-      if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
-      restorePriceChangeMap();
+      applyLedgerData(j.data, scope);
     }
     // 过去日期的交易：补对应成交日收盘价由服务端交易响应独立报告；
     // 历史净值精确重算继续走既有接口，并与现金收益结算状态分别提示。
@@ -227,12 +221,20 @@ async function addTrade() {
         navNote = navRecomputeStatusText(jj);
         if (!isSmartImportScopeCurrent(scope)) return;
         if (rr && rr.ok && jj.ok) {
-          const refreshed = await loadData(scopeAccount);
-          if (!isSmartImportScopeCurrent(scope)) {
-            showToast('账户已切换，原账户历史净值已重算，当前页面未更新');
-            return;
+          try {
+            const refreshed = await loadData(scopeAccount, { strict: true });
+            if (!isSmartImportScopeCurrent(scope)) {
+              showToast('账户已切换，原账户历史净值已重算，当前页面未更新');
+              return;
+            }
+            if (refreshed && Array.isArray(refreshed.trades)) {
+              applyLedgerData(refreshed, scope);
+            }
+          } catch (reloadErr) {
+            if (!isSmartImportScopeCurrent(scope)) return;
+            if (data) data._navHistoryNeedsReload = true;
+            navNote = (navNote || '，历史净值已重算') + '，但刷新历史数据失败，已保留刚保存的记录，可稍后刷新';
           }
-          data = refreshed;
         }
       } catch (e) {
         if (!isSmartImportScopeCurrent(scope)) {
@@ -271,23 +273,19 @@ async function addTrade() {
 
 async function deleteTrade(id) {
   // 服务端统一账本事务：删除交易后服务端重放持仓/现金并返回最新结果
+  const scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
   try {
-    const r = await window.tradeLedgerApi.deleteTrade(currentAccount, dataVersion, id);
+    const r = await window.tradeLedgerApi.deleteTrade(scope.account, dataVersion, id);
     const j = r.payload;
+    if (!isSmartImportScopeCurrent(scope)) return;
     if (!r.ok) { showToast(j.error || '删除交易失败'); return; }
     if (j.data) {
-      data = j.data;
-      dataVersion = j.data.version || dataVersion;
-      if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
-      if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
-      if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
-      if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
-      restorePriceChangeMap();
+      applyLedgerData(j.data, scope);
     }
     renderAll();
     showToast('交易已删除');
   } catch (e) {
-    showToast('删除失败：' + (e.message || e));
+    if (isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
   }
 }
 
@@ -401,8 +399,9 @@ function savePosition() {
     }
     if (delta !== 0) {
       (async function () {
+        var scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
         try {
-          var r = await window.holdingsQuoteApi.addPosition(currentAccount, dataVersion,
+          var r = await window.holdingsQuoteApi.addPosition(scope.account, dataVersion,
               {
                 id: uid(), // 幂等键：重复点击/网络重试不会重复写入（2026-08-04 修复）
                 code: code, name: name || code,
@@ -413,21 +412,14 @@ function savePosition() {
                 date: todayCN(), note: note || ('持仓调整至 ' + qty)
               });
           var j = r.payload;
+          if (!isSmartImportScopeCurrent(scope)) return;
           if (!r.ok) { showToast(j.error || '保存持仓失败'); return; }
-          if (j.data) {
-            data = j.data;
-            dataVersion = j.data.version || dataVersion;
-            if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
-            if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
-            if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
-            if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
-            restorePriceChangeMap();
-          }
+          if (j.data) applyLedgerData(j.data, scope);
           closeModal('modal-add');
           renderAll();
           showToast('已保存 ' + (name || code));
         } catch (e) {
-          showToast('保存失败：' + (e.message || e));
+          if (isSmartImportScopeCurrent(scope)) showToast('保存失败：' + (e.message || e));
         }
       })();
     } else {
@@ -451,8 +443,9 @@ function savePosition() {
 
   // 新增持仓（手动添加新代码）：用 open 期初建仓事件
   (async function () {
+    var scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
     try {
-      var r2 = await window.holdingsQuoteApi.addPosition(currentAccount, dataVersion,
+      var r2 = await window.holdingsQuoteApi.addPosition(scope.account, dataVersion,
           {
             id: uid(), // 幂等键：重复点击/网络重试不会重复建仓（2026-08-04 修复）
             code: code, name: name || code,
@@ -462,21 +455,14 @@ function savePosition() {
             date: todayCN(), note: note || '手动建仓'
           });
       var j2 = r2.payload;
+      if (!isSmartImportScopeCurrent(scope)) return;
       if (!r2.ok) { showToast(j2.error || '添加持仓失败'); return; }
-      if (j2.data) {
-        data = j2.data;
-        dataVersion = j2.data.version || dataVersion;
-        if (typeof j2.data.posVersion === 'number') dataPosVersion = j2.data.posVersion;
-        if (typeof j2.data.tradeVersion === 'number') dataTradeVersion = j2.data.tradeVersion;
-        if (typeof j2.data.navVersion === 'number') dataNavVersion = j2.data.navVersion;
-        if (typeof j2.data.cashflowVersion === 'number') dataCashVersion = j2.data.cashflowVersion;
-        restorePriceChangeMap();
-      }
+      if (j2.data) applyLedgerData(j2.data, scope);
       closeModal('modal-add');
       renderAll();
       showToast('已保存 ' + (name || code));
     } catch (e) {
-      showToast('添加失败：' + (e.message || e));
+      if (isSmartImportScopeCurrent(scope)) showToast('添加失败：' + (e.message || e));
     }
   })();
 }
@@ -499,8 +485,9 @@ function confirmDelete() {
     // 不再直接删除持仓快照（否则交易重放与持仓再次不一致）
     if (p && p.code) {
       (async function () {
+        var scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
         try {
-          var r = await window.holdingsQuoteApi.addPosition(currentAccount, dataVersion,
+          var r = await window.holdingsQuoteApi.addPosition(scope.account, dataVersion,
               {
                 id: uid(), // 幂等键（2026-08-04 修复）
                 code: p.code, name: p.name || p.code,
@@ -511,20 +498,13 @@ function confirmDelete() {
                 date: todayCN(), note: '删除持仓（清仓）'
               });
           var j = r.payload;
+          if (!isSmartImportScopeCurrent(scope)) return;
           if (!r.ok) { showToast(j.error || '删除持仓失败'); return; }
-          if (j.data) {
-            data = j.data;
-            dataVersion = j.data.version || dataVersion;
-            if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
-            if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
-            if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
-            if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
-            restorePriceChangeMap();
-          }
+          if (j.data) applyLedgerData(j.data, scope);
           renderAll();
           showToast('持仓已删除（记录为清仓调整）');
         } catch (e) {
-          showToast('删除失败：' + (e.message || e));
+          if (isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
         }
       })();
       closeModal('modal-delete');
@@ -1469,15 +1449,36 @@ function setSmartButtonsDisabled(disabled) {
   document.querySelectorAll('.smart-row-btn').forEach(function(b) { b.disabled = disabled; });
 }
 
-function applyLedgerData(jdata) {
-  if (!jdata) return;
-  data = jdata;
+function applyLedgerData(jdata, operationScope) {
+  if (!jdata || typeof jdata !== 'object') return;
+  if (typeof window !== 'undefined' && typeof window.applyFullAccountData === 'function' && Array.isArray(jdata.positions)) {
+    window.applyFullAccountData(jdata, operationScope ? {
+      account: operationScope.account,
+      owner: operationScope.user,
+      identity: operationScope.identity,
+    } : undefined);
+    return;
+  }
+  var accountName = (operationScope && operationScope.account) || (typeof currentAccount === 'string' ? currentAccount : '');
+  var owner = (operationScope && operationScope.user != null) ? String(operationScope.user) : (typeof username === 'string' ? username : '');
+  var identity = (operationScope && operationScope.identity != null) ? String(operationScope.identity) : (typeof accountIdentity === 'string' ? accountIdentity : '');
+  var hasFullLedger = Array.isArray(jdata.positions) && Array.isArray(jdata.trades) && Array.isArray(jdata.navHistory) && jdata.summary !== true;
+  data = Object.assign({}, jdata);
+  if (hasFullLedger) {
+    data._fullDataLoaded = true;
+    data._fullAccount = accountName;
+    data._fullOwner = owner + '|' + identity;
+    data._tradesLoading = false;
+    data._tradesLoadFailed = false;
+    if (typeof _fullDataAccount !== 'undefined') _fullDataAccount = accountName;
+    if (typeof _fullDataOwner !== 'undefined') _fullDataOwner = owner + '|' + identity;
+  }
   dataVersion = jdata.version || dataVersion;
   if (typeof jdata.posVersion === 'number') dataPosVersion = jdata.posVersion;
   if (typeof jdata.tradeVersion === 'number') dataTradeVersion = jdata.tradeVersion;
   if (typeof jdata.navVersion === 'number') dataNavVersion = jdata.navVersion;
   if (typeof jdata.cashflowVersion === 'number') dataCashVersion = jdata.cashflowVersion;
-  restorePriceChangeMap();
+  if (typeof restorePriceChangeMap === 'function') restorePriceChangeMap();
 }
 
 // 结果未知（网络异常/响应丢失）时按原 id 核对是否已落库（方案 4.4 第 5 条）
@@ -1934,11 +1935,11 @@ async function addTradeInternal(code, name, direction, price, quantity, date, im
     }
     if (j.skipped === 'duplicate') {
       // P1-4 服务端幂等命中：同批次重复导入 = 已保存；刷新数据与版本
-      if (j.data) applyLedgerData(j.data);
+      if (j.data) applyLedgerData(j.data, scope);
       renderAll();
       return { status: 'duplicate', message: '该笔交易已存在（同批次重复导入），已跳过' + closeNoteOf(j.closePrice) };
     }
-    if (j.data) applyLedgerData(j.data);
+    if (j.data) applyLedgerData(j.data, scope);
     // 过去日期的交易：触发历史净值精确回填（Tushare 历史回补，不近似）；收盘价、净值重算
     // 与现金收益结算分别报告，任何一项待补都不能伪装成完全成功。
     let navNote = '';
@@ -1949,9 +1950,15 @@ async function addTradeInternal(code, name, direction, price, quantity, date, im
         const jj = rr.payload;
         navNote = navNoteOf(jj);
         if (jj && jj.ok) {
-          var refreshed = await loadData(scope.account);
-          if (!isSmartImportScopeCurrent(scope)) return { status: 'scope_changed', message: '账户已切换，旧结果已丢弃' };
-          data = refreshed;
+          try {
+            var refreshed = await loadData(scope.account, { strict: true });
+            if (!isSmartImportScopeCurrent(scope)) return { status: 'scope_changed', message: '账户已切换，旧结果已丢弃' };
+            if (refreshed && Array.isArray(refreshed.trades)) applyLedgerData(refreshed, scope);
+          } catch (reloadErr) {
+            if (!isSmartImportScopeCurrent(scope)) return { status: 'scope_changed', message: '账户已切换，旧结果已丢弃' };
+            if (data) data._navHistoryNeedsReload = true;
+            navNote = (navNote || '，历史净值已重算') + '，但刷新历史数据失败，已保留刚保存的记录，可稍后刷新';
+          }
         }
       } catch (e) {
         if (!isSmartImportScopeCurrent(scope)) return { status: 'scope_changed', message: '账户已切换，旧结果已丢弃' };

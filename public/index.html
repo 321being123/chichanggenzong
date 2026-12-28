@@ -143,32 +143,6 @@
       </div>
     </div>
   </div>
-  <!-- Item 21：登录态个人工作台摘要条（游客保持 hidden，绝不触发私人请求） -->
-  <section class="home-workbench-strip" id="home-workbench-strip" hidden aria-label="我的投资工作台">
-    <div class="home-wb-grid">
-      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="holdings">
-        <span class="home-wb-label">我的资产</span>
-        <strong id="home-total-asset">登录后查看</strong>
-        <small id="home-position-count">个人持仓数据</small>
-        <em id="home-cash-value">点击进入</em>
-      </button>
-      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="notifications">
-        <span class="home-wb-label">今日关注</span>
-        <strong id="home-focus-summary">正在读取…</strong>
-        <small>查看站内事件提醒</small>
-      </button>
-      <button type="button" class="home-wb-card" data-act="switchMain" data-arg="stock-analysis">
-        <span class="home-wb-label">研究进度</span>
-        <strong id="home-research-due">正在读取…</strong>
-        <small>查看个人判断与复盘</small>
-      </button>
-      <button type="button" class="home-wb-card" id="home-wb-courses-card" data-act="switchMain" data-arg="courses" hidden>
-        <span class="home-wb-label">课程与作业</span>
-        <strong id="home-courses-due">正在读取…</strong>
-        <small>进入学习中心</small>
-      </button>
-    </div>
-  </section>
 </div>
 
 <!-- 持仓管理：二级导航 + 账户工具栏 + 原有5个二级页 -->
@@ -2107,6 +2081,122 @@ function saveAccounts() {
 }
 
 var accountLoadSequence = 0;
+function applyFullAccountData(received, options) {
+  options = options || {};
+  if (!received || typeof received !== 'object' || !Array.isArray(received.positions)) {
+    throw new Error('账户数据格式错误');
+  }
+  var accountName = options.account || currentAccount;
+  var owner = options.owner != null ? String(options.owner) : (typeof username === 'string' ? username : '');
+  var identity = options.identity != null ? String(options.identity) : (typeof accountIdentity === 'string' ? accountIdentity : '');
+  var dataOwner = owner + '|' + identity;
+  var hasNavHistory = Array.isArray(received.navHistory);
+  var hasPerformanceHistory = Array.isArray(received.performanceHistory);
+  var receivedBasisAt = received.hkRateFetchedAt || (options.basisAt || null);
+  var next = Object.assign({}, received);
+  if (hasNavHistory) {
+    next.navHistory.forEach(function (n) {
+      if (n.nav != null) n.nav = Number(n.nav);
+      if (n.totalAsset != null) n.totalAsset = Number(n.totalAsset);
+      if (n.invested != null) n.invested = Number(n.invested);
+    });
+  }
+  next.positions.forEach(function (p) {
+    if (p.price != null) p.price = Number(p.price);
+    if (p.quantity != null) p.quantity = Number(p.quantity);
+    if (p.cost != null) p.cost = Number(p.cost);
+    if (p.subtype === 'A股' && typeof classifyCode === 'function') {
+      var positionClass = classifyCode(p.code, p.name);
+      if (positionClass) p.subtype = positionClass.subtype;
+    }
+  });
+  if (Array.isArray(next.trades)) {
+    next.trades.forEach(function (t) {
+      if (t.price != null) t.price = Number(t.price);
+      if (t.quantity != null) t.quantity = Number(t.quantity);
+      if (t.amount != null) t.amount = Number(t.amount);
+      if (t.commission != null) t.commission = Number(t.commission);
+      if (t.stamp_tax != null) t.stamp_tax = Number(t.stamp_tax);
+      if (t.transfer_fee != null) t.transfer_fee = Number(t.transfer_fee);
+      if (t.other_fee != null) t.other_fee = Number(t.other_fee);
+      if (t.subtype === 'A股' && typeof classifyCode === 'function') {
+        var tradeClass = classifyCode(t.code, t.name);
+        if (tradeClass) t.subtype = tradeClass.subtype;
+      }
+    });
+  }
+  if (Array.isArray(next.cashFlows)) {
+    next.cashFlows.forEach(function (c) {
+      if (c.amount != null) c.amount = Number(c.amount);
+    });
+  } else {
+    next.cashFlows = [];
+  }
+  var hasCompleteTrades = Array.isArray(next.trades);
+  var isFullLedger = hasCompleteTrades && hasNavHistory && received.summary !== true;
+  if (options.preserveExistingNav && data && typeof data === 'object') {
+    if (!hasNavHistory && Array.isArray(data.navHistory)) next.navHistory = data.navHistory;
+    if (!hasPerformanceHistory && Array.isArray(data.performanceHistory)) next.performanceHistory = data.performanceHistory;
+    if (next.navReturnTotals == null && data.navReturnTotals != null) next.navReturnTotals = data.navReturnTotals;
+    if (next.navAttribution == null && data.navAttribution != null) next.navAttribution = data.navAttribution;
+  }
+  data = next;
+  delete data.summary;
+  dataVersion = (data && typeof data.version === 'number') ? data.version : (typeof dataVersion === 'number' ? dataVersion : 0);
+  dataPosVersion = (data && typeof data.posVersion === 'number') ? data.posVersion : (typeof dataPosVersion === 'number' ? dataPosVersion : 0);
+  dataTradeVersion = (data && typeof data.tradeVersion === 'number') ? data.tradeVersion : (typeof dataTradeVersion === 'number' ? dataTradeVersion : 0);
+  dataNavVersion = (data && typeof data.navVersion === 'number') ? data.navVersion : (typeof dataNavVersion === 'number' ? dataNavVersion : 0);
+  dataCashVersion = (data && typeof data.cashflowVersion === 'number') ? data.cashflowVersion : (typeof dataCashVersion === 'number' ? dataCashVersion : 0);
+  if (typeof adoptServerHkSnapshot === 'function') {
+    adoptServerHkSnapshot(data);
+  }
+  if (!data.hkRate) data.hkRate = 0.868;
+  if (!data.cashType) data.cashType = '现金';
+  if (!data.cashSubtype) data.cashSubtype = '现金';
+  if (!data.valuation_map) data.valuation_map = {};
+  var _serverTotal = data.totalAsset != null ? Number(data.totalAsset)
+    : (data.totalAssetPartial != null ? Number(data.totalAssetPartial) : null);
+  if (_serverTotal > 0 && typeof TOTAL_ASSET !== 'undefined') TOTAL_ASSET = _serverTotal;
+  if (data.changes) {
+    priceChangeMap = {};
+    Object.keys(data.changes).forEach(function (k) { priceChangeMap[k] = data.changes[k]; });
+  }
+  previousPriceMap = {};
+  if (data.previousPrices) {
+    Object.keys(data.previousPrices).forEach(function (k) { previousPriceMap[k] = data.previousPrices[k]; });
+  }
+  if (data.positions) {
+    data.positions.forEach(function (p) {
+      if (p.code && p.price != null && p.price > 0 && priceChangeMap[p.code] === undefined) {
+        priceChangeMap[p.code] = null;
+      }
+    });
+  }
+  if (isFullLedger) {
+    data._fullDataLoaded = true;
+    data._fullAccount = accountName;
+    data._fullOwner = dataOwner;
+    _fullDataAccount = accountName;
+    _fullDataOwner = dataOwner;
+    data._tradesLoading = false;
+    data._tradesLoadFailed = false;
+    if (hasNavHistory) data._navHistoryNeedsReload = false;
+    if (hasPerformanceHistory) data._performanceHistoryStale = false;
+  } else {
+    data._fullDataLoaded = false;
+    delete data._fullAccount;
+    delete data._fullOwner;
+    _fullDataAccount = null;
+    _fullDataOwner = null;
+  }
+  markDataStateAdvanced();
+  if (isFullLedger) lastFullReadStateSeq = dataStateSeq;
+  data._valuationBasisFetchedAt = receivedBasisAt;
+  if (hasPerformanceHistory) data._performanceBasisFetchedAt = receivedBasisAt;
+  return data;
+}
+window.applyFullAccountData = applyFullAccountData;
+
 async function loadData(accountName, options) {
   var strict = !!(options && options.strict === true);
   var sequence = ++accountLoadSequence;
@@ -2133,47 +2223,9 @@ async function loadData(accountName, options) {
       if (strict) { var staleLoad = new Error('账户数据读取已被更新的请求取代'); staleLoad.staleAccountLoad = true; throw staleLoad; }
       return data;
     }
-    data = received;
+    applyFullAccountData(received, { account: accountName, owner: owner, identity: identity, basisAt: receivedBasisAt });
     loadSucceeded = true;
-    // pg 驱动可能把 numeric 返回为字符串，统一转 number（否则图表 .toFixed 报错 + 保存校验 400）
-    if (data && Array.isArray(data.navHistory)) {
-      data.navHistory.forEach(function (n) {
-        if (n.nav != null) n.nav = Number(n.nav);
-        if (n.totalAsset != null) n.totalAsset = Number(n.totalAsset);
-        if (n.invested != null) n.invested = Number(n.invested);
-      });
-    }
-    if (data && Array.isArray(data.positions)) {
-      data.positions.forEach(function (p) {
-        if (p.price != null) p.price = Number(p.price);
-        if (p.quantity != null) p.quantity = Number(p.quantity);
-        if (p.cost != null) p.cost = Number(p.cost);
-        if (p.subtype === 'A股') {
-          var positionClass = classifyCode(p.code, p.name);
-          if (positionClass) p.subtype = positionClass.subtype;
-        }
-      });
-    }
-    if (data && Array.isArray(data.trades)) {
-      data.trades.forEach(function (t) {
-        if (t.price != null) t.price = Number(t.price);
-        if (t.quantity != null) t.quantity = Number(t.quantity);
-        if (t.amount != null) t.amount = Number(t.amount);
-        if (t.commission != null) t.commission = Number(t.commission);
-        if (t.stamp_tax != null) t.stamp_tax = Number(t.stamp_tax);
-        if (t.transfer_fee != null) t.transfer_fee = Number(t.transfer_fee);
-        if (t.other_fee != null) t.other_fee = Number(t.other_fee);
-        if (t.subtype === 'A股') {
-          var tradeClass = classifyCode(t.code, t.name);
-          if (tradeClass) t.subtype = tradeClass.subtype;
-        }
-      });
-    }
-    if (data && Array.isArray(data.cashFlows)) {
-      data.cashFlows.forEach(function (c) {
-        if (c.amount != null) c.amount = Number(c.amount);
-      });
-    }
+    return data;
   } catch(e) {
     // F-10：严格模式始终向调用方报错（包括被更新请求取代），不得把旧数据当成读取成功返回。
     if (strict) {
@@ -2181,11 +2233,15 @@ async function loadData(accountName, options) {
       throw e;
     }
     if (!currentLoad()) return data;
-    // F-10：读取失败不得把空数据当成已加载完整数据。
+    // F-10：读取失败不得把空数据当成已加载完整数据；如果已有当前账户的有效数据且调用方要求保留，绝不清空。
+    if (options && options.keepExistingOnError && data && data._fullDataLoaded === true && data._fullAccount === accountName) {
+      data._tradesLoadFailed = true;
+      return data;
+    }
     data = null;
   }
   if (!data) {
-    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], _fullDataLoaded: false };
+    data = { positions: [], trades: [], cash: 0, navHistory: [], cashFlows: [], _fullDataLoaded: false, _tradesLoadFailed: true };
   }
   dataVersion = (data && typeof data.version === 'number') ? data.version : 0;
   // 数据集级版本（2026-08-03 整改）：保存时带回去做逐数据集校验，防止旧快照覆盖后台新数据
@@ -2490,9 +2546,13 @@ function syncDataVersions(respData, options) {
 }
 
 // 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据（全量替换 data 并恢复涨跌幅）
-function refreshDataFromServer(respData) {
+function refreshDataFromServer(respData, options) {
   if (!respData) return;
-  data = respData;
+  if (Array.isArray(respData.positions) && typeof applyFullAccountData === 'function') {
+    applyFullAccountData(respData, options);
+    return;
+  }
+  data = Object.assign({}, respData);
   syncDataVersions(respData);
   restorePriceChangeMap();
   data._valuationBasisFetchedAt = respData.hkRateFetchedAt || null;

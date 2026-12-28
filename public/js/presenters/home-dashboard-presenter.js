@@ -103,17 +103,6 @@ function ensureCardState(key) {
   return card;
 }
 
-function ensureWorkbenchState(key) {
-  if (!homeDash.workbench[key]) {
-    homeDash.workbench[key] = { key: key, scope: null, inFlight: null, ticket: 0 };
-  }
-  var slot = homeDash.workbench[key];
-  if (!slot.scope && window.siteApi && typeof window.siteApi.createRequestScope === 'function') {
-    slot.scope = window.siteApi.createRequestScope({ viewId: 'home:wb:' + key, accountIdentity: homeDash.ownerIdentity });
-  }
-  return slot;
-}
-
 async function fetchHomeJson(path, options) {
   var reqOpts = Object.assign({ expectJson: true }, options || {});
   var res = await window.siteApi.get(path, reqOpts);
@@ -391,72 +380,8 @@ function retryHomeCard(cardKey) {
   return refreshHomeCard(cardKey, { force: true });
 }
 
-// Item 21：登录态个人工作台异步加载（游客绝不发任何个人请求）
+// #317：原首页工作台摘要条已按用户反馈移除，保留空实现避免旧调用报错且不再发起多余请求。
 function loadHomeWorkbench() {
-  var current = homeBegin();
-  var snap = homeOwnerSnapshot();
-  if (!snap.user) {
-    if (typeof window.homePaintWorkbenchVisibility === 'function') {
-      window.homePaintWorkbenchVisibility(false);
-    }
-    return Promise.resolve();
-  }
-  if (typeof window.homePaintWorkbenchVisibility === 'function') {
-    window.homePaintWorkbenchVisibility(true);
-  }
-  if (typeof renderHomeHoldings === 'function') renderHomeHoldings();
-
-  // 1) 今日关注：读本人未读数摘要（不改已读状态）
-  var focusSlot = ensureWorkbenchState('focus');
-  if (!focusSlot.inFlight) {
-    var fTicket = ++focusSlot.ticket;
-    focusSlot.inFlight = (async function () {
-      try {
-        var res = await fetchHomeJson('/api/notifications/unread-count');
-        if (!current() || focusSlot.ticket !== fTicket) return;
-        if (typeof window.homePaintWorkbenchFocus === 'function') window.homePaintWorkbenchFocus(res);
-      } finally {
-        if (focusSlot.ticket === fTicket) focusSlot.inFlight = null;
-      }
-    })();
-  }
-
-  // 2) 研究进度：读本人待复盘研究记录
-  var resSlot = ensureWorkbenchState('research');
-  if (!resSlot.inFlight) {
-    var rTicket = ++resSlot.ticket;
-    resSlot.inFlight = (async function () {
-      try {
-        var res = await fetchHomeJson('/api/research/entries?limit=5');
-        if (!current() || resSlot.ticket !== rTicket) return;
-        if (typeof window.homePaintWorkbenchResearch === 'function') window.homePaintWorkbenchResearch(res);
-      } finally {
-        if (resSlot.ticket === rTicket) resSlot.inFlight = null;
-      }
-    })();
-  }
-
-  // 3) 课程与作业：仅在拥有课程灰度权限时才请求
-  var hasCoursesAccess = typeof ACCESS_POLICY !== 'undefined'
-    && typeof ACCESS_POLICY.hasRequiredAction === 'function'
-    && ACCESS_POLICY.hasRequiredAction('courses');
-  if (hasCoursesAccess) {
-    var crsSlot = ensureWorkbenchState('courses');
-    if (!crsSlot.inFlight) {
-      var cTicket = ++crsSlot.ticket;
-      crsSlot.inFlight = (async function () {
-        try {
-          var res = await fetchHomeJson('/api/courses/my-homeworks');
-          if (!current() || crsSlot.ticket !== cTicket) return;
-          if (typeof window.homePaintWorkbenchCourses === 'function') window.homePaintWorkbenchCourses(res);
-        } finally {
-          if (crsSlot.ticket === cTicket) crsSlot.inFlight = null;
-        }
-      })();
-    }
-  } else if (typeof window.homePaintWorkbenchCourses === 'function') {
-    window.homePaintWorkbenchCourses({ ok: false, skipped: true });
-  }
   return Promise.resolve();
 }
 
@@ -489,7 +414,6 @@ async function loadHomeDashboard(options) {
   if (typeof renderHomeHoldings === 'function') renderHomeHoldings();
   if (typeof window.homeApplyDashboardOrder === 'function') window.homeApplyDashboardOrder();
   homeDashboardLoading = true;
-  loadHomeWorkbench();
   var pIndices = typeof loadMarketCycleIndices === 'function'
     ? loadMarketCycleIndices(force, { skipHistory: true })
     : Promise.resolve();
@@ -510,7 +434,6 @@ if (typeof window !== 'undefined') {
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('site:auth-changed', function () {
       homeBegin();
-      loadHomeWorkbench();
     });
   }
 }

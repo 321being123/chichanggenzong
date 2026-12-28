@@ -357,6 +357,24 @@ function computePnlBetween(startDate, endDate) {
   return computePeriodReturn(startDate, endDate);
 }
 
+var ATTRIBUTION_REASON_TEXT = {
+  nav_saved_refresh_pending: '正在更新今日盈亏',
+  attribution_refresh_failed: '净值已保存，盈亏更新失败',
+  attribution_unavailable: '今日盈亏计算暂不可用',
+  missing_exact_price_or_fx: '部分持仓价格或汇率缺失',
+  basis_price_not_confirmed: '部分持仓的基准价格尚未确认',
+  missing_trade_currency_settlement: '港股交易缺少人民币结算金额',
+  fx_rate_fallback: '港币汇率暂未确认',
+  not_enough_snapshots: '暂无可比较的历史净值',
+  missing_nav_basis: '暂无可比较的历史净值',
+  intermediate_market_calendar_unknown: '中间交易日历未知，暂无法计算',
+  current_valuation_incomplete: '当前估值尚未完整',
+};
+
+function attributionReasonText(reason) {
+  return ATTRIBUTION_REASON_TEXT[reason] || '今日归因未就绪';
+}
+
 function computeTodayPnl() {
   var live = data.navAttribution;
   var today = todayCN();
@@ -380,7 +398,7 @@ function computeTodayPnl() {
       estimated: true
     };
   }
-  return { amount: null, reason: '今日归因未就绪' };
+  return { amount: null, reason: attributionReasonText(live && live.reason) };
 }
 
 function pnlCardHtml(id, label) {
@@ -468,7 +486,13 @@ function renderPnlOverview() {
       valueEl.textContent = pnlValueText(item[1]);
       valueEl.style.color = pnlColor(item[1]);
     }
-    if (subEl) subEl.textContent = item[2];
+    if (subEl) {
+      if (item[0] === 'pnl-today' && data && data.navAttribution && data.navAttribution.reason === 'attribution_refresh_failed') {
+        subEl.innerHTML = valuationEsc(item[2]) + ' <button type="button" class="btn btn-outline btn-xs" data-act="retryNavAttribution">重试</button>';
+      } else {
+        subEl.textContent = item[2];
+      }
+    }
   });
   if (typeof applyStatsPrivacy === 'function') applyStatsPrivacy();
 }
@@ -646,7 +670,7 @@ function bindChangeTip(el, changeAmt, changePct) {
   }
   el.style.cursor = 'help';
   el.onmouseenter = function () {
-    tip.innerHTML = buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, !attribution.complete, attribution.missingCodes, attribution.reason, data.valuation);
+    tip.innerHTML = buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, !attribution.complete, attribution.missingCodes, attribution.reason, data.valuation, attribution);
     tip.style.display = 'block';
     var r = el.getBoundingClientRect();
     var left = r.left;
@@ -662,7 +686,7 @@ function bindChangeTip(el, changeAmt, changePct) {
 
 }
 
-function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, attributionIncomplete, missingCodes, incompleteReason, valuationStatus) {
+function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherChange, importBasisAdjustment, snapshotDrift, authorityMode, attributionIncomplete, missingCodes, incompleteReason, valuationStatus, attributionMeta) {
   var sign = function (v) { return (v >= 0 ? '+' : '-') + fmt(Math.abs(v)); };
   var arrow = function (v) { return v >= 0 ? '▲' : '▼'; };
   var col = function (v) { return v >= 0 ? '#f28b82' : '#81c995'; }; // 红涨绿跌
@@ -677,9 +701,17 @@ function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherCh
     '<div data-style="font-weight:600;margin-bottom:6px;">总资产今日涨跌：<span data-style="color:' + col(changeAmt) + ';">' + arrow(changeAmt) + ' ' + total + '</span></div>' +
     '<div class="u-divider-dark">' +
       '<div>股价/债价涨跌影响：' + impact(priceImpact) + '</div>' +
-      '<div class="u-badge-hint">各持仓（今价−昨价）×数量×昨日快照汇率，仅反映价格变动</div>' +
+      '<div class="u-badge-hint">各持仓（今价−昨价）×数量×基准汇率，仅反映价格变动</div>' +
       '<div>汇率影响：' + impact(fxImpact) + '</div>' +
-      '<div class="u-badge-hint">港股今价 ×（今日汇率−昨日快照汇率），反映港币兑人民币波动</div>';
+      '<div class="u-badge-hint">港股今价 ×（当前汇率−基准汇率），反映港币兑人民币波动</div>';
+  if (attributionMeta && Number(attributionMeta.previousRate) > 0 && Number(attributionMeta.currentRate) > 0) {
+    var prevRate = Number(attributionMeta.previousRate);
+    var curRate = Number(attributionMeta.currentRate);
+    var rateDiffPct = (curRate / prevRate - 1) * 100;
+    html += '<div class="u-badge-hint">基准汇率 ' + prevRate.toFixed(6) + ' · 当前汇率 ' + curRate.toFixed(6) +
+      ' · 变化 ' + (rateDiffPct >= 0 ? '+' : '') + rateDiffPct.toFixed(4) + '%' +
+      (attributionMeta.previousDate ? ' · 基准日期 ' + valuationEsc(attributionMeta.previousDate) : '') + '</div>';
+  }
   if (otherChange != null) {
     html += '<div>其他变动：<span data-style="color:' + col(otherChange) + ';">' + arrow(otherChange) + ' ' + sign(otherChange) + '</span></div>' +
       '<div class="u-badge-hint">当日买卖、数量变化、外部入出金及分红/逆回购收益（可能含估算）</div>';
@@ -700,11 +732,15 @@ function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherCh
       ? '当前为导入日，账户总资产和现金采用券商导入值。'
       : '现金从最近券商导入余额续算；持仓市值已完全按系统价格、数量和汇率计算，不保留导入差额。') + '</div>';
   }
+  var unqCodes = attributionMeta && Array.isArray(attributionMeta.unqualifiedBasisCodes) ? attributionMeta.unqualifiedBasisCodes : [];
   if (attributionIncomplete) {
-    var reasonText = incompleteReason === 'missing_trade_currency_settlement' ? '存在港股交易缺少人民币结算金额' : '缺少上一基准日的完整收盘价或汇率';
-    html += '<div class="u-badge-warn">' + reasonText + '；以下仅显示已有完整数据的标的，合计暂不闭合。</div>';
+    var reasonText = attributionReasonText(incompleteReason);
+    html += '<div class="u-badge-warn">' + valuationEsc(reasonText) + '；以下仅显示已有完整数据的标的，合计暂不闭合。</div>';
     if (Array.isArray(missingCodes) && missingCodes.length) {
-      html += '<div class="u-badge-warn">缺失标的：' + missingCodes.slice(0, 12).join('、') + (missingCodes.length > 12 ? ' 等' : '') + '</div>';
+      html += '<div class="u-badge-warn">缺失标的：' + missingCodes.slice(0, 12).map(valuationEsc).join('、') + (missingCodes.length > 12 ? ' 等' : '') + '</div>';
+    }
+    if (unqCodes.length) {
+      html += '<div class="u-badge-warn">基准待核对标的：' + unqCodes.slice(0, 12).map(valuationEsc).join('、') + (unqCodes.length > 12 ? ' 等' : '') + '</div>';
     }
   }
   if (attributionIncomplete) {
@@ -722,7 +758,7 @@ function buildChangeTipHtml(changeAmt, changePct, priceImpact, fxImpact, otherCh
     '<div data-style="color:#9aa0a6;font-size:11px;margin-top:6px;">当前金额显示：' + valuationEsc(groupHint) + '，可在「个人中心 → 金额显示设置」调整。</div>' +
     '<div data-style="color:#9aa0a6;font-size:11px;margin-top:2px;">' + (attributionIncomplete
       ? '注：当前缺少上一基准日的完整行情或汇率，暂不拆分价格/汇率影响。'
-      : '注：股价影响按昨日快照汇率算、汇率影响按今价×汇率差算，两者相加正好等于港股市值变动，不再有交叉项残差。「昨日快照汇率」指上一条净值记录里存的港币汇率（即上次记账时的实时汇率，通常为昨天打开网页那一刻）。') + '</div>';
+      : '注：股价影响按基准汇率算、汇率影响按今价×汇率差算，两者相加正好等于港股市值变动，不再有交叉项残差。「基准汇率」指上一条已核验快照采用的港币汇率。') + '</div>';
   return html;
 }
 
@@ -1152,12 +1188,21 @@ function renderPositionsTable(targetId, limit) {
         stageNote = closeNote || '收盘待确认';
         stageNoteClass = closeStatus === 'close_update_failed' ? '' : ' pos-price-note-neutral';
       } else if (p.priceQuality && p.priceQuality !== 'confirmed' && p.priceQuality !== 'candidate') {
-        stageNote = closeNote || (priceKind === 'stale_close' ? '行情暂不可用' : (POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价'));
-        stageNoteClass = closeNoteClass;
+        if (p.priceQuality === 'manual_delisted') {
+          var delistedConflict = Boolean(data && data.navAttribution && Array.isArray(data.navAttribution.unqualifiedBasisCodes) && data.navAttribution.unqualifiedBasisCodes.includes(p.code));
+          stageNote = delistedConflict ? '固定价待核对' : '退市固定价';
+          stageNoteClass = delistedConflict ? '' : ' pos-price-note-neutral';
+          p._delistedTip = delistedConflict
+            ? '该证券历史价格与当前固定价存在差异，收益计算基准待核对。'
+            : '该证券已退市，当前按固定价格计入总资产，不提供实时涨跌和当日行情盈亏。';
+        } else {
+          stageNote = closeNote || (priceKind === 'stale_close' ? '行情暂不可用' : (POSITION_PRICE_QUALITY_TEXT[p.priceQuality] || '未确认价'));
+          stageNoteClass = closeNoteClass;
+        }
       }
     }
     var priceNote = stageNote
-      ? '<small class="pos-price-note' + stageNoteClass + '">' + priceNoteDate +
+      ? '<small class="pos-price-note' + stageNoteClass + '"' + (p._delistedTip ? ' title="' + valuationEsc(p._delistedTip) + '" aria-label="' + valuationEsc(p._delistedTip) + '"' : '') + '>' + priceNoteDate +
         (priceNoteDate ? ' ' : '') + valuationEsc(stageNote) + '</small>'
       : '';
     var chgDisplay = isIdentityConflict
@@ -1273,13 +1318,26 @@ const TRADES_PAGE_SIZE = 20;
 
 function renderTrades() {
   const el = document.getElementById('trades-table');
+  if (!el) return;
+  if (data && data._tradesLoading === true) {
+    el.innerHTML = '<div class="empty-state"><div class="icon">⏳</div><p>正在加载交易记录…</p></div>';
+    return;
+  }
+  if (data && data._tradesLoadFailed === true && !(Array.isArray(data.trades) && data.trades.length)) {
+    el.innerHTML = '<div class="empty-state"><div class="icon">⚠</div><p>交易记录读取失败</p><button type="button" class="btn btn-outline btn-sm" data-act="retryLoadTrades">点击重试</button></div>';
+    return;
+  }
   // 合并股票交易与现金流转出，按日期倒序展示
   const items = [];
-  (data.trades || []).forEach(t => items.push({ kind: 'trade', created_at: t.created_at || t.date || '', raw: t }));
-  (data.cashFlows || []).forEach(c => items.push({ kind: 'flow', created_at: (c.origin === 'system' ? c.date : c.created_at || c.date) || '', raw: c }));
+  ((data && data.trades) || []).forEach(t => items.push({ kind: 'trade', created_at: String(t.created_at || t.date || ''), raw: t }));
+  ((data && data.cashFlows) || []).forEach(c => items.push({ kind: 'flow', created_at: String((c.origin === 'system' ? c.date : c.created_at || c.date) || ''), raw: c }));
   items.sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   if (items.length === 0) {
+    if (data && data._fullDataLoaded === false) {
+      el.innerHTML = '<div class="empty-state"><div class="icon">⏳</div><p>正在加载交易记录…</p></div>';
+      return;
+    }
     el.innerHTML = '<div class="empty-state"><div class="icon">📄</div><p>暂无交易记录</p></div>';
     return;
   }
@@ -1357,15 +1415,24 @@ function renderTrades() {
 
 async function recalculateCashIncomeForAccount(button) {
   if(button) button.disabled=true;
+  const scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
   try {
-    const raw = await window.siteApi.requestRaw('/api/accounts/'+encodeURIComponent(currentAccount)+'/cash-income/recalculate?version='+dataVersion,
+    const raw = await window.siteApi.requestRaw('/api/accounts/'+encodeURIComponent(scope.account)+'/cash-income/recalculate?version='+dataVersion,
       {method:'POST',headers:{'Content-Type': 'application/json'},body:JSON.stringify({enabled:true}),timeoutMs:0});
     if (!raw.response) throw new Error(raw.error || '网络异常');
     const response = raw.response;
     const result=await response.json();
     if(!response.ok) throw new Error(result.error || '现金收益计算失败');
     if(result.status==='missing_cash_anchor') {showToast('请先导入有效持仓现金基准');return;}
-    data=await loadData(currentAccount);
+    try {
+      const refreshed = await loadData(scope.account, { strict: true });
+      if (scope.account === currentAccount && refreshed && typeof applyLedgerData === 'function') applyLedgerData(refreshed, scope);
+      else if (scope.account === currentAccount && refreshed) data = refreshed;
+    } catch (_) {
+      if (scope.account === currentAccount && data) data._navHistoryNeedsReload = true;
+      showToast('现金收益已计入，刷新页面数据失败，已保留当前记录');
+      return;
+    }
     renderAll();
     showToast('现金收益已计入；'+(result.pending?.length || 0)+'项仍待补充事实或核对');
   } catch(e) {showToast(e.message || '现金收益计算失败');}
@@ -1375,28 +1442,61 @@ async function recalculateCashIncomeForAccount(button) {
 async function deleteCashFlow(id) {
   if (!id) return;
   // 服务端统一账本：删除后重算现金并返回最新结果（方案阶段一第 5 条）
+  const scope = { account: currentAccount, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' };
   try {
-    const raw = await window.siteApi.requestRaw('/api/accounts/' + encodeURIComponent(currentAccount) + '/ledger/cash-flows/' + encodeURIComponent(id) + '?version=' + (dataVersion != null ? dataVersion : ''), {
+    const raw = await window.siteApi.requestRaw('/api/accounts/' + encodeURIComponent(scope.account) + '/ledger/cash-flows/' + encodeURIComponent(id) + '?version=' + (dataVersion != null ? dataVersion : ''), {
       method: 'DELETE', timeoutMs: 0
     });
     if (!raw.response) { showToast(raw.error || '网络异常'); return; }
     const r = raw.response;
     const j = await r.json().catch(() => ({}));
+    if (scope.account !== currentAccount) return;
     if (!r.ok) { showToast(j.error || '删除现金流失败'); return; }
     if (j.data) {
-      data = j.data;
-      dataVersion = j.data.version || dataVersion;
-      if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
-      if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
-      if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
-      if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
-      restorePriceChangeMap();
+      if (typeof applyLedgerData === 'function') applyLedgerData(j.data, scope);
+      else if (typeof window !== 'undefined' && typeof window.applyFullAccountData === 'function') window.applyFullAccountData(j.data, { account: scope.account, owner: scope.user, identity: scope.identity });
+      else {
+        data = j.data;
+        dataVersion = j.data.version || dataVersion;
+        if (typeof j.data.posVersion === 'number') dataPosVersion = j.data.posVersion;
+        if (typeof j.data.tradeVersion === 'number') dataTradeVersion = j.data.tradeVersion;
+        if (typeof j.data.navVersion === 'number') dataNavVersion = j.data.navVersion;
+        if (typeof j.data.cashflowVersion === 'number') dataCashVersion = j.data.cashflowVersion;
+        restorePriceChangeMap();
+      }
     }
     renderAll();
     showToast('现金流记录已删除');
   } catch (e) {
-    showToast('删除失败：' + (e.message || e));
+    if (scope.account === currentAccount) showToast('删除失败：' + (e.message || e));
   }
+}
+
+async function retryLoadTrades() {
+  var acct = typeof currentAccount === 'string' ? currentAccount : '';
+  if (!acct || typeof loadData !== 'function') return;
+  if (data) { data._tradesLoading = true; data._tradesLoadFailed = false; }
+  renderTrades();
+  try {
+    var refreshed = await loadData(acct, { strict: true, keepExistingOnError: true });
+    if (acct !== currentAccount) return;
+    if (refreshed && typeof applyLedgerData === 'function') applyLedgerData(refreshed, { account: acct, user: typeof username === 'string' ? username : '', identity: typeof accountIdentity === 'string' ? accountIdentity : '' });
+    if (typeof renderAll === 'function') renderAll();
+    else renderTrades();
+  } catch (e) {
+    if (acct !== currentAccount) return;
+    if (data) { data._tradesLoading = false; data._tradesLoadFailed = true; }
+    renderTrades();
+    if (typeof showToast === 'function') showToast('交易记录读取失败，请稍后重试');
+  }
+}
+
+function retryNavAttribution() {
+  var acct = typeof currentAccount === 'string' ? currentAccount : '';
+  if (!acct || typeof refreshNavAttributionAfterReceipt !== 'function') return;
+  if (data) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
+  refreshNavAttributionAfterReceipt(acct, function () { return acct === currentAccount; });
 }
 
 // ===================== 事件委托：替代“把用户数据拼进内联 onclick” =====================

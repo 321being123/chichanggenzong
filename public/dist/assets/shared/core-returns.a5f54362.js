@@ -599,7 +599,14 @@ async function recordNav(retried, receiptToken) {
         showToast('券商导入快照已锁定，今日净值未被覆盖');
       } else if (rc.totalAssetComplete !== false && rc.row && rc.row.totalAsset != null) {
         data.totalAsset = Number(rc.row.totalAsset);
-        if (data.navAttribution) data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+        if (rc.navAttribution && typeof rc.navAttribution === 'object') {
+          // #327：精简回执携带同事务计算的归因，直接更新，无需用户刷新页面。
+          data.navAttribution = rc.navAttribution;
+        } else {
+          // 旧回执未带归因（含保存前 data.navAttribution 为空）时标记更新中，并补发一次受控只读归因请求（真实端点 /api/nav/attribution/:name）。
+          data.navAttribution = { complete: false, reason: 'nav_saved_refresh_pending' };
+          refreshNavAttributionAfterReceipt(account, isCurrent);
+        }
       }
       if (typeof TOTAL_ASSET !== 'undefined') {
         var _syncReceipt = data.totalAsset != null ? Number(data.totalAsset)
@@ -632,6 +639,39 @@ async function recordNav(retried, receiptToken) {
       rerenderAfterNavReceipt();
     }
   } catch (error) { console.warn('recordNav PUT failed:', error); }
+}
+
+// #327：精简回执未携带归因时的受控兜底补读，走真实只读端点 /api/nav/attribution/:name。
+var _navAttrRefreshSeq = 0;
+function refreshNavAttributionAfterReceipt(account, isCurrent) {
+  if (typeof window === 'undefined' || !window.siteApi || typeof window.siteApi.requestRaw !== 'function') return;
+  var seq = ++_navAttrRefreshSeq;
+  window.siteApi.requestRaw('/api/nav/attribution/' + encodeURIComponent(account), { timeoutMs: 0 })
+    .then(function (raw) {
+      if (seq !== _navAttrRefreshSeq || (typeof isCurrent === 'function' && !isCurrent())) return null;
+      if (!raw || !raw.response || !raw.response.ok) {
+        if (data && data.navAttribution && data.navAttribution.reason === 'nav_saved_refresh_pending') {
+          data.navAttribution = { complete: false, reason: 'attribution_refresh_failed' };
+          rerenderAfterNavReceipt();
+        }
+        return null;
+      }
+      return raw.response.json().catch(function () { return null; });
+    })
+    .then(function (body) {
+      if (!body || seq !== _navAttrRefreshSeq || (typeof isCurrent === 'function' && !isCurrent())) return;
+      if (body.ok && body.attribution && typeof body.attribution === 'object' && data) {
+        data.navAttribution = body.attribution;
+        rerenderAfterNavReceipt();
+      }
+    })
+    .catch(function () {
+      if (seq !== _navAttrRefreshSeq || (typeof isCurrent === 'function' && !isCurrent())) return;
+      if (data && data.navAttribution && data.navAttribution.reason === 'nav_saved_refresh_pending') {
+        data.navAttribution = { complete: false, reason: 'attribution_refresh_failed' };
+        rerenderAfterNavReceipt();
+      }
+    });
 }
 
 // 收益页当前区间（线上反馈 #130）：自定义区间用用户选的起止日期，其余模式按 periodStart 换算，结束日取今天。

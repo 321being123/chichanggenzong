@@ -332,15 +332,24 @@ async function settleCashIncome(username,accountName,{targetDate=CoreDate.todayI
       // F-11：现金收益重算会改写净值与总资产，旧的操作标识必须失效，避免断网回执误认成本次保存。
       const keptDiagnostics={...(nav.diagnostics||{})};
       delete keptDiagnostics.receiptToken;
+      const isTodayNav = nav.date === CoreDate.todayInZone('Asia/Shanghai');
+      const { resolveSnapshotFxRate } = require('./navAttribution');
+      const basisHkRateRaw = isTodayNav
+        ? Number(performance.hkRate)
+        : Number(resolveSnapshotFxRate(nav));
+      const hkRateToSync = qualified && Number.isFinite(basisHkRateRaw) && basisHkRateRaw > 0
+        ? Math.round(basisHkRateRaw * 1000000) / 1000000
+        : null;
       const diagnostics={...keptDiagnostics,cashIncomeBaseAsset:qualified?round(total-amount):base,cashIncomeApplied:amount,cashIncomeVersion:VERSION,
         cashIncomeIncludesEstimates:true,historicalValuation:qualified?'homepage_asset_basis':'preserved_existing_asset_basis',
         navBasisStatus:qualified?'complete':'missing_nav_basis',...(qualified?{homepageBasis:{...nav.diagnostics?.homepageBasis,...canonical.basis,
-          ...(nav.date===CoreDate.todayInZone('Asia/Shanghai')?{
+          ...(isTodayNav?{
             positions:performance.positions.map(p=>({code:p.code,quantity:p.quantity,price:p.price,subtype:p.subtype})),
             cash:performance.cash,hkRate:performance.hkRate}: {})}}:{}),brokerReconciled:false};
-      if(Number(nav.total_asset)!==total || Math.abs(Number(nav.nav)-value)>0.00000001 || hash(nav.diagnostics)!==hash(diagnostics)) {
+      const hkRateChanged = hkRateToSync != null && Math.abs(Number(nav.hk_rate || 0) - hkRateToSync) > 0.0000005;
+      if(Number(nav.total_asset)!==total || Math.abs(Number(nav.nav)-value)>0.00000001 || hash(nav.diagnostics)!==hash(diagnostics) || hkRateChanged) {
         await repository.update_nav_history([username,accountName,nav.date,total,value,diagnostics,
-          Boolean(qualified&&nav.date===CoreDate.todayInZone('Asia/Shanghai')),new Date().toISOString()], client);
+          Boolean(qualified&&isTodayNav),new Date().toISOString(),hkRateToSync], client);
         navUpdated++;
       }
       previous={...nav,total_asset:total,nav:value};

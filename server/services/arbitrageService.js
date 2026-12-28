@@ -54,6 +54,25 @@ const PUBLIC_CASE_FILTER = buildCaseFilter(BUYER_OFFER_TITLE_PATTERN);
 
 // ========== 查询 ==========
 
+const HK_CONNECT_MAX_AGE_DAYS = 14;
+
+function isHkConnectSnapshotFresh(snapshot, { today = CoreDate.todayInZone('Asia/Shanghai'), maxAgeDays = HK_CONNECT_MAX_AGE_DAYS } = {}) {
+  if (!snapshot || snapshot.complete !== true || !Array.isArray(snapshot.codes) || !snapshot.codes.length) return false;
+  const asOf = CoreDate.normalizeBusinessDate ? CoreDate.normalizeBusinessDate(snapshot.asOfDate) : (typeof snapshot.asOfDate === 'string' ? snapshot.asOfDate.slice(0, 10) : null);
+  const todayStr = CoreDate.normalizeBusinessDate ? CoreDate.normalizeBusinessDate(today) : String(today || '').slice(0, 10);
+  if (!asOf || !/^\d{4}-\d{2}-\d{2}$/.test(asOf) || !todayStr || !/^\d{4}-\d{2}-\d{2}$/.test(todayStr)) return false;
+  const diffDays = (Date.parse(todayStr + 'T00:00:00Z') - Date.parse(asOf + 'T00:00:00Z')) / 86400000;
+  return Number.isFinite(diffDays) && diffDays >= -1 && diffDays <= maxAgeDays;
+}
+
+function resolveHkConnectStatus(canonicalCode, snapshot, codeSet, options = {}) {
+  if (!isHkConnectSnapshotFresh(snapshot, options)) return null;
+  const normalized = typeof repository.normalizeHkCode === 'function' ? repository.normalizeHkCode(canonicalCode) : null;
+  if (!normalized) return null;
+  const set = codeSet || new Set(snapshot.codes.map(c => (typeof repository.normalizeHkCode === 'function' ? repository.normalizeHkCode(c) : c)).filter(Boolean));
+  return set.has(normalized);
+}
+
 // 公开列表（仅 approved 且未结束）
 async function getArbitrageList(type, page = 1, pageSize = 50, username = null) {
   const offset = (page - 1) * pageSize;
@@ -64,10 +83,25 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
     hk_rights: ['hk_rights'],
   };
   const types = typeMap[type] || typeMap.a_stock;
+  const isHkList = types.some(t => String(t).startsWith('hk_'));
 
   const { rows } = await repository.listArbitrageCases({ types, pageSize, offset, username, buyerOfferPattern: BUYER_OFFER_TITLE_PATTERN });
 
   const { rows: countRows } = await repository.countArbitrageCases({ types, buyerOfferPattern: BUYER_OFFER_TITLE_PATTERN });
+
+  // #321：港股套利只读本地落库的完整官方港股通名单（页面零外部请求）；名单缺失/不完整时返回 null（显示 —）。
+  let hkConnectSnapshot = null;
+  let hkConnectSet = null;
+  if (isHkList && typeof repository.readLatestHkMutualMarketSnapshot === 'function') {
+    try {
+      hkConnectSnapshot = await repository.readLatestHkMutualMarketSnapshot();
+      if (hkConnectSnapshot && hkConnectSnapshot.complete && Array.isArray(hkConnectSnapshot.codes) && hkConnectSnapshot.codes.length) {
+        hkConnectSet = new Set(hkConnectSnapshot.codes.map(c => repository.normalizeHkCode(c)).filter(Boolean));
+      }
+    } catch (_) {
+      hkConnectSnapshot = null;
+    }
+  }
 
   // 收集所有需取行情的代码（正股 / 换股参考股 / 供股权）
   const codeSet = new Set();
@@ -106,6 +140,8 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
       ...r,
       hkSubtype,
       hkSubtypeLabel,
+      is_hk_connect: isHkList ? resolveHkConnectStatus(r.canonical_code, hkConnectSnapshot, hkConnectSet) : undefined,
+      hk_connect_as_of: isHkList && hkConnectSnapshot ? hkConnectSnapshot.asOfDate : null,
       name: cleanSecurityText(r.name),
       ref_name: cleanSecurityText(r.ref_name),
       rights_name: cleanSecurityText(r.rights_name),
@@ -139,6 +175,7 @@ async function getArbitrageList(type, page = 1, pageSize = 50, username = null) 
     quoteAsOf,
     stale: enrichedRows.some(r => r.stale),
     formulaVersion: FORMULA_VERSION,
+    hkConnectMeta: isHkList ? (hkConnectSnapshot ? { asOfDate: hkConnectSnapshot.asOfDate, count: hkConnectSnapshot.count, complete: true, isFresh: isHkConnectSnapshotFresh(hkConnectSnapshot) } : { asOfDate: null, count: 0, complete: false, isFresh: false }) : undefined,
     canMarkSeen: Boolean(username),
     ...(await getArbitrageBadgeState(username)),
   };
@@ -547,5 +584,7 @@ module.exports = {
   calcArbitrage,
   isSwapEligible,
   estimateSwapSuccess,
+  resolveHkConnectStatus,
+  isHkConnectSnapshotFresh,
   FORMULA_VERSION,
 };

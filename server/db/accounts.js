@@ -1066,6 +1066,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     let canonicalPerformance = null;
     let savedTotals = null;
     let savedNavInfo = null;
+    let savedNavAttribution = null;
     if (rec.calculationMode === 'system') {
       const input = await loadAccountDataInSession(username, accountName, client, { includeDerived: false });
       // 首条净值判定：账户在目标日之前没有任何净值记录。旧写法用「库里一条净值都没有」判断，
@@ -1090,12 +1091,45 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       savedNavInfo = { date: rec.date, nav: rec.nav, totalAsset: rec.totalAsset, invested: rec.invested,
         hkRate: rec.hkRate != null && rec.hkRate > 0 ? rec.hkRate : null,
         valuationComplete: input.valuation ? input.valuation.complete !== false : null,
-        totalAssetComplete: input.totalAssetComplete === true };
+        totalAssetComplete: input.totalAssetComplete === true,
+        valuationAsOf: input.valuation ? input.valuation.asOf || null : null };
       homepageBasis = calculated.basis;
       if (homepageBasis && rec.date === CoreDate.todayInZone('Asia/Shanghai')) {
         homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
         homepageBasis.cash = input.cash;
         homepageBasis.hkRate = input.hkRate;
+      }
+      // #327：精简回执复用本事务已加载的 input 与估值证据计算归因，避免前端保存成功后把今日盈亏清空成“未就绪”。
+      // 改日期时先排除旧日期 fromDate 并按日期升序排列；历史日编辑不得拿历史 totalAsset 冒充当日最新总资产。
+      if (bumpVersion) {
+        try {
+          const todayStr = CoreDate.todayInZone('Asia/Shanghai');
+          const updatedCandidate = {
+            ...candidate,
+            nav: rec.nav,
+            totalAsset: rec.totalAsset,
+            invested: rec.invested,
+            hkRate: rec.hkRate,
+            diagnostics: homepageBasis ? { homepageBasis } : candidate.diagnostics,
+          };
+          const sortedHistory = input.navHistory
+            .filter(n => n.date !== rec.date && (!fromDate || n.date !== fromDate))
+            .concat(updatedCandidate)
+            .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+          const latestNavRow = sortedHistory[sortedHistory.length - 1];
+          const attributionInput = { ...input, navHistory: sortedHistory };
+          const useLiveAuthoritative = latestNavRow
+            && latestNavRow.date === todayStr
+            && rec.date === latestNavRow.date
+            && attributionInput.authoritativeTotalAsset != null;
+          const attributionTotal = useLiveAuthoritative
+            ? attributionInput.authoritativeTotalAsset
+            : (latestNavRow ? latestNavRow.totalAsset : rec.totalAsset);
+          savedNavAttribution = await computeNavAttribution(username, accountName, attributionInput, attributionTotal, client.query.bind(client));
+        } catch (attrErr) {
+          console.warn('[upsertNav] 事务内归因计算失败:', attrErr.message);
+          savedNavAttribution = { complete: false, reason: 'attribution_refresh_failed' };
+        }
       }
     }
     // 修改记录日期（2026-08-04 阻断修复）：先删除旧日期，防止"改日期后新旧两条并存"
@@ -1153,7 +1187,7 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
     const receipt = bumpVersion ? await readReceiptInTransaction('saved') : null;
     await client.query('COMMIT');
     if (canonicalPerformance || savedNavInfo || receipt) {
-      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo, receipt };
+      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo, navAttribution: savedNavAttribution, receipt };
     }
   } catch (e) {
     await client.query('ROLLBACK');

@@ -65,6 +65,29 @@ function eventAtOrBefore(row, eventDate, snapshotDate, snapshotAt) {
 function cashAtSnapshot(data, snapshotDate, snapshotAt) {
   return NavMath.cashAt(data, snapshotDate, snapshotAt);
 }
+// 统一历史快照汇率解析（#324）：历史资产重建、收益归因与现金收益重算共用同一规则。
+// - 券商导入、锁定或手工修订快照：严格保留原始确认汇率，不得被后续行情表覆盖；
+// - 系统快照若记录了实际计算总资产时采用的 homepageBasis.hkRate：优先使用该值，防止与未同步的兼容列撕裂；
+// - 其余旧快照保留自身 hkRate；只有自身缺汇率时才回退至该日期的市场汇率表；仍缺失返回 null。
+function resolveSnapshotFxRate(nav, fallbackRate = null) {
+  const fb = Number(fallbackRate);
+  if (!nav || typeof nav !== 'object') {
+    return fb > 0 ? fb : null;
+  }
+  const ownRate = Number(nav.hkRate != null ? nav.hkRate : nav.hk_rate);
+  const src = nav.snapshotSource != null ? nav.snapshotSource : nav.snapshot_source;
+  const locked = nav.isLocked === true || nav.is_locked === true || nav.is_locked === 't';
+  const isProtected = src === 'imported' || locked || nav.diagnostics?.manualNavOverride === true;
+  if (isProtected) {
+    // 受保护快照（券商导入/锁定/手工修订）严格保留原始确认汇率；自身缺失时只允许回退历史市场汇率，绝不穿透至 homepageBasis。
+    return ownRate > 0 ? ownRate : (fb > 0 ? fb : null);
+  }
+  const basisRate = Number(nav.diagnostics?.homepageBasis?.hkRate);
+  if (basisRate > 0) return basisRate;
+  if (ownRate > 0) return ownRate;
+  return fb > 0 ? fb : null;
+}
+
 function isAuthoritativeSnapshot(nav) {
   return nav.snapshotSource === 'imported' || nav.diagnostics?.manualNavOverride === true;
 }
@@ -377,7 +400,7 @@ async function computeNavHistoryTotals(username, accountName, data, query = pool
       totals[date] = null;
       continue;
     }
-    const rate = Number(nav.hkRate) > 0 ? Number(nav.hkRate) : null;
+    const rate = resolveSnapshotFxRate(nav);
     const quantities = quantityAsOf(data, date, nav.snapshot_at);
     // 按当日实际持有的市场逐个算出最近应有收盘日。
     const expectedByMarket = new Map();
@@ -401,7 +424,7 @@ async function computeNavHistoryTotals(username, accountName, data, query = pool
   const { rows: fxRows } = await layerRepository.listHistoryFxRates(query, [maxNavDate]);
   const fx = new Map(fxRows.map(r => [dateKey(r.rate_date), Number(r.rate)]));
   for (const item of basePending) {
-    if (item.rate == null) item.rate = fx.get(item.date);
+    if (item.rate == null) item.rate = resolveSnapshotFxRate(item.nav, fx.get(item.date));
   }
   if (!basePending.length) return totals;
 
@@ -828,9 +851,9 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   }
   const { rows: fxRows } = await layerRepository.listBasisFxRates(query, [currentDate]);
   const fxByDate = new Map(fxRows.map(r => [dateKey(r.rate_date), Number(r.rate)]));
-  // 已保存快照中的汇率是历史事实，行情表只能作为缺失时的明确回退，不能静默使用当前汇率。
-  const rateAt = (date, nav) => Number(nav && nav.hkRate) > 0 ? Number(nav.hkRate) :
-    (Number(fxByDate.get(date)) > 0 ? Number(fxByDate.get(date)) : null);
+  // 已保存快照中的汇率是历史事实（系统快照优先取与 total_asset 同源的 homepageBasis.hkRate），
+  // 行情表只能作为缺失时的明确回退，不能静默用后来获取的汇率重解释历史资产。
+  const rateAt = (date, nav) => resolveSnapshotFxRate(nav, fxByDate.get(date));
   const prevRate = rateAt(prevDate, previous);
   const lastRate = liveEnd && Number(data.hkRate) > 0 ? Number(data.hkRate) : rateAt(currentDate, last);
   const prevAt = timestamp(previous.snapshot_at);
@@ -1090,6 +1113,8 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
     manualPriceCodes: [...new Set(manualPriceCodes)],
     previousDate: prevDate,
     currentDate,
+    previousRate: prevRate,
+    currentRate: lastRate,
     previousTotalAsset: previousTotal,
     totalChange,
     priceImpact: priceImpact.value,
@@ -1106,4 +1131,4 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   };
 }
 
-module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, dateKey, priceRowMarket, manualDelistedPrice };
+module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice };

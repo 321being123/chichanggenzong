@@ -88,6 +88,7 @@ async function testItems02And07PrivacyAndCurrency() {
       equityPct: 0.75, debtPct: 0, cashPct: 0.25,
       subtypes: { '股票': 7500, '现金': 2500 },
     });
+    w.eval(readPublic('shared/core-date.js'));
     w.eval(readPublic('shared/core-tables.js'));
     const c1 = w.document.getElementById('chart-category');
     const c2 = w.document.getElementById('chart-subtype');
@@ -109,13 +110,18 @@ async function testItems02And07PrivacyAndCurrency() {
     const tipVisible = capturedCharts[0].options.plugins.tooltip.callbacks.label({ label: '股权', raw: 7500 });
     assert.ok(tipVisible.includes('¥7,500.00') && tipVisible.includes('75.0%'), '解除隐藏后应恢复原金额：' + tipVisible);
 
-    // 首页资产摘要同样尊重隐私状态
+    // #317：首页工作台卡片已移除；将原隐私/资产脱敏断言迁至持仓总览（renderStats / applyStatsPrivacy）
+    assert.strictEqual(w.document.getElementById('home-workbench-strip'), null, '#317 首页工作台条必须已移除');
     w.username = 'alice';
+    w.accountIdentity = 'user-A-sub';
     w.data = { positions: [{ code: '600519', quantity: 100 }], totalAsset: 10000, valuation: { complete: true }, cash: 2500 };
     w.SitePrivacy.setPrivacy('user-A-sub', true);
-    w.renderHomeHoldings();
-    assert.strictEqual(w.document.getElementById('home-total-asset').textContent, '****');
-    assert.strictEqual(w.document.getElementById('home-cash-value').textContent, '现金 ****');
+    w.renderStats();
+    assert.strictEqual(w.document.getElementById('stat-total').textContent, '****', '开启隐私后持仓总览总资产应脱敏为 ****');
+    assert.strictEqual(w.document.getElementById('stat-cash').textContent, '****', '开启隐私后持仓总览现金应脱敏为 ****');
+    w.SitePrivacy.setPrivacy('user-A-sub', false);
+    w.renderStats();
+    assert.ok(w.document.getElementById('stat-total').textContent.includes('10,000'), '解除隐私后持仓总览总资产应恢复真实金额');
   } finally {
     dom.window.close();
   }
@@ -207,7 +213,7 @@ async function testItems03_06_17_21RealExpressBridge() {
       assert.ok(bondText1.includes('暂无可用快照'), '无快照时应提示“暂无可用快照”而非全零：' + bondText1);
       assert.ok(!w.document.querySelector('#home-bond-distribution .home-risk-row'), '无快照时不得画出全零五分类柱条');
       assert.strictEqual(hits.privateCalled, 0, '游客首页绝不能请求私人接口');
-      assert.strictEqual(w.document.getElementById('home-workbench-strip').hidden, true, '游客工作台条必须隐藏');
+      assert.strictEqual(w.document.getElementById('home-workbench-strip'), null, '#317 首页工作台条必须已移除');
 
       // 2) 单卡重试：仅请求 ipo，其他卡片请求数不增加
       mode = 'ok';

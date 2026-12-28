@@ -243,7 +243,7 @@ function renderArbTable(json) {
     html += '<th>\u56fa\u5b9a\u6362\u80a1\u4ef7</th><th>\u56fa\u5b9a\u6362\u80a1\u6ea2\u6298\u4ef7</th><th>\u53c2\u8003\u80a1\u73b0\u4ef7</th><th>\u6362\u80a1\u6bd4\u4f8b</th><th>\u5b9e\u65f6\u6362\u80a1\u6536\u76ca</th>';
     html += '<th>\u7c7b\u578b</th><th>\u5f53\u524d\u8fdb\u7a0b</th><th>\u66f4\u65b0\u65f6\u95f4</th>';
   } else if (type === 'hk_stock' || type === 'hk_privatisation' || type === 'hk_rights') {
-    html += '<th>代码</th><th>名称</th><th>类型</th><th>现价</th><th>涨跌</th>';
+    html += '<th>代码</th><th>名称</th><th>港股通</th><th>类型</th><th>现价</th><th>涨跌</th>';
     html += '<th>对价/供股价</th><th>溢折价/套利空间</th><th>预期现金收益</th>';
     html += '<th>首次公告</th><th>当前进程</th>';
     html += '<th>要约人/供股比例</th><th>持股%</th><th>更新时间</th>';
@@ -283,6 +283,12 @@ function renderArbTable(json) {
         : (r.offeror || '\u2014');
       html += arbDetailLink(r.case_id, r.canonical_code, 'arb-code-cell');
       html += arbDetailLink(r.case_id, r.name, 'arb-name-cell', arbCompactSummary(r));
+      var hkConnectCell = r.is_hk_connect === true
+        ? '<span class="tag tag-equity">是</span>'
+        : (r.is_hk_connect === false
+          ? '否'
+          : '<span class="muted-cell" title="港股通名单暂未同步或未验证完整">—</span>');
+      html += '<td class="text-center">' + hkConnectCell + '</td>';
       html += '<td>' + esc(arbHkSubtypeLabel(r)) + '</td>';
       html += '<td>' + num(r.currentPrice) + '</td>';
       html += '<td class="' + arbTrendClass(r.changePct) + '">' + arbPct(r.changePct) + '</td>';

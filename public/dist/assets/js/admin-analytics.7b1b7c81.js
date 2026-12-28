@@ -122,6 +122,9 @@ var ANALYTICS_DATASET_LABELS = {
   stock_valuation: 'A股估值指标',
   trade_calendar: '交易所交易日历',
 };
+if (typeof window !== 'undefined' && window.SiteAnalyticsCatalog && window.SiteAnalyticsCatalog.LABELS && window.SiteAnalyticsCatalog.LABELS.datasets) {
+  Object.assign(ANALYTICS_DATASET_LABELS, window.SiteAnalyticsCatalog.LABELS.datasets);
+}
 var ANALYTICS_SCOPE_LABELS = {
   global: '全市场/全站', GLOBAL: '全市场/全站',
   CN: 'A股', HK: '港股', US: '美股', A: 'A股', H: '港股',

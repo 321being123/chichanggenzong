@@ -976,9 +976,9 @@ const JOB_FIELD_LABELS = {
   periodType: '报告周期', periodKey: '报告期', periodStart: '周期开始', periodEnd: '周期结束',
   asOfDate: '数据日期', shadow: '影子批次', qualityStatus: '数据质量', businessStatus: '业务状态',
   pendingCount: '待补数量', qualityReasons: '影响质量的原因', readinessStatus: '就绪状态',
-  publishDatasets: '是否发布数据集', publishDatasetCodes: '数据集', stageComplete: '阶段是否完成',
+  publishDatasets: '是否发布数据集', publishDatasetCodes: '本次更新的数据', publish_dataset_codes: '本次更新的数据', stageComplete: '阶段是否完成',
   stageCompletedKind: '阶段结果', continuationRequired: '是否需要续批', nextCheckAt: '下次复查时间',
-  pendingStages: '待完成步骤', waitReason: '等待原因', waitReasons: '等待原因', missingDatasets: '缺少的数据集',
+  pendingStages: '待完成步骤', waitReason: '等待原因', waitReasons: '等待原因', missingDatasets: '缺少的数据',
   selectionRunId: '选股批次编号', published: '是否已发布', targetDate: '目标日期', target_trade_date: '目标日期',
   continuationCount: '已续批次数', continuationMaxBatches: '续批次数上限', noProgressCount: '连续无进展次数',
   slotExternalCallsTotal: '本槽位外部请求数', slotExternalCallsLimit: '本槽位请求上限',
@@ -1186,9 +1186,9 @@ const JOB_TEXT_CODE_LABELS = {
   weekly_published: '周度结果已发布',
   no_eligible_member: '没有符合条件的标的',
   stage_completed_kind: '阶段结果',
-  publish_dataset_codes: '数据集',
-  stock_selection_daily_cn: 'A股日度选股', stock_selection_daily_hk: '港股日度选股',
-  stock_selection_weekly_cn: 'A股周度选股', stock_selection_weekly_hk: '港股周度选股',
+  publish_dataset_codes: '本次更新的数据',
+  stock_selection_daily_cn: 'A股每日选股结果', stock_selection_daily_hk: '港股每日选股结果',
+  stock_selection_weekly_cn: 'A股每周选股结果', stock_selection_weekly_hk: '港股每周选股结果',
   repoDailyRates: '逆回购日利率', analysis_inputs: '可转债资料输入',
   prediction_ready: '上市前预测准备',
   listing_reminders: '新股上市盘前提醒',
@@ -1200,6 +1200,10 @@ const JOB_TEXT_CODE_LABELS = {
   JOB_FAILED: '任务执行失败',
   skipDatasetPublication: '跳过数据发布标记',
 };
+  if (typeof window !== 'undefined' && window.SiteAnalyticsCatalog && window.SiteAnalyticsCatalog.LABELS && window.SiteAnalyticsCatalog.LABELS.datasets) {
+    Object.assign(JOB_VALUE_LABELS, window.SiteAnalyticsCatalog.LABELS.datasets);
+    Object.assign(JOB_TEXT_CODE_LABELS, window.SiteAnalyticsCatalog.LABELS.datasets);
+  }
 Object.assign(JOB_TEXT_CODE_LABELS, JOB_REASON_CODE_LABELS);
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

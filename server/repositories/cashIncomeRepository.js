@@ -89,7 +89,8 @@ async function select_nav_history(params, client = pool) {
 
 async function update_nav_history(params, client = pool) {
   return client.query(`UPDATE nav_history SET total_asset=$4,nav=$5,calc_status='estimated',diagnostics=$6,
-          snapshot_at=CASE WHEN $7::boolean THEN $8 ELSE snapshot_at END
+          snapshot_at=CASE WHEN $7::boolean THEN $8 ELSE snapshot_at END,
+          hk_rate=CASE WHEN $9::numeric IS NOT NULL AND $9::numeric > 0 THEN $9::numeric ELSE hk_rate END
           WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`, params);
 }
 

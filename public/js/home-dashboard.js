@@ -396,51 +396,6 @@ function homePaintMarketCycle(model) {
   renderHomeMarketCycle(model.value);
 }
 
-function homePaintWorkbenchVisibility(visible) {
-  var wb = document.getElementById('home-workbench-strip');
-  if (wb) wb.hidden = !visible;
-}
-
-function homePaintWorkbenchFocus(res) {
-  var el = document.getElementById('home-focus-summary');
-  if (!el) return;
-  if (!res || !res.ok) {
-    el.textContent = '站内提醒暂不可用';
-    return;
-  }
-  var total = Number((res.data && res.data.total) || 0);
-  el.textContent = total > 0 ? ('未读提醒 ' + total + ' 条') : '暂无新的未读提醒';
-}
-
-function homePaintWorkbenchResearch(res) {
-  var el = document.getElementById('home-research-due');
-  if (!el) return;
-  if (!res || !res.ok) {
-    el.textContent = '研究记录暂不可用';
-    return;
-  }
-  var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
-  var pending = items.filter(function (it) { return it && it.state === 'pending_review'; });
-  el.textContent = pending.length ? ('待复盘记录 ' + pending.length + ' 条') : '暂无待复盘研究记录';
-}
-
-function homePaintWorkbenchCourses(res) {
-  var card = document.getElementById('home-wb-courses-card');
-  var el = document.getElementById('home-courses-due');
-  if (!el) return;
-  if (res && res.skipped) {
-    if (card) card.hidden = true;
-    return;
-  }
-  if (card) card.hidden = false;
-  if (!res || !res.ok) {
-    el.textContent = '课程作业暂不可用';
-    return;
-  }
-  var list = Array.isArray(res.data) ? res.data : ((res.data && Array.isArray(res.data.items)) ? res.data.items : []);
-  el.textContent = list.length ? ('已参与作业 ' + list.length + ' 项') : '暂无待处理课程作业';
-}
-
 // 兼容既有成组绘制包装入口
 function homePaintDashboardResults(results) {
   if (results[0].ok) renderHomeIpo(results[0].data.calendar || []);

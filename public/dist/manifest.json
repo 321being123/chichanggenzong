@@ -1,5 +1,5 @@
 {
-  "version": "0.9.7.0",
+  "version": "0.9.7.1",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/bond-cycle.css": "/dist/assets/css/bond-cycle.b4d46ec2.css",
@@ -120,7 +120,7 @@
     "/shared/core-quote.js": "/dist/assets/shared/core-quote.7468840e.js",
     "/shared/core-returns.js": "/dist/assets/shared/core-returns.a5f54362.js",
     "/shared/core-tables.js": "/dist/assets/shared/core-tables.ce2d4000.js",
-    "/shared/core-trade.js": "/dist/assets/shared/core-trade.7899da2f.js",
+    "/shared/core-trade.js": "/dist/assets/shared/core-trade.50210035.js",
     "/shared/course-editor-adapter.js": "/dist/assets/shared/course-editor-adapter.f56f3dc0.js",
     "/shared/date-range-control.js": "/dist/assets/shared/date-range-control.25cc6272.js",
     "/shared/dialog.js": "/dist/assets/shared/dialog.1476d348.js",

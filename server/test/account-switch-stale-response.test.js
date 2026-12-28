@@ -279,8 +279,8 @@ const okHistory = { ok: true, status: 200, payload: { history: [] } };
     const pA = context.loadHomeDashboard();
     context.username = 'userB'; context.accountIdentity = 'accB';
     const pB = context.loadHomeDashboard();
-    // A/B 各 6 个请求（4 张市场卡 + 登录工作台 2 项：未读通知与研究记录），B 的请求必须不被 A 的 loading 拦截
-    assert.strictEqual(pending.length, 12, 'B 的首页加载被 loading 拦截');
+    // #317 移除首页工作台后，A/B 各 4 个公开市场卡请求，B 的请求必须不被 A 的 loading 拦截
+    assert.strictEqual(pending.length, 8, 'B 的首页加载被 loading 拦截');
 
     function resolveFor(item, tagPrefix) {
       if (item.url.indexOf('ipo/calendar') >= 0) {
@@ -292,12 +292,12 @@ const okHistory = { ok: true, status: 200, payload: { history: [] } };
       }
     }
 
-    // A 的 6 个返回先到：全部丢弃
-    for (const item of pending.splice(0, 6)) resolveFor(item, 'A');
+    // A 的 4 个返回先到：全部丢弃
+    for (const item of pending.splice(0, 4)) resolveFor(item, 'A');
     await pA;
     assert.deepStrictEqual(painted, [], 'A 的旧响应不得写入 B 的首页');
 
-    for (const item of pending.splice(0, 6)) resolveFor(item, 'B');
+    for (const item of pending.splice(0, 4)) resolveFor(item, 'B');
     await pB;
     assert.deepStrictEqual(painted, ['B-ipo'], 'B 的响应应正常绘制');
   }

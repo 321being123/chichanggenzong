@@ -1071,7 +1071,7 @@ async function runCase(name, fn) {
         await settle(4);
         const healthPanel = doc.getElementById('analytics-health-panel');
         const anHealthText = healthPanel.textContent;
-        assert.ok(anHealthText.includes('市净率月度汇总') && anHealthText.includes('A股') && anHealthText.includes('港股') && anHealthText.includes('其他数据集'));
+        assert.ok(anHealthText.includes('市净率月度预测汇总') && anHealthText.includes('A股') && anHealthText.includes('港股') && anHealthText.includes('其他数据集'));
         assert.ok(!anHealthText.includes('pb_projection') && !anHealthText.includes('unmapped_future_dataset_v2'), '数据健康表不得裸露未登记的英文 snake_case 数据集代码');
         const legendDetails = healthPanel.querySelector('details.analytics-legend-details');
         assert.ok(legendDetails && !legendDetails.open, '底部静态指标口径说明默认应处于折叠态');

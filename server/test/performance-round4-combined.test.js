@@ -174,6 +174,9 @@ function boot(options) {
   };
   ctx.window.siteApi = {
     requestRaw: async (url, opts) => {
+      if (String(url).indexOf('/api/nav/attribution/') === 0) {
+        return jsonResponse(200, { ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 17.6, previousTotalAsset: 200 } });
+      }
       state.requests.push({ url, opts });
       if (url.indexOf('/api/nav/') >= 0) {
         state.putCalls++;

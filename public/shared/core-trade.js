@@ -277,7 +277,7 @@ async function deleteTrade(id) {
   try {
     const r = await window.tradeLedgerApi.deleteTrade(scope.account, dataVersion, id);
     const j = r.payload;
-    if (!isSmartImportScopeCurrent(scope)) return;
+    if (typeof isSmartImportScopeCurrent === 'function' && !isSmartImportScopeCurrent(scope)) return;
     if (!r.ok) { showToast(j.error || '删除交易失败'); return; }
     if (j.data) {
       applyLedgerData(j.data, scope);
@@ -285,7 +285,7 @@ async function deleteTrade(id) {
     renderAll();
     showToast('交易已删除');
   } catch (e) {
-    if (isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
+    if (typeof isSmartImportScopeCurrent !== 'function' || isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
   }
 }
 
@@ -412,14 +412,14 @@ function savePosition() {
                 date: todayCN(), note: note || ('持仓调整至 ' + qty)
               });
           var j = r.payload;
-          if (!isSmartImportScopeCurrent(scope)) return;
+          if (typeof isSmartImportScopeCurrent === 'function' && !isSmartImportScopeCurrent(scope)) return;
           if (!r.ok) { showToast(j.error || '保存持仓失败'); return; }
           if (j.data) applyLedgerData(j.data, scope);
           closeModal('modal-add');
           renderAll();
           showToast('已保存 ' + (name || code));
         } catch (e) {
-          if (isSmartImportScopeCurrent(scope)) showToast('保存失败：' + (e.message || e));
+          if (typeof isSmartImportScopeCurrent !== 'function' || isSmartImportScopeCurrent(scope)) showToast('保存失败：' + (e.message || e));
         }
       })();
     } else {
@@ -455,14 +455,14 @@ function savePosition() {
             date: todayCN(), note: note || '手动建仓'
           });
       var j2 = r2.payload;
-      if (!isSmartImportScopeCurrent(scope)) return;
+      if (typeof isSmartImportScopeCurrent === 'function' && !isSmartImportScopeCurrent(scope)) return;
       if (!r2.ok) { showToast(j2.error || '添加持仓失败'); return; }
       if (j2.data) applyLedgerData(j2.data, scope);
       closeModal('modal-add');
       renderAll();
       showToast('已保存 ' + (name || code));
     } catch (e) {
-      if (isSmartImportScopeCurrent(scope)) showToast('添加失败：' + (e.message || e));
+      if (typeof isSmartImportScopeCurrent !== 'function' || isSmartImportScopeCurrent(scope)) showToast('添加失败：' + (e.message || e));
     }
   })();
 }
@@ -498,13 +498,13 @@ function confirmDelete() {
                 date: todayCN(), note: '删除持仓（清仓）'
               });
           var j = r.payload;
-          if (!isSmartImportScopeCurrent(scope)) return;
+          if (typeof isSmartImportScopeCurrent === 'function' && !isSmartImportScopeCurrent(scope)) return;
           if (!r.ok) { showToast(j.error || '删除持仓失败'); return; }
           if (j.data) applyLedgerData(j.data, scope);
           renderAll();
           showToast('持仓已删除（记录为清仓调整）');
         } catch (e) {
-          if (isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
+          if (typeof isSmartImportScopeCurrent !== 'function' || isSmartImportScopeCurrent(scope)) showToast('删除失败：' + (e.message || e));
         }
       })();
       closeModal('modal-delete');

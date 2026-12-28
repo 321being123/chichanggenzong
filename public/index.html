@@ -2180,8 +2180,8 @@ function applyFullAccountData(received, options) {
     _fullDataOwner = dataOwner;
     data._tradesLoading = false;
     data._tradesLoadFailed = false;
-    if (hasNavHistory) data._navHistoryNeedsReload = false;
-    if (hasPerformanceHistory) data._performanceHistoryStale = false;
+    if (hasNavHistory) delete data._navHistoryNeedsReload;
+    if (hasPerformanceHistory) delete data._performanceHistoryStale;
   } else {
     data._fullDataLoaded = false;
     delete data._fullAccount;
@@ -2225,6 +2225,22 @@ async function loadData(accountName, options) {
     }
     applyFullAccountData(received, { account: accountName, owner: owner, identity: identity, basisAt: receivedBasisAt });
     loadSucceeded = true;
+    if (typeof adoptServerHkSnapshot !== 'function' && typeof fetchUnifiedHKRate === 'function') {
+      try {
+        var sharedRateFallback = await fetchUnifiedHKRate();
+        if (!currentLoad()) {
+          if (strict) { var staleRateLoad = new Error('账户数据读取已被更新的请求取代'); staleRateLoad.staleAccountLoad = true; throw staleRateLoad; }
+          return data;
+        }
+        if (sharedRateFallback != null && sharedRateFallback > 0 && !(Number(received.hkRate) > 0) && data) data.hkRate = sharedRateFallback;
+      } catch (rateErr) {
+        if (rateErr && rateErr.staleAccountLoad) throw rateErr;
+        if (!currentLoad()) {
+          if (strict) { var staleRateErr = new Error('账户数据读取已被更新的请求取代'); staleRateErr.staleAccountLoad = true; throw staleRateErr; }
+          return data;
+        }
+      }
+    }
     return data;
   } catch(e) {
     // F-10：严格模式始终向调用方报错（包括被更新请求取代），不得把旧数据当成读取成功返回。

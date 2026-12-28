@@ -33,6 +33,9 @@ function boot(responder) {
   };
   ctx.window.siteApi = {
     requestRaw: async (url, opts) => {
+      if (String(url).startsWith('/api/nav/attribution/')) {
+        return { response: { ok: true, status: 200, json: async () => ({ ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 0, previousTotalAsset: 1000 } }) } };
+      }
       requests.push({ url, opts });
       return responder(url, opts, requests.length);
     },

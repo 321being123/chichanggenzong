@@ -325,6 +325,9 @@ async function boot(options) {
         return null;
       },
       requestRaw: async (url, opts) => {
+        if (String(url).indexOf('/api/nav/attribution/') === 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 5, previousTotalAsset: 1000 } }) } };
+        }
         if (url.indexOf('/api/nav/') >= 0) {
           issuedToken = JSON.parse(opts.body).receiptToken;
           if (delivery === 'offline') return { error: '网络异常', status: 0 };
@@ -500,6 +503,9 @@ async function boot(options) {
         return null;
       },
       requestRaw: async (url, opts) => {
+        if (String(url).indexOf('/api/nav/attribution/') === 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 5, previousTotalAsset: 1000 } }) } };
+        }
         if (url.indexOf('/api/nav/') >= 0) {
           return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
             status: 'skipped_protected', date: TODAY,
@@ -599,6 +605,9 @@ async function boot(options) {
         return null;
       },
       requestRaw: async (url, opts) => {
+        if (String(url).indexOf('/api/nav/attribution/') === 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 5, previousTotalAsset: 1000 } }) } };
+        }
         if (url.indexOf('/api/nav/') >= 0) {
           putCalls++;
           issuedToken = JSON.parse(opts.body).receiptToken;
@@ -677,6 +686,9 @@ async function boot(options) {
         return null;
       },
       requestRaw: async (url, opts) => {
+        if (String(url).indexOf('/api/nav/attribution/') === 0) {
+          return { response: { ok: true, status: 200, json: async () => ({ ok: true, attribution: { complete: true, currentDate: TODAY, totalChange: 5, previousTotalAsset: 1000 } }) } };
+        }
         if (url.indexOf('/api/nav/') >= 0) {
           issuedToken = JSON.parse(opts.body).receiptToken;
           return { error: '网络异常', status: 0 };
@@ -720,6 +732,7 @@ async function boot(options) {
         return { response: { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
           status: 'saved', date: TODAY, versions: { version: 8, navVersion: 5, posVersion: 1, tradeVersion: 1, cashflowVersion: 1 },
           row: { date: TODAY, nav: 1.2, totalAsset: 1200, diagnostics: { receiptToken: token } }, totalAssetComplete: true,
+          navAttribution: { complete: true, currentDate: TODAY, totalChange: 200, previousTotalAsset: 1000 },
         } }) } };
       },
     });

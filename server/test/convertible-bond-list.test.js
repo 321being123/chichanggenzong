@@ -533,6 +533,95 @@ require('node:test')('方案A：前端打开列表秒开本地缓存后自动补
   assert.deepStrictEqual(renderedPrices, [120, 130], '须先渲染缓存再自动更新为最新价');
 });
 
+require('node:test')('#314：少数持仓转债新鲜报价不得遮蔽其余滞后转债的自动刷新，且全量刷新后由冷却期防重复', async () => {
+  const { createRequire } = require('module');
+  const { runInNewContext } = require('vm');
+  const { shouldAutoRefreshBondQuotes, BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO } = require('../services/convertibleBondListService');
+  const tradingNow = new Date('2026-12-28T14:03:00+08:00');
+  const tradingState = { status: 'open', isTradingNow: true };
+  assert.strictEqual(BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO, 0.8);
+
+  // 复现 2026-12-28 14:03 线上实测：持仓页仅刷新 10 只转债，其余 291 只仍停在 11:34
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 301,
+    realtimeCount: 10, delayedCount: 291, missingOrDailyCount: 0,
+    latestQuoteMs: Date.parse('2026-12-28T06:00:48.000Z'),
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '仅 10/301 新鲜时不得视为全市场已刷新');
+
+  // 80% 覆盖阈值边界验证
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 301,
+    realtimeCount: 240, delayedCount: 61, missingOrDailyCount: 0,
+    latestQuoteMs: tradingNow.getTime() - 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '240/301 (79.7%) 低于阈值仍应补刷一次');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: tradingNow, totalCount: 301,
+    realtimeCount: 241, delayedCount: 60, missingOrDailyCount: 0,
+    latestQuoteMs: tradingNow.getTime() - 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), false, '241/301 (80.1%) 达到阈值且在 5 分钟内不得重复刷');
+
+  // 午休初段与收盘初段同样不得被少数新鲜报价遮蔽
+  const lunchNow = new Date('2026-12-28T11:32:00+08:00');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false }, now: lunchNow, totalCount: 301,
+    lunchLastCount: 10, delayedCount: 291, missingOrDailyCount: 0,
+    latestQuoteMs: lunchNow.getTime() - 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '午休初段仅 10/301 为午间终价时应允许刷新');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false }, now: lunchNow, totalCount: 301,
+    lunchLastCount: 290, delayedCount: 11, missingOrDailyCount: 0,
+    latestQuoteMs: lunchNow.getTime() - 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), false, '午休初段多数已取得午间终价时不再自动刷新');
+  const closeNow = new Date('2026-12-28T15:02:00+08:00');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: { status: 'open', isTradingNow: false }, now: closeNow, totalCount: 301,
+    closeCount: 10, delayedCount: 291, missingOrDailyCount: 0,
+    latestQuoteMs: closeNow.getTime() - 60 * 1000,
+    autoRefreshState: { coolingDown: false, inFlight: false },
+  }), true, '收盘初段仅 10/301 为收盘价时应允许刷新');
+
+  // 跨服务接缝验证：触发一次全量刷新后，即使市场低流动导致仅 10/301 为新鲜成交，
+  // 5 分钟冷却期也必须阻止重复外采；冷却期过后再次允许刷新。
+  const quotesPath = path.join(__dirname, '..', 'services', 'convertibleBondQuotes.js');
+  const realRequire = createRequire(quotesPath);
+  let providerCalls = 0;
+  const mod = { exports: {} };
+  runInNewContext(fs.readFileSync(quotesPath, 'utf8'), {
+    module: mod,
+    require(id) {
+      if (id === '../dataAccess/marketDatasets') return {
+        readCachedRealtimeQuotes: async () => new Map(),
+        readRealtimeQuotes: async () => {
+          providerCalls += 1;
+          return new Map([['110081.SH', { price: 69.2, quote_time: tradingNow.toISOString() }]]);
+        },
+      };
+      return realRequire(id);
+    },
+  });
+  const { readBondQuoteSnapshot, getBondQuoteAutoRefreshState, __resetBondQuoteRefreshStateForTest } = mod.exports;
+  __resetBondQuoteRefreshStateForTest();
+  await readBondQuoteSnapshot(['110081.SH'], { refresh: true, auto: true, now: tradingNow });
+  assert.strictEqual(providerCalls, 1);
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: new Date(tradingNow.getTime() + 2 * 60 * 1000), totalCount: 301,
+    realtimeCount: 10, delayedCount: 291, missingOrDailyCount: 0,
+    latestQuoteMs: tradingNow.getTime(),
+    autoRefreshState: getBondQuoteAutoRefreshState(new Date(tradingNow.getTime() + 2 * 60 * 1000)),
+  }), false, '全量刷新后 5 分钟冷却期内即使覆盖率仍低也不得重复外采');
+  assert.strictEqual(shouldAutoRefreshBondQuotes({
+    marketState: tradingState, now: new Date(tradingNow.getTime() + 6 * 60 * 1000), totalCount: 301,
+    realtimeCount: 10, delayedCount: 291, missingOrDailyCount: 0,
+    latestQuoteMs: tradingNow.getTime(),
+    autoRefreshState: getBondQuoteAutoRefreshState(new Date(tradingNow.getTime() + 6 * 60 * 1000)),
+  }), true, '超过 5 分钟冷却期且覆盖率仍不足时允许再次补刷');
+});
+
 const pass = tests.filter(item => item[0] === 'PASS').length;
 const fail = tests.filter(item => item[0] === 'FAIL').length;
 console.log('\n===== convertible-bond-list 测试汇总 =====');

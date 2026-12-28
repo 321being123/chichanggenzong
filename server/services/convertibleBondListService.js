@@ -21,6 +21,9 @@ const {
 
 const FORMULA_VERSION = '2';
 const BOND_QUOTE_MAX_AGE_MS = 5 * 60 * 1000;
+// 2026-12-28 (#314)：仅当 5 分钟内新鲜报价覆盖绝大多数可转债时，才视为已有新鲜全市场批次；
+// 避免持仓页按需刷新少数几只转债后，用全局最大 quote_time 遮蔽其余数百只滞后报价。
+const BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO = 0.8;
 const LIST_IGNORED_MISSING_FIELDS = new Set([
   'expected_put_payment_date', 'put_yield_pre_tax', 'put_yield_after_tax',
 ]);
@@ -102,9 +105,9 @@ function withIntradayQuotes(row, quotes, now = new Date()) {
   };
 }
 
-// 2026-12-24 方案 A：判断是否应在本次打开页面时自动触发一次共享实时行情刷新。
+// 2026-12-24 方案 A / 2026-12-28 #314：判断是否应在本次打开页面时自动触发一次共享实时行情刷新。
 // 仅在 A 股交易时段（含 11:30–11:35 午休初段与 15:00–15:05 收盘初段）、不在 5 分钟冷却内，
-// 且当前共享缓存尚无 5 分钟内新鲜行情时返回 true；其余时段（盘前/晚上/周末/节假日）一律返回 false。
+// 且当前共享缓存尚无覆盖绝大多数标的（>= 80%）的 5 分钟内新鲜批次时返回 true；其余时段一律返回 false。
 function shouldAutoRefreshBondQuotes({
   marketState, now = new Date(), totalCount = 0,
   realtimeCount = 0, lunchLastCount = 0, closeCount = 0,
@@ -121,10 +124,14 @@ function shouldAutoRefreshBondQuotes({
   if (!inTrading && !inLunchEdge && !inCloseEdge) return false;
   const state = autoRefreshState || getBondQuoteAutoRefreshState(nowMs);
   if (state && (state.coolingDown || state.inFlight)) return false;
-  const hasRecentFreshBatch = Number.isFinite(latestQuoteMs) && (nowMs - latestQuoteMs) <= BOND_QUOTE_MAX_AGE_MS;
-  if (inTrading && realtimeCount > 0 && hasRecentFreshBatch) return false;
-  if (inLunchEdge && lunchLastCount > 0 && hasRecentFreshBatch) return false;
-  if (inCloseEdge && closeCount > 0 && hasRecentFreshBatch) return false;
+  const freshCount = inTrading ? realtimeCount : (inLunchEdge ? lunchLastCount : closeCount);
+  const hasRecentFreshBatch = Number.isFinite(latestQuoteMs)
+    && (nowMs - latestQuoteMs) <= BOND_QUOTE_MAX_AGE_MS
+    && freshCount > 0
+    && (freshCount / totalCount) >= BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO;
+  if (inTrading && hasRecentFreshBatch) return false;
+  if (inLunchEdge && hasRecentFreshBatch) return false;
+  if (inCloseEdge && hasRecentFreshBatch) return false;
   return Boolean(
     (inTrading && (realtimeCount === 0 || delayedCount > 0 || missingOrDailyCount > 0))
     || (inLunchEdge && (lunchLastCount === 0 || delayedCount > 0 || missingOrDailyCount > 0))
@@ -666,4 +673,4 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   };
 }
 
-module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, classifyBondQuoteFreshness, shouldAutoRefreshBondQuotes, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };
+module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO, classifyBondQuoteFreshness, shouldAutoRefreshBondQuotes, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };

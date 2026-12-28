@@ -305,6 +305,7 @@ const MIGRATIONS = [
   { version: '261_site_perf_timing_event', up: () => require('./migrations/era29SiteAnalyticsV2').migration261SitePerfTimingEvent() },
   { version: '262_ipo_listing_reminder_event_kind', up: () => require('./migrations/era30IpoListingReminder').migration262IpoListingReminderEventKind(pool) },
   { version: '263_api_token_account_grants', up: () => require('./migrations/era31PortfolioOpenApi').migration263ApiTokenAccountGrants(pool) },
+  { version: '264_stock_daily_pb_picked_covering_index', up: () => require('./migrations/era32StockDailyPbPickedIndex').migration264StockDailyPbPickedCoveringIndex(pool) },
 ];
 
 async function ensureMigrationsTable() {

@@ -1,10 +1,18 @@
 const { pool } = require('../db/connection');
+const { withTransaction } = require('../db/transaction');
+const { bumpRevision } = require('./datasetRevisionRepository');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 
 // sourceCode 由取数方决定：理杏仁官方优先时写 lixinger_official，回退时仍写 chinabond。
+// 2026-12-29 F-05：数据写入与版本推进同事务原子提交，任一步失败整笔回滚，杜绝数据更新但版本不推进。
 async function saveChinaYield(row, sourceCode = 'chinabond') {
   if (!row || !row.workTime || !Number.isFinite(Number(row.tenYear))) return { rowCount: 0, rows: [] };
-  return pool.query(`INSERT INTO market.sovereign_yield_daily(market_code,tenor_years,trade_date,yield_pct,source_code,source_date,raw_payload)
-    VALUES('CN',10,$1,$2,$4,$1,$3) ON CONFLICT(market_code,tenor_years,trade_date,source_code) DO UPDATE SET yield_pct=EXCLUDED.yield_pct,raw_payload=EXCLUDED.raw_payload,ingested_at=now()`, [row.workTime, row.tenYear, JSON.stringify(row), sourceCode]);
+  return withTransaction(async (runner) => {
+    const res = await runner.query(`INSERT INTO market.sovereign_yield_daily(market_code,tenor_years,trade_date,yield_pct,source_code,source_date,raw_payload)
+      VALUES('CN',10,$1,$2,$4,$1,$3) ON CONFLICT(market_code,tenor_years,trade_date,source_code) DO UPDATE SET yield_pct=EXCLUDED.yield_pct,raw_payload=EXCLUDED.raw_payload,ingested_at=now()`, [row.workTime, row.tenYear, JSON.stringify(row), sourceCode]);
+    await bumpRevision(DATASET_REVISION_KEYS.COMMON_INDICES_CN10Y, { dataAsOf: row.workTime }, runner);
+    return res;
+  });
 }
 
 async function saveHsiMarketValuation(day, pe, row, sourceCode = 'hsi_official') {
@@ -16,11 +24,15 @@ async function saveHsiIndexHistory(day, pe, row, sourceCode = 'hsi_official', pb
   // 2026-11-03：PB 与 PE 同源贯通（投资策略选股中心的数据前提）。
   // 官方一次请求同时返回 pe_ttm.mcw 与 pb.mcw，旧实现只写 PE，选股拿不到恒指 PB。
   // 这里 PB 允许为空：本批没有 PB 时保留表内已有值，不能用 null 覆盖历史正确值。
-  return pool.query(`INSERT INTO market.index_valuation_history(index_code,valuation_method,trade_date,pe_ttm,pb,source_code,raw_payload)
-      VALUES('HSI','market_cap_weighted',$1,$2,$5,$4,$3)
-      ON CONFLICT(index_code,valuation_method,trade_date,source_code) DO UPDATE SET
-        pe_ttm=EXCLUDED.pe_ttm,pb=COALESCE(EXCLUDED.pb,market.index_valuation_history.pb),raw_payload=EXCLUDED.raw_payload,ingested_at=now()`,
-  [day, pe, JSON.stringify(row), sourceCode, Number.isFinite(Number(pb)) && Number(pb) > 0 ? Number(pb) : null]);
+  return withTransaction(async (runner) => {
+    const res = await runner.query(`INSERT INTO market.index_valuation_history(index_code,valuation_method,trade_date,pe_ttm,pb,source_code,raw_payload)
+        VALUES('HSI','market_cap_weighted',$1,$2,$5,$4,$3)
+        ON CONFLICT(index_code,valuation_method,trade_date,source_code) DO UPDATE SET
+          pe_ttm=EXCLUDED.pe_ttm,pb=COALESCE(EXCLUDED.pb,market.index_valuation_history.pb),raw_payload=EXCLUDED.raw_payload,ingested_at=now()`,
+    [day, pe, JSON.stringify(row), sourceCode, Number.isFinite(Number(pb)) && Number(pb) > 0 ? Number(pb) : null]);
+    await bumpRevision(DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY, { dataAsOf: day }, runner);
+    return res;
+  });
 }
 
 /**
@@ -42,30 +54,35 @@ async function saveIndexValuationHistoryRows({ indexCode, rows, sourceCode }) {
   }
   if (!validRows.length) return { rowCount: 0 };
 
-  let totalRowCount = 0;
-  const CHUNK_SIZE = 1000;
-  for (let i = 0; i < validRows.length; i += CHUNK_SIZE) {
-    const chunk = validRows.slice(i, i + CHUNK_SIZE);
-    const values = [];
-    const params = [];
-    let p = 1;
-    for (const row of chunk) {
-      values.push(`($${p++},'market_cap_weighted',$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++}::jsonb)`);
-      params.push(indexCode, row.day, row.close, row.marketCap, row.pe, row.pb, sourceCode, JSON.stringify(row.raw));
+  return withTransaction(async (runner) => {
+    let totalRowCount = 0;
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < validRows.length; i += CHUNK_SIZE) {
+      const chunk = validRows.slice(i, i + CHUNK_SIZE);
+      const values = [];
+      const params = [];
+      let p = 1;
+      for (const row of chunk) {
+        values.push(`($${p++},'market_cap_weighted',$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++}::jsonb)`);
+        params.push(indexCode, row.day, row.close, row.marketCap, row.pe, row.pb, sourceCode, JSON.stringify(row.raw));
+      }
+      const res = await runner.query(`INSERT INTO market.index_valuation_history
+        (index_code,valuation_method,trade_date,close,market_cap,pe_ttm,pb,source_code,raw_payload)
+        VALUES ${values.join(',')}
+        ON CONFLICT(index_code,valuation_method,trade_date,source_code) DO UPDATE SET
+          close=COALESCE(EXCLUDED.close,market.index_valuation_history.close),
+          market_cap=COALESCE(EXCLUDED.market_cap,market.index_valuation_history.market_cap),
+          pe_ttm=COALESCE(EXCLUDED.pe_ttm,market.index_valuation_history.pe_ttm),
+          pb=COALESCE(EXCLUDED.pb,market.index_valuation_history.pb),
+          raw_payload=CASE WHEN EXCLUDED.raw_payload='{}'::jsonb THEN market.index_valuation_history.raw_payload ELSE EXCLUDED.raw_payload END,
+          ingested_at=now()`, params);
+      totalRowCount += res.rowCount || 0;
     }
-    const res = await pool.query(`INSERT INTO market.index_valuation_history
-      (index_code,valuation_method,trade_date,close,market_cap,pe_ttm,pb,source_code,raw_payload)
-      VALUES ${values.join(',')}
-      ON CONFLICT(index_code,valuation_method,trade_date,source_code) DO UPDATE SET
-        close=COALESCE(EXCLUDED.close,market.index_valuation_history.close),
-        market_cap=COALESCE(EXCLUDED.market_cap,market.index_valuation_history.market_cap),
-        pe_ttm=COALESCE(EXCLUDED.pe_ttm,market.index_valuation_history.pe_ttm),
-        pb=COALESCE(EXCLUDED.pb,market.index_valuation_history.pb),
-        raw_payload=CASE WHEN EXCLUDED.raw_payload='{}'::jsonb THEN market.index_valuation_history.raw_payload ELSE EXCLUDED.raw_payload END,
-        ingested_at=now()`, params);
-    totalRowCount += res.rowCount || 0;
-  }
-  return { rowCount: totalRowCount };
+    if (totalRowCount > 0) {
+      await bumpRevision(DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY, {}, runner);
+    }
+    return { rowCount: totalRowCount };
+  });
 }
 
 // 水位按来源分开看：来源一换（csindex → lixinger_official）就自然走全量回填，
@@ -176,6 +193,9 @@ async function saveCsi300Valuations(kept, sourceCode = 'tushare_index_dailybasic
       ON CONFLICT(index_code,valuation_method,trade_date,source_code) DO UPDATE SET
         market_cap=EXCLUDED.market_cap,pe_ttm=EXCLUDED.pe_ttm,pb=EXCLUDED.pb,
         raw_payload=EXCLUDED.raw_payload,ingested_at=now()`, params);
+  }
+  if (kept && kept.length) {
+    await bumpRevision(DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY).catch(() => {});
   }
 }
 

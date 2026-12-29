@@ -396,6 +396,19 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
   const currentAccounts = [];
   let repoRates=null;
   try {
+    // 2026-12-29 F-03：正式调度入口在记录当日收盘快照前，先消费 ops.nav_replay_queue 中持久化待重算账户
+    let replayQueueSummary = null;
+    try {
+      replayQueueSummary = await processPendingReplayQueue({ maxAccounts: 20, timeBudgetMs: 90000 });
+    } catch (rqErr) {
+      const tableMissing = rqErr && (rqErr.code === '42P01' || /nav_replay_queue.*does not exist/i.test(String(rqErr.message || '')));
+      replayQueueSummary = {
+        ok: Boolean(tableMissing),
+        skippedTableMissing: Boolean(tableMissing),
+        error: rqErr && rqErr.message ? rqErr.message : String(rqErr),
+      };
+    }
+    const replayQueueFailed = Boolean(replayQueueSummary && replayQueueSummary.ok === false && !replayQueueSummary.skippedTableMissing);
     // 08:00共享采集补历史；收盘净值只通过同一服务补目标日缺口，不另起采集器。
     repoRates=await require('../services/repoDailyRates').ensureNavRepoRate(targetDate);
     const { rows: accountRows } = await repository.select_accounts_1();
@@ -466,8 +479,8 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
     const accountEvidence = await publishAccountPartitions(currentAccounts, failedAccounts, targetDate);
     if (!plan.systemic) await notifyAccountGaps(accountGaps, targetDate);
     const result = {
-      ok: blockingFailed.length === 0 && repoRates?.ok !== false,
-      status: blockingFailed.length || repoRates?.ok === false ? 'partial' : 'succeeded',
+      ok: blockingFailed.length === 0 && repoRates?.ok !== false && !replayQueueFailed,
+      status: blockingFailed.length || repoRates?.ok === false || replayQueueFailed ? 'partial' : 'succeeded',
       days: total,
       accountCount,
       ...(fromDate ? { requestedRange: { fromDate, throughDate: targetDate } } : {}),
@@ -477,15 +490,16 @@ async function runNavSnapshotJob({ targetDate = cnDate(new Date()), fromDate = n
       currentDate: { date: targetDate, complete: currentComplete, allAccountsComplete, accounts: currentAccounts },
       dataAsOf: currentComplete ? targetDate : null,
       repoRates,
+      replayQueue: replayQueueSummary,
       // 回购利率分区由利率服务（sync / 补发）负责写入，净值任务不能再交给通用发布器：
       // 重复发布会刷新 published_at、把既有 source_id 覆盖成 NULL，看起来像"新数据到达"。
       publishDatasetCodes:[...NAV_PUBLISH_DATASETS],
       datasetDiagnostics:{nav_snapshot:currentDiagnostics},
       datasets: currentPublication?.published ? [currentPublication] : [],
       missingDates: [...new Set(blockingFailed.flatMap(item => item.missingDates || []))],
-      failedDatasets: [...(blockingFailed.length ? ['nav_snapshot'] : []),...(repoRates?.ok===false?['repo_daily_rates']:[])],
+      failedDatasets: [...(blockingFailed.length ? ['nav_snapshot'] : []),...(repoRates?.ok===false?['repo_daily_rates']:[]),...(replayQueueFailed?['nav_replay_queue']:[])],
       ...(repoRates?.ok===false?{error:'目标日回购利率未通过质量核验',errorType:'data_quality',pendingStages:['repoDailyRates']}:{}),
-      ...(blockingFailed.length ? { error: '部分账户净值快照未完成', errorType: 'data_quality' } : {}),
+      ...(blockingFailed.length ? { error: '部分账户净值快照未完成', errorType: 'data_quality' } : (replayQueueFailed ? { error: '净值历史重算队列存在未完成或失败项', errorType: 'internal' } : {})),
     };
     // 只是"目标日还没就绪"时不再每 60 分钟自行续跑：逆回购利率当日未发布（无账户失败），
     // 或账户现金收益等待的依赖未就绪（含 missing_repo_daily_rate），都交给编排器转
@@ -607,4 +621,310 @@ function isCashIncomeDependencyWait(failedAccounts,repoRates){
     &&waits.every(p=>['missing_repo_daily_rate','bond_interest_window_not_verified','dividend_window_not_verified','missing_hk_dividend_facts'].includes(p.reason))
     &&(repoRates?.ok!==false||repoRates?.failures?.length>0&&repoRates.failures.every(f=>f.code==='EMPTY_DATA'));
 }
-module.exports = { recordNavSnapshots, runNavSnapshotJob, cnDate, buildFxByDate, isCashIncomeDependencyWait, isRatePublicationWait, NAV_PUBLISH_DATASETS, fixedDelistedPrice, planAccountGaps, publishAccountPartitions, ACCOUNT_LOCAL_GAP_CODES };
+const navReplayRepository = require('../repositories/navReplayRepository');
+const { computeNavShadowComparison, processPendingReplayQueue } = require('./replayNav');
+
+// 2026-12-28 Item 09 + 2026-12-29 F-02：原净值 Runner 体系内的夜间只读核对模式（0 写入净值历史 / 0 联网外采）。
+// 对变更/受影响账户使用同一输入快照运行原完整算法与实际落库/增量算法逐日比对：
+// - 解除隔离必须同时满足：① 目标日 nav_snapshot 分区严格为 published + 非过期 + quality_status === 'passed'；
+//   ② 零差异且实际核对天数 > 0、无未覆盖日期且覆盖受影响隔离区间；③ 解除写入成功并回读确认；
+// - 任一正式字段存在差异或状态写库失败时立即阻断并保持/置入隔离，绝不吞掉状态写入异常；
+// - 超时持久保存进度检查点，重启接续。
+async function runNavReconcileJob({
+  targetDate = cnDate(new Date()),
+  fromDate = null,
+  timeBudgetMs = 240000,
+  compareFn = computeNavShadowComparison,
+  listAccountsFn = null,
+} = {}) {
+  const startedAt = Date.now();
+  const prevState = await navReplayRepository.readReconcileState(targetDate).catch(() => null);
+  const prevDiag = (prevState && prevState.diagnostics && typeof prevState.diagnostics === 'object') ? prevState.diagnostics : {};
+  const prevTimedOut = Boolean(prevState && prevState.status === 'partial' && prevDiag.timedOut === true);
+  const prevIncompleteIds = new Set(
+    prevState && prevState.status === 'partial' && Array.isArray(prevDiag.incompleteAccounts)
+      ? prevDiag.incompleteAccounts.map((item) => String((item && item.accountId) || '')).filter(Boolean)
+      : [],
+  );
+  const resumeAfterId = prevTimedOut ? prevState.last_account_id : null;
+  const accountRows = typeof listAccountsFn === 'function'
+    ? await listAccountsFn()
+    : ((await repository.select_accounts_1()).rows || []);
+  const sortedAccounts = accountRows
+    .slice()
+    .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+
+  let checkedCount = prevTimedOut ? Number(prevState.checked_count || 0) : 0;
+  let lastAccountId = resumeAfterId || null;
+  const mismatchAccounts = prevTimedOut && Array.isArray(prevState.mismatch_accounts)
+    ? [...prevState.mismatch_accounts]
+    : [];
+  const clearedAccounts = [];
+  const incompleteAccounts = [];
+  const writeErrors = [];
+  let timedOut = false;
+
+  // F-02：必须精确核验 targetDate 当日分区（禁止拿早日分区顶替、禁止缺失 quality_status 放行）
+  const readTargetPartitionStatus = async (executor = null) => {
+    try {
+      const dp = require('../services/datasetPartitions');
+      const queryFn = typeof executor === 'function'
+        ? executor
+        : (executor && typeof executor.query === 'function' ? executor.query.bind(executor) : undefined);
+      const part = typeof dp.getPartition === 'function'
+        ? await dp.getPartition('nav_snapshot', '', targetDate, queryFn)
+        : await dp.getLatestPublishedPartition('nav_snapshot', '');
+      const partKey = part && dp.dateText ? dp.dateText(part.partition_key) : (part && String(part.partition_key || '').slice(0, 10));
+      const partStatus = part && (part.status || 'published');
+      const qualityStatus = part && part.diagnostics && part.diagnostics.quality_status;
+      return Boolean(
+        part
+        && partKey === targetDate
+        && partStatus === 'published'
+        && !part.is_stale
+        && qualityStatus === 'passed'
+      );
+    } catch (_) {
+      return false;
+    }
+  };
+  let partitionPassed = await readTargetPartitionStatus();
+
+  // F-02 第二轮：计算区间内全部应核对 A 股交易日（仅对区间 [from, to] 做真实日期集合核对，防止只传端点或删中间日误解禁）
+  const requiredTradingDatesBetween = (startDay, endDay) => {
+    if (!startDay || !endDay || startDay > endDay) return [];
+    const { isCnTradingDate } = require('../services/marketState');
+    const out = [];
+    const cur = new Date(`${startDay}T00:00:00Z`);
+    const endMs = Date.parse(`${endDay}T00:00:00Z`);
+    let guard = 0;
+    while (cur.getTime() <= endMs && guard < 400) {
+      const d = cur.toISOString().slice(0, 10);
+      if (isCnTradingDate(d)) out.push(d);
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      guard += 1;
+    }
+    return out;
+  };
+
+  for (const account of sortedAccounts) {
+    const accountId = String(account.id || '');
+    // 2026-12-29 F-02 第三轮：只有上次确实超时才跳过已处理游标，且上次未完成的账户必须重新核对
+    if (resumeAfterId && accountId <= resumeAfterId && !prevIncompleteIds.has(accountId)) continue;
+    if (Date.now() - startedAt >= timeBudgetMs) {
+      timedOut = true;
+      break;
+    }
+    try {
+      const qRec = await navReplayRepository.readQuarantineRecord(accountId).catch(() => null);
+      const wasQuarantined = Boolean(qRec && qRec.quarantined === true);
+      const effectiveFromDate = (wasQuarantined && qRec.from_date && (!fromDate || qRec.from_date < fromDate))
+        ? qRec.from_date
+        : fromDate;
+
+      // F-02 第三轮：摘要读取失败必须置为 null 并严格 fail-closed，绝不得把无法证实的摘要当成未变化
+      const hasDigestFn = typeof navReplayRepository.readAccountNavDigest === 'function';
+      const preDigest = hasDigestFn
+        ? await navReplayRepository.readAccountNavDigest(account.username, account.account_name, targetDate).catch(() => null)
+        : null;
+
+      const cmp = await compareFn(account.username, account.account_name, { fromDate: effectiveFromDate, toDate: targetDate });
+      checkedCount += 1;
+      lastAccountId = accountId;
+      if (!cmp || !cmp.ok || (Array.isArray(cmp.mismatches) && cmp.mismatches.length > 0)) {
+        const alertScope = `nav_reconcile:${accountId}`;
+        const mismatches = (cmp && Array.isArray(cmp.mismatches)) ? cmp.mismatches : [];
+        try {
+          await navReplayRepository.setAccountQuarantine({
+            accountId,
+            username: account.username,
+            accountName: account.account_name,
+            fromDate: (cmp && cmp.fromDate) || effectiveFromDate || targetDate,
+            toDate: (cmp && cmp.toDate) || targetDate,
+            mismatchCount: Math.max(1, mismatches.length),
+            sampleDiffs: mismatches.slice(0, 10),
+            alertScope,
+            diagnostics: { checkedDays: cmp ? cmp.checkedDays : 0, targetDate },
+          });
+        } catch (writeErr) {
+          writeErrors.push({ accountId, op: 'setAccountQuarantine', error: writeErr && writeErr.message ? writeErr.message : String(writeErr) });
+        }
+        mismatchAccounts.push({
+          accountId,
+          alertScope,
+          mismatchCount: Math.max(1, mismatches.length),
+          fromDate: (cmp && cmp.fromDate) || null,
+          toDate: (cmp && cmp.toDate) || null,
+        });
+      } else if (wasQuarantined) {
+        // F-02 第三轮：严禁零覆盖/部分覆盖/只传端点/旧分区/缺质量/摘要不可读/并发输入变更/旧隔离代次解除隔离
+        const checkedDays = Number(cmp.checkedDays || 0);
+        const uncoveredCount = Array.isArray(cmp.uncoveredDates) ? cmp.uncoveredDates.length : 0;
+        const coveredDates = Array.isArray(cmp.coveredDates) ? cmp.coveredDates : [];
+        const coveredSet = new Set(coveredDates);
+        const expectedDates = Array.isArray(cmp.expectedDates) ? cmp.expectedDates : null;
+        const expectedAllCovered = !expectedDates || expectedDates.every((d) => coveredSet.has(d));
+        const requiredFrom = qRec.from_date || null;
+        const requiredTo = qRec.to_date || targetDate;
+        const requiredTradingDates = (requiredFrom && requiredTo && requiredFrom <= requiredTo)
+          ? requiredTradingDatesBetween(requiredFrom, requiredTo)
+          : [];
+        const tradingDaysCovered = requiredTradingDates.every((d) => coveredSet.has(d));
+        const fromCovered = !requiredFrom || (Boolean(cmp.fromDate) && cmp.fromDate <= requiredFrom && coveredSet.size > 0 && coveredSet.has(requiredFrom));
+        const toCovered = !requiredTo || (Boolean(cmp.toDate) && cmp.toDate >= requiredTo && coveredSet.size > 0 && coveredSet.has(requiredTo));
+        const rangeCovered = Boolean(
+          checkedDays > 0
+          && uncoveredCount === 0
+          && expectedAllCovered
+          && tradingDaysCovered
+          && fromCovered
+          && toCovered
+        );
+        const postDigest = hasDigestFn
+          ? await navReplayRepository.readAccountNavDigest(account.username, account.account_name, targetDate).catch(() => null)
+          : null;
+        // 严格 fail-closed：一旦提供了 readAccountNavDigest，前后摘要必须都非空且完全一致
+        const digestUnchanged = !hasDigestFn || Boolean(preDigest && postDigest && preDigest === postDigest);
+        const partitionStillPassed = partitionPassed && await readTargetPartitionStatus();
+        partitionPassed = partitionStillPassed;
+        if (!partitionStillPassed || !rangeCovered || !digestUnchanged) {
+          incompleteAccounts.push({
+            accountId,
+            reason: !partitionStillPassed
+              ? 'partition_not_passed'
+              : (!digestUnchanged ? (preDigest && postDigest ? 'input_changed_during_reconcile' : 'input_digest_unavailable') : 'coverage_incomplete'),
+            checkedDays,
+            uncoveredCount,
+            ...(requiredTradingDates.length && !tradingDaysCovered ? { missingTradingDates: requiredTradingDates.filter((d) => !coveredSet.has(d)).slice(0, 20) } : {}),
+          });
+        } else {
+          try {
+            if (typeof navReplayRepository.clearAccountQuarantineIfUnchanged === 'function' && hasDigestFn) {
+              const atomicRes = await navReplayRepository.clearAccountQuarantineIfUnchanged({
+                accountId,
+                username: account.username,
+                accountName: account.account_name,
+                targetDate,
+                expectedDigest: preDigest,
+                expectedUpdatedAtToken: qRec.updated_at_token || null,
+                expectedQuarantinedAtToken: qRec.quarantined_at_token || null,
+                diagnostics: {
+                  clearedOnDate: targetDate,
+                  checkedDays,
+                  coveredFromDate: cmp.fromDate || null,
+                  coveredToDate: cmp.toDate || null,
+                },
+                checkPartitionFn: (runner) => readTargetPartitionStatus(runner),
+              });
+              if (!atomicRes || !atomicRes.cleared) {
+                if (atomicRes && atomicRes.writeError) {
+                  writeErrors.push({ accountId, op: 'clearAccountQuarantine_readback', error: atomicRes.writeError });
+                } else {
+                  incompleteAccounts.push({
+                    accountId,
+                    reason: (atomicRes && atomicRes.reason) || 'quarantine_cas_conflict',
+                    checkedDays,
+                  });
+                }
+              } else {
+                clearedAccounts.push(accountId);
+              }
+            } else {
+              const clearedRow = await navReplayRepository.clearAccountQuarantine(accountId, {
+                clearedOnDate: targetDate,
+                checkedDays,
+                coveredFromDate: cmp.fromDate || null,
+                coveredToDate: cmp.toDate || null,
+                expectedUpdatedAtToken: qRec.updated_at_token || null,
+                expectedQuarantinedAtToken: qRec.quarantined_at_token || null,
+              });
+              if (!clearedRow) {
+                incompleteAccounts.push({
+                  accountId,
+                  reason: 'quarantine_cas_conflict',
+                  checkedDays,
+                });
+              } else {
+                const stillQuarantined = await navReplayRepository.isAccountQuarantined(accountId);
+                if (stillQuarantined !== false) {
+                  writeErrors.push({ accountId, op: 'clearAccountQuarantine_readback', error: '解除隔离回读未生效' });
+                } else {
+                  clearedAccounts.push(accountId);
+                }
+              }
+            }
+          } catch (writeErr) {
+            writeErrors.push({ accountId, op: 'clearAccountQuarantine', error: writeErr && writeErr.message ? writeErr.message : String(writeErr) });
+          }
+        }
+      } else if (
+        (Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0)
+        || (Number(cmp.checkedDays || 0) === 0 && Array.isArray(cmp.expectedDates) && cmp.expectedDates.length > 0)
+      ) {
+        incompleteAccounts.push({
+          accountId,
+          reason: Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0 ? 'uncovered_dates_present' : 'zero_days_checked_with_expected_dates',
+          checkedDays: Number(cmp.checkedDays || 0),
+          uncoveredCount: Array.isArray(cmp.uncoveredDates) ? cmp.uncoveredDates.length : 0,
+        });
+      }
+    } catch (err) {
+      lastAccountId = accountId;
+      mismatchAccounts.push({
+        accountId,
+        alertScope: `nav_reconcile:${accountId}`,
+        error: err && err.message ? err.message : String(err),
+      });
+    }
+  }
+
+  const hasFailure = mismatchAccounts.length > 0 || writeErrors.length > 0;
+  const hasIncomplete = incompleteAccounts.length > 0;
+  const finalStatus = (timedOut || hasIncomplete) && !hasFailure ? 'partial' : (hasFailure ? 'failed' : 'completed');
+  try {
+    await navReplayRepository.upsertReconcileState({
+      runDate: targetDate,
+      status: finalStatus,
+      lastAccountId,
+      checkedCount,
+      mismatchCount: mismatchAccounts.length,
+      mismatchAccounts,
+      diagnostics: { clearedAccounts, incompleteAccounts, writeErrors, timedOut, partitionPassed },
+    });
+  } catch (stateErr) {
+    writeErrors.push({ op: 'upsertReconcileState', error: stateErr && stateErr.message ? stateErr.message : String(stateErr) });
+  }
+
+  const finalFailed = mismatchAccounts.length > 0 || writeErrors.length > 0;
+  return {
+    ok: !timedOut && !finalFailed && !hasIncomplete,
+    mode: 'reconcile',
+    status: finalFailed ? 'failed' : ((timedOut || hasIncomplete) ? 'partial' : 'succeeded'),
+    targetDate,
+    checkedCount,
+    lastAccountId,
+    mismatchCount: mismatchAccounts.length,
+    mismatchAccounts,
+    clearedAccounts,
+    incompleteAccounts,
+    writeErrors,
+    partitionPassed,
+    timedOut,
+    externalCalls: 0,
+  };
+}
+
+module.exports = {
+  recordNavSnapshots,
+  runNavSnapshotJob,
+  runNavReconcileJob,
+  cnDate,
+  buildFxByDate,
+  isCashIncomeDependencyWait,
+  isRatePublicationWait,
+  NAV_PUBLISH_DATASETS,
+  fixedDelistedPrice,
+  planAccountGaps,
+  publishAccountPartitions,
+  ACCOUNT_LOCAL_GAP_CODES,
+};

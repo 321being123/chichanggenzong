@@ -19,7 +19,7 @@ const bondAnalysis = readServiceSource('convertibleBondAnalysis');
 const stockAnalysisJob = read('server/jobs/stockAnalysisRefresh.js');
 const stockJob = read('server/jobs/stockAnalysisRefresh.js');
 const slotService = read('server/services/jobScheduleSlots.js') + read('server/repositories/jobScheduleSlotsRepository.js');
-const adminUi = read('public/js/admin.js');
+const adminUi = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
 const pythonGuard = read('ipo-report/external_call_guard.py');
 const externalGuard = read('server/services/externalCallGuard.js');
 // 2026-11-02 N0：建库/清理抽到 server/test/lib/testDatabase.js，全量与单文件入口共用同一实现，

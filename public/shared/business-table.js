@@ -229,18 +229,30 @@
   function syncFloatingWidths(instance, table, head, scroll) {
     var floating = instance.headHost && instance.headHost.firstElementChild;
     if (!floating) return;
-    floating.style.width = table.getBoundingClientRect().width + 'px';
+    // 2026-12-28 Item 11：先批量读取布局几何，再批量写入样式，消除循环内 layout thrashing
+    var tableWidth = table.getBoundingClientRect().width;
+    var scrollWidth = scroll.scrollWidth;
     var sourceCells = head.querySelectorAll('th');
     var floatingCells = floating.querySelectorAll('th');
-    floatingCells.forEach(function (cell, index) {
-      if (!sourceCells[index]) return;
-      var width = sourceCells[index].getBoundingClientRect().width + 'px';
-      cell.style.width = width;
-      cell.style.minWidth = width;
-    });
-    applyFloatingLeafWidths(floating, measureHeaderLeafWidths(head));
+    var widths = [];
+    for (var i = 0; i < floatingCells.length; i++) {
+      widths.push(sourceCells[i] ? sourceCells[i].getBoundingClientRect().width : null);
+    }
+    var leafWidths = measureHeaderLeafWidths(head);
+    var widthKey = Math.round(tableWidth) + '|' + Math.round(scrollWidth) + '|' + leafWidths.map(function (w) { return Math.round(w * 10); }).join(',');
+    if (instance._lastWidthKey === widthKey) return;
+    instance._lastWidthKey = widthKey;
+
+    floating.style.width = tableWidth + 'px';
+    for (var j = 0; j < floatingCells.length; j++) {
+      if (widths[j] == null) continue;
+      var wText = widths[j] + 'px';
+      floatingCells[j].style.width = wText;
+      floatingCells[j].style.minWidth = wText;
+    }
+    applyFloatingLeafWidths(floating, leafWidths);
     var inner = instance.scrollHost && instance.scrollHost.querySelector('.biz-table-floating-scroll-inner');
-    if (inner) inner.style.width = scroll.scrollWidth + 'px';
+    if (inner) inner.style.width = scrollWidth + 'px';
   }
 
   function sync(instance) {
@@ -285,7 +297,6 @@
       instance.headHost.style.width = Math.max(0, Math.min(rect.width, window.innerWidth - rect.left)) + 'px';
       instance.headHost.style.height = height + 'px';
       var floating = instance.headHost.firstElementChild;
-      syncFloatingWidths(instance, table, head, scroll);
       floating.style.height = height + 'px';
       floating.style.transform = 'translateX(-' + scroll.scrollLeft + 'px)';
       var sourceIdentityCells = head.querySelectorAll('.biz-identity');
@@ -381,8 +392,64 @@
       if (!node.__bizTableInstance && !instances.some(function (item) { return item.root.contains(node); })) attach(node, { sticky: false, auto: true });
     });
   }
+  // 2026-12-28 Item 11：抽取确实等价的公共表格排序、筛选与导出映射辅助，业务 View 保留单元格与金融单位语义
+  function sortRows(rows, key, dir, getter) {
+    if (!Array.isArray(rows) || !key) return Array.isArray(rows) ? rows.slice() : [];
+    var asc = dir !== 'desc' && dir !== -1;
+    return rows.slice().sort(function (a, b) {
+      var va = typeof getter === 'function' ? getter(a, key) : (a && a[key]);
+      var vb = typeof getter === 'function' ? getter(b, key) : (b && b[key]);
+      var aNil = va == null || va === '' || (typeof va === 'number' && !Number.isFinite(va));
+      var bNil = vb == null || vb === '' || (typeof vb === 'number' && !Number.isFinite(vb));
+      if (aNil && bNil) return 0;
+      if (aNil) return 1;
+      if (bNil) return -1;
+      var na = Number(va), nb = Number(vb);
+      if (Number.isFinite(na) && Number.isFinite(nb) && typeof va !== 'boolean' && typeof vb !== 'boolean') {
+        return asc ? (na - nb) : (nb - na);
+      }
+      var sa = String(va), sb = String(vb);
+      return asc ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN');
+    });
+  }
+
+  function filterRows(rows, query, fields) {
+    if (!Array.isArray(rows)) return [];
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return rows.slice();
+    return rows.filter(function (row) {
+      if (!row || typeof row !== 'object') return false;
+      var list = Array.isArray(fields) && fields.length ? fields : Object.keys(row);
+      for (var i = 0; i < list.length; i++) {
+        var val = row[list[i]];
+        if (val != null && String(val).toLowerCase().indexOf(q) >= 0) return true;
+      }
+      return false;
+    });
+  }
+
+  function mapExportRows(rows, columns) {
+    if (!Array.isArray(rows) || !Array.isArray(columns)) return [];
+    return rows.map(function (row) {
+      var out = {};
+      for (var i = 0; i < columns.length; i++) {
+        var col = columns[i];
+        var val = typeof col.format === 'function' ? col.format(row) : (row ? row[col.key] : '');
+        out[col.label || col.key] = val == null ? '' : val;
+      }
+      return out;
+    });
+  }
+
   discover(document);
-  window.BusinessTable = { attach: attach, attachAll: attachAll, sync: scheduleSync };
+  window.BusinessTable = {
+    attach: attach,
+    attachAll: attachAll,
+    sync: scheduleSync,
+    sortRows: sortRows,
+    filterRows: filterRows,
+    mapExportRows: mapExportRows,
+  };
   window.addEventListener('scroll', scheduleSync, { passive: true });
   window.addEventListener('resize', scheduleSync);
   document.addEventListener('scroll', scheduleSync, true);

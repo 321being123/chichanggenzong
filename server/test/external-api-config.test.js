@@ -13,7 +13,11 @@ assert.strictEqual(svc.maskSecret(token), 'test***rned', '接口展示应只返�
 assert.strictEqual(svc.decryptSecret(''), '');
 
 const adminRoute = fs.readFileSync(path.join(__dirname, '..', 'routes', 'admin.js'), 'utf8');
-const adminUi = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'admin.js'), 'utf8');
+const adminUi = [
+  fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'admin.js'), 'utf8'),
+  fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'views', 'admin-jobs-view.js'), 'utf8'),
+  fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'views', 'admin-settings-content-view.js'), 'utf8'),
+].join('\n');
 assert.ok(adminRoute.includes("/settings/external-api/:provider/switch"), '后台应提供手动切换接口');
 assert.ok(adminRoute.includes("/settings/external-api/:provider/test"), '后台应提供外部 API 可用性测试接口');
 assert.ok(adminRoute.includes('external_apis: externalApis') || adminRoute.includes('out.external_apis = await getExternalApiSettings()'), '后台设置应返回外部 API 状态');

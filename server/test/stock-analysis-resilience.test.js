@@ -19,7 +19,8 @@ function test(name, fn) {
 console.log('--- 股票分析渲染健壮性与深链恢复 ---');
 
 const stockJs = fs.readFileSync(path.join(root, 'public', 'js', 'stock-analysis.js'), 'utf8');
-const indexHtml = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+const indexHtml = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(root, 'public', 'js', 'views', 'account-bootstrap.js'), 'utf8');
 
 // 截取 stockAnalysisRender 函数体（从定义到下一个顶层 function）
 const renderBody = (function () {

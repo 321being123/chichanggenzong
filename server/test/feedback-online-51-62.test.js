@@ -108,7 +108,7 @@ check('#60 股债分析刷新轮询与港股指标计算', () => {
 });
 
 check('#61 模拟股市隐藏代码列并用债券名称替代十年期国债', () => {
-  const crJs = read('public', 'js', 'classroom.js');
+  const crJs = read('public', 'js', 'views', 'classroom-teacher-view.js') + '\n' + read('public', 'js', 'classroom.js');
   const crRules = read('server', 'domain', 'classroomRules.js');
   assert.ok(crJs.includes('<thead><tr><th>行业</th><th>代号</th><th>真实名称</th><th>PE</th><th>PB</th><th>当轮涨跌</th></tr></thead>'), '教师行情明细不得显示 代码 列');
   assert.ok(!crRules.includes("alias: '十年期国债'"), '代号不得暴露 十年期国债');

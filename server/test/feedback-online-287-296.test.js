@@ -43,7 +43,9 @@ test('#296 后台左上角「存在小站·后台」是可点击链接，指向�
   assert.equal(brand.tagName, 'A', '品牌入口必须可点击跳转');
   assert.equal(brand.getAttribute('href'), '/', '必须指向前台首页');
   assert.ok(brand.textContent.includes('存在小站'), '保留品牌文案');
-  const css = fs.readFileSync(path.join(ROOT, 'public', 'shared', 'style.css'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public', 'shared', 'style.css'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(ROOT, 'public', 'css', 'admin-shell.css'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(ROOT, 'public', 'css', 'position-compare.css'), 'utf8');
   assert.ok(/\.admin-brand\s*\{[^}]*text-decoration:\s*none/.test(css), '链接样式不能带默认下划线');
 });
 

@@ -48,7 +48,7 @@ check('编辑器加载失败清理残留 DOM 并提供可点击重试按钮（#2
 
 check('导出 PDF 改走同源原生 @media print（零导出 iframe、零内联脚本）', () => {
   const safe = read('public/vendor/cunzaimarkdown/reader.iife.min.js');
-  const css = read('public/css/knowledge.css');
+  const css = read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   assert.ok(/printMarkdownArticle/.test(safe) && /\.print\(\)/.test(safe),
     'reader.iife.min.js 必须提供同源 printMarkdownArticle 打印导出');
   assert.ok(/@media print/.test(css) && /#md-print-stage/.test(css),

@@ -14,8 +14,8 @@ const view = fs.readFileSync(path.join(root, 'public', 'js', 'stock-selection.js
 const presenter = fs.readFileSync(path.join(root, 'public', 'js', 'presenters', 'stock-selection-presenter.js'), 'utf8');
 const apiClient = fs.readFileSync(path.join(root, 'public', 'js', 'api', 'stock-selection-api.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'public', 'css', 'stock-selection.css'), 'utf8');
-const service = fs.readFileSync(path.join(root, 'server', 'services', 'stockSelectionService.js'), 'utf8');
-const repository = fs.readFileSync(path.join(root, 'server', 'repositories', 'stockSelectionRepository.js'), 'utf8');
+const service = ['server/services/stockSelectionService.js', 'server/domain/stockSelectionFacts.js', 'server/application/stockSelection/inputAuditService.js', 'server/application/stockSelection/simulationAndSettingsService.js'].map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+const repository = ['server/repositories/stockSelectionRepository.js', 'server/repositories/stockSelection/hkSyncRepository.js', 'server/repositories/stockSelection/runPublishRepository.js', 'server/repositories/stockSelection/runQueryAndExtrasRepository.js', 'server/repositories/stockSelection/sqlPredicates.js'].map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
 const portfolio = fs.readFileSync(path.join(root, 'server', 'domain', 'stockSelectionPortfolio.js'), 'utf8');
 const migration = fs.readFileSync(path.join(root, 'server', 'db', 'migrations', 'era14StockSelectionUx.js'), 'utf8');
 const migrations = fs.readFileSync(path.join(root, 'server', 'db', 'migrations.js'), 'utf8');

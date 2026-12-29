@@ -34,7 +34,7 @@ eq(isDelistedSecurityName('退避三舍'), false, '名称含「退」但不是�
 eq(isDelistedSecurityName(''), false, '空名称不得误判');
 eq(isDelistedSecurityName(null), false, '无名称不得抛错');
 
-const service = read('server/services/stockSelectionService.js');
+const service = read('server/services/stockSelectionService.js') + '\n' + read('server/domain/stockSelectionFacts.js') + '\n' + read('server/application/stockSelection/inputAuditService.js') + '\n' + read('server/application/stockSelection/simulationAndSettingsService.js');
 const pureFn = service.match(/function isDelistedSecurityName\([\s\S]*?\n\}/);
 
 // 3. 接线守卫：过滤必须真的落在缺口审计上，并留下可查证据。
@@ -83,7 +83,7 @@ eq(shouldBlockUniverseDrift(null, undefined), false, '无漂移默认不阻断')
 eq(shouldBlockUniverseDrift(null, true), false, '无漂移放行也保持不阻断');
 
 // 4. 接线守卫：判定与放行必须真的连到实现，不能只留一个没被调用的纯函数。
-const service = read('server/services/stockSelectionService.js');
+const service = read('server/services/stockSelectionService.js') + '\n' + read('server/domain/stockSelectionFacts.js') + '\n' + read('server/application/stockSelection/inputAuditService.js') + '\n' + read('server/application/stockSelection/simulationAndSettingsService.js');
 ok(/shouldBlockUniverseDrift\(universeLoad\.evidence\.drift, input\.allowUniverseDrift\)/.test(service),
   '质量裁决必须调用该判定');
 ok(/computeSelection\(Object\.assign\(\{\}, input, \{ allowUniverseDrift: true \}\), tx\)/.test(service),
@@ -135,8 +135,14 @@ function serviceWithEmptyUniverse() {
     loadTtmInputs: async () => new Map(),
     saveInputGapQueue: async () => 1,
   });
-  const servicePath = require.resolve(SERVICE);
-  delete require.cache[servicePath];
+  for (const rel of [
+    SERVICE,
+    '../application/stockSelection/inputAuditService',
+    '../application/stockSelection/simulationAndSettingsService',
+    '../application/stockSelection/incrementalUpdate',
+  ]) {
+    try { delete require.cache[require.resolve(rel)]; } catch (_) {}
+  }
   return require(SERVICE);
 }
 
@@ -160,8 +166,8 @@ async function main() {
   await check('港股候选池按市场纳入，不再被交易所脏值清空', () => {
     const fs = require('fs');
     const path = require('path');
-    const source = fs.readFileSync(
-      path.join(__dirname, '..', 'repositories', 'stockSelectionRepository.js'), 'utf8');
+    const source = ['server/repositories/stockSelectionRepository.js', 'server/repositories/stockSelection/hkSyncRepository.js', 'server/repositories/stockSelection/runPublishRepository.js', 'server/repositories/stockSelection/runQueryAndExtrasRepository.js', 'server/repositories/stockSelection/sqlPredicates.js']
+      .map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n');
     assert.match(source, /AND \(i\.market = 'HK' OR i\.exchange_code = ANY\(\$3::text\[\]\)\)/);
   });
 

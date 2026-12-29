@@ -54,16 +54,32 @@ function httpStub(url, _options, callback) {
   return req;
 }
 async function run() {
-  const originalGet = https.get, originalQuery = pool.query;
+  const originalGet = https.get, originalQuery = pool.query, originalConnect = pool.connect;
   const originalFetch = global.fetch;
-  const db = await pool.connect();
+  const db = await originalConnect.call(pool);
   try {
     await db.query('BEGIN');
     let queue = Promise.resolve();
-    pool.query = (...args) => {
+    const runOnDb = (...args) => {
       const result = queue.then(() => db.query(...args));
       queue = result.catch(() => {});
       return result;
+    };
+    pool.query = runOnDb;
+    let spSeq = 0;
+    pool.connect = async () => {
+      const sp = `test_sp_${++spSeq}`;
+      let inTx = false;
+      return {
+        query: async (sql, params) => {
+          const upper = String(sql || '').trim().toUpperCase();
+          if (upper === 'BEGIN') { inTx = true; return runOnDb(`SAVEPOINT ${sp}`); }
+          if (upper === 'COMMIT') { inTx = false; return runOnDb(`RELEASE SAVEPOINT ${sp}`); }
+          if (upper === 'ROLLBACK') { if (!inTx) return { rows: [] }; inTx = false; return runOnDb(`ROLLBACK TO SAVEPOINT ${sp}`); }
+          return runOnDb(sql, params);
+        },
+        release: () => {},
+      };
     };
     https.get = httpStub;
     global.fetch = (url, ...rest) => {
@@ -150,7 +166,7 @@ async function run() {
     assert.equal(record(final).evidence.priceBasis, 'tencent_post_close_quote');
     console.log('PASS HK multi-source quotes, cache, A/H, index, close');
   } finally {
-    mock.timers.reset(); https.get = originalGet; global.fetch = originalFetch; pool.query = originalQuery;
+    mock.timers.reset(); https.get = originalGet; global.fetch = originalFetch; pool.query = originalQuery; pool.connect = originalConnect;
     await db.query('ROLLBACK'); db.release();
   }
 }

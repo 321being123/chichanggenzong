@@ -41,6 +41,7 @@ const HTML_ENTRIES = [
 // 容器内自行通过 closest('[data-act]') 局部消费的短动作名（已核实各自绑定了容器级 click 监听）
 const CONTAINER_DELEGATED_ACTIONS = new Map([
   ['public/js/admin.js', new Set(['status', 'del', 'toggle'])],
+  ['public/js/views/admin-settings-content-view.js', new Set(['status', 'del', 'toggle'])],
   ['public/js/knowledge.js', new Set(['edit', 'unpublish', 'publish', 'del'])],
 ]);
 

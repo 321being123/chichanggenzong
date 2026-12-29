@@ -540,11 +540,15 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
     refreshed = true;
   }
-  // 未确认汇率或缺汇率时不提交净值：由服务端估值完整性兜底，前端同步阻止并明确说明。
+  // 未确认汇率或估值明确不完整时不自动提交净值：避免确定性 409，前端明确提示缺口原因。
   var fxBlocked = hasHK && typeof data !== 'undefined' && data && (
     data.hkRateConfirmed === false
     || (data.valuation && data.valuation.complete === false
       && Array.isArray(data.valuation.reasonCodes) && data.valuation.reasonCodes.indexOf('fx_rate_fallback') >= 0));
+  var valuationBlocked = !fxBlocked && typeof data !== 'undefined' && data
+    && data.valuation && data.valuation.complete === false;
+  var valuationBlockReasons = valuationBlocked && Array.isArray(data.valuation.reasonCodes)
+    ? data.valuation.reasonCodes.join('、') : '';
   // 估值确认后先绘制持仓/统计/曲线，再把净值保存作为独立步骤执行，避免净值计算拖住界面更新。
   // renderAll 内部已负责 renderStats/renderReturnsChart；只有缺少总渲染入口的旧环境才回退单独调用，避免重复绘制。
   if (refreshed) {
@@ -558,6 +562,8 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   const failedCodes = codes.filter(c => fail > 0 && !validatedPriceQuotes.has(c) && !reusedCodes.has(c));
   if (fxBlocked) {
     showToast('行情已刷新；汇率未确认，今日净值暂不保存' + (data && data.hkRateUpdating ? '（汇率更新中）' : ''));
+  } else if (valuationBlocked) {
+    showToast('行情已刷新；估值基准不完整' + (valuationBlockReasons ? '（' + valuationBlockReasons + '）' : '') + '，今日净值暂不自动保存');
   } else if (failedCodes.length > 0 || reused > 0) {
     showToast('行情刷新: ' + ok + ' 只当日行情, ' + reused + ' 只旧价或日期未确认, ' + fail + ' 只未取得当日行情: ' +
       failedCodes.slice(0, 6).join(',') +
@@ -568,7 +574,7 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
       (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   }
   // 净值保存独立一步：结果只影响净值与业绩，不撤销已绘制的确认估值。
-  if (refreshed && typeof recordNav === 'function' && !fxBlocked) await recordNav();
+  if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) await recordNav();
 }
 
 /**
@@ -579,13 +585,50 @@ var _priceRefreshInFlight = null;
 var _priceRefreshScope = null;
 
 async function doRefresh(marketsToRefresh) {
-  if (_priceRefreshInFlight && isHoldingsRefreshScopeCurrent(_priceRefreshScope)) return _priceRefreshInFlight;
+  // 2026-12-28 Item 01 修复：loadHoldingsData 会替换 data 对象引用；
+  // 同一轮刷新期间按「同账户+同身份」合并重复点击，不能因 data 引用变化提前放行并发刷新与重复写净值。
+  if (_priceRefreshInFlight && isHoldingsRefreshScopeSameAccount(_priceRefreshScope)) return _priceRefreshInFlight;
   const scope = captureHoldingsRefreshScope();
+  const refreshStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  let perfReported = false;
+  const emitRefreshPerf = function (timings, outcome) {
+    if (perfReported) return;
+    perfReported = true;
+    if (typeof window !== 'undefined' && window.SiteTelemetry && typeof window.SiteTelemetry.trackPerf === 'function') {
+      window.SiteTelemetry.trackPerf('holdings_refresh', timings, {
+        page_key: 'holdings.dashboard',
+        module: 'holdings',
+        entry: 'refresh',
+        outcome: outcome,
+      });
+    }
+  };
   const run = refreshAllPrices(marketsToRefresh, scope);
   _priceRefreshScope = scope;
   _priceRefreshInFlight = run;
-  try { return await run; }
-  finally {
+  try {
+    const res = await run;
+    const doneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const elapsed = Math.max(0, doneAt - refreshStart);
+    if (res && res.ok && !res.stale && !res.valuationBlocked) {
+      emitRefreshPerf({ intent_to_fresh: elapsed }, 'ok');
+    } else if (res && res.stale) {
+      emitRefreshPerf({ request_to_response: elapsed }, 'aborted');
+    } else if (res && res.valuationBlocked) {
+      emitRefreshPerf({ request_to_response: elapsed }, 'stale');
+    } else {
+      emitRefreshPerf({ request_to_response: elapsed }, 'error');
+    }
+    return res;
+  } catch (err) {
+    const doneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const errMsg = String((err && err.message) || '').toLowerCase();
+    const errOutcome = (err && (err.aborted || err.name === 'AbortError'))
+      ? 'aborted'
+      : (err && (err.code === 'TIMEOUT' || err.name === 'TimeoutError' || /timeout|超时/.test(errMsg)) ? 'timeout' : 'error');
+    emitRefreshPerf({ request_to_response: Math.max(0, doneAt - refreshStart) }, errOutcome);
+    throw err;
+  } finally {
     if (_priceRefreshInFlight === run) { _priceRefreshInFlight = null; _priceRefreshScope = null; }
   }
 }

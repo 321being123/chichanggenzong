@@ -131,7 +131,8 @@ function switchMain(main, noPushState, bondSub) {
   var lazySection = { 'bond-safety': 'bond-safety', 'stock-analysis': 'stock-analysis',
     'stock-selection': 'stock-selection',
     'market-volatility': 'market-volatility', knowledge: 'knowledge', courses: 'courses', ipo: 'ipo',
-    feedback: 'feedback', 'position-compare': 'position-compare',
+    feedback: 'feedback', arbitrage: 'arbitrage', profile: 'profile',
+    'position-compare': 'position-compare',
     'holdings-review': 'holdings-review', holdings: 'holdings' }[main];
   var ready = (lazySection && window.LazySections) ? LazySections.ensureSection(lazySection) : Promise.resolve();
   return ready.then(function () {
@@ -170,15 +171,36 @@ function switchMain(main, noPushState, bondSub) {
       }
     }
     if (main === 'home') loadHomeDashboard();
+    if (main === 'holdings' && typeof initNav === 'function' && !window.__holdingsNavBound) {
+      window.__holdingsNavBound = true;
+      initNav();
+    }
+    if (main === 'holdings' && typeof renderAccountSelect === 'function') {
+      renderAccountSelect();
+    }
+    if (main === 'holdings' && username && typeof initAutoRefresh === 'function' && !window.__holdingsAutoRefreshBound) {
+      window.__holdingsAutoRefreshBound = true;
+      initAutoRefresh();
+    }
     if (main === 'holdings' && username && typeof doAutoRefresh === 'function') {
+      var holdingsEnterStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       if (window.HoldingsReview && typeof window.HoldingsReview.initHoldingsEntry === 'function') {
         window.HoldingsReview.initHoldingsEntry();
       }
-      var ready2 = (typeof window.ensureFullAccountData === 'function')
-        ? window.ensureFullAccountData()
-        : (window.accountDataReady || Promise.resolve());
+      // 2026-12-28 Item 05：持仓首屏优先接通精简 scope=holdings，不再强依赖整包 ensureFullAccountData
+      var ready2 = (typeof window.loadHoldingsData === 'function' && typeof currentAccount === 'string' && currentAccount)
+        ? window.loadHoldingsData(currentAccount)
+        : (typeof window.ensureFullAccountData === 'function'
+          ? window.ensureFullAccountData()
+          : (window.accountDataReady || Promise.resolve()));
       ready2.then(function () {
         if (typeof renderAll === 'function') renderAll();
+        if (window.SiteTelemetry && typeof window.SiteTelemetry.trackPerf === 'function') {
+          var trustedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          window.SiteTelemetry.trackPerf('holdings_enter', {
+            intent_to_trusted: Math.max(0, trustedAt - holdingsEnterStart),
+          }, { page_key: 'holdings.dashboard', module: 'holdings', entry: 'nav' });
+        }
         return doAutoRefresh();
       }).catch(function (e) { showToast('行情刷新失败: ' + (e.message || e)); });
     }
@@ -283,9 +305,10 @@ function openSecurityAnalysis(code, options) {
 
 // 从首页功能卡跳转到持仓管理指定二级页
 function goHoldings(page) {
-  switchMain('holdings');
-  const tab = document.querySelector('.sub-nav .nav-tab[data-page="' + page + '"]');
-  if (tab) tab.click();
+  return Promise.resolve(switchMain('holdings')).then(function () {
+    const tab = document.querySelector('.sub-nav .nav-tab[data-page="' + page + '"]');
+    if (tab) tab.click();
+  });
 }
 
 window.openSecurityAnalysis = openSecurityAnalysis;

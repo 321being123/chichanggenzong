@@ -507,7 +507,14 @@ async function main() {
       // 源码守卫：年度列表只允许在 annualFactsOf 内部构造一次。
       // 2026-11-08 生产事故就是「名次」和「年度异常」各造一份，登记只生效一路；
       // 按行检查抓不到旧写法（buildAnnualYears 在调用行上一行），所以按出现次数守。
-      const src = fs.readFileSync(pathMod.join(__dirname, '..', 'services', 'stockSelectionService.js'), 'utf8');
+      const src = [
+  'server/services/stockSelectionService.js',
+  'server/domain/stockSelectionFacts.js',
+  'server/application/stockSelection/incrementalUpdate.js',
+  'server/application/stockSelection/inputAuditService.js',
+  'server/application/stockSelection/realtimeCache.js',
+  'server/application/stockSelection/simulationAndSettingsService.js',
+].map((f) => fs.readFileSync(pathMod.join(__dirname, '..', '..', f), 'utf8')).join('\n');
       // 只统计「赋值调用」（= buildAnnualYears(...)），不把函数定义算进来。
       const rebuilds = (src.match(/=\s*buildAnnualYears\(/g) || []).length;
       assert.strictEqual(rebuilds, 1,

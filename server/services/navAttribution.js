@@ -1131,4 +1131,4 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   };
 }
 
-module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice };
+module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice };

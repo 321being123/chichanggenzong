@@ -23,6 +23,7 @@ const { resolveAmbiguousSecurity, detectCodeNameConflicts, explicitMarketOfHints
 const txControl = require('../repositories/transactionControl');
 const { heldQuantity } = require('../repositories/tradeLedgerRepository.js');
 const repository = require('../repositories/tradeLedgerRepository.js');
+const navReplayRepository = require('../repositories/navReplayRepository');
 
 // 业务错误（带 status，路由按 400/409 返回）
 function bizError(msg, status = 400) {
@@ -186,6 +187,16 @@ async function recomputeCash(client, username, accountName) {
 // dataset: 'trade' | 'position' | 'cashflow' | 'nav'（决定提升哪个数据集版本）
 async function markNavDirty(client, username, accountName, fromDate, dataset) {
   await repository.markAccountDataDirty({ username, accountName, fromDate, today: todayCN(), dataset }, client);
+  // 2026-12-28 Item 09：历史日账本变更同步合并最早影响日入持久化重算队列（SQL 全部留在仓储层）
+  const dirtyDate = fromDate && /^\d{4}-\d{2}-\d{2}/.test(String(fromDate)) ? String(fromDate).slice(0, 10) : null;
+  if (dirtyDate && dirtyDate < todayCN()) {
+    await navReplayRepository.enqueueEarliestReplayByAccountName({
+      username,
+      accountName,
+      earliestDate: dirtyDate,
+      reason: `ledger_${dataset || 'trade'}`,
+    }, client);
+  }
 }
 
 // 返回服务端最新账户结果（供前端直接刷新内存，方案阶段二第 8 条）

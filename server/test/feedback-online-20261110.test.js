@@ -21,7 +21,7 @@ function check(name, fn) {
 
 // ---------- #27 港股中文名 ----------
 check('#27 选股候选与组合都复用既有腾讯行情中文名', () => {
-  const repo = read('server/repositories/stockSelectionRepository.js');
+  const repo = ['server/repositories/stockSelectionRepository.js', 'server/repositories/stockSelection/hkSyncRepository.js', 'server/repositories/stockSelection/runPublishRepository.js', 'server/repositories/stockSelection/runQueryAndExtrasRepository.js', 'server/repositories/stockSelection/sqlPredicates.js'].map(read).join('\n');
   assert.ok(/const HK_NAME_FALLBACK = `[\s\S]*?market_quote_cache q/.test(repo), '候选/组合查询要有统一的中文名回退片段');
   assert.ok(/q\.source = 'tencent'/.test(repo), '只读取已落库的腾讯行情缓存，不在页面请求里回源');
   assert.ok((repo.match(/CASE WHEN c\.name ~ '\[一-龥\]' THEN c\.name/g) || []).length >= 3,
@@ -41,7 +41,7 @@ check('#28 三张对比表的表头与数据行都标记了列归属', () => {
 });
 
 check('#28 分色规则沉淀在共享样式并覆盖手机吸顶表头', () => {
-  const css = read('public/shared/style.css');
+  const css = read('public/shared/style.css') + '\n' + read('public/css/position-compare.css');
   assert.ok(/\.pc-table th\.pc-col-mine/.test(css) && /\.pc-table td\.pc-col-mine/.test(css), '「我的」表头与单元格都要着色');
   assert.ok(/\.pc-table th\.pc-col-bench/.test(css) && /\.pc-table td\.pc-col-bench/.test(css), '「标杆」表头与单元格都要着色');
   assert.ok(/\.biz-table-floating-head \.biz-table th\.pc-col-mine/.test(css)
@@ -103,7 +103,7 @@ check('#30/#52 到期感叹号三档使用高区分度颜色，强赎红不变',
 
 // ---------- #31 编辑器工具栏与粗体（已对齐 2026-12-05 Tiptap 工作台与 BUG-15 无损保真） ----------
 check('#31 编辑工具栏吸顶且避开一级导航', () => {
-  const css = read('public/css/knowledge.css');
+  const css = read('public/css/knowledge-editor.css') + '\n' + read('public/css/knowledge.css');
   const rule = css.match(/\.ks-studio-topbar\s*\{[^}]*\}/);
   assert.ok(rule, '缺少三栏工作台顶部工具栏规则 .ks-studio-topbar');
   assert.ok(/position:\s*sticky/.test(rule[0]), '工具栏必须吸顶，不能是 relative');

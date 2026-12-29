@@ -8,7 +8,11 @@ const index = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 const login = fs.readFileSync(path.join(root, 'public', 'login.html'), 'utf8');
 const dialog = fs.readFileSync(path.join(root, 'public', 'shared', 'dialog.js'), 'utf8');
 const pageFiles = ['index.html', 'login.html', 'admin.html', 'share-knowledge.html', 'ipo-report.html', 'bond-revision-motive.html'];
-const adminJs = fs.readFileSync(path.join(root, 'public', 'js', 'admin.js'), 'utf8');
+const adminJs = [
+  fs.readFileSync(path.join(root, 'public', 'js', 'admin.js'), 'utf8'),
+  fs.readFileSync(path.join(root, 'public', 'js', 'views', 'admin-jobs-view.js'), 'utf8'),
+  fs.readFileSync(path.join(root, 'public', 'js', 'views', 'admin-settings-content-view.js'), 'utf8'),
+].join('\n');
 const shareHtml = fs.readFileSync(path.join(root, 'server', 'views', 'share.html'), 'utf8');
 
 assert.ok(guard.includes('MutationObserver'), '自动填充守门器必须覆盖动态创建的输入框');

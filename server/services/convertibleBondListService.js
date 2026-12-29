@@ -10,6 +10,10 @@ const { getLatestCallStateMap } = require('./convertibleBondRedemptionService');
 const txControl = require('../repositories/transactionControl');
 const { fetchCoupons, fetchStockHistory, fetchUniverseRows } = require('../repositories/convertibleBondListServiceRepository.js');
 const repository = require('../repositories/convertibleBondListServiceRepository.js');
+const datasetRevisionRepository = require('../repositories/datasetRevisionRepository');
+const requestTiming = require('./requestTiming');
+const { publicReadCache, publishDatasetInvalidation } = require('../db/publicReadCache');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 const { recordQualityIssue } = require('./datasetCursors');
 const { normalizeBondRating } = require('../domain/bondRating');
 const {
@@ -27,6 +31,11 @@ const BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO = 0.8;
 const LIST_IGNORED_MISSING_FIELDS = new Set([
   'expected_put_payment_date', 'put_yield_pre_tax', 'put_yield_after_tax',
 ]);
+const BOND_LIST_DAILY_NS = 'bond_list:daily';
+const BOND_LIST_TABLE_NS = 'bond_list:table';
+
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.BOND_LIST_DAILY, [BOND_LIST_DAILY_NS, BOND_LIST_TABLE_NS]);
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.BOND_LIST_QUOTES, [BOND_LIST_TABLE_NS]);
 
 // F-08：逐只判断可转债行情时效：
 //   - 拒绝未来报价（quoteMs > nowMs + 60s）
@@ -428,6 +437,7 @@ async function buildDailyMetrics({ tradeDate = null, reason = 'scheduled' } = {}
         metric.expected_put_payment_date, metric.put_yield_pre_tax, metric.put_yield_after_tax, metric.double_low,
         metric.financial_period_end, metric.fund_report_date, metric.input_hash, metric.data_status, JSON.stringify(metric.diagnostics)], client);
     }
+    await datasetRevisionRepository.bumpRevision(DATASET_REVISION_KEYS.BOND_LIST_DAILY, { dataAsOf: date }, client).catch(() => {});
     await txControl.commit(client);
   } catch (error) {
     await txControl.rollback(client);
@@ -435,6 +445,7 @@ async function buildDailyMetrics({ tradeDate = null, reason = 'scheduled' } = {}
   } finally {
     client.release();
   }
+  await publishDatasetInvalidation([DATASET_REVISION_KEYS.BOND_LIST_DAILY], { dataAsOf: date }).catch(() => {});
   await recordLifecycleIssues(date);
   return { trade_date: date, count: metrics.length, reason, complete: metrics.filter(row => row.data_status === 'complete').length };
 }
@@ -463,53 +474,58 @@ async function resolveHistoricalMinMap(universe, metrics, date) {
   return histMinMap;
 }
 
-async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false, autoRefresh = false, now: nowInput = null } = {}) {
-  const [readablePartition, publishedDate] = await Promise.all([
-    tradeDate ? null : getLatestReadablePartition('bond_daily', 'CN'),
-    tradeDate ? null : latestPublishedTradeDate(),
-  ]);
-  const requestedDate = tradeDate || (readablePartition && safeDate(readablePartition.partition_key)) || await latestTradeDate();
-  const stale = !tradeDate && (!publishedDate || (requestedDate && publishedDate < requestedDate));
-  // 页面允许读取 partial_published；完整计算快照是否滞后单独由 stale 标记表达。
-  const date = requestedDate;
-  if (!date) return { trade_date: null, updated_at: null, count: 0, data: [] };
-  const [{ rows: metricRows }, safetyRatings, universe] = await Promise.all([
-    repository.select_analytics_convertible_bond_list_metrics_daily_1([date, FORMULA_VERSION]),
-    latestSafetyRatings(),
-    fetchUniverseRows(date).then(attachCallStates),
-  ]);
-  if (!universe.length) return { trade_date: date, partition_status: readablePartition && readablePartition.status || null, updated_at: null, count: 0, data: [] };
-  const metrics = new Map(metricRows.map(row => [String(row.instrument_id), row]));
-  const histMinMap = await resolveHistoricalMinMap(universe, metrics, date);
-  const now = nowInput ? new Date(nowInput) : new Date();
-  const shouldRefreshQuotes = refreshQuotes && !tradeDate;
-  const intraday = tradeDate
-    ? { rows: [], liveCount: 0, error: null, stockHistory: new Map(), couponMap: new Map() }
-    : await loadIntradayContext(universe, shouldRefreshQuotes, now, autoRefresh);
-  const intradayRows = new Map(intraday.rows.map(item => [String(item.row.instrument_id), item]));
-  const futureDatesByTradeDate = intraday.liveCount ? buildFutureDatesCache(universe) : new Map();
-  const q = String(query || '').trim().toLowerCase();
-  const max = Math.max(1, Math.min(1000, Number(limit) || 500));
-  let cnMarketState = null;
-  if (!tradeDate) {
-    try {
-      const { getMarketState, shanghaiDateTime } = require('./marketState');
-      const { businessDate, time } = shanghaiDateTime(now);
-      cnMarketState = await getMarketState({ market: 'CN', businessDate, time });
-    } catch (_) { cnMarketState = null; }
+async function readBondListDailyVersion(date) {
+  try {
+    const vector = await datasetRevisionRepository.readVersionVector({
+      revisionKeys: [DATASET_REVISION_KEYS.BOND_LIST_DAILY],
+      partitionSpecs: [
+        { datasetCode: 'bond_daily', scopeKey: 'CN' },
+        { datasetCode: 'bond_safety_snapshot', scopeKey: 'CN' },
+        { datasetCode: 'bond_redemption_events', scopeKey: 'CN' },
+        { datasetCode: 'bond_valuation', scopeKey: 'CN' },
+      ],
+    });
+    const rev = vector.revisions[DATASET_REVISION_KEYS.BOND_LIST_DAILY]?.revision || 0;
+    const parts = Object.entries(vector.partitions)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v.revision}:${v.status}:${v.dataAsOf}:${v.isStale ? 1 : 0}`)
+      .join(';');
+    const rfr = String(process.env.CB_RISK_FREE_RATE || '');
+    return `d:${date}|f:${FORMULA_VERSION}|rf:${rfr}|r:${rev}|p:${parts}`;
+  } catch (_) {
+    // PG 无法证明修订版本时禁用缓存，禁止返回虚假复用或假 304
+    return null;
   }
-  const data = universe.filter(row => {
-    if (!q) return true;
-    return [row.canonical_code, row.bond_short_name, row.instrument_name, row.stock_name, row.stock_code]
-      .some(value => String(value || '').toLowerCase().includes(q));
-  }).slice(0, max).map(row => {
-    const live = intradayRows.get(String(row.instrument_id));
+}
+
+function buildQuoteSnapshotFingerprint(intradayRows) {
+  const hash = crypto.createHash('sha1');
+  let liveCount = 0;
+  for (const item of intradayRows) {
+    if (!item.live) continue;
+    liveCount += 1;
+    hash.update([
+      item.row.instrument_id,
+      item.row.close ?? '',
+      item.row.stock_close ?? '',
+      item.bondQuote ? `${item.bondQuote.quote_time || ''}:${item.bondQuote.change ?? ''}` : '',
+      item.stockQuote ? `${item.stockQuote.quote_time || ''}:${item.stockQuote.change ?? ''}` : '',
+    ].join('|'));
+    hash.update('\n');
+  }
+  return `${liveCount}:${hash.digest('hex')}`;
+}
+
+function buildPublicTableRows({ universe, metrics, safetyRatings, histMinMap, intradayRows, stockHistory, couponMap, futureDatesByTradeDate, date }) {
+  const intradayById = new Map(intradayRows.map(item => [String(item.row.instrument_id), item]));
+  return universe.map(row => {
+    const live = intradayById.get(String(row.instrument_id));
     const sourceRow = live && live.live ? live.row : row;
     const calculated = live && live.live
       ? calculateRow(
         sourceRow,
-        intraday.stockHistory,
-        intraday.couponMap.get(String(row.instrument_id)) || [],
+        stockHistory,
+        couponMap.get(String(row.instrument_id)) || [],
         futureDatesByTradeDate.get(dateText(sourceRow.trade_date)) || null
       )
       : null;
@@ -539,83 +555,241 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
     const conversionPremium = numberOrNull(sourceRow.conversion_value) > 0 && numberOrNull(sourceRow.close) != null
       ? numberOrNull(sourceRow.close) / numberOrNull(sourceRow.conversion_value) - 1
       : numberOrNull(sourceRow.conversion_premium_pct) == null ? null : numberOrNull(sourceRow.conversion_premium_pct) / 100;
-    const quoteFreshness = classifyBondQuoteFreshness(live?.bondQuote || null, {
-      now,
-      marketState: cnMarketState,
-      hasDailyPrice: numberOrNull(row.close) != null,
-    });
+    const bondPrice = numberOrNull(sourceRow.close);
+    const hist = histMinMap.get(String(row.instrument_id));
+    const prevMinClose = hist && hist.prev_min_close != null ? Number(hist.prev_min_close) : null;
+    const historyDays = hist ? Number(hist.history_days || 0) : 0;
+    const hasSufficientHistory = historyDays >= 20 && prevMinClose != null && prevMinClose > 0;
+    const isHistoricalLow = Boolean(hasSufficientHistory && bondPrice != null && bondPrice > 0 && bondPrice < prevMinClose);
+    const historicalLowStatus = hasSufficientHistory ? (isHistoricalLow ? 'hit' : 'not_hit') : 'insufficient_history';
+    const searchText = [row.canonical_code, row.bond_short_name, row.instrument_name, row.stock_name, row.stock_code]
+      .map(value => String(value || '').toLowerCase())
+      .join('\u0001');
     return {
-      market_quote: live?.bondQuote || null,
-      stock_market_quote: live?.stockQuote || null,
-      quote_freshness: quoteFreshness.freshness,
-      quote_age_seconds: quoteFreshness.ageSeconds,
-      instrument_id: row.instrument_id, bond_code: bondCode && bondCode.split('.')[0], ts_code: bondCode,
-      bond_name: row.bond_short_name || row.instrument_name || bondCode,
-      price: numberOrNull(sourceRow.close), change_pct: liveBondChange != null
-        ? liveBondChange / 100 : rawPct == null ? null : rawPct / 100,
-      stock_name: row.stock_name || row.stk_short_name || '', stock_code: row.stock_code || '',
-      stock_price: numberOrNull(sourceRow.stock_close), stock_change_pct: stockChange, stock_pb: numberOrNull(row.stock_pb),
-      convert_price: numberOrNull(row.current_conv_price), conversion_value: numberOrNull(sourceRow.conversion_value),
-      conversion_premium: conversionPremium, bond_value: numberOrNull(row.bond_value),
-      bond_floor_premium: numberOrNull(row.bond_value) > 0 && numberOrNull(sourceRow.close) != null ? numberOrNull(sourceRow.close) / numberOrNull(row.bond_value) - 1 : null,
-      // 存量主档可能仍是 AAsti/AA+sti（反馈 #103）；展示与筛选统一用归一化评级，
-      // 否则「全部评级」下拉会出现 *sti 选项，且与 AA+/AA 筛选互不命中。
-      rating: normalizeBondRating(row.newest_rating || row.issue_rating) || null,
-      safety: safetyRatings.get(bondCode) || safetyRatings.get(bondCode && bondCode.split('.')[0]) || '未评级',
-      option_value: metric.theoretical_option_value == null ? null : Number(metric.theoretical_option_value),
-      theoretical_value: metric.theoretical_value == null ? null : Number(metric.theoretical_value),
-      theoretical_deviation: metric.theoretical_deviation_pct == null ? null : Number(metric.theoretical_deviation_pct),
-      stock_volatility: metric.stock_volatility == null ? null : Number(metric.stock_volatility),
-      call_trigger_price: row.call_trigger_price == null ? null : Number(row.call_trigger_price),
-      call_status: row.call_business_status || 'incomplete',
-      call_matched_days: row.call_matched_days == null ? null : Number(row.call_matched_days),
-      call_required_days: row.call_required_days == null ? null : Number(row.call_required_days),
-      call_remaining_days: row.call_remaining_days == null ? null : Number(row.call_remaining_days),
-      call_data_status: row.call_data_status || 'incomplete',
-      call_announcement_title: row.call_announcement_title || null,
-      bond_market_cap_ratio: metric.bond_market_cap_ratio == null ? null : Number(metric.bond_market_cap_ratio),
-      asset_liability_ratio: metric.asset_liability_ratio == null ? null : Number(metric.asset_liability_ratio),
-      fund_holding_ratio: metric.fund_holding_ratio == null ? null : Number(metric.fund_holding_ratio),
-      maturity_date: dateText(row.maturity_date), remaining_years: row.maturity_date ? remainingYears(row.maturity_date, new Date(`${date}T00:00:00+08:00`)) : null,
-      remain_size: row.remain_size == null ? null : Number(row.remain_size) / 100000000,
-      amount: row.raw_payload && numberOrNull(row.raw_payload.amount),
-      turnover_rate: metric.turnover_rate == null ? null : Number(metric.turnover_rate),
-      maturity_yield_pre_tax: maturityYield,
-      earliest_put_trigger_date: dateText(metric.earliest_put_trigger_date),
-      earliest_put_remaining_years: metric.earliest_put_remaining_years == null ? null : Number(metric.earliest_put_remaining_years),
-      expected_put_payment_date: dateText(metric.expected_put_payment_date),
-      put_yield_pre_tax: metric.put_yield_pre_tax == null ? null : Number(metric.put_yield_pre_tax),
-      put_yield_after_tax: metric.put_yield_after_tax == null ? null : Number(metric.put_yield_after_tax),
-      double_low: metric.double_low == null ? null : Number(metric.double_low),
-      financial_period_end: dateText(metric.financial_period_end), fund_report_date: dateText(metric.fund_report_date),
-      ...(() => {
-        const bondPrice = numberOrNull(sourceRow.close);
-        const hist = histMinMap.get(String(row.instrument_id));
-        const prevMinClose = hist && hist.prev_min_close != null ? Number(hist.prev_min_close) : null;
-        const historyDays = hist ? Number(hist.history_days || 0) : 0;
-        const hasSufficientHistory = historyDays >= 20 && prevMinClose != null && prevMinClose > 0;
-        const isHistoricalLow = Boolean(hasSufficientHistory && bondPrice != null && bondPrice > 0 && bondPrice < prevMinClose);
-        const historicalLowStatus = hasSufficientHistory ? (isHistoricalLow ? 'hit' : 'not_hit') : 'insufficient_history';
-        return {
-          prev_min_close: prevMinClose,
-          history_days: historyDays,
-          is_historical_low: isHistoricalLow,
-          historical_low_status: historicalLowStatus,
-        };
-      })(),
-      data_status: dataStatus, diagnostics,
+      _searchText: searchText,
+      _hasDailyPrice: numberOrNull(row.close) != null,
+      row: {
+        market_quote: live?.bondQuote || null,
+        stock_market_quote: live?.stockQuote || null,
+        instrument_id: row.instrument_id, bond_code: bondCode && bondCode.split('.')[0], ts_code: bondCode,
+        bond_name: row.bond_short_name || row.instrument_name || bondCode,
+        price: numberOrNull(sourceRow.close), change_pct: liveBondChange != null
+          ? liveBondChange / 100 : rawPct == null ? null : rawPct / 100,
+        stock_name: row.stock_name || row.stk_short_name || '', stock_code: row.stock_code || '',
+        stock_price: numberOrNull(sourceRow.stock_close), stock_change_pct: stockChange, stock_pb: numberOrNull(row.stock_pb),
+        convert_price: numberOrNull(row.current_conv_price), conversion_value: numberOrNull(sourceRow.conversion_value),
+        conversion_premium: conversionPremium, bond_value: numberOrNull(row.bond_value),
+        bond_floor_premium: numberOrNull(row.bond_value) > 0 && numberOrNull(sourceRow.close) != null ? numberOrNull(sourceRow.close) / numberOrNull(row.bond_value) - 1 : null,
+        rating: normalizeBondRating(row.newest_rating || row.issue_rating) || null,
+        safety: safetyRatings.get(bondCode) || safetyRatings.get(bondCode && bondCode.split('.')[0]) || '未评级',
+        option_value: metric.theoretical_option_value == null ? null : Number(metric.theoretical_option_value),
+        theoretical_value: metric.theoretical_value == null ? null : Number(metric.theoretical_value),
+        theoretical_deviation: metric.theoretical_deviation_pct == null ? null : Number(metric.theoretical_deviation_pct),
+        stock_volatility: metric.stock_volatility == null ? null : Number(metric.stock_volatility),
+        call_trigger_price: row.call_trigger_price == null ? null : Number(row.call_trigger_price),
+        call_status: row.call_business_status || 'incomplete',
+        call_matched_days: row.call_matched_days == null ? null : Number(row.call_matched_days),
+        call_required_days: row.call_required_days == null ? null : Number(row.call_required_days),
+        call_remaining_days: row.call_remaining_days == null ? null : Number(row.call_remaining_days),
+        call_data_status: row.call_data_status || 'incomplete',
+        call_announcement_title: row.call_announcement_title || null,
+        bond_market_cap_ratio: metric.bond_market_cap_ratio == null ? null : Number(metric.bond_market_cap_ratio),
+        asset_liability_ratio: metric.asset_liability_ratio == null ? null : Number(metric.asset_liability_ratio),
+        fund_holding_ratio: metric.fund_holding_ratio == null ? null : Number(metric.fund_holding_ratio),
+        maturity_date: dateText(row.maturity_date), remaining_years: row.maturity_date ? remainingYears(row.maturity_date, new Date(`${date}T00:00:00+08:00`)) : null,
+        remain_size: row.remain_size == null ? null : Number(row.remain_size) / 100000000,
+        amount: row.raw_payload && numberOrNull(row.raw_payload.amount),
+        turnover_rate: metric.turnover_rate == null ? null : Number(metric.turnover_rate),
+        maturity_yield_pre_tax: maturityYield,
+        earliest_put_trigger_date: dateText(metric.earliest_put_trigger_date),
+        earliest_put_remaining_years: metric.earliest_put_remaining_years == null ? null : Number(metric.earliest_put_remaining_years),
+        expected_put_payment_date: dateText(metric.expected_put_payment_date),
+        put_yield_pre_tax: metric.put_yield_pre_tax == null ? null : Number(metric.put_yield_pre_tax),
+        put_yield_after_tax: metric.put_yield_after_tax == null ? null : Number(metric.put_yield_after_tax),
+        double_low: metric.double_low == null ? null : Number(metric.double_low),
+        financial_period_end: dateText(metric.financial_period_end), fund_report_date: dateText(metric.fund_report_date),
+        prev_min_close: prevMinClose,
+        history_days: historyDays,
+        is_historical_low: isHistoricalLow,
+        historical_low_status: historicalLowStatus,
+        data_status: dataStatus, diagnostics,
+      },
     };
   });
-  const bondQuoteCount = intraday.rows.filter(item => item.bondQuote).length;
-  const freshnessCounts = { realtime: 0, lunch_last: 0, close: 0, delayed: 0, daily: 0, missing: 0 };
-  intraday.rows.forEach(item => {
-    const info = classifyBondQuoteFreshness(item.bondQuote || null, {
-      now,
-      marketState: cnMarketState,
-      hasDailyPrice: numberOrNull(item.row.close) != null,
-    });
-    freshnessCounts[info.freshness] = (freshnessCounts[info.freshness] || 0) + 1;
+}
+
+async function loadDailyBase(date, includeIntradayDeps, versionTag) {
+  const buildBase = async () => {
+    const [{ rows: metricRows }, safetyRatings, universe] = await Promise.all([
+      repository.select_analytics_convertible_bond_list_metrics_daily_1([date, FORMULA_VERSION]),
+      latestSafetyRatings(),
+      fetchUniverseRows(date).then(attachCallStates),
+    ]);
+    if (!universe.length) {
+      return {
+        universe: [],
+        metrics: new Map(),
+        safetyRatings,
+        histMinMap: new Map(),
+        stockHistory: new Map(),
+        couponMap: new Map(),
+        futureDatesByTradeDate: new Map(),
+        latestCalculatedAt: null,
+      };
+    }
+    const metrics = new Map(metricRows.map(row => [String(row.instrument_id), row]));
+    const histMinMap = await resolveHistoricalMinMap(universe, metrics, date);
+    let stockHistory = new Map();
+    let couponMap = new Map();
+    let futureDatesByTradeDate = new Map();
+    if (includeIntradayDeps) {
+      const stockIds = [...new Set(universe.map(row => row.stock_instrument_id).filter(Boolean))];
+      const bondIds = universe.map(row => row.instrument_id);
+      [stockHistory, couponMap] = await Promise.all([
+        fetchStockHistory(stockIds, universe[0].trade_date),
+        fetchCoupons(bondIds),
+      ]);
+      futureDatesByTradeDate = buildFutureDatesCache(universe);
+    }
+    const latestCalculatedAt = metricRows.reduce(
+      (maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate,
+      null,
+    );
+    return {
+      universe,
+      metrics,
+      safetyRatings,
+      histMinMap,
+      stockHistory,
+      couponMap,
+      futureDatesByTradeDate,
+      latestCalculatedAt,
+    };
+  };
+
+  if (!versionTag) {
+    return { value: await buildBase(), versionTag: null, cacheHit: false, versionDrifted: true };
+  }
+  return publicReadCache.getOrBuild({
+    namespace: BOND_LIST_DAILY_NS,
+    key: `${date}|${includeIntradayDeps ? 'intraday' : 'hist'}`,
+    versionTag,
+    // F-05：读后版本不可读时直接返回 null 触发 versionUnverified，绝不沿用旧 versionTag 伪装一致
+    readVersion: () => readBondListDailyVersion(date),
+    build: buildBase,
   });
+}
+
+function resetBondListCacheForTest() {
+  publicReadCache.invalidateNamespace(BOND_LIST_DAILY_NS);
+  publicReadCache.invalidateNamespace(BOND_LIST_TABLE_NS);
+}
+
+async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQuotes = false, autoRefresh = false, now: nowInput = null } = {}) {
+  const [readablePartition, publishedDate] = await requestTiming.measure('bondListVersion', () => Promise.all([
+    tradeDate ? null : getLatestReadablePartition('bond_daily', 'CN'),
+    tradeDate ? null : latestPublishedTradeDate(),
+  ]));
+  const requestedDate = tradeDate || (readablePartition && safeDate(readablePartition.partition_key)) || await latestTradeDate();
+  const stale = !tradeDate && (!publishedDate || (requestedDate && publishedDate < requestedDate));
+  // 页面允许读取 partial_published；完整计算快照是否滞后单独由 stale 标记表达。
+  const date = requestedDate;
+  if (!date) return { trade_date: null, updated_at: null, count: 0, data: [] };
+
+  const dailyVersion = await requestTiming.measure('bondListVersion', () => readBondListDailyVersion(date));
+  const dailyRes = await requestTiming.measure(
+    'bondListDailyBase',
+    () => loadDailyBase(date, !tradeDate, dailyVersion),
+  );
+  const dailyBase = dailyRes.value;
+  const verifiedDailyVersion = (!dailyRes.versionDrifted && dailyRes.versionTag) ? dailyRes.versionTag : null;
+  const { universe, metrics, safetyRatings, histMinMap, stockHistory, couponMap, futureDatesByTradeDate, latestCalculatedAt } = dailyBase;
+  if (!universe.length) {
+    return { trade_date: date, partition_status: readablePartition && readablePartition.status || null, updated_at: null, count: 0, data: [] };
+  }
+
+  const now = nowInput ? new Date(nowInput) : new Date();
+  const shouldRefreshQuotes = refreshQuotes && !tradeDate;
+  const intraday = await requestTiming.measure('bondListQuotes', async () => {
+    if (tradeDate) return { rows: [], liveCount: 0, error: null };
+    const codes = universe.flatMap(row => [row.canonical_code, row.stock_code]).filter(Boolean);
+    const quotes = await readBondQuoteSnapshot(codes, { refresh: shouldRefreshQuotes, auto: autoRefresh, now });
+    const liveRows = universe.map(row => withIntradayQuotes(row, quotes, now));
+    const liveCount = liveRows.filter(item => item.live).length;
+    return { rows: liveRows, liveCount, error: quotes.error || null };
+  });
+
+  // 同一日频版本 + 同一实时报价内容指纹共享全量公共行集（单飞合并，热命中 0 重复计算）
+  const quoteFingerprint = tradeDate ? 'hist' : buildQuoteSnapshotFingerprint(intraday.rows);
+  const { value: fullTableRows } = await requestTiming.measure('bondListTableBuild', async () => {
+    const buildRows = () => buildPublicTableRows({
+      universe, metrics, safetyRatings, histMinMap,
+      intradayRows: intraday.rows,
+      stockHistory, couponMap, futureDatesByTradeDate, date,
+    });
+    if (!verifiedDailyVersion) {
+      return { value: buildRows() };
+    }
+    return publicReadCache.getOrBuild({
+      namespace: BOND_LIST_TABLE_NS,
+      key: `${date}|${verifiedDailyVersion}|${quoteFingerprint}`,
+      versionTag: `${verifiedDailyVersion}|${quoteFingerprint}`,
+      bypassCache: false,
+      build: async () => buildRows(),
+    });
+  });
+
+  let cnMarketState = null;
+  if (!tradeDate) {
+    try {
+      const { getMarketState, shanghaiDateTime } = require('./marketState');
+      const { businessDate, time } = shanghaiDateTime(now);
+      cnMarketState = await getMarketState({ market: 'CN', businessDate, time });
+    } catch (_) { cnMarketState = null; }
+  }
+
+  const q = String(query || '').trim().toLowerCase();
+  const max = Math.max(1, Math.min(1000, Number(limit) || 500));
+
+  const { data, freshnessCounts, bondQuoteCount, quoteTimes, latestQuoteMs } = await requestTiming.measure('bondListFreshness', async () => {
+    const counts = { realtime: 0, lunch_last: 0, close: 0, delayed: 0, daily: 0, missing: 0 };
+    let bqCount = 0;
+    const qMsList = [];
+    const matched = [];
+    for (let i = 0; i < fullTableRows.length; i += 1) {
+      const entry = fullTableRows[i];
+      const bondQuote = entry.row.market_quote;
+      if (bondQuote) {
+        bqCount += 1;
+        const ms = Date.parse(bondQuote.quote_time);
+        if (Number.isFinite(ms) && ms <= now.getTime() + 60 * 1000) qMsList.push(ms);
+      }
+      const freshnessInfo = classifyBondQuoteFreshness(bondQuote || null, {
+        now,
+        marketState: cnMarketState,
+        hasDailyPrice: entry._hasDailyPrice,
+      });
+      if (!tradeDate) {
+        counts[freshnessInfo.freshness] = (counts[freshnessInfo.freshness] || 0) + 1;
+      }
+      if (matched.length < max && (!q || entry._searchText.includes(q))) {
+        matched.push({
+          ...entry.row,
+          quote_freshness: freshnessInfo.freshness,
+          quote_age_seconds: freshnessInfo.ageSeconds,
+        });
+      }
+    }
+    qMsList.sort((a, b) => a - b);
+    return {
+      data: matched,
+      freshnessCounts: counts,
+      bondQuoteCount: bqCount,
+      quoteTimes: qMsList.map(ms => new Date(ms).toISOString()),
+      latestQuoteMs: qMsList.length ? qMsList[qMsList.length - 1] : null,
+    };
+  });
+
   const totalCount = universe.length;
   const realtimeCount = freshnessCounts.realtime;
   const lunchLastCount = freshnessCounts.lunch_last;
@@ -623,15 +797,7 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   const delayedCount = freshnessCounts.delayed;
   const missingOrDailyCount = freshnessCounts.daily + freshnessCounts.missing;
   const validNowCount = realtimeCount + lunchLastCount + closeCount;
-  const latest = bondQuoteCount ? now.toISOString()
-    : metricRows.reduce((maxDate, row) => row.calculated_at && (!maxDate || row.calculated_at > maxDate) ? row.calculated_at : maxDate, null);
-  const quoteTimeMsList = intraday.rows.map(item => item.bondQuote)
-    .filter(Boolean)
-    .map(quote => Date.parse(quote.quote_time))
-    .filter(ms => Number.isFinite(ms) && ms <= now.getTime() + 60 * 1000)
-    .sort((a, b) => a - b);
-  const quoteTimes = quoteTimeMsList.map(ms => new Date(ms).toISOString());
-  const latestQuoteMs = quoteTimeMsList.length ? quoteTimeMsList[quoteTimeMsList.length - 1] : null;
+  const latest = bondQuoteCount ? now.toISOString() : latestCalculatedAt;
   const shouldAutoRefresh = !tradeDate && !shouldRefreshQuotes && shouldAutoRefreshBondQuotes({
     marketState: cnMarketState,
     now,
@@ -673,4 +839,4 @@ async function getBondList({ tradeDate = null, query = '', limit = 500, refreshQ
   };
 }
 
-module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO, classifyBondQuoteFreshness, shouldAutoRefreshBondQuotes, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList };
+module.exports = { FORMULA_VERSION, BOND_QUOTE_MAX_AGE_MS, BOND_QUOTE_FRESH_COVERAGE_MIN_RATIO, classifyBondQuoteFreshness, shouldAutoRefreshBondQuotes, latestTradeDate, latestPublishedTradeDate, latestReadableTradeDate, fetchUniverseRows, calculateRow, buildDailyMetrics, getBondList, resetBondListCacheForTest };

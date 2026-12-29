@@ -12,7 +12,7 @@ function boot(failUntil) {
   // failUntil：前 N 次注入失败，之后成功；用于模拟发版窗口内的短暂 404。
   const state = { attempts: 0, failUntil };
   const appended = [];
-  const tag = { getAttribute: () => 'js/feedback.js?v=0.8.4.20' };
+  const tag = { getAttribute: (name) => (name === 'src' ? 'js/feedback.js?v=0.8.4.20' : null) };
   const document = {
     head: {
       appendChild(el) {
@@ -23,8 +23,8 @@ function boot(failUntil) {
       }
     },
     createElement() { return { parentNode: null }; },
-    querySelectorAll() { return [tag]; },
-    querySelector() { return tag; },
+    querySelectorAll(sel) { return String(sel || '').includes('lazy-stylesheet') ? [] : [tag]; },
+    querySelector(sel) { return String(sel || '').includes('lazy-stylesheet') ? null : tag; },
     baseURI: BASE
   };
   const sandbox = { window: {}, document, Promise, Error, URL, console, setTimeout: (fn) => { fn(); return 0; } };
@@ -58,6 +58,65 @@ function boot(failUntil) {
   const once = boot(0);
   await Promise.all([once.lazy.ensureSection('feedback'), once.lazy.ensureSection('feedback')]);
   assert.strictEqual(once.state.attempts, 1, '同一脚本只注入一次');
+
+  // F-11：占位 <link rel="lazy-stylesheet"> 存在时，按文档声明位置 insertBefore，不因进入顺序反转 CSS 层叠
+  {
+    const nodes = [];
+    const makeAnchor = (section, href) => {
+      const node = {
+        section,
+        href,
+        rel: 'lazy-stylesheet',
+        parentNode: head,
+        getAttribute(name) {
+          if (name === 'href') return href;
+          if (name === 'rel') return 'lazy-stylesheet';
+          if (name === 'data-lazy-section') return section;
+          return null;
+        },
+      };
+      return node;
+    };
+    const head = {
+      appendChild(el) {
+        nodes.push(el);
+        el.parentNode = head;
+        if (el.onload) el.onload();
+      },
+      insertBefore(el, ref) {
+        const idx = nodes.indexOf(ref);
+        if (idx >= 0) nodes.splice(idx, 0, el);
+        else nodes.push(el);
+        el.parentNode = head;
+        if (el.onload) el.onload();
+      },
+    };
+    const ksAnchor = makeAnchor('knowledge', 'css/knowledge.css?v=1');
+    const keAnchor = makeAnchor('knowledge-editor', 'css/knowledge-editor.css?v=1');
+    nodes.push(ksAnchor, keAnchor);
+    const doc = {
+      head,
+      baseURI: BASE,
+      createElement() { return { parentNode: null }; },
+      querySelectorAll(sel) {
+        const m = String(sel || '').match(/~="([^"]+)"/);
+        if (!m || !String(sel).includes('lazy-stylesheet')) return [];
+        return nodes.filter((n) => n.rel === 'lazy-stylesheet' && n.section === m[1]);
+      },
+      querySelector(sel) { return doc.querySelectorAll(sel)[0] || null; },
+    };
+    const sb = { window: {}, document: doc, Promise, Error, URL, console, setTimeout: (fn) => { fn(); return 0; } };
+    vm.createContext(sb);
+    vm.runInContext(source, sb);
+    await sb.window.LazySections.ensureSection('knowledge-editor');
+    await sb.window.LazySections.ensureSection('knowledge');
+    const activeHrefs = nodes.filter((n) => n.rel === 'stylesheet').map((n) => n.href);
+    assert.deepStrictEqual(
+      activeHrefs,
+      [BASE + 'css/knowledge.css?v=1', BASE + 'css/knowledge-editor.css?v=1'],
+      '先加载 knowledge-editor 再加载 knowledge 时，样式层叠仍须保持 knowledge.css 在 knowledge-editor.css 之前'
+    );
+  }
 
   // 页面本身必须回源校验，否则旧页面会长期停留在旧版本号
   const appSource = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');

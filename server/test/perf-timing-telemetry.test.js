@@ -92,4 +92,142 @@ assert.strictEqual(optDom.window.SiteTelemetry.trackPerf('feedback_submit', { cl
   '用户退出统计后不得上报耗时');
 optDom.window.close();
 
-console.log('perf-timing: 事件白名单、档位边界、属性白名单与退出不上报通过');
+// D. 2026-12-28 Item 12：扩展流程与端到端分档阶段单源一致（analytics-catalog ↔ telemetry ↔ siteAnalytics）
+const newFlows = ['holdings_enter', 'nav_save', 'bond_list_load', 'indices_overview_load', 'stock_selection_screen', 'deeplink_open'];
+for (const flow of newFlows) {
+  const res = analytics.sanitizeEvent({
+    event_id: `perf-ext-${flow}`,
+    event_name: 'perf_timing',
+    page_key: 'holdings.dashboard',
+    properties: {
+      flow,
+      intent_to_trusted: '300_1000',
+      intent_to_fresh: '1000_3000',
+      intent_to_confirmed: '3000_10000',
+      account_name: 'secret_acct',
+      security_code: '600519.SH',
+    },
+  });
+  assert.ok(!res.error, `扩展流程 ${flow} 应被服务端接受: ${res.error}`);
+  assert.strictEqual(res.properties.flow, flow);
+  assert.strictEqual(res.properties.intent_to_trusted, '300_1000');
+  assert.strictEqual(res.properties.intent_to_fresh, '1000_3000');
+  assert.strictEqual(res.properties.intent_to_confirmed, '3000_10000');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(res.properties, 'account_name'), false, '不得保留账户名');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(res.properties, 'security_code'), false, '不得保留证券代码');
+}
+
+const dom2 = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/?main=holdings', runScripts: 'outside-only' });
+dom2.window.fetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+dom2.window.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'shared', 'analytics-catalog.js'), 'utf8'));
+dom2.window.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'shared', 'telemetry.js'), 'utf8'));
+const extProps = dom2.window.SiteTelemetry.buildPerfProperties('holdings_enter', {
+  intent_to_trusted: 420,
+  intent_to_fresh: 1500,
+  intent_to_confirmed: 3500,
+  raw_ms: 420,
+});
+assert.deepStrictEqual(JSON.parse(JSON.stringify(extProps)), {
+  flow: 'holdings_enter',
+  intent_to_trusted: '300_1000',
+  intent_to_fresh: '1000_3000',
+  intent_to_confirmed: '3000_10000',
+});
+dom2.window.close();
+
+// E. 2026-12-29 F-07：真实前端业务入口（bond-list / market-cycle-indices）端到端触发 trackPerf，
+// 确认单次操作只上报 1 次、落入白名单桶且经服务端 sanitizeEvent 校验通过、零私人字段。
+(async () => {
+  const recordedEvents = [];
+  const dom3 = new JSDOM('<!doctype html><body><div id="home-mvi-cards"></div></body>', {
+    url: 'https://example.test/?main=home',
+    runScripts: 'outside-only',
+  });
+  const w = dom3.window;
+  w.fetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  w.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'shared', 'analytics-catalog.js'), 'utf8'));
+  w.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'shared', 'telemetry.js'), 'utf8'));
+  const origTrackPerf = w.SiteTelemetry.trackPerf;
+  w.SiteTelemetry.trackPerf = (flow, timings, opts) => {
+    const props = origTrackPerf(flow, timings, opts);
+    if (props) recordedEvents.push({ flow, props: JSON.parse(JSON.stringify(props)), opts });
+    return props;
+  };
+  w.siteApi = {
+    createRequestScope: () => ({
+      run: async (fn) => ({ stale: false, result: await fn({}) }),
+    }),
+    get: async (url) => {
+      if (url.includes('/indices/overview')) return { ok: true, status: 200, payload: { asOfDate: '2026-12-29', indices: [] } };
+      if (url.includes('/bond-analysis/bonds')) return { ok: true, status: 200, payload: { trade_date: '2026-12-29', data: [] } };
+      return { ok: true, status: 200, payload: {} };
+    },
+  };
+  w.BOND_LIST_REFRESH_MS = 60000;
+  w.bondListSetRefreshButton = () => {};
+  w.bondListShowUpdated = () => {};
+  w.bondListApplyFilters = () => {};
+  w.bondListStartAutoRefresh = () => {};
+  w.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'presenters', 'market-cycle-indices-presenter.js'), 'utf8'));
+  w.eval(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'presenters', 'bond-list-presenter.js'), 'utf8'));
+
+  await w.loadMarketCycleIndices(true, { skipHistory: true });
+  await w.loadBondList(true, false, false);
+
+  assert.strictEqual(recordedEvents.filter((e) => e.flow === 'indices_overview_load').length, 1, '常见指数加载应精确上报 1 次');
+  assert.strictEqual(recordedEvents.filter((e) => e.flow === 'indices_overview_load')[0].props.outcome, 'ok');
+  assert.ok(recordedEvents.filter((e) => e.flow === 'indices_overview_load')[0].props.intent_to_trusted);
+  assert.strictEqual(recordedEvents.filter((e) => e.flow === 'bond_list_load').length, 1, '可转债列表加载应精确上报 1 次');
+
+  // F-07 第二轮：stale / 503 / timeout / abort / rejected 均精确上报 1 次且 stale 不计 intent_to_trusted
+  const cases = [
+    { name: 'stale', impl: async () => ({ ok: true, status: 200, payload: { asOfDate: '2026-12-28', stale: true, indices: [] } }), expected: 'stale', forbidTrusted: true },
+    { name: 'http503', impl: async () => ({ ok: false, status: 503, payload: {} }), expected: 'error', forbidTrusted: true },
+    { name: 'http403', impl: async () => ({ ok: false, status: 403, payload: {} }), expected: 'rejected', forbidTrusted: true },
+    { name: 'timeout', impl: async () => { const e = new Error('request timeout'); e.code = 'TIMEOUT'; throw e; }, expected: 'timeout', forbidTrusted: true },
+    { name: 'abort', impl: async () => { const e = new Error('aborted'); e.aborted = true; throw e; }, expected: 'aborted', forbidTrusted: true },
+  ];
+  for (const c of cases) {
+    const before = recordedEvents.length;
+    w.siteApi.get = c.impl;
+    await w.loadMarketCycleIndices(true, { skipHistory: true });
+    const added = recordedEvents.slice(before).filter((e) => e.flow === 'indices_overview_load');
+    assert.strictEqual(added.length, 1, `场景 ${c.name} 必须精确上报 1 次`);
+    assert.strictEqual(added[0].props.outcome, c.expected, `场景 ${c.name} outcome 应为 ${c.expected}`);
+    if (c.forbidTrusted) assert.strictEqual(added[0].props.intent_to_trusted, undefined, `场景 ${c.name} 不得上报 intent_to_trusted`);
+  }
+
+  // F-07 第二轮扩展：bond_list_load 同样覆盖 stale / http503 / http403 / timeout / abort，均精确上报 1 次且不误计 intent_to_trusted
+  w.bondListShowError = () => {};
+  const bondCases = [
+    { name: 'bond_stale', impl: async () => ({ ok: true, status: 200, payload: { trade_date: '2026-12-28', stale: true, data: [] } }), expected: 'stale', forbidTrusted: true },
+    { name: 'bond_http503', impl: async () => ({ ok: false, status: 503, payload: {} }), expected: 'error', forbidTrusted: true },
+    { name: 'bond_http403', impl: async () => ({ ok: false, status: 403, payload: {} }), expected: 'rejected', forbidTrusted: true },
+    { name: 'bond_timeout', impl: async () => { const e = new Error('request timeout'); e.code = 'TIMEOUT'; throw e; }, expected: 'timeout', forbidTrusted: true },
+    { name: 'bond_abort', impl: async () => { const e = new Error('aborted'); e.aborted = true; throw e; }, expected: 'aborted', forbidTrusted: true },
+  ];
+  for (const c of bondCases) {
+    const before = recordedEvents.length;
+    w.siteApi.get = c.impl;
+    await w.loadBondList(true, false, false);
+    const added = recordedEvents.slice(before).filter((e) => e.flow === 'bond_list_load');
+    assert.strictEqual(added.length, 1, `场景 ${c.name} 必须精确上报 1 次`);
+    assert.strictEqual(added[0].props.outcome, c.expected, `场景 ${c.name} outcome 应为 ${c.expected}`);
+    if (c.forbidTrusted) assert.strictEqual(added[0].props.intent_to_trusted, undefined, `场景 ${c.name} 不得上报 intent_to_trusted`);
+  }
+
+  for (const ev of recordedEvents) {
+    const sanitized = analytics.sanitizeEvent({
+      event_id: `f07-e2e-${ev.flow}-${ev.props.outcome || 'ok'}`,
+      event_name: 'perf_timing',
+      page_key: ev.opts.page_key || 'home',
+      properties: ev.props,
+    });
+    assert.ok(!sanitized.error, `业务入口上报事件 ${ev.flow}/${ev.props.outcome} 必须通过服务端校验: ${sanitized.error}`);
+  }
+  dom3.window.close();
+  console.log('perf-timing: 事件白名单、档位边界、属性白名单、Item 12 扩展流程、F-07 真实业务入口与退出不上报通过');
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : err);
+  process.exit(1);
+});

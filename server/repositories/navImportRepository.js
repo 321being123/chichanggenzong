@@ -1,4 +1,6 @@
 const { pool } = require('../db/connection');
+const { bumpRevision } = require('./datasetRevisionRepository');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 
 // 历史净值导入/回滚与账户设置的数据读写。
 // 业务判定（幂等、乐观锁、锚点选择、缺口校验）留在路由层，这里只执行语句。
@@ -24,13 +26,15 @@ async function updateAccountSettings({ username, accountName, patch = {} }, clie
 
 // 港币兑人民币：写入当天全局汇率
 async function upsertHkdCnyRate({ rate }, client = pool) {
-  return client.query(
+  const res = await client.query(
     `INSERT INTO market.fx_rates(base_currency,quote_currency,rate_date,source_id,rate,fetched_at)
            VALUES ('HKD','CNY',(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date,7,$1,now())
            ON CONFLICT (base_currency,quote_currency,rate_date)
            DO UPDATE SET source_id=7, rate=EXCLUDED.rate, fetched_at=EXCLUDED.fetched_at`,
     [rate],
   );
+  await bumpRevision(DATASET_REVISION_KEYS.HK_FX_RATE, {}, client).catch(() => {});
+  return res;
 }
 
 // 旧账户表的汇率回填（全表同一汇率）

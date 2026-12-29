@@ -59,7 +59,7 @@ assert.deepStrictEqual(directTransportCalls('window.adminFetchMe()'), ['adminFet
     if (url === '/api/admin/models') return { ok: true, payload: { list: [{ id: 'm1', name: '测试模型', model: 'local', apiUrl: 'https://example.com', enabled: true }] } };
     throw Error('unexpected request ' + url);
   }, request: async (url, options) => { calls.push(url); return { ok: true, payload: {} }; }, del: async url => ({ ok: false, payload: { error: 'no' } }), jsonHeaders: () => ({}) };
-  for (const file of ['utils.js', 'presenters/admin-presenter.js', 'admin.js']) {
+  for (const file of ['utils.js', 'presenters/admin-presenter.js', 'admin.js', 'views/admin-jobs-view.js', 'views/admin-settings-content-view.js']) {
     const script = w.document.createElement('script'); script.textContent = read(file); w.document.body.appendChild(script);
   }
   await tick(); await tick();

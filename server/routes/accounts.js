@@ -724,8 +724,70 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
     delete holdings.positionSnapshots;
     delete holdings.indexHistory;
     holdings.scope = 'holdings';
+    holdings.accountId = holdings.accountId || (req.accountMeta && req.accountMeta.id) || null;
     res.set('Cache-Control', 'private, no-cache');
     return res.json(holdings);
+  }
+  // 2026-12-28 Item 05：收益曲线按时间范围按需读取（不返回全量交易与持仓快照）
+  if (scope === 'returns') {
+    const full = await loadAccountData(req.session.user, name);
+    const range = String(req.query.range || 'all').toLowerCase();
+    const fromParam = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? String(req.query.from) : null;
+    const toParam = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to || '')) ? String(req.query.to) : null;
+    const daysMap = { '1m': 31, '3m': 93, '6m': 186, '1y': 366, '3y': 1096 };
+    let cutoff = fromParam;
+    if (!cutoff && daysMap[range]) {
+      const d = new Date();
+      d.setDate(d.getDate() - daysMap[range]);
+      cutoff = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(d);
+    }
+    const filterByRange = (arr) => (Array.isArray(arr) ? arr : []).filter((row) => {
+      const day = String(row && row.date || '').slice(0, 10);
+      if (cutoff && day && day < cutoff) return false;
+      if (toParam && day && day > toParam) return false;
+      return true;
+    });
+    res.set('Cache-Control', 'private, no-cache');
+    return res.json({
+      scope: 'returns',
+      accountId: full.accountId || (req.accountMeta && req.accountMeta.id) || null,
+      version: full.version,
+      posVersion: full.posVersion,
+      tradeVersion: full.tradeVersion,
+      navVersion: full.navVersion,
+      cashflowVersion: full.cashflowVersion,
+      range,
+      navHistory: filterByRange(full.navHistory),
+      performanceHistory: filterByRange(full.performanceHistory),
+      navReturnTotals: full.navReturnTotals || {},
+      indexHistory: filterByRange(full.indexHistory),
+      navAttribution: full.navAttribution || null,
+    });
+  }
+  // 2026-12-28 Item 05：交易与现金流按页按需读取
+  if (scope === 'trades') {
+    const full = await loadAccountData(req.session.user, name);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.max(1, Math.min(200, parseInt(req.query.pageSize, 10) || 50));
+    const allTrades = Array.isArray(full.trades) ? full.trades : [];
+    const total = allTrades.length;
+    const start = (page - 1) * pageSize;
+    res.set('Cache-Control', 'private, no-cache');
+    return res.json({
+      scope: 'trades',
+      accountId: full.accountId || (req.accountMeta && req.accountMeta.id) || null,
+      version: full.version,
+      posVersion: full.posVersion,
+      tradeVersion: full.tradeVersion,
+      navVersion: full.navVersion,
+      cashflowVersion: full.cashflowVersion,
+      page,
+      pageSize,
+      total,
+      hasMore: start + pageSize < total,
+      trades: allTrades.slice(start, start + pageSize),
+      cashFlows: Array.isArray(full.cashFlows) ? full.cashFlows : [],
+    });
   }
   const cacheOnly = String(req.query.cacheOnly || '') === '1';
   const { result, preloadedQuotes } = await loadAccountWithIntradayQuotes(req, name, loadAccountData, { cacheOnly });
@@ -737,7 +799,19 @@ router.get('/data/:name', requireLogin, asyncHandler(assertOwnership), asyncHand
 router.get('/nav/attribution/:name', requireLogin, asyncHandler(assertOwnership), asyncHandler(async (req, res) => {
   const name = req.params.name;
   const result = await loadAccountData(req.session.user, name);
-  res.json({ ok: true, attribution: result.navAttribution || { complete: false, reason: 'not_available' } });
+  res.set('Cache-Control', 'private, no-cache');
+  res.json({
+    ok: true,
+    accountId: result.accountId || (req.accountMeta && req.accountMeta.id) || null,
+    versions: {
+      version: result.version,
+      posVersion: result.posVersion,
+      tradeVersion: result.tradeVersion,
+      navVersion: result.navVersion,
+      cashflowVersion: result.cashflowVersion,
+    },
+    attribution: result.navAttribution || { complete: false, reason: 'not_available' },
+  });
 }));
 
 // ========== DATA-01 阶段二：快照导入专用接口（替代 PUT /api/data/:name?restore=true 整包写） ==========
@@ -1124,6 +1198,10 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
   const systemCalculated = req.body.calculationMode === 'system';
   if (systemCalculated && date !== todayCN()) return res.status(400).json({ error: '自动记录只能使用上海当日，历史日期由原后台Runner处理' });
   if (!systemCalculated && (!req.body.nav || isNaN(parseFloat(req.body.nav)))) return res.status(400).json({ error: '缺少有效净值' });
+  const receiptDelta = Boolean(
+    req.body.receiptDelta === true
+    || (req.body.receiptCapabilities && req.body.receiptCapabilities.delta === true)
+  );
   const rec = {
     calculationMode: systemCalculated ? 'system' : 'manual',
     date: date,
@@ -1133,33 +1211,36 @@ router.put('/nav/:date', requireLogin, asyncHandler(assertOwnership), requireVer
     hkRate: req.body.hkRate != null ? parseFloat(req.body.hkRate) : null,
     snapshot_at: null,
     receiptToken: typeof req.body.receiptToken === 'string' ? req.body.receiptToken : null,
+    receiptDelta,
   };
   try {
     // fromDate：编辑改日期时传旧日期，服务端事务内先删旧再写新（2026-08-04 阻断修复）
     // bumpVersion=true：前端主动保存净值，提升总版本（后台任务的 upsertNav 不提升）
     const saved = await upsertNav(username, accountName, rec, req.body.fromDate || null, req.query.version, true);
-    // 12.3 C 精简回执：只返回提交状态、正式日期、版本、估值完整性与必要差量，不生成完整账户响应；旧客户端默认行为不变。
+    // 12.3 C / 12.9 Item 06 精简回执：双方支持差量能力标识时仅返回目标日差量、受影响日期、版本与归因；
+    // 旧客户端不传 receiptDelta 时仍按原 compact / full 合同返回，零破坏兼容。
     if (req.body.receipt === 'compact') {
-      // F-11（第四轮）：回执直接使用保存事务内的快照；只有旧写入路径未提供时才回退查询。
-      // 绝不在提交后再独立查询，避免其他窗口/后台任务并发修改后把别人的版本号、净值行混进本次回执。
       const receipt = (saved && saved.receipt) || await readNavSaveReceipt(username, accountName, date);
       const info = saved && saved.savedNavInfo ? saved.savedNavInfo : null;
-      return res.json({
-        ok: true,
-        receipt: {
-          status: receipt.status || (saved && saved.skipped ? 'skipped_protected' : 'saved'),
-          date: receipt.date || date,
-          versions: receipt.versions,
-          row: receipt.row,
-          valuationComplete: info ? info.valuationComplete : null,
-          totalAssetComplete: info ? info.totalAssetComplete : null,
-          hkRate: info ? info.hkRate : null,
-          valuationAsOf: info ? info.valuationAsOf : null,
-          navAttribution: saved && saved.navAttribution ? saved.navAttribution : null,
-          performanceHistory: saved && saved.performanceHistory ? saved.performanceHistory : null,
-          navReturnTotals: saved && saved.navReturnTotals ? saved.navReturnTotals : null,
-        },
-      });
+      const baseReceipt = {
+        mode: receiptDelta ? 'delta' : 'compact',
+        calcPath: saved && saved.calcPath ? saved.calcPath : null,
+        affectedDates: [receipt.date || date],
+        status: receipt.status || (saved && saved.skipped ? 'skipped_protected' : 'saved'),
+        date: receipt.date || date,
+        versions: receipt.versions,
+        row: receipt.row,
+        valuationComplete: info ? info.valuationComplete : null,
+        totalAssetComplete: info ? info.totalAssetComplete : null,
+        hkRate: info ? info.hkRate : null,
+        valuationAsOf: info ? info.valuationAsOf : null,
+        navAttribution: saved && saved.navAttribution ? saved.navAttribution : null,
+      };
+      if (!receiptDelta) {
+        baseReceipt.performanceHistory = saved && saved.performanceHistory ? saved.performanceHistory : null;
+        baseReceipt.navReturnTotals = saved && saved.navReturnTotals ? saved.navReturnTotals : null;
+      }
+      return res.json({ ok: true, receipt: baseReceipt });
     }
     // 旧客户端：同步版本号 → 返回完整加载结果（含版本号）
     const result = await loadAccountData(username, accountName);

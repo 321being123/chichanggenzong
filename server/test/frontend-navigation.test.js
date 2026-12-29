@@ -7,6 +7,8 @@ const path = require('path');
 
 const root = path.join(__dirname, '..', '..');
 const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+const bootstrap = fs.readFileSync(path.join(root, 'public', 'js', 'views', 'account-bootstrap.js'), 'utf8');
+const htmlAndBoot = html + '\n' + bootstrap;
 const nav = fs.readFileSync(path.join(root, 'public', 'js', 'navigation.js'), 'utf8');
 const sess = fs.readFileSync(path.join(root, 'public', 'js', 'session.js'), 'utf8');
 const policy = fs.readFileSync(path.join(root, 'public', 'js', 'access-policy.js'), 'utf8');
@@ -51,16 +53,16 @@ ok(html.includes('ACCESS_POLICY.requiresLogin(main)') || nav.includes('ACCESS_PO
 ok(!/!username && \(main === 'holdings' \|\| main === 'profile'\)/.test(nav),
   'switchMain 不应再硬编码 holdings/profile 例外');
 
-// 3) 首次 URL 解析已统一复用矩阵，删除独立 publicMain
-ok(html.includes('ACCESS_POLICY.isPublic(requestedMain)'), 'URL 解析应改用 ACCESS_POLICY.isPublic');
-ok(!/var publicMain/.test(html), 'index.html 不应再保留独立 publicMain 变量');
-ok(!/publicMain\.includes/.test(html), 'index.html 不应再引用 publicMain');
+// 3) 首次 URL 解析已统一复用矩阵，删除独立 publicMain（Item 11 拆分后启动脚本位于 js/views/account-bootstrap.js）
+ok(htmlAndBoot.includes('ACCESS_POLICY.isPublic(requestedMain)'), 'URL 解析应改用 ACCESS_POLICY.isPublic');
+ok(!/var publicMain/.test(htmlAndBoot), 'index.html 不应再保留独立 publicMain 变量');
+ok(!/publicMain\.includes/.test(htmlAndBoot), 'index.html 不应再引用 publicMain');
 
 // 可转债子页初始化必须只加载当前 URL 对应的子页，避免上市列表首开重复请求安全性整表。
 ok(nav.includes('if (typeof initBondCycleSub === \'function\') initBondCycleSub();') &&
   !nav.includes('{ loadBondSafety(); if (typeof initBondCycleSub'),
   '进入可转债列表时不得额外加载安全性列表');
-ok(html.includes('initBondCycleSub 已按当前 URL 恢复可转债子页') && !html.includes('switchBondSub(requestedSub);'),
+ok(htmlAndBoot.includes('initBondCycleSub 已按当前 URL 恢复可转债子页') && !htmlAndBoot.includes('switchBondSub(requestedSub);'),
   '初始化后不得再次重复加载可转债子页');
 
 // 4) 所有导航入口（data-main）与页面容器（#main-）都必须在 allowedPages 中
@@ -149,9 +151,9 @@ ok(html.includes('id="stock-analysis-suggestions"') && html.includes('aria-autoc
 ok(html.includes('data-act="securityAnalysisSubmit"') && html.includes('data-act="securityAnalysisRefresh"'), '统一证券分析入口缺少提交/刷新回调');
 // 证券分析深链（main=stock-analysis&code=股票/转债）统一在 stock-analysis 恢复，
 // 该页已内置可转债内容区，不再改写到 bond-safety 子页。
-ok(/initialMain === 'stock-analysis'/.test(html) && /securityAnalysisSelect\(stockReqCode\)/.test(html),
+ok(/initialMain === 'stock-analysis'/.test(htmlAndBoot) && /securityAnalysisSelect\(stockReqCode\)/.test(htmlAndBoot),
   '股票与可转债深链应统一走 securityAnalysisSelect');
-ok(!html.includes("requestedMain = 'bond-safety'"), 'stock-analysis 转债深链不得再改写到 bond-safety');
+ok(!htmlAndBoot.includes("requestedMain = 'bond-safety'"), 'stock-analysis 转债深链不得再改写到 bond-safety');
 
 // ===== 反馈页子栏目使用全站二级标题导航（2026-10-25：去掉独立 FEEDBACK hero 卡片） =====
 ok(html.includes('class="bond-sub-nav fb-sub-nav"'), '反馈子栏目应复用全站二级标题导航 bond-sub-nav');
@@ -183,13 +185,15 @@ ok(/addEventListener\('mousedown'[\s\S]{0,300}?preventDefault/.test(uiActions),
     rel + ' 必须加载 shared/ui-actions.js，否则日期框统一交互不生效');
 });
 
-// ===== 筛选栏控件统一外观（2026-10-25 反馈：后台输入框/日期框走原生样式） =====
+// ===== 筛选栏控件统一外观（2026-10-25 反馈：后台输入框/日期框走原生样式；Item 11 拆分后后台样式位于 css/admin-shell.css） =====
 const styleCss = fs.readFileSync(path.join(root, 'public', 'shared', 'style.css'), 'utf8');
-ok(/\.filter-bar input:not\(\[type=checkbox\]\):not\(\[type=radio\]\)[\s\S]{0,500}?border-radius:\s*(?:7px|var\(--r-(?:sm|md)\))/.test(styleCss),
+const adminShellCss = fs.readFileSync(path.join(root, 'public', 'css', 'admin-shell.css'), 'utf8');
+const sharedAndAdminCss = styleCss + '\n' + adminShellCss;
+ok(/\.filter-bar input:not\(\[type=checkbox\]\):not\(\[type=radio\]\)[\s\S]{0,500}?border-radius:\s*(?:7px|var\(--r-(?:sm|md)\))/.test(sharedAndAdminCss),
   '后台筛选栏输入控件应统一为圆角规范');
-ok(/\.filter-bar select\s*\{[\s\S]{0,300}?height:\s*(?:var\(--btn-h-sm\)|28px|36px)/.test(styleCss),
+ok(/\.filter-bar select\s*\{[\s\S]{0,300}?height:\s*(?:var\(--btn-h-sm\)|28px|36px)/.test(sharedAndAdminCss),
   '后台筛选栏下拉框应与输入框及按钮同高');
-ok(/\.filter-bar[\s\S]{0,600}?input\[type="date"\][\s\S]{0,120}?width:\s*(?:140|150)px/.test(styleCss),
+ok(/\.filter-bar[\s\S]{0,600}?input\[type="date"\][\s\S]{0,120}?width:\s*(?:140|150)px/.test(sharedAndAdminCss),
   '后台筛选栏日期框应统一宽度');
 
 // ===== 站内通知：铃铛常驻 + 通知页三级子栏目 + 登录页保护（2026-10-25） =====

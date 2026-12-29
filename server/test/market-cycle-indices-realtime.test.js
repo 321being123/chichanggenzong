@@ -130,7 +130,7 @@ async function test(name, fn) {
     assert.ok(!hsi.closeSource);
   });
 
-  await test('休市 ETag 纳入缓存最后报价时间，开盘 ETag 按分钟滚动', async () => {
+  await test('休市 ETag 纳入缓存最后报价时间，开盘 ETag 按报价到期状态滚动且不受分钟桶无故击穿', async () => {
     currentStates = marketsShape(
       { status: 'closed', time: '00:20', businessDate: '2026-12-05' },
       { status: 'closed', time: '00:20', businessDate: '2026-12-05' },
@@ -143,7 +143,9 @@ async function test(name, fn) {
       { status: 'open', isTradingNow: true, time: '10:05', businessDate: '2026-12-04' },
       { status: 'closed', time: '10:05', businessDate: '2026-12-04' },
     );
-    assert.match(await svc.getWatermarkVersion(), /\|rt\|\d+\|/, '开盘后 ETag 必须进入实时分钟桶');
+    const openWm = await svc.getWatermarkVersion();
+    assert.match(openWm, /\|rt\|cn:1\|/, '开盘后 ETag 必须进入实时展示版本');
+    assert.match(openWm, /\|exp:\d+\|/, '实时缓存缺失/过期时应标记到期以触发一次受控刷新');
   });
 
   await test('发布功能验收探针：开盘无实时判 FUNC_FAIL，开盘有实时判 FUNC_OK，休市判 FUNC_CLOSED', async () => {

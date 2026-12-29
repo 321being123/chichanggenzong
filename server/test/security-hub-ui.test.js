@@ -24,7 +24,7 @@ async function run() {
   assert.ok(bvSrc.includes('data-act="bondValGotoStockAnalysis"'), 'bond-valuation.js 应使用 bondValGotoStockAnalysis');
 
   // 1.1) 可转债 stock-analysis 深链恢复：不得再被 !== 'bond' 拦截，统一走 securityAnalysisSelect
-  const indexHtml = readPublic('index.html');
+  const indexHtml = readPublic('index.html') + '\n' + readPublic('js/views/account-bootstrap.js');
   assert.ok(!/securityAnalysisKind\(stockReqCode\)\s*!==\s*'bond'/.test(indexHtml),
     'stock-analysis 深链不得再排除可转债');
   assert.ok(/securityAnalysisSelect\(stockReqCode\)/.test(indexHtml),

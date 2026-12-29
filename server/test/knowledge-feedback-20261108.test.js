@@ -39,7 +39,7 @@ check('#23 打开编辑器失败会重载编辑器懒加载段并显示可重试
 });
 
 check('#24 编辑器高度由外部 CSS 自适应、无底部空占位框', () => {
-  const css = read('public/css/knowledge.css');
+  const css = read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   const rule = css.match(/\.se-prosemirror \{[^}]*\}/);
   assert.ok(rule, '缺少 .se-prosemirror 样式');
   assert.ok(/height:\s*auto/.test(rule[0]), '编辑区高度必须自适应');

@@ -406,7 +406,7 @@ async function main() {
         html: adminHtml,
         fetch: bridgeFetch,
         styles: ['shared/style.css', 'css/admin.css'],
-        scripts: ['shared/core-date.js', 'js/utils.js', 'js/api/client.js', 'js/presenters/admin-presenter.js', 'js/admin.js'],
+        scripts: ['shared/core-date.js', 'js/utils.js', 'js/api/client.js', 'js/presenters/admin-presenter.js', 'js/admin.js', 'js/views/admin-jobs-view.js', 'js/views/admin-settings-content-view.js'],
         globals: {
           adminAuthHeader: () => ({}),
         },

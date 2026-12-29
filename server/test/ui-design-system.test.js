@@ -16,6 +16,7 @@ function check(name, fn) {
 }
 
 const styleCss = read('public/shared/style.css');
+const adminShellCss = read('public/css/admin-shell.css');
 const loginHtml = read('public/login.html');
 const loginCss = read('public/css/login.css');
 const indexHtml = read('public/index.html');
@@ -51,7 +52,7 @@ check('3. 浅色磨砂顶栏与浅色现代卡片页头（无深蓝紫渐变 her
 });
 
 check('4. 管理后台侧栏切换为浅色主题', () => {
-  const sidebarRule = styleCss.match(/\.admin-sidebar\s*\{[^}]*\}/);
+  const sidebarRule = adminShellCss.match(/\.admin-sidebar\s*\{[^}]*\}/);
   assert.ok(sidebarRule && sidebarRule[0].includes('var(--bg-surface)'), '.admin-sidebar 应使用浅色表面背景');
 });
 

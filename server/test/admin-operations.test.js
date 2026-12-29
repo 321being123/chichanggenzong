@@ -22,7 +22,7 @@ function readSrc(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
 (async () => {
   // ===== 静态断言（不依赖数据库）=====
   const adminHtmlSrc = readSrc('public/admin.html');
-  const adminJsSrc = readSrc('public/js/admin.js');
+  const adminJsSrc = readSrc('public/js/admin.js') + '\n' + readSrc('public/js/views/admin-jobs-view.js') + '\n' + readSrc('public/js/views/admin-settings-content-view.js');
   const adminPresenterSrc = readSrc('public/js/presenters/admin-presenter.js');
   const indexHtmlSrc = readSrc('public/index.html');
   const bondSafetyJsSrc = readSrc('public/js/bond-safety.js');

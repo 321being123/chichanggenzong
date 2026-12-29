@@ -169,7 +169,11 @@ router.post('/federal-funds/import', requirePermission('jobs.backfill'), upload.
 }));
 router.get('/indices/overview', asyncHandler(async (req, res) => {
   const version = await cycleIndices.getWatermarkVersion();
-  if (applyPublicCache(req, res, `indices-overview|${version}`)) return;
+  if (version && !String(version).startsWith('unverified:')) {
+    if (applyPublicCache(req, res, `indices-overview|${version}`)) return;
+  } else {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   res.json(await cycleIndices.getIndicesOverview());
 }));
 
@@ -180,8 +184,14 @@ router.post('/indices/refresh', asyncHandler(async (req, res) => {
 
 router.get('/indices/history', asyncHandler(async (req, res) => {
   const code = String(req.query.code || '000300.SH').trim();
-  const version = await cycleIndices.getWatermarkVersion();
-  if (applyPublicCache(req, res, `indices-history|${code}|${version}`)) return;
+  const version = typeof cycleIndices.getHistoryVersion === 'function'
+    ? await cycleIndices.getHistoryVersion()
+    : await cycleIndices.getWatermarkVersion();
+  if (version && !String(version).startsWith('unverified:')) {
+    if (applyPublicCache(req, res, `indices-history|${code}|${version}`)) return;
+  } else {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   const payload = await cycleIndices.getIndexHistory(code);
   if (!payload) return res.status(404).json({ error: '未知指数代码' });
   res.json(payload);

@@ -4,6 +4,28 @@
 const { tryClaimJob, releaseJob, startJobRun, finishJobRun } = require('../db');
 const { cnDate, validRate, upsertFxRate, syncLegacyAccountRates, getFxRate, getCurrentFxRate, getCurrentFxRateSnapshot } = require('../services/fxRate');
 const { getMarketState, shanghaiDateTime, isPotentialHkTradingTime } = require('../services/marketState');
+const requestTiming = require('../services/requestTiming');
+const { publishDatasetInvalidation } = require('../db/publicReadCache');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
+
+const REALTIME_REFRESH_STATUS = new Map();
+
+function getRealtimeRefreshStatus(shanghaiDay) {
+  const day = String(shanghaiDay || cnDate(new Date()));
+  return REALTIME_REFRESH_STATUS.get(day) || { status: 'idle', lastError: null, lastAttemptAt: null, lastSuccessAt: null };
+}
+
+function setRealtimeRefreshStatus(shanghaiDay, patch) {
+  const day = String(shanghaiDay || cnDate(new Date()));
+  const prev = REALTIME_REFRESH_STATUS.get(day) || { status: 'idle', lastError: null, lastAttemptAt: null, lastSuccessAt: null };
+  const next = { ...prev, ...patch };
+  REALTIME_REFRESH_STATUS.set(day, next);
+  if (REALTIME_REFRESH_STATUS.size > 14) {
+    const oldest = REALTIME_REFRESH_STATUS.keys().next().value;
+    if (oldest && oldest !== day) REALTIME_REFRESH_STATUS.delete(oldest);
+  }
+  return next;
+}
 const { openExternalCircuit, ExternalCallGuardError } = require('../services/externalCallGuard');
 const hkRateSource = require('../services/hkRateSource');
 const { syncRecentForeignRates } = require('../services/fxForeignRate');
@@ -96,40 +118,64 @@ async function isHkTradingTime(value = new Date(), { allowUnknown = false } = {}
   return Boolean(allowUnknown && state.status === 'unknown' && isPotentialHkTradingTime(businessDate, time));
 }
 
-async function persistHkRate(rate) {
+async function persistHkRate(rate, options = {}) {
+  const targetDate = options.rateDate || cnDate(new Date());
+  const fetchedAt = options.fetchedAt ? new Date(options.fetchedAt) : new Date();
+  const forceFinal = options.forceFinal === true;
   try {
-    await upsertFxRate(rate, { rateDate: cnDate(new Date()), sourceId: 7 });
-    const saved = await getCurrentFxRateSnapshot();
-    const count = await syncLegacyAccountRates(rate);
-    return { ok: true, rate, rateDate: saved && saved.rateDate, fetchedAt: saved && saved.fetchedAt, count };
+    const saved = await requestTiming.measure('fxPersist', async () => {
+      await upsertFxRate(rate, { rateDate: targetDate, sourceId: 7, fetchedAt, forceFinal });
+      return getCurrentFxRateSnapshot();
+    });
+    const count = await requestTiming.measure('fxLegacySync', () => syncLegacyAccountRates(saved && saved.rate ? saved.rate : rate));
+    await publishDatasetInvalidation([DATASET_REVISION_KEYS.HK_FX_RATE], { dataAsOf: targetDate }).catch(() => {});
+    return { ok: true, rate: saved && saved.rate ? saved.rate : rate, rateDate: saved && saved.rateDate, fetchedAt: saved && saved.fetchedAt, count };
   } catch (e) { throw structuredRateError(e, 'EXCHANGE_RATE_STORE_FAILED', 'database'); }
 }
 
 // 抓取最新汇率并更新所有账户（全量覆盖，幂等；抓取失败则不更新）
 // hk_rate_updated_at 记录真实汇率更新时间（迁移 039），不随持仓保存/公开状态修改而更新
-async function ensureHkRate({ force = false } = {}) {
+async function ensureHkRate({ force = false, forceFinal = false } = {}) {
   const snapshot = await getCurrentFxRateSnapshot();
   const fetchedAt = snapshot && snapshot.fetchedAt ? new Date(snapshot.fetchedAt).getTime() : NaN;
   const age = Date.now() - fetchedAt;
   if (!force && snapshot && Number.isFinite(fetchedAt) && age >= 0 && age < FRESH_RATE_MS) {
     return { ok: true, status: 'fresh', reason: 'fresh', rate: snapshot.rate, rateDate: snapshot.rateDate, fetchedAt: snapshot.fetchedAt, externalCalls: 0 };
   }
-  const rate = await fetchHkRate();
-  return persistHkRate(rate);
+  const requestDate = cnDate(new Date());
+  const rate = await requestTiming.measure('fxUpstream', () => fetchHkRate());
+  return persistHkRate(rate, { rateDate: requestDate, fetchedAt: new Date(), forceFinal });
 }
 
 // 盘中/收盘实时路径：同一自然日内 5 分钟内直接复用已落库快照，避免每个页面请求都打外部接口。
-async function ensureRealtimeHkRate({ force = false } = {}) {
+// 锁定发起时的上海业务日与抓取时刻，防止慢响应跨午夜写错日期或覆盖更新的收盘确认值。
+async function ensureRealtimeHkRate({ force = false, forceFinal = undefined, expectedDate = null } = {}) {
+  const isFinalWrite = forceFinal === undefined ? Boolean(force) : Boolean(forceFinal);
+  const requestDate = expectedDate || cnDate(new Date());
   const snapshot = await getCurrentFxRateSnapshot();
   const fetchedAt = snapshot && snapshot.fetchedAt ? new Date(snapshot.fetchedAt).getTime() : NaN;
   const age = Date.now() - fetchedAt;
-  const today = cnDate(new Date());
-  if (!force && snapshot && snapshot.rateDate === today && Number.isFinite(fetchedAt) && age >= 0 && age < REALTIME_RATE_MAX_AGE_MS) {
+  if (!force && snapshot && snapshot.rateDate === requestDate && Number.isFinite(fetchedAt) && age >= 0 && age < REALTIME_RATE_MAX_AGE_MS) {
     return { ok: true, status: 'fresh', reason: 'realtime_cache', rate: snapshot.rate, rateDate: snapshot.rateDate, fetchedAt: snapshot.fetchedAt, externalCalls: 0 };
   }
-  const rate = await fetchRealtimeHkRate();
-  const saved = await persistHkRate(rate);
-  return { ...saved, status: 'realtime', externalCalls: 1 };
+  setRealtimeRefreshStatus(requestDate, { status: 'updating', lastAttemptAt: new Date().toISOString() });
+  try {
+    const fetchStartedAt = new Date();
+    const rate = await requestTiming.measure('fxUpstream', () => fetchRealtimeHkRate());
+    // 若非收盘强制且请求期间已跨上海自然日，放弃落库避免晚到值污染新交易日
+    const nowDate = cnDate(new Date());
+    if (!isFinalWrite && nowDate !== requestDate) {
+      setRealtimeRefreshStatus(requestDate, { status: 'stale_cross_day', lastError: 'cross_day_discarded' });
+      const latest = await getCurrentFxRateSnapshot();
+      return { ok: true, status: 'discarded_cross_day', reason: 'cross_day', rate: latest && latest.rate, rateDate: latest && latest.rateDate, fetchedAt: latest && latest.fetchedAt, externalCalls: 1 };
+    }
+    const saved = await persistHkRate(rate, { rateDate: requestDate, fetchedAt: fetchStartedAt, forceFinal: isFinalWrite });
+    setRealtimeRefreshStatus(requestDate, { status: 'ok', lastError: null, lastSuccessAt: new Date().toISOString() });
+    return { ...saved, status: 'realtime', externalCalls: 1 };
+  } catch (err) {
+    setRealtimeRefreshStatus(requestDate, { status: 'failed', lastError: err && err.message ? String(err.message).slice(0, 120) : 'refresh_failed' });
+    throw err;
+  }
 }
 
 // 带幂等锁与执行记录的汇率任务；只有收盘调用才强制取当天最终值。
@@ -214,4 +260,6 @@ module.exports = {
   runHkRateJob,
   getCurrentFxRate,
   getCurrentFxRateSnapshot,
+  getRealtimeRefreshStatus,
+  REALTIME_RATE_MAX_AGE_MS,
 };

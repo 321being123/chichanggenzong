@@ -127,7 +127,11 @@ function expectedDetail(item) {
   checks += 2;
 
   // 四入口接线：分页、单股、轻量归档候选、个人测算写入都必须显式按需生成。
-  const source = fs.readFileSync(path.join(__dirname, '..', 'services', 'stockSelectionService.js'), 'utf8');
+  const source = [
+  'server/services/stockSelectionService.js',
+  'server/application/stockSelection/simulationAndSettingsService.js',
+  'server/application/stockSelection/inputAuditService.js',
+].map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n');
   const forEachCalls = (source.match(/forEach\(ensureRowDetail\)/g) || []).length;
   ok(forEachCalls >= 3, '实时分页、轻量归档候选、个人测算写入三处必须对当前页/入选行按需生成');
   ok(/ensureRowDetail\(row\)/.test(source), '实时单股详情必须对点开的 1 只按需生成');

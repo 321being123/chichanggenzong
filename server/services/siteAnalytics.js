@@ -28,10 +28,25 @@ const SERVER_ONLY_EVENTS = new Set(
 const PAGE_KEYS = new Set(Object.keys(Catalog.PAGES));
 const SAFE_VALUE_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 const BOT_UA_RE = /\b(bot|spider|crawler|curl|wget|python-requests|go-http-client|headlesschrome|playwright|puppeteer|lighthouse|uptime-kuma)\b/i;
-// 12.2 客户端相对耗时字段白名单（档位集合与前端 telemetry.perfBucket 保持一致，不存毫秒原值）。
-const PERF_TIMING_FLOWS = new Set(['feedback_submit', 'holdings_refresh']);
-const PERF_TIMING_STAGES = ['click_to_request', 'request_to_response', 'response_to_render', 'render_to_confirm'];
-const PERF_TIMING_BUCKETS = new Set(['0_100', '100_300', '300_1000', '1000_3000', '3000_10000', '10000_plus']);
+// 12.2 / 2026-12-28 Item 12 客户端相对耗时字段白名单（与 analytics-catalog.js / telemetry.js 共用单源目录，不存毫秒原值）。
+const PERF_TIMING_FLOWS = new Set(
+  (Catalog.PERF_TIMING && Array.isArray(Catalog.PERF_TIMING.flows))
+    ? Catalog.PERF_TIMING.flows
+    : ['feedback_submit', 'holdings_refresh', 'holdings_enter', 'nav_save', 'bond_list_load', 'indices_overview_load', 'stock_selection_screen', 'deeplink_open']
+);
+const PERF_TIMING_STAGES = (Catalog.PERF_TIMING && Array.isArray(Catalog.PERF_TIMING.stages))
+  ? Catalog.PERF_TIMING.stages.slice()
+  : ['click_to_request', 'request_to_response', 'response_to_render', 'render_to_confirm', 'intent_to_trusted', 'intent_to_fresh', 'intent_to_confirmed'];
+const PERF_TIMING_BUCKETS = new Set(
+  (Catalog.PERF_TIMING && Array.isArray(Catalog.PERF_TIMING.buckets))
+    ? Catalog.PERF_TIMING.buckets
+    : ['0_100', '100_300', '300_1000', '1000_3000', '3000_10000', '10000_plus']
+);
+const PERF_TIMING_OUTCOMES = new Set(
+  (Catalog.PERF_TIMING && Array.isArray(Catalog.PERF_TIMING.outcomes))
+    ? Catalog.PERF_TIMING.outcomes
+    : ['ok', 'stale', 'error', 'timeout', 'aborted', 'rejected']
+);
 
 const memoryCache = new Map();
 const appRuntimeBuckets = new Map();
@@ -334,12 +349,13 @@ function sanitizeProperties(eventName, input) {
     put('progress_mode', safeValue(source.progress_mode));
     if (['0', '1_10', '11_50', '51_200', '200_plus'].includes(source.count_bucket)) put('count_bucket', source.count_bucket);
   }
-  // 12.2 客户端相对耗时：只收白名单流程与档位，绝不保存毫秒原值或页面明细。
+  // 12.2 客户端相对耗时：只收白名单流程、档位与结果状态，绝不保存毫秒原值或页面明细。
   if (eventName === 'perf_timing') {
     if (PERF_TIMING_FLOWS.has(source.flow)) put('flow', source.flow);
     PERF_TIMING_STAGES.forEach((key) => {
       if (PERF_TIMING_BUCKETS.has(source[key])) put(key, source[key]);
     });
+    if (PERF_TIMING_OUTCOMES.has(source.outcome)) put('outcome', source.outcome);
   }
   if (Buffer.byteLength(JSON.stringify(output), 'utf8') > PROPERTY_MAX_BYTES) return null;
   return output;
@@ -377,7 +393,10 @@ function sanitizeEvent(raw, options = {}) {
       perfStageCount++;
     });
     if (perfInvalidStage) return { error: '耗时档位不合法' };
-    if (perfStageCount === 0) return { error: '耗时事件缺少有效档位' };
+    if (perfSource.outcome != null && perfSource.outcome !== '' && !PERF_TIMING_OUTCOMES.has(perfSource.outcome)) {
+      return { error: '耗时结果状态不合法' };
+    }
+    if (perfStageCount === 0 && !PERF_TIMING_OUTCOMES.has(perfSource.outcome)) return { error: '耗时事件缺少有效档位' };
   }
 
   const clientVer = boundedInteger(item.client_version || item.clientVersion, 1, 20) || 2;

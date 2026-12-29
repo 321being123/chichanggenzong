@@ -636,7 +636,7 @@ async function test(name, fn) {
   await test('#312/F-07 现役 adminPaintJobs 正确关联同批次等待共享行情与后续重试成功', async () => {
     const env = bootFrontendEnv({
       html: '<!DOCTYPE html><html><body><table><tbody id="jobs-tbody"></tbody><tbody id="jobs-slots-tbody"></tbody><tbody id="jobs-alerts-tbody"></tbody><tbody id="jobs-alert-history-tbody"></tbody></table><div id="job-worker-status"></div><div id="jobs-summary"></div></body></html>',
-      scripts: ['js/admin.js'],
+      scripts: ['js/admin.js', 'js/views/admin-jobs-view.js', 'js/views/admin-settings-content-view.js'],
       globals: { escapeHtml: s => String(s || ''), showToast: () => {}, checkAuth: async () => false },
     });
     env.window.adminPaintJobs([

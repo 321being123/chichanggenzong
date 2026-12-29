@@ -57,7 +57,7 @@ async function main() {
         + '<div class="hr-page"></div>'
         + '<div id="ipo-advice"></div>'
         + '</body></html>',
-      styles: ['shared/style.css', 'css/courses.css', 'css/knowledge.css', 'css/holdings-review.css'],
+      styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css', 'css/courses.css', 'css/knowledge.css', 'css/knowledge-editor.css', 'css/holdings-review.css'],
       scripts: ['js/ipo.js'],
       globals: {
         escapeHtml: (s) => String(s == null ? '' : s),
@@ -82,9 +82,9 @@ async function main() {
       // #248/#258 全站一级页面顶部 padding 统一为 var(--section-gap)（16px）
       assert.strictEqual(cs('#main-home .home-dashboard-shell > .home-section:first-child').marginTop, '0px', '#248 首页首模块顶距不得叠加 28px');
       const cssAll = [
-        fs.readFileSync(path.join(ROOT_DIR, 'public/shared/style.css'), 'utf8'),
+        fs.readFileSync(path.join(ROOT_DIR, 'public/shared/style.css'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT_DIR, 'public/css/admin-shell.css'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT_DIR, 'public/css/position-compare.css'), 'utf8'),
         fs.readFileSync(path.join(ROOT_DIR, 'public/css/courses.css'), 'utf8'),
-        fs.readFileSync(path.join(ROOT_DIR, 'public/css/knowledge.css'), 'utf8'),
+        fs.readFileSync(path.join(ROOT_DIR, 'public/css/knowledge.css'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT_DIR, 'public/css/knowledge-editor.css'), 'utf8'),
         fs.readFileSync(path.join(ROOT_DIR, 'public/css/holdings-review.css'), 'utf8'),
       ].join('\n');
       assert.match(cssAll, /#main-home,\s*#main-profile\s*\{[^}]*padding:\s*var\(--section-gap\)/, '#main-home/#main-profile 顶部留白应统一为 var(--section-gap)');

@@ -20,16 +20,32 @@ const ACCOUNT_SCOPED_TABLES = [
   'analytics.graham_strategy_settings',
   'analytics.market_cycle_strategy_settings',
   'event.stock_swap_settlements',
+  'ops.nav_replay_queue',
+  'ops.nav_reconcile_quarantine',
 ];
 
-// 核准纳入账户生命周期管理的 event schema 表（仅白名单表参与，不放开整个 event schema）。
+// 核准纳入账户生命周期管理的非 public/analytics schema 白名单表（仅白名单表参与，不放开整个 schema）。
 const APPROVED_EVENT_ACCOUNT_TABLES = [
   'event.stock_swap_settlements',
+  'ops.nav_replay_queue',
+  'ops.nav_reconcile_quarantine',
 ];
 
 // 各表默认操作策略；未单列时 public/analytics 业务表允许 rename/delete/audit，不留存。
 const TABLE_OPERATION_POLICIES = {
   'event.stock_swap_settlements': {
+    rename: true,
+    delete: false,
+    audit: true,
+    retainOnDelete: true,
+  },
+  'ops.nav_replay_queue': {
+    rename: true,
+    delete: true,
+    audit: true,
+    retainOnDelete: false,
+  },
+  'ops.nav_reconcile_quarantine': {
     rename: true,
     delete: false,
     audit: true,

@@ -1,4 +1,7 @@
 const { pool } = require('../db/connection');
+const { withTransaction } = require('../db/transaction');
+const { bumpRevision } = require('./datasetRevisionRepository');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 
 // 自 server/services/bondSafetyService.js 迁入的数据读写函数（只做标准事实读写，业务判定仍留在服务层）。
 
@@ -70,23 +73,29 @@ async function saveSnapshot(result, sourceUpdatedAt, reason, publicationStatus =
     if (cnt > maxCnt) { maxCnt = cnt; dominantLevel = level; }
   }
 
-  const { rows } = await pool.query(
-    `INSERT INTO bond_safety_snapshots
-       (source_updated_at, row_count, data, diagnostics, refresh_reason, dominant_risk_level, total_bonds_count,
-        publication_status, publication_reason, quality_gate)
-     VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8, $9, $10::jsonb)
-     RETURNING id, refreshed_at, source_updated_at, row_count, data, diagnostics, refresh_reason, dominant_risk_level,
-               total_bonds_count, publication_status, publication_reason, quality_gate`,
-    [sourceUpdatedAt || null, data.length, JSON.stringify(data), JSON.stringify(result.diagnostics), reason, dominantLevel, totalBonds,
-      publicationStatus, publicationStatus === 'published' ? '' : (qualityGate.failures || []).join('；'), JSON.stringify(qualityGate)]
-  );
-  // 只按 published 快照保留最近 30 份；拒绝记录不能挤掉可回退的有效数据。
-  await pool.query(
-    `DELETE FROM bond_safety_snapshots WHERE id NOT IN
-       (SELECT id FROM bond_safety_snapshots WHERE publication_status='published' ORDER BY id DESC LIMIT 30)
-       AND publication_status='published'`
-  );
-  return rows[0];
+  // 2026-12-29 F-05：快照写入、旧快照清理与版本推进必须在同一事务内原子提交，失败整体回滚不吞错
+  return withTransaction(async (runner) => {
+    const { rows } = await runner.query(
+      `INSERT INTO bond_safety_snapshots
+         (source_updated_at, row_count, data, diagnostics, refresh_reason, dominant_risk_level, total_bonds_count,
+          publication_status, publication_reason, quality_gate)
+       VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8, $9, $10::jsonb)
+       RETURNING id, refreshed_at, source_updated_at, row_count, data, diagnostics, refresh_reason, dominant_risk_level,
+                 total_bonds_count, publication_status, publication_reason, quality_gate`,
+      [sourceUpdatedAt || null, data.length, JSON.stringify(data), JSON.stringify(result.diagnostics), reason, dominantLevel, totalBonds,
+        publicationStatus, publicationStatus === 'published' ? '' : (qualityGate.failures || []).join('；'), JSON.stringify(qualityGate)]
+    );
+    // 只按 published 快照保留最近 30 份；拒绝记录不能挤掉可回退的有效数据。
+    await runner.query(
+      `DELETE FROM bond_safety_snapshots WHERE id NOT IN
+         (SELECT id FROM bond_safety_snapshots WHERE publication_status='published' ORDER BY id DESC LIMIT 30)
+         AND publication_status='published'`
+    );
+    if (publicationStatus === 'published') {
+      await bumpRevision(DATASET_REVISION_KEYS.BOND_LIST_DAILY, {}, runner);
+    }
+    return rows[0];
+  });
 }
 
 // 在市可转债代码（按统一视图状态、退市日、到期日与转股期过滤）

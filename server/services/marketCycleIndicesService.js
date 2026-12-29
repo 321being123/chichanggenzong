@@ -3,14 +3,24 @@
 const { MARKET_INDICES, MARKET_OVERVIEW_ITEMS, findMarketIndex } = require('../domain/marketIndexCatalog');
 const { buildIndexOverviewItem } = require('../domain/marketCycleIndices');
 const marketStrategyRepository = require('../repositories/marketStrategyRepository');
+const datasetRevisionRepository = require('../repositories/datasetRevisionRepository');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const marketState = require('./marketState');
+const requestTiming = require('./requestTiming');
+const { publicReadCache, publishDatasetInvalidation } = require('../db/publicReadCache');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 const CoreDate = require('../../public/shared/core-date.js');
 
 const STORAGE_CODES = MARKET_INDICES.map(item => item.storageCode);
 // 默认 15 分钟共享缓存（全站共用一份 market_quote_cache，最多每 15 分钟合并发 1 次请求）
 const DEFAULT_INDEX_REALTIME_TTL_MS = 15 * 60 * 1000;
 const MANUAL_REFRESH_COOLDOWN_MS = 60 * 1000;
+const INDICES_HISTORY_NS = 'common_indices:history_base';
+const INDICES_SINGLE_NS = 'common_indices:single_history';
+const INDICES_CATALOG_VERSION = 'v2';
+
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY, [INDICES_HISTORY_NS, INDICES_SINGLE_NS]);
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.COMMON_INDICES_CN10Y, [INDICES_HISTORY_NS, INDICES_SINGLE_NS]);
 
 let _lastManualRefreshAt = 0;
 
@@ -97,58 +107,124 @@ function latestCachedQuoteText(quoteMap) {
   return latest;
 }
 
-async function getWatermarkVersion() {
-  const [wm, yieldWm, states] = await Promise.all([
+function cloneIndexOverviewItem(item) {
+  if (!item) return item;
+  const periods = item.periods ? { ...item.periods } : item.periods;
+  if (periods && periods['1d']) periods['1d'] = { ...periods['1d'] };
+  return { ...item, periods };
+}
+
+async function getHistoryVersion() {
+  let revFailed = false;
+  let yieldFailed = false;
+  const [wm, yieldWm, revResult] = await Promise.all([
     marketStrategyRepository.readIndicesWatermark(STORAGE_CODES),
     typeof marketStrategyRepository.readChina10yYieldWatermark === 'function'
-      ? marketStrategyRepository.readChina10yYieldWatermark().catch(() => null)
+      ? marketStrategyRepository.readChina10yYieldWatermark().catch(() => { yieldFailed = true; return null; })
       : Promise.resolve(null),
-    getSafeMarketStates(),
+    datasetRevisionRepository.readRevisions([
+      DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY,
+      DATASET_REVISION_KEYS.COMMON_INDICES_CN10Y,
+    ]).catch(() => { revFailed = true; return null; }),
   ]);
-  const base = [
+  // F-05：修订号或关键水位不可验证时返回 null，禁止写入/复用可能错配的公共缓存。
+  if (revFailed || yieldFailed || !revResult || !revResult.map) return null;
+  const revMap = revResult.map;
+  const hRev = revMap.get(DATASET_REVISION_KEYS.COMMON_INDICES_HISTORY)?.revision || 0;
+  const yRev = revMap.get(DATASET_REVISION_KEYS.COMMON_INDICES_CN10Y)?.revision || 0;
+  return [
+    INDICES_CATALOG_VERSION,
+    `hr:${hRev}`,
+    `yr:${yRev}`,
     wm ? `${wm.latest_date || 'none'}|${wm.latest_ingested || 'none'}` : 'empty',
     yieldWm ? `y:${yieldWm.latest_date || 'none'}|${yieldWm.latest_ingested || 'none'}` : 'y:empty',
   ].join('|');
+}
+
+async function loadHistoricalOverviewBase() {
+  return requestTiming.measure('indicesHistoryBase', () => publicReadCache.getOrBuild({
+    namespace: INDICES_HISTORY_NS,
+    key: 'all',
+    readVersion: getHistoryVersion,
+    build: async () => {
+      const [rows, yieldRows] = await Promise.all([
+        marketStrategyRepository.readAllIndicesHistory(STORAGE_CODES),
+        typeof marketStrategyRepository.readChina10yYieldHistory === 'function'
+          ? marketStrategyRepository.readChina10yYieldHistory().catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      const byStorage = new Map();
+      for (const row of rows) {
+        if (!byStorage.has(row.index_code)) byStorage.set(row.index_code, []);
+        byStorage.get(row.index_code).push({
+          date: row.date,
+          close: row.close,
+          pe: row.pe,
+          pb: row.pb,
+        });
+      }
+      if (Array.isArray(yieldRows) && yieldRows.length) {
+        byStorage.set('CN10Y', yieldRows.map(row => ({
+          date: row.date,
+          close: row.close,
+          pe: null,
+          pb: null,
+        })));
+      }
+      const indices = MARKET_OVERVIEW_ITEMS.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
+      return { byStorage, indices };
+    },
+  }));
+}
+
+async function getWatermarkVersion() {
+  let quoteRevFailed = false;
+  const [base, states, quoteRevResult] = await Promise.all([
+    getHistoryVersion(),
+    getSafeMarketStates(),
+    datasetRevisionRepository.readRevisions([DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES])
+      .catch(() => { quoteRevFailed = true; return null; }),
+  ]);
+  const unverified = !base || quoteRevFailed || !quoteRevResult || !quoteRevResult.map;
+  const prefix = unverified ? `unverified:${Date.now()}:${Math.random().toString(36).slice(2, 8)}|` : '';
+  const safeBase = base || `${INDICES_CATALOG_VERSION}|hr:unknown|yr:unknown`;
+  const qRev = quoteRevResult && quoteRevResult.map
+    ? (quoteRevResult.map.get(DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES)?.revision || 0)
+    : 0;
   const cnOpen = isMarketOpenedToday(states.CN);
   const hkOpen = isMarketOpenedToday(states.HK);
+  const cachedMap = await readCachedIndexQuotes(MARKET_INDICES);
+  const cachedAt = latestCachedQuoteText(cachedMap) || 'none';
   if (!cnOpen && !hkOpen) {
-    // 休市版本纳入缓存最后报价时间：日终入库前用缓存收盘补位，缓存变化必须产生新 ETag。
-    const cachedAt = latestCachedQuoteText(await readCachedIndexQuotes(MARKET_INDICES)) || 'none';
-    return `${base}|closed|q:${cachedAt}`;
+    // 休市版本纳入缓存最后报价时间与修订号：日终入库前用缓存收盘补位，缓存变化产生新 ETag。
+    return `${prefix}${safeBase}|qr:${qRev}|closed|q:${cachedAt}`;
   }
-  // 当日开盘后，把实时缓存桶（按分钟）与手动刷新时间纳入水位，避免 304 锁死实时刷新
-  const minuteBucket = Math.floor(Date.now() / 60000);
-  return `${base}|rt|${minuteBucket}|${_lastManualRefreshAt}`;
+  // 2026-12-28 Item 03：响应验证前先判定 15 分钟共享实时报价是否到期，不再用每分钟桶无条件击穿 ETag。
+  const ttlMs = getIndexRealtimeTtlMs();
+  let expired = false;
+  for (const meta of MARKET_INDICES) {
+    const st = states[meta.market];
+    if (!isMarketOpenedToday(st) || !meta.tencentCode) continue;
+    const quote = pickQuoteForIndex(cachedMap, meta);
+    const fetchedMs = quote && quote.fetched_at ? new Date(quote.fetched_at).getTime() : NaN;
+    if (!quote || !Number.isFinite(fetchedMs) || (Date.now() - fetchedMs) >= ttlMs) {
+      expired = true;
+      break;
+    }
+  }
+  // 若实时缓存已到期，给出到期桶驱动一次受控刷新，未到期时在同一修订号与报价时间下稳定返回 304
+  const expiryToken = expired ? `exp:${Math.floor(Date.now() / 5000)}` : 'fresh';
+  return `${prefix}${safeBase}|rt|cn:${cnOpen ? 1 : 0}|hk:${hkOpen ? 1 : 0}|qr:${qRev}|q:${cachedAt}|${expiryToken}|${_lastManualRefreshAt}`;
 }
 
 async function getIndicesOverview(options = {}) {
   const forceRefresh = options.forceRefresh === true;
-  const [rows, yieldRows, states] = await Promise.all([
-    marketStrategyRepository.readAllIndicesHistory(STORAGE_CODES),
-    typeof marketStrategyRepository.readChina10yYieldHistory === 'function'
-      ? marketStrategyRepository.readChina10yYieldHistory().catch(() => [])
-      : Promise.resolve([]),
+  const [{ value: histBase }, states] = await Promise.all([
+    loadHistoricalOverviewBase(),
     getSafeMarketStates(),
   ]);
-  const byStorage = new Map();
-  for (const row of rows) {
-    if (!byStorage.has(row.index_code)) byStorage.set(row.index_code, []);
-    byStorage.get(row.index_code).push({
-      date: row.date,
-      close: row.close,
-      pe: row.pe,
-      pb: row.pb,
-    });
-  }
-  if (Array.isArray(yieldRows) && yieldRows.length) {
-    byStorage.set('CN10Y', yieldRows.map(row => ({
-      date: row.date,
-      close: row.close,
-      pe: null,
-      pb: null,
-    })));
-  }
-  const indices = MARKET_OVERVIEW_ITEMS.map(meta => buildIndexOverviewItem(meta, byStorage.get(meta.storageCode) || []));
+  const byStorage = histBase.byStorage;
+  const indices = histBase.indices.map(cloneIndexOverviewItem);
 
   // 休市市场：历史库尚未落最近交易日收盘时（周末/凌晨日终任务前），用缓存中更晚的收盘报价补位，零外采。
   const closedMetaIdx = [];
@@ -300,6 +376,7 @@ async function refreshIndicesRealtime() {
     };
   }
   _lastManualRefreshAt = now;
+  await publishDatasetInvalidation([DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES]).catch(() => {});
   const overview = await getIndicesOverview({ forceRefresh: true });
   return {
     ok: true,
@@ -311,35 +388,46 @@ async function refreshIndicesRealtime() {
 
 function resetRefreshCooldownForTest() {
   _lastManualRefreshAt = 0;
+  publicReadCache.invalidateNamespace(INDICES_HISTORY_NS);
+  publicReadCache.invalidateNamespace(INDICES_SINGLE_NS);
 }
 
 async function getIndexHistory(code) {
   const meta = findMarketIndex(code);
   if (!meta) return null;
-  const rows = meta.assetKind === 'sovereign_yield'
-    ? await marketStrategyRepository.readChina10yYieldHistory()
-    : await marketStrategyRepository.readIndexFullHistory(meta.storageCode);
-  return {
-    index: {
-      indexCode: meta.indexCode,
-      storageCode: meta.storageCode,
-      name: meta.name,
-      market: meta.market,
-      launchDate: meta.launchDate,
-      assetKind: meta.assetKind || 'index',
-      unit: meta.unit || '',
-      hasValuation: meta.hasValuation !== false,
+  const { value } = await publicReadCache.getOrBuild({
+    namespace: INDICES_SINGLE_NS,
+    key: meta.storageCode,
+    readVersion: getHistoryVersion,
+    build: async () => {
+      const rows = meta.assetKind === 'sovereign_yield'
+        ? await marketStrategyRepository.readChina10yYieldHistory()
+        : await marketStrategyRepository.readIndexFullHistory(meta.storageCode);
+      return {
+        index: {
+          indexCode: meta.indexCode,
+          storageCode: meta.storageCode,
+          name: meta.name,
+          market: meta.market,
+          launchDate: meta.launchDate,
+          assetKind: meta.assetKind || 'index',
+          unit: meta.unit || '',
+          hasValuation: meta.hasValuation !== false,
+        },
+        history: rows.map(r => ({
+          date: r.date,
+          close: r.close == null ? null : Number(r.close),
+          pe: r.pe == null ? null : Number(r.pe),
+          pb: r.pb == null ? null : Number(r.pb),
+        })),
+      };
     },
-    history: rows.map(r => ({
-      date: r.date,
-      close: r.close == null ? null : Number(r.close),
-      pe: r.pe == null ? null : Number(r.pe),
-      pb: r.pb == null ? null : Number(r.pb),
-    })),
-  };
+  });
+  return value;
 }
 
 module.exports = {
+  getHistoryVersion,
   getWatermarkVersion,
   getIndicesOverview,
   refreshIndicesRealtime,

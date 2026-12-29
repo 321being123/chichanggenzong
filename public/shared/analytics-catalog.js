@@ -595,6 +595,64 @@
     return { ok: errors.length === 0, errors: errors };
   }
 
+  // 2026-12-28 Item 12：前后端共用的分档性能遥测白名单（仅允许登记流程、阶段与分档，禁止原始毫秒/PII/账户与标的）
+  var PERF_TIMING = Object.freeze({
+    flows: Object.freeze([
+      'feedback_submit',
+      'holdings_refresh',
+      'holdings_enter',
+      'nav_save',
+      'bond_list_load',
+      'indices_overview_load',
+      'stock_selection_screen',
+      'deeplink_open',
+    ]),
+    stages: Object.freeze([
+      'click_to_request',
+      'request_to_response',
+      'response_to_render',
+      'render_to_confirm',
+      'intent_to_trusted',
+      'intent_to_fresh',
+      'intent_to_confirmed',
+    ]),
+    buckets: Object.freeze([
+      '0_100',
+      '100_300',
+      '300_1000',
+      '1000_3000',
+      '3000_10000',
+      '10000_plus',
+    ]),
+    outcomes: Object.freeze([
+      'ok',
+      'stale',
+      'error',
+      'timeout',
+      'aborted',
+      'rejected',
+    ]),
+    flowLabels: Object.freeze({
+      feedback_submit: '提交意见反馈',
+      holdings_refresh: '持仓行情刷新',
+      holdings_enter: '进入持仓首屏',
+      nav_save: '净值保存确认',
+      bond_list_load: '可转债列表加载',
+      indices_overview_load: '常见指数加载',
+      stock_selection_screen: '股票筛选查询',
+      deeplink_open: '深链直达首屏',
+    }),
+    stageLabels: Object.freeze({
+      click_to_request: '点击到发请求',
+      request_to_response: '请求到响应',
+      response_to_render: '响应到渲染',
+      render_to_confirm: '渲染到确认',
+      intent_to_trusted: '意图到首份可信结果',
+      intent_to_fresh: '意图到本轮新估值',
+      intent_to_confirmed: '意图到净值提交确认',
+    }),
+  });
+
   return {
     CATALOG_VERSION: CATALOG_VERSION,
     WHO_SITE_FEATURE_KEY: WHO_SITE_FEATURE_KEY,
@@ -605,6 +663,7 @@
     ACTIONS: ACTIONS,
     FUNNELS: FUNNELS,
     LABELS: LABELS,
+    PERF_TIMING: PERF_TIMING,
     resolvePageKey: resolvePageKey,
     resolveFeatureForPage: resolveFeatureForPage,
     resolveAction: resolveAction,

@@ -1,4 +1,9 @@
 const { pool } = require('../db/connection');
+const { withTransaction } = require('../db/transaction');
+const { bumpRevision } = require('./datasetRevisionRepository');
+const { enqueueHistoricalFxReplay } = require('./navReplayRepository');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
+const CoreDate = require('../../public/shared/core-date.js');
 
 // 港币兑人民币汇率事实读写：唯一落库来源，按抓取时间取最新版本。
 
@@ -26,14 +31,38 @@ async function readLatestRateUpTo(date, client = pool) {
   return rows[0] || null;
 }
 
-async function upsertRate({ rateDate, sourceId, rate }, client = pool) {
-  await client.query(
-    `INSERT INTO market.fx_rates(base_currency,quote_currency,rate_date,source_id,rate,fetched_at)
-     VALUES ('HKD','CNY',$1,$2,$3,now())
-     ON CONFLICT (base_currency,quote_currency,rate_date)
-     DO UPDATE SET source_id=EXCLUDED.source_id, rate=EXCLUDED.rate, fetched_at=EXCLUDED.fetched_at`,
-    [rateDate, sourceId, rate],
-  );
+async function upsertRate({ rateDate, sourceId, rate, fetchedAt = null, forceFinal = false }, client = pool) {
+  const effectiveFetchedAt = fetchedAt ? new Date(fetchedAt) : new Date();
+  const validFetchedAt = Number.isFinite(effectiveFetchedAt.getTime()) ? effectiveFetchedAt : new Date();
+  const exec = async (runner) => {
+    // 防晚到盘中值覆盖更晚抓取或收盘最终值（12.9 Item 04）：
+    // 只有抓取时间单调不倒退，或显式收盘最终写入（forceFinal=true）时才更新；
+    // 2026-12-29 F-05/F-03：与版本递增及历史汇率重算入队同事务原子提交。
+    const result = await runner.query(
+      `INSERT INTO market.fx_rates(base_currency,quote_currency,rate_date,source_id,rate,fetched_at)
+       VALUES ('HKD','CNY',$1,$2,$3,$4)
+       ON CONFLICT (base_currency,quote_currency,rate_date)
+       DO UPDATE SET source_id=EXCLUDED.source_id, rate=EXCLUDED.rate, fetched_at=EXCLUDED.fetched_at
+        WHERE $5::boolean
+           OR market.fx_rates.fetched_at IS NULL
+           OR EXCLUDED.fetched_at >= market.fx_rates.fetched_at
+       RETURNING rate::float8 AS rate, rate_date::text AS rate_date, fetched_at`,
+      [rateDate, sourceId, rate, validFetchedAt, Boolean(forceFinal)],
+    );
+    const saved = result && result.rows ? (result.rows[0] || null) : null;
+    if (saved) {
+      await bumpRevision(DATASET_REVISION_KEYS.HK_FX_RATE, { dataAsOf: rateDate }, runner);
+      const todayStr = CoreDate.todayInZone('Asia/Shanghai');
+      if (rateDate && String(rateDate).slice(0, 10) < todayStr) {
+        await enqueueHistoricalFxReplay(rateDate, 'fx_rate_correction', runner);
+      }
+    }
+    return saved;
+  };
+  if (client && client !== pool) {
+    return exec(client);
+  }
+  return withTransaction(exec);
 }
 
 async function syncLegacyAccountRates(rate, client = pool) {

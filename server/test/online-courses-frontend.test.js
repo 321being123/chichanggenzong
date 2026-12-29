@@ -898,6 +898,8 @@ async function main() {
           'js/site-auth.js',
           'js/presenters/admin-presenter.js',
           'js/admin.js',
+          'js/views/admin-jobs-view.js',
+          'js/views/admin-settings-content-view.js',
         ],
         fetch: adminFetch,
       });
@@ -933,6 +935,7 @@ async function main() {
         adminEnv.window.showToast = (msg) => { adminToasts.push(String(msg || '')); };
         adminEnv.window.adminLoadOverviewBadges = () => Promise.resolve();
         await adminEnv.window.checkAuth();
+        await flush(5);
 
         let loadCoursesCalls = 0;
         let mobileSyncCalls = 0;

@@ -34,7 +34,8 @@ assert.strictEqual(service.rangeCutoff('all'), null);
 assert.strictEqual(service.rangeCutoff('1y', '2026-09-27T16:30:00.000Z'), '2025-09-28',
   '一年图表窗口应按上海业务日计算日期起点');
 
-const html = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'index.html'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', 'views', 'account-bootstrap.js'), 'utf8');
 for (const metric of ['graham', 'pe', 'pb', 'm2_market_cap']) {
   assert.ok(html.includes(`data-mv-metric="${metric}"`), `缺少二级Tab ${metric}`);
 }

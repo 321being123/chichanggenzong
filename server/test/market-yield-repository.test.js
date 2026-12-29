@@ -2,8 +2,30 @@ const assert = require('assert');
 const { pool } = require('../db/connection');
 const repo = require('../repositories/marketYieldRepository');
 const original = pool.query;
+const originalConnect = pool.connect;
 const calls = [];
-pool.query = async (sql, params) => { calls.push({ sql, params }); return { rows: [] }; };
+const txLog = [];
+let failNextRevisionBump = false;
+const recordQuery = async (sql, params) => {
+  const s = String(sql || '').trim();
+  if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(s)) {
+    txLog.push(s.toUpperCase());
+    return { rows: [] };
+  }
+  if (failNextRevisionBump && /ops\.dataset_revisions/i.test(s)) {
+    failNextRevisionBump = false;
+    throw new Error('INJECTED_REVISION_FAILURE');
+  }
+  // 事务内推进 ops.dataset_revisions 的语句单记 txLog，保持原有 SQL 参数下标断言清晰可核对。
+  if (/ops\.dataset_revisions/i.test(s)) {
+    txLog.push('BUMP_REVISION');
+    return { rows: [{ revision: 1 }] };
+  }
+  calls.push({ sql, params });
+  return { rowCount: 1, rows: [] };
+};
+pool.query = recordQuery;
+pool.connect = async () => ({ query: recordQuery, release: () => {} });
 (async () => {
   try {
     const sample = { workTime: '2026-10-27', tenYear: 2.5 };
@@ -139,6 +161,12 @@ pool.query = async (sql, params) => { calls.push({ sql, params }); return { rows
     assert.match(frontend,
       /item\.close!=null&&Number\.isFinite\(Number\(item\.close\)\)&&Number\(item\.close\)>0/,
       '指数点位浮框必须跳过空值或非正收盘价');
-    console.log('market yield repository: parameter binding and write order passed');
-  } finally { pool.query = original; await pool.end(); }
+    // 2026-12-29 F-09：验证版本推进失败时事务确实触发 ROLLBACK，绝不静默吞错或留下部分提交。
+    txLog.length = 0;
+    failNextRevisionBump = true;
+    await assert.rejects(() => repo.saveChinaYield(sample, 'chinabond'), /INJECTED_REVISION_FAILURE/);
+    assert.ok(txLog.includes('BEGIN') && txLog.includes('ROLLBACK') && !txLog.includes('COMMIT'),
+      `修订号写入失败必须完整回滚事务，实际 txLog=${JSON.stringify(txLog)}`);
+    console.log('market yield repository: parameter binding, write order, and tx rollback passed');
+  } finally { pool.query = original; pool.connect = originalConnect; await pool.end(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

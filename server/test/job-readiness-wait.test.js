@@ -399,7 +399,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
       '运营分析不得按原始告警条数统计：任务页展示的是归并组数，同快照会对不上');
     assert(!/status NOT IN \('resolved','acknowledged','suppressed'\)/.test(analyticsRepo),
       '运营分析不得保留与任务页不同的独立待处理口径');
-    const adminViewSource = read('public/js/admin.js');
+    const adminViewSource = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
     assert(/alertGroupTotal/.test(adminViewSource), '任务页告警组数必须取总览归并组合计');
     assert(!/'告警组数'[\s\S]{0,120}alerts\.length/.test(adminViewSource),
       '任务页告警组数不得取列表长度（列表有 30 条上限）');

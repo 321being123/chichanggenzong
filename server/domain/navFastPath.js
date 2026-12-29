@@ -33,7 +33,17 @@ function isAuthoritativeSnapshot(row) {
 
 function parseTimestampMs(value) {
   if (!value) return null;
-  const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  let text = String(value).trim();
+  if (!text) return null;
+  // 与 NavMath.eventTime 对齐：无时区偏移的上海墙上时间统一按 +08:00 解析，避免 Linux/UTC 服务器偏移 8 小时
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$/.test(text)) {
+    text = text.replace(' ', 'T') + '+08:00';
+  }
+  const ms = Date.parse(text);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -478,4 +488,5 @@ module.exports = {
   compareNavDayRecords,
   isAuthoritativeSnapshot,
   dateText,
+  parseTimestampMs,
 };

@@ -732,7 +732,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
           today: day,
           serverSnapshotAt: storedRow.snapshot_at || null,
           intervalHasGapResult: gap,
-          nowMs: storedRow.snapshot_at ? Date.parse(String(storedRow.snapshot_at)) : Date.now(),
+          nowMs: storedRow.snapshot_at ? (navFastPath.parseTimestampMs(storedRow.snapshot_at) ?? Date.now()) : Date.now(),
         });
         if (!incResult.ok) {
           mismatches.push({ date: day, kind: 'fast_vs_full', diffs: [{ field: 'incremental_status', full: 'complete', incremental: incResult.reason }] });

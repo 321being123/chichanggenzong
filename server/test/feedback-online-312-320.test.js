@@ -207,7 +207,7 @@ async function test(name, fn) {
   // ===== 3. #315 后台任务用途与大白话错误翻译 =====
   await test('#315 admin.js 覆盖全部 41 个注册任务用途说明并大白话翻译 8 类报错', async () => {
     const { JOB_DEFINITIONS } = require('../services/jobDefinitions');
-    const adminCode = fs.readFileSync(path.join(__dirname, '../../public/js/admin.js'), 'utf8');
+    const adminCode = fs.readFileSync(path.join(__dirname, '../../public/js/views/admin-jobs-view.js'), 'utf8');
     const dom = new JSDOM('<!doctype html><html><body></body></html>');
     const ctx = vm.createContext({
       window: dom.window,

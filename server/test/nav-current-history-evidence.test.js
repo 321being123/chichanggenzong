@@ -29,6 +29,7 @@ state.isCnTradingDate = () => true;
 state.getMarketState = async () => ({ status: 'open' });
 state.prefetchMarketFacts = async () => {};
 db.pool.query = async (sql, params) => {
+  if (sql.includes('ops.nav_replay_queue')) return { rows: sql.includes('COUNT(*)') ? [{ c: 0, cnt: 0, remaining: 0, blocked: 0 }] : [] };
   if (sql.includes('SELECT cash_base')) return { rows: [{ cash_base: emptyCash }] };
   if (sql.includes('FROM accounts')) return { rows: [{ username: 'test', account_name: '账户甲' }, { username: 'test', account_name: '账户乙' }, { username: 'test', account_name: '空账户' }] };
   if (sql.includes('FROM daily_prices')) return { rows: historicalGap ? [{ date: '2026-07-03', code: '600000', price: 10 }] : [] };

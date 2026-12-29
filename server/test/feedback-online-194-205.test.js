@@ -35,7 +35,7 @@ async function test(name, fn) {
   console.log('=== 线上反馈 #194–#205 专项回归 ===');
 
   await test('#194 管理后台主内容区取消 1100px 限制并设置 .admin-main min-width:0', () => {
-    const css = read('public/shared/style.css');
+    const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css');
     assert.ok(/\.admin-main\s*\{[^}]*min-width:\s*0/.test(css), '.admin-main 须含 min-width: 0');
     assert.ok(/\.admin-content\s*\{[^}]*max-width:\s*none/.test(css), '.admin-content 须取消 max-width: 1100px');
     assert.ok(!/\.admin-content\s*\{[^}]*max-width:\s*1100px/.test(css), '不得残留 max-width: 1100px');
@@ -94,7 +94,7 @@ async function test(name, fn) {
   });
 
   await test('#196 知识库阅读视图标题吸顶区使用独立浅底色与三断点适配', () => {
-    const css = read('public/css/knowledge.css');
+    const css = read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
     const m = css.match(/\.ks-page\[data-view="read"\]\s+\.ks-article-header\s*\{([^}]+)\}/);
     assert.ok(m, '应存在阅读视图吸顶标题样式');
     assert.ok(m[1].includes('var(--bg-subtle'), '阅读视图吸顶标题须使用独立浅底色而非正文同色');
@@ -168,7 +168,7 @@ async function test(name, fn) {
     assert.ok(!tablesSrc.includes('PositionComparison.openBenchmarkPicker'), '筛选栏不得保留重复的持仓对比按钮');
     assert.ok(tablesSrc.includes('filter-bar-btn u-ml-auto" data-act="exportToExcel"'), '导出 Excel 按钮应保留并靠右');
 
-    const css = read('public/shared/style.css');
+    const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css');
     assert.ok(/\.filter-bar\s+\.btn\s*\{[^}]*min-height:\s*var\(--btn-h-sm\)/.test(css), '.filter-bar .btn 桌面端应统一为 --btn-h-sm (28px)');
     assert.ok(/\.pc-holdings-tab\s*\{[^}]*min-height:\s*var\(--btn-h-sm\)/.test(css), '.pc-holdings-tab 桌面端应统一为 --btn-h-sm (28px)');
     assert.ok(/\.filter-bar\s+\.btn,\s*\.filter-bar\s+\.filter-bar-btn\s*\{\s*min-height:\s*44px;\s*\}/.test(css), '手机端仍须保持 44px 触控区');
@@ -202,7 +202,7 @@ async function test(name, fn) {
       'admin.html 须加载全局反馈组件');
     const fbCss = read('public/css/feedback.css');
     assert.ok(/\.fb-fab\s*\{[^}]*padding:\s*10px\s+4px/.test(fbCss), '全站左侧 .fb-fab 须收窄为 10px 4px');
-    const styleCss = read('public/shared/style.css');
+    const styleCss = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css');
     assert.ok(/\.admin-brand\s*\{[^}]*padding:\s*18px\s+18px\s+18px\s+34px/.test(styleCss), '后台侧栏标题须右移留白');
     assert.ok(/\.admin-menu\s*\{[^}]*padding:\s*10px\s+10px\s+10px\s+28px/.test(styleCss), '后台侧栏菜单须右移留白');
 

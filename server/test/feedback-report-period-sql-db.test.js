@@ -36,7 +36,7 @@ const ROOT = path.join(__dirname, '..', '..');
     assert.strictEqual(resolved.null_declared, 'semiannual', '空值声明类型必须继续读标签');
 
     // 年度利润读取使用同一 SQL 表达式（loadUniverse 已在 B4-1B 移除冗余 pe_static LATERAL）；最近报告与 TTM 的 JS 归一化读同一组标签。
-    const repo = fs.readFileSync(path.join(ROOT, 'server', 'repositories', 'stockSelectionRepository.js'), 'utf8');
+    const repo = ['server/repositories/stockSelectionRepository.js', 'server/repositories/stockSelection/hkSyncRepository.js', 'server/repositories/stockSelection/runPublishRepository.js', 'server/repositories/stockSelection/runQueryAndExtrasRepository.js', 'server/repositories/stockSelection/sqlPredicates.js'].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
     const annualFilterUses = repo.match(/\$\{reportPeriodTypeExpression\('r'\)\} = 'annual'/g) || [];
     assert.strictEqual(annualFilterUses.length, 1, '年度利润必须使用同一个报告期表达式');
     assert.ok(repo.includes("raw_payload->>'reportType'") && repo.includes('AS report_type'),

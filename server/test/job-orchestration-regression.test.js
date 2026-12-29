@@ -13,7 +13,7 @@ const scheduler = read('server/scheduler.js');
 const alertMailer = read('server/services/jobAlertMailer.js') + read('server/repositories/jobAlertMailerRepository.js');
 const testRunner = read('server/test/run-all.js');
 const health = read('server/scripts/checkWorkerHealth.js');
-const adminUi = read('public/js/admin.js');
+const adminUi = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js') + '\n' + read('public/js/views/admin-settings-content-view.js');
 const ipoJob = read('server/jobs/ipoCalendarRefresh.js');
 const definitions = read('server/services/jobDefinitions.js');
 const deployScript = read('deploy/deploy_password.py');
@@ -113,7 +113,7 @@ assert(/migration070RemoveDuplicateLegacyPriceDates/.test(migrations) && /DELETE
 assert(/job_alert_resend/.test(adminRoute) && /result: 'failure'/.test(adminRoute), '邮件重发失败必须写入管理员审计');
 assert(/router\.get\('\/jobs\/alerts'/.test(adminRoute) && /status: req\.query\.status \|\| 'open'/.test(adminRoute), '告警接口默认只返回待处理记录');
 assert(/sendRecoverySummary/.test(alertMailer + alertMailerSql) && /status='sending'/.test(alertMailer + alertMailerSql), 'SMTP 恢复后必须合并补发历史告警且不能覆盖人工状态');
-assert(/emailConfigured/.test(read('public/js/admin.js')) && /投递失败/.test(read('public/js/admin.js')), '后台必须显示邮件告警配置与投递状态');
+assert(/emailConfigured/.test(adminUi) && /投递失败/.test(adminUi), '后台必须显示邮件告警配置与投递状态');
 assert(/jobDisplayText\(alert\.summary/.test(adminUi) && /text\.match\(\/\\uFFFD\/g\)/.test(adminUi), '后台必须压缩超长告警并隐藏无法还原的历史乱码');
 assert(/const JOB_LABELS/.test(adminUi) && /ipo_history_sync: 'IPO事实同步'/.test(adminUi) && /arbitrage_reparse: '套利公告重新解析'/.test(adminUi), '所有后台任务必须使用中文名称');
 const scheduledJobCodes = [...definitions.matchAll(/jobCode: '([^']+)'/g)].map(match => match[1]);

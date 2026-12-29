@@ -1,4 +1,7 @@
 const { pool } = require('../db/connection');
+const { withTransaction } = require('../db/transaction');
+const { bumpRevisionsBatch } = require('./datasetRevisionRepository');
+const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
 
 const SOURCE = 'tencent';
 
@@ -38,31 +41,37 @@ async function saveCache(quotes) {
   if (!rows.length) return;
   const chunkSize = 100;
   try {
-    for (let start = 0; start < rows.length; start += chunkSize) {
-      const chunk = rows.slice(start, start + chunkSize);
-      const values = [];
-      const params = [];
-      chunk.forEach((row, index) => {
-        const base = index * 8;
-        values.push(`($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8})`);
-        params.push(row.symbol, row.source || SOURCE, row.code, row.market, row.name || '', row.price, row.change, row.quote_time);
-      });
-      await pool.query(
-        `INSERT INTO market_quote_cache
-           (symbol, source, code, market, name, price, change_pct, quote_time)
-         VALUES ${values.join(',')}
-         ON CONFLICT (symbol, source) DO UPDATE SET
-           code=EXCLUDED.code, market=EXCLUDED.market,
-           name=COALESCE(NULLIF(EXCLUDED.name, ''), market_quote_cache.name),
-           price=EXCLUDED.price, change_pct=EXCLUDED.change_pct,
-           quote_time=EXCLUDED.quote_time, fetched_at=now()
-         WHERE market_quote_cache.quote_time IS NULL
-            OR EXCLUDED.quote_time >= market_quote_cache.quote_time`,
-        params
-      );
-    }
+    await withTransaction(async (runner) => {
+      for (let start = 0; start < rows.length; start += chunkSize) {
+        const chunk = rows.slice(start, start + chunkSize);
+        const values = [];
+        const params = [];
+        chunk.forEach((row, index) => {
+          const base = index * 8;
+          values.push(`($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8})`);
+          params.push(row.symbol, row.source || SOURCE, row.code, row.market, row.name || '', row.price, row.change, row.quote_time);
+        });
+        await runner.query(
+          `INSERT INTO market_quote_cache
+             (symbol, source, code, market, name, price, change_pct, quote_time)
+           VALUES ${values.join(',')}
+           ON CONFLICT (symbol, source) DO UPDATE SET
+             code=EXCLUDED.code, market=EXCLUDED.market,
+             name=COALESCE(NULLIF(EXCLUDED.name, ''), market_quote_cache.name),
+             price=EXCLUDED.price, change_pct=EXCLUDED.change_pct,
+             quote_time=EXCLUDED.quote_time, fetched_at=now()
+           WHERE market_quote_cache.quote_time IS NULL
+              OR EXCLUDED.quote_time >= market_quote_cache.quote_time`,
+          params
+        );
+      }
+      await bumpRevisionsBatch([
+        { datasetKey: DATASET_REVISION_KEYS.BOND_LIST_QUOTES },
+        { datasetKey: DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES },
+      ], runner);
+    });
   } catch (_) {
-    // 缓存写入失败不能让行情请求失败。
+    // 缓存写入失败不能让行情请求失败；同事务回滚确保不留半状态。
   }
 }
 

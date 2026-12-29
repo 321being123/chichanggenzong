@@ -345,7 +345,7 @@ async function test(name, fn) {
     try {
       w.eval(read('public/js/presenters/classroom-presenter.js'));
       w.eval(read('public/shared/classroom-company-name.js'));
-      w.eval(read('public/js/classroom.js'));
+      w.eval(read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js'));
       await flush();
       assert.strictEqual(byId('cr-banner').textContent, '');
       const previewButton = byId('btn-teacher-preview');

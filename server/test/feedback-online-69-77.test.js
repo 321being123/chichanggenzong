@@ -221,7 +221,7 @@ async function main() {
 
   // #73-#76 模拟股市弹框、历史榜单矩阵、场次切换竞态与服务端分页
   {
-    const crJs = read('public', 'js', 'classroom.js');
+    const crJs = read('public', 'js', 'views', 'classroom-teacher-view.js') + '\n' + read('public', 'js', 'classroom.js');
     new vm.Script(crJs, { filename: 'public/js/classroom.js' });
     const crApi = read('public', 'js', 'api', 'classroom-api.js');
     const crService = read('server', 'services', 'classroomService.js');

@@ -38,7 +38,7 @@ test('反馈页四个子栏目容器与懒加载脚本齐备', function () {
 });
 
 test('旧版本记录链接归一化到 feedback/sub=versions', function () {
-  const html = read('public/index.html');
+  const html = read('public/index.html') + '\n' + read('public/js/views/account-bootstrap.js');
   assert.ok(html.indexOf("requestedMain === 'changelog'") >= 0, '启动段缺少旧键映射');
   const nav = read('public/js/navigation.js');
   assert.ok(nav.indexOf("main === 'changelog'") >= 0, 'switchMain 缺少旧键归一化');

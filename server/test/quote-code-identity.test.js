@@ -107,16 +107,32 @@ async function putCache(db, rows) {
 async function run() {
   const originalGet = https.get;
   const originalFetch = global.fetch;
-  const originalQuery = pool.query;
-  const db = await pool.connect();
+  const originalQuery = pool.query, originalConnect = pool.connect;
+  const db = await originalConnect.call(pool);
   const who = 'q01_q02_' + process.pid;
   try {
     await db.query('BEGIN');
     let queue = Promise.resolve();
-    pool.query = (...args) => {
+    const runOnDb = (...args) => {
       const result = queue.then(() => db.query(...args));
       queue = result.catch(() => {});
       return result;
+    };
+    pool.query = runOnDb;
+    let spSeq = 0;
+    pool.connect = async () => {
+      const sp = `test_sp_${++spSeq}`;
+      let inTx = false;
+      return {
+        query: async (sql, params) => {
+          const upper = String(sql || '').trim().toUpperCase();
+          if (upper === 'BEGIN') { inTx = true; return runOnDb(`SAVEPOINT ${sp}`); }
+          if (upper === 'COMMIT') { inTx = false; return runOnDb(`RELEASE SAVEPOINT ${sp}`); }
+          if (upper === 'ROLLBACK') { if (!inTx) return { rows: [] }; inTx = false; return runOnDb(`ROLLBACK TO SAVEPOINT ${sp}`); }
+          return runOnDb(sql, params);
+        },
+        release: () => {},
+      };
     };
     https.get = httpStub;
     global.fetch = (url, ...rest) => {
@@ -248,6 +264,7 @@ async function run() {
     https.get = originalGet;
     global.fetch = originalFetch;
     pool.query = originalQuery;
+    pool.connect = originalConnect;
     clearIdentifierCache();
     await db.query('ROLLBACK');
     db.release();

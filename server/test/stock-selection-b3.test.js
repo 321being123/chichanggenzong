@@ -155,12 +155,12 @@ const revised = years.map(row => (row.year === 2020 ? Object.assign({}, row, { s
 ok(repo.annualYearsDigest(revised) !== repo.annualYearsDigest(years), '报告版本变化必须改变指纹');
 
 // 4. 读入口接线（静态锁定，行为由真实隔离库测试覆盖） ----------------------
-const repoSource = fs.readFileSync(path.join(__dirname, '..', 'repositories', 'stockSelectionRepository.js'), 'utf8');
+const repoSource = ['server/repositories/stockSelectionRepository.js', 'server/repositories/stockSelection/hkSyncRepository.js', 'server/repositories/stockSelection/runPublishRepository.js', 'server/repositories/stockSelection/runQueryAndExtrasRepository.js', 'server/repositories/stockSelection/sqlPredicates.js'].map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n');
 ok(repoSource.includes('resolveCandidateRunId'), '仓储必须提供零复制来源解析');
 ok(repoSource.includes("candidatesRefMode") && repoSource.includes("source_run"), '仓储必须识别 candidatesRefMode=source_run');
 ok(repoSource.includes('EFFECTIVE_CANDIDATE_RUN_SQL'), '成员与基线读取必须走同一有效候选批次表达式');
 
-const serviceSource = fs.readFileSync(path.join(__dirname, '..', 'services', 'stockSelectionService.js'), 'utf8');
+const serviceSource = ['server/services/stockSelectionService.js', 'server/domain/stockSelectionFacts.js', 'server/application/stockSelection/inputAuditService.js', 'server/application/stockSelection/simulationAndSettingsService.js'].map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n');
 // createSimulation 仍必须零候选复制；周度受控复用允许 repo.copyCandidates，因此只锁定该函数体。
 const createSimulationStart = serviceSource.indexOf('async function createSimulation(');
 const createSimulationEnd = createSimulationStart < 0 ? -1 : serviceSource.indexOf('\nasync function ', createSimulationStart + 1);

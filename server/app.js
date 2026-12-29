@@ -130,6 +130,10 @@ async function start() {
     console.error('Redis 初始化失败导致启动中止:', e.message);
     process.exit(1);
   }
+  try {
+    const { initInvalidationSubscriber } = require('./db/publicReadCache');
+    await initInvalidationSubscriber();
+  } catch (_) {}
 
   // 敏感入口的存储守卫必须在 session 之前（复验 RV-02）：必需 Redis 断连时，
   // express-session 会先去 Store 取会话并抛 ClientOfflineError，导致带旧 Cookie 的请求拿到 500。
@@ -320,6 +324,10 @@ function shutdown(signal) {
   // 主动收口长驻 SSE 订阅，避免 server.close() 永远等待在途响应直至硬截止超时
   try {
     stockSelectionService.stopRealtimeScreenPrewarm();
+  } catch (_) {}
+  try {
+    const { closeInvalidationSubscriber } = require('./db/publicReadCache');
+    closeInvalidationSubscriber().catch(() => {});
   } catch (_) {}
   try {
     const closedSse = classroomSseHub.closeAllSubscribers('server_shutdown');

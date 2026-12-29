@@ -183,7 +183,7 @@ async function main() {
       const env = bootFrontendEnv({
         url: bridge.baseUrl + '/index.html',
         fetch: bridge.fetch,
-        html: `<!DOCTYPE html><html><head><style>${readPublic('shared/style.css')}</style></head><body>
+        html: `<!DOCTYPE html><html><head><style>${readPublic('shared/style.css')}\n${readPublic('css/admin-shell.css')}\n${readPublic('css/position-compare.css')}</style></head><body>
           <div id="main-profile" class="active">
             <div id="profile-api-tokens-card" hidden>
               <div id="profile-api-tokens-status" hidden></div>
@@ -461,7 +461,7 @@ async function main() {
 
   await run('6. #271 写文章页全宽无两端留空（大纲宽度不变）+ 顶栏次要按钮收纳进「更多工具」下拉', async () => {
     const indexHtml = readPublic('index.html');
-    const ksCss = readPublic('css/knowledge.css');
+    const ksCss = readPublic('css/knowledge.css') + '\n' + readPublic('css/knowledge-editor.css');
     const env = bootFrontendEnv({
       html: `<!DOCTYPE html><html><head><style>${ksCss}</style></head><body>`
         + indexHtml.slice(indexHtml.indexOf('<div class="main-page" id="main-knowledge">'), indexHtml.indexOf('<div class="main-page" id="main-stock-analysis">'))

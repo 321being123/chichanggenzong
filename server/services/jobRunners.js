@@ -22,6 +22,8 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
       return require('../jobs/hkRate').runHkRateJob({ final: true, targetDate: businessDate });
     case 'nav_snapshot':
       if(context.mode==='cash_income') return require('./cashIncomeQueue').run({...context,targetDate:context.targetDate||businessDate});
+      if(context.mode==='reconcile') return require('../jobs/navSnapshot').runNavReconcileJob({ targetDate: context.targetDate || businessDate, fromDate: context.fromDate || null });
+      if(context.mode==='replay') return require('../jobs/replayNav').processPendingReplayQueue({ maxAccounts: context.maxAccounts || 50, timeBudgetMs: context.timeBudgetMs || 120000 });
       if(context.throughDate && context.throughDate!==businessDate) throw new Error('净值补算截止日必须匹配原任务业务日');
       return {...await require('../jobs/navSnapshot').runNavSnapshotJob({ targetDate: businessDate,fromDate:context.fromDate||businessDate }),mode:'core'};
     case 'index_baseline':

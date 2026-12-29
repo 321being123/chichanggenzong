@@ -40,7 +40,13 @@ async function upsertFxRate(value, options = {}) {
   if (!rate) throw new Error('港币汇率不在有效范围内');
   const rateDate = options.rateDate || cnDate(new Date());
   const sourceId = Number(options.sourceId || 7);
-  await fxRateRepository.upsertRate({ rateDate, sourceId, rate });
+  await fxRateRepository.upsertRate({
+    rateDate,
+    sourceId,
+    rate,
+    fetchedAt: options.fetchedAt || null,
+    forceFinal: options.forceFinal === true,
+  });
   return rate;
 }
 

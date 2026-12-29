@@ -35,7 +35,7 @@ function loadAdminHelpers() {
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
   };
   vm.runInNewContext(
-    read('public/js/admin.js') + '\n;globalThis.__job = { translateJobText, jobDisplayText, renderJobResultHtml, jobErrorHtml, jobErrorTypeLabel, replaceTechnicalErrorText };',
+    read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js') + '\n;globalThis.__job = { translateJobText, jobDisplayText, renderJobResultHtml, jobErrorHtml, jobErrorTypeLabel, replaceTechnicalErrorText };',
     sandbox
   );
   return sandbox.__job;
@@ -164,7 +164,7 @@ function seedClassroomRepo(overrides = {}) {
     assert.ok(/<details[\s\S]*查看原始技术详情[\s\S]*child process exited null without result/.test(lastError),
       '最近错误必须保留原始技术详情');
 
-    const src = read('public/js/admin.js');
+    const src = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
     assert.ok(/jobErrorHtml\(d\.last_error/.test(src), '最近错误必须走统一错误格式化器');
     assert.ok(/jobErrorTypeLabel\(run\.error_type\)/.test(src), '执行尝试的错误类型必须翻译');
     assert.ok(/jobErrorHtml\(alert\.last_send_error/.test(src), '告警错误必须走统一错误格式化器');
@@ -255,7 +255,7 @@ function seedClassroomRepo(overrides = {}) {
   });
 
   await test('#119/#173 建场提示保留原因和可替代窗口，教师端读取 A10 已发布候选池', () => {
-    const src = read('public/js/classroom.js');
+    const src = read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js');
     const start = src.indexOf('  function creationIndustryDetails');
     const end = src.indexOf('  async function loadTeacherCreationOptions');
     assert.ok(start > 0 && end > start, '建场提示函数必须可独立回归');

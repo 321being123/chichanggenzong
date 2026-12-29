@@ -767,7 +767,9 @@ function baseConfig() {
     // ===== 前端静态契约（未做浏览器/真机验证，只锁接线） =====
     await test('前端接线：评论子栏目、提醒设置、@ 候选与深链参数', async function () {
       const root = path.join(__dirname, '..', '..');
-      const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+      const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8')
+        + '\n'
+        + fs.readFileSync(path.join(root, 'public/js/views/account-bootstrap.js'), 'utf8');
       assert.ok(/data-nt-sub="comment"/.test(html), '通知页应有评论子栏目');
       assert.ok(/startParams\.get\('article'\)/.test(html) && /startParams\.get\('comment'\)/.test(html),
         '首页应解析评论通知深链参数');

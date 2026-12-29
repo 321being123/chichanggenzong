@@ -525,6 +525,40 @@ function extractFromSource(source, file) {
 
     if (node.type === 'VariableDeclaration') {
       for (const decl of node.declarations) {
+        if (decl.id && decl.id.type === 'ObjectPattern' && decl.init
+          && decl.init.type === 'CallExpression' && decl.init.callee && decl.init.callee.type === 'Identifier'
+          && decl.init.callee.name === 'require' && decl.init.arguments && decl.init.arguments[0]
+          && decl.init.arguments[0].type === 'Literal' && typeof decl.init.arguments[0].value === 'string'
+          && decl.init.arguments[0].value.startsWith('.')) {
+          const reqSpec = decl.init.arguments[0].value;
+          const baseDir = path.dirname(path.join(ROOT, file));
+          const candidates = [reqSpec, reqSpec + '.js', path.join(reqSpec, 'index.js')].map((c) => path.resolve(baseDir, c));
+          const targetFile = candidates.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+          if (targetFile) {
+            let targetAst = null;
+            try {
+              const targetSrc = fs.readFileSync(targetFile, 'utf8');
+              targetAst = acorn.parse(targetSrc, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+            } catch (_) { targetAst = null; }
+            if (targetAst && Array.isArray(targetAst.body)) {
+              const factoryNames = new Set();
+              for (const stmt of targetAst.body) {
+                if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.id.name && isSqlExecutorFactory(stmt)) {
+                  factoryNames.add(stmt.id.name);
+                }
+              }
+              for (const prop of decl.id.properties) {
+                if (prop && prop.type === 'Property' && prop.key && prop.value && prop.value.type === 'Identifier') {
+                  const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+                  if (factoryNames.has(keyName)) {
+                    currentScope().set(prop.value.name, { kind: 'executor_factory' });
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
         if (decl.id && decl.id.type === 'Identifier') {
           const varName = decl.id.name;
           const init = decl.init;

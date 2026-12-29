@@ -6,6 +6,9 @@
 const { loadAccountData, saveDailyPrices, upsertNav, pool } = require('../db');
 const accountsRepository = require('../repositories/accountsRepository');
 const navAttributionRepository = require('../repositories/navAttributionRepository');
+const navReplayRepository = require('../repositories/navReplayRepository');
+const { computeNavHistoryTotals, buildNavPerformance, intervalHasGap } = require('../services/navAttribution');
+const navFastPath = require('../domain/navFastPath');
 const { toTsCode, normDate } = require('../services/market');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const classifyCode = require('../../public/js/code-classify');
@@ -600,8 +603,305 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
   };
 }
 
+// 2026-12-28 Item 09 + 2026-12-29 F-01/F-02：纯只读、零联网、零写入的影子计算对账入口。
+// 在同一个一致事务快照下，独立核对：
+//   A. 正式落库 nav_history 行 vs 权威完整算法（buildNavPerformance），立即捕获任何持久化错写；
+//   B. 独立当日快路径（用真实历史指纹与存储前日基准，绝不借用完整算法结果）vs 权威完整算法；
+// 并精确回传 coveredDates / uncoveredDates 供夜间对账严格判定解禁资格。
+async function computeNavShadowComparison(username, accountName, options = {}) {
+  const fromDate = options.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate) ? options.fromDate : null;
+  const toDate = options.toDate && /^\d{4}-\d{2}-\d{2}$/.test(options.toDate) ? options.toDate : cnDate(new Date());
+  const runCompare = async (input, queryFn) => {
+    const navs = (input.navHistory || [])
+      .map((n) => ({ ...n, date: navFastPath.dateText(n.date) }))
+      .filter((n) => n.date)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (navs.length === 0) {
+      return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], mismatches: [], fromDate, toDate };
+    }
+    const totals = await computeNavHistoryTotals(username, accountName, input, queryFn);
+    const fullPerformance = await buildNavPerformance(input, totals, { requireLive: false });
+    const fullByDate = new Map(fullPerformance.map((row) => [navFastPath.dateText(row.date), row]));
+    const storedByDate = new Map(navs.map((row) => [row.date, row]));
+
+    // 预读本快照下的收盘价与汇率（只读），用于独立计算各日历史基准指纹
+    let allDailyPrices = [];
+    let allFxRates = [];
+    try {
+      const [dpRes, fxRes] = await Promise.all([
+        queryFn(
+          `SELECT price_date, code, market, price, quality, is_final, revision
+             FROM daily_prices
+            WHERE username=$1 AND account_name=$2 AND price_date <= $3::date`,
+          [username, accountName, toDate]
+        ),
+        queryFn(
+          `SELECT rate_date, 'HKDCNY' AS pair, rate::float8 AS rate, true AS is_final
+             FROM market.fx_rates
+            WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date <= $1::date`,
+          [toDate]
+        ),
+      ]);
+      allDailyPrices = (dpRes && dpRes.rows) || [];
+      allFxRates = (fxRes && fxRes.rows) || [];
+    } catch (_) {
+      allDailyPrices = [];
+      allFxRates = [];
+    }
+
+    const targetDates = navs
+      .map((n) => n.date)
+      .filter((d) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate));
+
+    const mismatches = [];
+    const coveredDates = [];
+    const uncoveredDates = [];
+    let checkedDays = 0;
+
+    for (const day of targetDates) {
+      const storedRow = storedByDate.get(day);
+      const fullRow = fullByDate.get(day);
+      if (!fullRow) {
+        uncoveredDates.push(day);
+        continue;
+      }
+      if (navFastPath.isAuthoritativeSnapshot(fullRow) || navFastPath.isAuthoritativeSnapshot(storedRow)) {
+        coveredDates.push(day);
+        continue;
+      }
+      // 手工覆写日由用户明确锁定，不按系统算法判差异，但仍记覆盖
+      if (storedRow && storedRow.diagnostics && storedRow.diagnostics.manualNavOverride) {
+        coveredDates.push(day);
+        continue;
+      }
+
+      if (!(fullRow.nav > 0) || !(fullRow.totalAsset > 0)) {
+        uncoveredDates.push(day);
+        continue;
+      }
+
+      const fullComparable = {
+        ...fullRow,
+        invested: investedAt(input.navHistory, input.cashFlows, input.cashBase, day),
+        hkRate: fullRow.hkRate ?? input.hkRate,
+      };
+
+      // A. 正式落库行 vs 完整权威算法（捕获任何落库错写，包括前日修价后未重算或快路径覆写）
+      const storedBasis = (storedRow && storedRow.diagnostics && storedRow.diagnostics.homepageBasis) || null;
+      const storedComparable = {
+        date: day,
+        nav: storedRow.nav,
+        totalAsset: storedRow.totalAsset,
+        invested: storedRow.invested != null ? storedRow.invested : fullComparable.invested,
+        hkRate: storedRow.hkRate != null ? storedRow.hkRate : fullComparable.hkRate,
+        basisStatus: fullComparable.basisStatus || 'complete',
+        basis: storedBasis,
+        snapshotSource: storedRow.snapshotSource,
+        calcStatus: storedRow.calcStatus,
+      };
+      const storedDiffs = navFastPath.compareNavDayRecords(fullComparable, storedComparable);
+      if (storedDiffs.length > 0) {
+        mismatches.push({ date: day, kind: 'stored_vs_full', diffs: storedDiffs });
+      }
+
+      // B. 独立检验快路径（绝不借用 fullPerformance 的前日值）：若该日满足快路径资格，其独立产出必须与权威算法零差异
+      const dayFp = navFastPath.computeHistoryBasisFingerprint({
+        input,
+        dailyPrices: allDailyPrices,
+        fxRates: allFxRates,
+        beforeDate: day,
+      });
+      const fpCheck = navFastPath.canUseTodayFastPath({
+        rec: { date: day, calculationMode: 'system' },
+        input: {
+          ...input,
+          valuation: { complete: true },
+          totalAssetComplete: true,
+          totalAsset: Number(fullRow.totalAsset),
+          hkRate: fullComparable.hkRate,
+        },
+        today: day,
+        currentHistoryFingerprint: dayFp,
+      });
+      if (fpCheck.eligible) {
+        const gap = await intervalHasGap(input, fpCheck.previous, storedRow);
+        const incResult = navFastPath.computeTodayFastPathNav({
+          previous: fpCheck.previous,
+          currentTotal: Number(fullRow.totalAsset),
+          input: { ...input, hkRate: fullComparable.hkRate },
+          today: day,
+          serverSnapshotAt: storedRow.snapshot_at || null,
+          intervalHasGapResult: gap,
+          nowMs: storedRow.snapshot_at ? Date.parse(String(storedRow.snapshot_at)) : Date.now(),
+        });
+        if (!incResult.ok) {
+          mismatches.push({ date: day, kind: 'fast_vs_full', diffs: [{ field: 'incremental_status', full: 'complete', incremental: incResult.reason }] });
+        } else {
+          const fastDiffs = navFastPath.compareNavDayRecords(fullComparable, incResult.row);
+          if (fastDiffs.length > 0) {
+            mismatches.push({ date: day, kind: 'fast_vs_full', diffs: fastDiffs });
+          }
+        }
+      }
+
+      checkedDays += 1;
+      coveredDates.push(day);
+    }
+
+    return {
+      ok: mismatches.length === 0,
+      checkedDays,
+      expectedDates: targetDates,
+      coveredDates,
+      uncoveredDates,
+      mismatches,
+      fromDate: targetDates[0] || fromDate,
+      toDate: targetDates[targetDates.length - 1] || toDate,
+    };
+  };
+
+  if (options.inputSnapshot) {
+    return runCompare(options.inputSnapshot, options.query || pool.query.bind(pool));
+  }
+
+  const { withReadOnlyAccountSnapshot } = require('../db/accounts');
+  return withReadOnlyAccountSnapshot(username, accountName, runCompare);
+}
+
+// 2026-12-28 Item 09 + 2026-12-29 F-03：消费 ops.nav_replay_queue 持久化最早影响日队列，
+// 原子抢占（requirePending + expectedRevision + 僵尸 running 超时接管）防并发双写；
+// 完成后回读数据库真实未完成计数，有未完成/新修订/超时/失败绝不误报 ok 或 remainingCount=0。
+async function processPendingReplayQueue({
+  maxAccounts = 20,
+  timeBudgetMs = 120000,
+  staleRunningMs = 30 * 60 * 1000,
+  recomputeFn = recomputeNav,
+} = {}) {
+  const startedAt = Date.now();
+  const pending = await navReplayRepository.listPendingReplayQueue(maxAccounts);
+  const processed = [];
+  let timedOut = false;
+  let skippedClaimLost = 0;
+  let reclaimedStaleCount = 0;
+  let revisionAdvancedCount = 0;
+  const resolvedStaleRunningMs = Math.max(0, Number(staleRunningMs) || 0);
+
+  for (let i = 0; i < pending.length; i += 1) {
+    const item = pending[i];
+    if (Date.now() - startedAt >= timeBudgetMs) {
+      timedOut = true;
+      break;
+    }
+    const expectedRevision = Number(item.input_revision);
+    const wasRunning = item.status === 'running';
+    const fromDate = item.anchor_date && item.anchor_date < item.earliest_date ? item.anchor_date : item.earliest_date;
+    try {
+      const claim = await navReplayRepository.updateReplayProgress({
+        accountId: item.account_id,
+        expectedRevision,
+        status: 'running',
+        requirePending: true,
+        staleRunningMs: resolvedStaleRunningMs,
+      });
+      if (!claim || !claim.updated) {
+        // 已被另一活跃并发实例持有或期间收到更新代次：零写入跳过
+        skippedClaimLost += 1;
+        continue;
+      }
+      // 2026-12-29 F-03 第三轮：必须使用领取返回的新令牌（claimRevision）回写状态，
+      // 防止执行超时被 B 接管后，过期 A 仍用旧令牌覆盖 B 的待补/完成结果。
+      const claimRevision = Number((claim.row && claim.row.input_revision) != null ? claim.row.input_revision : expectedRevision);
+      if (wasRunning) reclaimedStaleCount += 1;
+      let res;
+      try {
+        res = await recomputeFn(item.username, item.account_name, fromDate);
+      } catch (err) {
+        const failProgress = await navReplayRepository.updateReplayProgress({
+          accountId: item.account_id,
+          expectedRevision: claimRevision,
+          status: 'blocked',
+          requireStatus: 'running',
+          lastError: err && err.message ? err.message : String(err),
+        }).catch(() => null);
+        const revisionAdvanced = Boolean(failProgress && failProgress.updated === false);
+        if (revisionAdvanced) revisionAdvancedCount += 1;
+        processed.push({
+          accountId: item.account_id,
+          fromDate,
+          ok: false,
+          status: revisionAdvanced ? 'lease_lost_or_superseded' : 'blocked',
+          claimLost: revisionAdvanced,
+          revisionAdvancedDuringRun: revisionAdvanced,
+          error: err && err.message,
+        });
+        continue;
+      }
+      const nextStatus = res && res.ok ? 'completed' : (res && res.status === 'pending' ? 'pending' : 'blocked');
+      const progress = await navReplayRepository.updateReplayProgress({
+        accountId: item.account_id,
+        expectedRevision: claimRevision,
+        status: nextStatus,
+        requireStatus: 'running',
+        lastCompletedDate: res && res.ok ? cnDate(new Date()) : null,
+        remainingDates: (res && res.missingDates) || [],
+        lastError: res && res.ok ? null : ((res && (res.reason || res.error)) || 'partial'),
+      });
+      const revisionAdvanced = !(progress && progress.updated);
+      if (revisionAdvanced) revisionAdvancedCount += 1;
+      processed.push({
+        accountId: item.account_id,
+        fromDate,
+        ok: Boolean(res && res.ok) && !revisionAdvanced,
+        status: revisionAdvanced ? 'lease_lost_or_superseded' : nextStatus,
+        claimLost: revisionAdvanced,
+        reclaimedFromStaleRunning: wasRunning,
+        revisionAdvancedDuringRun: revisionAdvanced,
+      });
+    } catch (err) {
+      processed.push({
+        accountId: item.account_id,
+        fromDate,
+        ok: false,
+        status: 'error',
+        error: err && err.message,
+      });
+    }
+  }
+
+  // 直接回读数据库真实未完成状态，避免僵尸 running 或处理期间新入队被误报为 remainingCount=0
+  let dbCounts = null;
+  if (typeof navReplayRepository.countUnfinishedReplayQueue === 'function') {
+    dbCounts = await navReplayRepository.countUnfinishedReplayQueue().catch(() => null);
+  }
+  const fallbackRemaining = Math.max(0, pending.length - processed.filter((p) => p.ok).length);
+  const pendingCount = dbCounts ? dbCounts.pendingCount : fallbackRemaining;
+  const runningCount = dbCounts ? dbCounts.runningCount : 0;
+  const blockedCount = dbCounts ? dbCounts.blockedCount : processed.filter((p) => p.status === 'blocked').length;
+  const remainingCount = dbCounts ? dbCounts.totalUnfinished : fallbackRemaining;
+  const allOk = !timedOut
+    && processed.every((p) => p.ok)
+    && revisionAdvancedCount === 0
+    && remainingCount === 0;
+  return {
+    ok: allOk,
+    status: timedOut ? 'partial' : (allOk ? 'succeeded' : 'partial'),
+    timedOut,
+    remainingCount,
+    pendingCount,
+    runningCount,
+    blockedCount,
+    reclaimedStaleCount,
+    revisionAdvancedCount,
+    skippedClaimLost,
+    processedCount: processed.length,
+    processed,
+  };
+}
+
 module.exports = {
   recomputeNav,
+  computeNavShadowComparison,
+  processPendingReplayQueue,
   ensureTradeClosePrice,
   settleCashIncomeForRecompute,
   selectBackfillRows,

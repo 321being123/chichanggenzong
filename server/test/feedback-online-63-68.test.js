@@ -15,7 +15,7 @@ console.log('=== 线上反馈 #63-#68 回归测试 ===');
 {
   const routes = read('server', 'routes', 'classroom.js');
   const api = read('public', 'js', 'api', 'classroom-api.js');
-  const ui = read('public', 'js', 'classroom.js');
+  const ui = read('public', 'js', 'views', 'classroom-teacher-view.js') + '\n' + read('public', 'js', 'classroom.js');
   assert.ok(routes.includes("router.post('/admin/:id/close'"), '后端应提供关闭场次接口');
   assert.ok(routes.includes("router.delete('/admin/:id'"), '后端应提供删除场次接口');
   assert.ok(api.includes('adminClose:') && api.includes('adminDelete:'), '前端 API 应暴露 adminClose 与 adminDelete');

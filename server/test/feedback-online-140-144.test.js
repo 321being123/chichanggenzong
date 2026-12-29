@@ -158,7 +158,10 @@ check('#142 证券分析页仅含本人持仓且无谱系/AH溢价时自动隐�
 });
 
 check('#143 后台定时任务页中文子模式名与排程说明总览完整', () => {
-  const adminSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'admin.js'), 'utf8');
+  const adminSrc = [
+  fs.readFileSync(path.join(ROOT, 'public', 'js', 'admin.js'), 'utf8'),
+  fs.readFileSync(path.join(ROOT, 'public', 'js', 'views', 'admin-jobs-view.js'), 'utf8'),
+].join('\n');
   assert.ok(adminSrc.includes("weekend_arbitrage: '周末套利公告'"), '缺少 weekend_arbitrage 中文子模式名');
   assert.ok(adminSrc.includes("ipo_evening: '打新傍晚前置'"), '缺少 ipo_evening 中文子模式名');
   assert.ok(adminSrc.includes("ipo_evening_enrichment: '打新首日资料补全'"), '缺少 ipo_evening_enrichment 中文子模式名');

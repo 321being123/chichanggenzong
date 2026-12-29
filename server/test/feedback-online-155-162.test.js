@@ -230,7 +230,7 @@ async function test(name, fn) {
     assert.ok(!html.includes('id="btn-teacher-random-year"'), '已取消「随机可用年份」按钮');
     assert.ok(!html.includes('id="btn-teacher-sample-all"'), '已取消多余的「随机抽样 4×3」按钮');
 
-    const js = read('public/js/classroom.js');
+    const js = read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js');
     assert.match(js, /sampleTeacherSelection\(null,\s*false\)/, '切入真实模式或切换年份应直接自动抽样行业与 12 只股票');
     assert.ok(js.includes('teacherOptionsState.sampling'), '抽样进行中应加锁防止重复点击触发 429');
 

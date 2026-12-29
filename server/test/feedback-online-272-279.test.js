@@ -59,7 +59,7 @@ async function main() {
         url: baseUrl + '/share-knowledge.html?token=' + token,
         html: shareHtml,
         fetch: bridgeFetch,
-        styles: ['shared/style.css', 'vendor/cunzaimarkdown/reader.css', 'css/knowledge.css'],
+        styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css', 'vendor/cunzaimarkdown/reader.css', 'css/knowledge.css', 'css/knowledge-editor.css'],
         scripts: [
           'vendor/cunzaimarkdown/katex-mathml.iife.min.js',
           'vendor/cunzaimarkdown/reader.iife.min.js',
@@ -110,7 +110,7 @@ async function main() {
     let capturedCreateOpts = null;
     const env = bootFrontendEnv({
       html: '<!DOCTYPE html><html><body>' + knowledgeSlice + '</body></html>',
-      styles: ['shared/style.css', 'css/knowledge.css'],
+      styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css', 'css/knowledge.css', 'css/knowledge-editor.css'],
       scripts: ['js/api/client.js', 'js/presenters/knowledge-presenter.js', 'js/knowledge.js'],
       globals: {
         ksState: { categories: [], articles: [], editor: null, editorReady: null, canWrite: true },
@@ -249,7 +249,7 @@ async function main() {
         url: baseUrl + '/?main=stock-analysis&code=113691.SH',
         html: '<!DOCTYPE html><html><body>' + saSlice + '</body></html>',
         fetch: bridgeFetch,
-        styles: ['shared/style.css', 'css/stock-analysis.css'],
+        styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css', 'css/stock-analysis.css'],
         scripts: [
           'shared/ui-actions.js',
           'js/api/client.js',
@@ -339,7 +339,7 @@ async function main() {
         url: baseUrl + '/?main=ipo',
         html: '<!DOCTYPE html><html><body><button id="ipo-refresh-history"></button><div id="ipo-history"></div></body></html>',
         fetch: bridgeFetch,
-        styles: ['shared/style.css'],
+        styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css'],
         scripts: ['shared/ui-actions.js', 'js/api/client.js', 'js/presenters/ipo-presenter.js', 'js/ipo.js'],
         globals: {
           escapeHtml: (s) => String(s == null ? '' : s),
@@ -461,7 +461,7 @@ async function main() {
   await run('6. #279 Toast 提示定位在底部偏高位置（bottom: 84px, top: auto）不挡正文', async () => {
     const env = bootFrontendEnv({
       html: '<!DOCTYPE html><html><body><div class="toast show" id="toast">行情刷新完成</div></body></html>',
-      styles: ['shared/style.css'],
+      styles: ['shared/style.css', 'css/admin-shell.css', 'css/position-compare.css'],
     });
     try {
       const cs = env.window.getComputedStyle(env.document.getElementById('toast'));

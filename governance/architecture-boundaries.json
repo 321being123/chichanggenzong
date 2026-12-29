@@ -2251,7 +2251,9 @@
               "public/js/stock-analysis-statements.js",
               "public/js/presenters/stock-analysis-statements-presenter.js",
               "public/js/stock-analysis-chart.js",
-              "public/js/stock-analysis-valuation-chart.js"
+              "public/js/stock-analysis-valuation-chart.js",
+              "public/js/presenters/security-hub-presenter.js",
+              "public/js/security-hub.js"
             ],
             "requiredSymbols": [
               "stockAnalysisState",
@@ -2321,6 +2323,8 @@
           "public/js/presenters/admin-notifications-presenter.js",
           "public/js/presenters/admin-presenter.js",
           "public/js/admin.js",
+          "public/js/views/admin-jobs-view.js",
+          "public/js/views/admin-settings-content-view.js",
           "public/js/presenters/feedback-presenter.js",
           "public/js/feedback.js",
           "public/js/feedback-fab.js"

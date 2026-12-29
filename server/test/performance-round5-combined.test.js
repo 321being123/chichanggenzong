@@ -9,11 +9,11 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '../..');
-const index = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
-const codeStart = index.indexOf('// 首页轻量账户摘要');
-const codeEnd = index.indexOf('// 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据');
-assert.ok(codeStart > 0 && codeEnd > codeStart, 'index.html 账户函数区必须存在');
-const accountCode = index.slice(codeStart, codeEnd);
+const bootstrap = fs.readFileSync(path.join(root, 'public/js/views/account-bootstrap.js'), 'utf8');
+const codeStart = bootstrap.indexOf('// 首页轻量账户摘要');
+const codeEnd = bootstrap.indexOf('// 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据');
+assert.ok(codeStart > 0 && codeEnd > codeStart, 'account-bootstrap.js 账户函数区必须存在');
+const accountCode = bootstrap.slice(codeStart, codeEnd);
 const quoteCode = fs.readFileSync(path.join(root, 'public/shared/core-quote.js'), 'utf8');
 const returnsSource = fs.readFileSync(path.join(root, 'public/shared/core-returns.js'), 'utf8');
 const returnsCode = returnsSource.slice(returnsSource.indexOf('function applyNavReceiptRow'), returnsSource.indexOf('function renderReturnsStats()'));

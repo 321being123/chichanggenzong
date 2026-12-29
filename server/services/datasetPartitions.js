@@ -77,9 +77,10 @@ async function publishCoveragePartition(datasetCode, scopeKey, options = {}, exe
                 SELECT COALESCE(p.diagnostics->'coverage_by_kind','{}'::jsonb) || $11::jsonb AS by_kind
               ) m
             ) || ($10::jsonb - 'coverage_by_kind' - 'coverage_kinds' - 'quality_status') END,
+            revision=COALESCE(p.revision, 0) + 1,
             updated_at=now()
       WHERE p.dataset_code=$1 AND p.scope_key=$2 AND p.partition_key=$3
-      RETURNING dataset_code,scope_key,partition_key,status,data_as_of,published_at,is_stale,stale_reason,row_count,diagnostics`,
+      RETURNING dataset_code,scope_key,partition_key,status,data_as_of,published_at,is_stale,stale_reason,row_count,diagnostics,revision`,
     [String(datasetCode), String(scopeKey || ''), partitionKey, status, dataAsOf, stale,
       String(options.staleReason || ''), Number(options.rowCount || 0), options.sourceId || null,
       JSON.stringify(incomingDiagnostics), JSON.stringify(incomingByKind)],
@@ -115,8 +116,10 @@ async function publishDatasetPartition(datasetCode, scopeKey, options = {}, exec
        status=EXCLUDED.status,data_as_of=EXCLUDED.data_as_of,
        published_at=CASE WHEN EXCLUDED.status='published' THEN now() ELSE ops.dataset_partitions.published_at END,
        is_stale=EXCLUDED.is_stale,stale_reason=EXCLUDED.stale_reason,row_count=EXCLUDED.row_count,
-       source_id=EXCLUDED.source_id,diagnostics=EXCLUDED.diagnostics,updated_at=now()
-     RETURNING dataset_code,scope_key,partition_key,status,data_as_of,published_at,is_stale,stale_reason,row_count`,
+       source_id=EXCLUDED.source_id,diagnostics=EXCLUDED.diagnostics,
+       revision=COALESCE(ops.dataset_partitions.revision, 0) + 1,
+       updated_at=now()
+     RETURNING dataset_code,scope_key,partition_key,status,data_as_of,published_at,is_stale,stale_reason,row_count,revision`,
     [String(datasetCode), String(scopeKey || ''), partitionKey, status, dataAsOf, stale,
       String(options.staleReason || ''), Number(options.rowCount || 0), options.sourceId || null,
       JSON.stringify(options.diagnostics || {})]

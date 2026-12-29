@@ -83,7 +83,7 @@ async function test(name, fn) {
 
   // ---------------- #98 进入下一轮后页面跳回顶部 ----------------
   await test('#98 教师端刷新保留滚动位置，且刷新时不隐藏面板导致高度塌陷', () => {
-    const js = read('public/js/classroom.js');
+    const js = read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js');
     assert.ok(js.includes('function captureScrollPosition'), '必须提供滚动位置捕获');
     assert.ok(js.includes('function restoreScrollPosition'), '必须提供滚动位置恢复');
     assert.ok(js.includes('const hadContent = Boolean(state.teacherData)'), '刷新前必须判断是否已有面板内容');
@@ -131,7 +131,7 @@ async function test(name, fn) {
       openEventStream: () => ({ readyState: 1, addEventListener() {}, close() {} }),
     };
     vm.runInContext(read('public/js/presenters/classroom-presenter.js'), ctx);
-    vm.runInContext(read('public/js/classroom.js'), ctx);
+    vm.runInContext(read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js'), ctx);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     const panel = window.document.getElementById('teacher-active-panel');
@@ -180,7 +180,7 @@ async function test(name, fn) {
     assert.ok(service.includes('sseHub.broadcastStateChange(classroomId, committed.broadcastState)'), '事务提交后必须广播');
     const hub = read('server/services/classroomSseHub.js');
     assert.ok(hub.includes("reason: String(payload.reason || 'state')"), 'SSE 帧必须保留 reason');
-    const js = read('public/js/classroom.js');
+    const js = read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js');
     assert.ok(js.includes('function connectTeacherSse'), '教师端必须订阅同场次 SSE');
     assert.ok(js.includes('scheduleTeacherDetailRefresh'), '收到事件后必须重新加载教师状态');
     assert.ok(js.includes('function startTeacherFallbackPolling'), 'SSE 不可用时必须有兜底轮询');
@@ -201,7 +201,7 @@ async function test(name, fn) {
 
   // ---------------- #101 后台业务执行结果大白话 ----------------
   await test('#101 选股结果渲染为中文分项，原始 JSON 折叠在 details 中', () => {
-    const adminSrc = read('public/js/admin.js');
+    const adminSrc = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
     const sandbox = {
       console,
       setTimeout,
@@ -260,7 +260,7 @@ async function test(name, fn) {
   });
 
   await test('#101 其他常见任务结果同样使用中文分项（收盘/净值/IPO/可转债）', () => {
-    const adminSrc = read('public/js/admin.js');
+    const adminSrc = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
     const sandbox = {
       console, setTimeout, clearTimeout, window: {},
       document: { getElementById: () => null, querySelectorAll: () => [], addEventListener: () => {} },
@@ -534,7 +534,7 @@ async function test(name, fn) {
       openEventStream: () => ({ readyState: 1, addEventListener() {}, close() {} }),
     };
     vm.runInContext(read('public/js/presenters/classroom-presenter.js'), ctx);
-    vm.runInContext(read('public/js/classroom.js'), ctx);
+    vm.runInContext(read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js'), ctx);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     const panel = window.document.getElementById('teacher-active-panel');
@@ -650,7 +650,7 @@ async function test(name, fn) {
       },
     };
     vm.runInContext(read('public/js/presenters/classroom-presenter.js'), ctx);
-    vm.runInContext(read('public/js/classroom.js'), ctx);
+    vm.runInContext(read('public/js/views/classroom-teacher-view.js') + '\n' + read('public/js/classroom.js'), ctx);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     const panel = window.document.getElementById('teacher-active-panel');
@@ -792,7 +792,7 @@ async function test(name, fn) {
   });
 
   await test('F-05 任务码整体精确匹配，repoDailyRates/analysis_inputs 及未登记子值不污染主列表', () => {
-    const adminSrc = read('public/js/admin.js');
+    const adminSrc = read('public/js/admin.js') + '\n' + read('public/js/views/admin-jobs-view.js');
     const sandbox = {
       console, setTimeout, clearTimeout, window: {},
       document: { getElementById: () => null, querySelectorAll: () => [], addEventListener: () => {} },

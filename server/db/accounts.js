@@ -2,7 +2,51 @@
 const { pool, crypto, fs, path, DATA_DIR, DEFAULT_FEE_SETTINGS } = require('./connection');
 const { uid, round, bulkInsert, hashPwd, safeEqual, verifyPwd, hashString } = require('./util');
 const { loadUsers } = require('./users');
-const { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance } = require('../services/navAttribution');
+const { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap } = require('../services/navAttribution');
+const requestTiming = require('../services/requestTiming');
+const navFastPath = require('../domain/navFastPath');
+const navReplayRepository = require('../repositories/navReplayRepository');
+
+// 2026-12-28 Item 01：净值写入拒绝与路径结构化聚合计数（只存稳定码与匿名规模档，不存账号/金额）
+const navWriteMetrics = {
+  savedFast: 0,
+  savedFull: 0,
+  savedManual: 0,
+  skippedProtected: 0,
+  rejectedProtectedLocked: 0,
+  rejectedVersionConflict: 0,
+  rejectedBasisPrecheck: 0,
+  rejectedBasisFull: 0,
+  rejectedConcurrentSerialization: 0,
+  rejectedConcurrentDeadlock: 0,
+  fastPathFallbackReasons: {},
+};
+
+function recordNavFallbackReason(reason) {
+  const key = String(reason || 'unknown');
+  navWriteMetrics.fastPathFallbackReasons[key] = (navWriteMetrics.fastPathFallbackReasons[key] || 0) + 1;
+}
+
+function getNavWriteDiagnostics() {
+  return {
+    ...navWriteMetrics,
+    fastPathFallbackReasons: { ...navWriteMetrics.fastPathFallbackReasons },
+  };
+}
+
+function resetNavWriteDiagnosticsForTest() {
+  navWriteMetrics.savedFast = 0;
+  navWriteMetrics.savedFull = 0;
+  navWriteMetrics.savedManual = 0;
+  navWriteMetrics.skippedProtected = 0;
+  navWriteMetrics.rejectedProtectedLocked = 0;
+  navWriteMetrics.rejectedVersionConflict = 0;
+  navWriteMetrics.rejectedBasisPrecheck = 0;
+  navWriteMetrics.rejectedBasisFull = 0;
+  navWriteMetrics.rejectedConcurrentSerialization = 0;
+  navWriteMetrics.rejectedConcurrentDeadlock = 0;
+  navWriteMetrics.fastPathFallbackReasons = {};
+}
 const classifyCode = require('../../public/js/code-classify');
 const NavMath = require('../../public/shared/nav-math');
 const CoreDate = require('../../public/shared/core-date');
@@ -916,6 +960,22 @@ async function saveDailyPrices(username, accountName, date, prices, options = {}
       }], runner);
       results.push({ code: p.code, written: result.rowCount > 0, revision: result.rows[0] ? result.rows[0].revision : null });
     }
+    // 2026-12-29 F-03：历史收盘价更正/补写时合并最早影响日入持久化重算队列
+    if (accountId && results.some(r => r.written) && normalizedDate < CoreDate.todayInZone('Asia/Shanghai')) {
+      await runner.query('SAVEPOINT daily_price_replay_enqueue').catch(() => {});
+      try {
+        await navReplayRepository.enqueueEarliestReplay({
+          accountId,
+          username,
+          accountName,
+          earliestDate: normalizedDate,
+          reason: 'daily_price_correction',
+        }, runner);
+        await runner.query('RELEASE SAVEPOINT daily_price_replay_enqueue').catch(() => {});
+      } catch (_) {
+        await runner.query('ROLLBACK TO SAVEPOINT daily_price_replay_enqueue').catch(() => {});
+      }
+    }
     return results;
   }, { tx: options.client });
 }
@@ -974,7 +1034,10 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
   // F-11：可选操作标识写入当日净值诊断字段，供断网后的回执核对确认“是否就是本次提交”。
   const receiptToken = (rec && typeof rec.receiptToken === 'string' && /^[A-Za-z0-9._:-]{8,80}$/.test(rec.receiptToken))
     ? rec.receiptToken : null;
-  const client = await pool.connect();
+  const receiptDelta = Boolean(rec && rec.receiptDelta === true);
+  const client = await requestTiming.measure('navDbConnect', () => pool.connect());
+  let calcPath = rec && rec.calculationMode === 'manual' ? 'manual' : 'full';
+  let fastPathFallbackReason = null;
   try {
     await client.query(rec.calculationMode === 'system' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
     // F-11（第四轮）：精简回执必须在保存事务内快照（版本号 + 本次写入的净值行），
@@ -1005,13 +1068,16 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
         row: rowResult.rows[0] || null,
       };
     };
-    if (rec.calculationMode === 'system') {
-      if (rec.date > CoreDate.todayInZone('Asia/Shanghai')) {
-        const error = new Error('自动净值目标日不能晚于上海当日'); error.status = 400; throw error;
-      }
-      // 与交易账本相同的账户锁顺序，校验版本后在同一事务重新读取输入。
-      await client.query('SELECT id FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE', [username, accountName]);
+    const todayStr = CoreDate.todayInZone('Asia/Shanghai');
+    if (rec.calculationMode === 'system' && rec.date > todayStr) {
+      const error = new Error('自动净值目标日不能晚于上海当日'); error.status = 400; throw error;
     }
+    // 2026-12-28 Item 01：所有净值写入统一先锁定账户行（与交易账本同一顶层锁序），并单列锁等待耗时
+    const { rows: aRows } = await requestTiming.measure('navLockWait', () => client.query(
+      'SELECT id, cash_income_policy FROM accounts WHERE username=$1 AND account_name=$2 FOR UPDATE',
+      [username, accountName]
+    ));
+    const accountId = aRows[0] ? aRows[0].id : null;
     // 快照边界由服务端统一生成，客户端时间只作兼容输入，避免同日现金流边界漂移。
     const serverSnapshotAt = rec && rec.snapshotSource === 'imported' && rec.snapshot_at
       ? rec.snapshot_at
@@ -1031,167 +1097,363 @@ async function upsertNav(username, accountName, rec, fromDate = null, expectedVe
       return row && (row.isLocked === true || row.isLocked === 't') && Number(row.sourcePriority || 0) >= 100 ? row : null;
     };
     if (fromDate && fromDate !== rec.date && !isImportWrite && await protectedRow(fromDate)) {
+      navWriteMetrics.rejectedProtectedLocked += 1;
       const e = new Error('券商导入快照已锁定，不能修改日期或覆盖');
       e.status = 409; e.code = 'NAV_PROTECTED_LOCKED';
       throw e;
     }
     if (!isImportWrite && await protectedRow(rec.date)) {
       // 视为幂等跳过：调用方无需因为行情刷新失败而中断整条刷新链路。
+      navWriteMetrics.skippedProtected += 1;
       const receipt = bumpVersion ? await readReceiptInTransaction('skipped_protected') : null;
       await client.query('COMMIT');
-      return { skipped: true, protected: true, receipt };
+      return { skipped: true, protected: true, calcPath: 'skipped_protected', receipt };
     }
     // 乐观锁（2026-08-04 并发验收）：版本不一致 → 409，防多窗口后写覆盖先写。
     // FOR UPDATE 行锁：两窗口同时记录净值时第一个锁行，第二个阻塞后读到新版本 → 409（2026-08-04 第三轮修复）
-    if (expectedVersion != null && expectedVersion !== '') {
-      const ev = Number(expectedVersion);
-      if (Number.isFinite(ev)) {
+    let navDirtyFrom = null;
+    await requestTiming.measure('navVersionCheck', async () => {
+      if (expectedVersion != null && expectedVersion !== '') {
+        const ev = Number(expectedVersion);
+        if (Number.isFinite(ev)) {
+          const { rows: vrows } = await client.query(
+            'SELECT COALESCE(version,0) AS v, nav_dirty_from FROM account_data WHERE username=$1 AND account_name=$2 FOR UPDATE',
+            [username, accountName]
+          );
+          const cur = vrows[0] ? Number(vrows[0].v) : 0;
+          navDirtyFrom = vrows[0] ? vrows[0].nav_dirty_from : null;
+          if (cur !== ev) {
+            navWriteMetrics.rejectedVersionConflict += 1;
+            const e = new Error('数据已在其他窗口被修改，请刷新页面后重试');
+            e.status = 409; e.code = 'VERSION_CONFLICT';
+            throw e;
+          }
+        }
+      } else {
         const { rows: vrows } = await client.query(
-          'SELECT COALESCE(version,0) AS v FROM account_data WHERE username=$1 AND account_name=$2 FOR UPDATE',
+          'SELECT nav_dirty_from FROM account_data WHERE username=$1 AND account_name=$2',
           [username, accountName]
         );
-        const cur = vrows[0] ? Number(vrows[0].v) : 0;
-        if (cur !== ev) {
-          const e = new Error('数据已在其他窗口被修改，请刷新页面后重试');
-          e.status = 409; e.code = 'VERSION_CONFLICT';
-          throw e;
-        }
+        navDirtyFrom = vrows[0] ? vrows[0].nav_dirty_from : null;
       }
-    }
-    const { rows: aRows } = await client.query(
-      'SELECT id,cash_income_policy FROM accounts WHERE username=$1 AND account_name=$2', [username, accountName]
-    );
-    const accountId = aRows[0] ? aRows[0].id : null;
+    });
     let homepageBasis = null;
     let canonicalPerformance = null;
     let savedTotals = null;
     let savedNavInfo = null;
     let savedNavAttribution = null;
+    let historyBasisFingerprint = null;
+    let verifiedPrevBasis = null;
     if (rec.calculationMode === 'system') {
-      const input = await loadAccountDataInSession(username, accountName, client, { includeDerived: false });
-      // 首条净值判定：账户在目标日之前没有任何净值记录。旧写法用「库里一条净值都没有」判断，
-      // 导致重算账户首日（该日记录已存在）时永远拿不到初始基准而报 missing_nav_basis。
-      const hasEarlierNav = input.navHistory.some(n => String(n.date instanceof Date ? CoreDate.dateInZone(n.date, 'Asia/Shanghai') : n.date).slice(0, 10) < rec.date);
-      const candidate = { ...rec, snapshot_at: serverSnapshotAt,
-        diagnostics: { homepageBasis: { initial: !hasEarlierNav } } };
-      input.navHistory = input.navHistory.filter(n => n.date !== rec.date).concat(candidate);
-      const totals = await computeNavHistoryTotals(username, accountName, input, client.query.bind(client));
-      savedTotals = totals;
-      const performance = await buildNavPerformance(input, totals, { requireLive: false });
-      canonicalPerformance = performance;
-      const calculated = performance.find(n => n.date === rec.date);
-      if (!(calculated?.nav > 0) || calculated.totalAsset == null) {
-        const error = new Error('首页资产基准不完整，未写入净值：' + (calculated?.basisStatus || 'missing_nav_basis'));
-        error.code = 'NAV_BASIS_INCOMPLETE'; error.status = 409;
+      const input = await requestTiming.measure('navBaseRead', () =>
+        loadAccountDataInSession(username, accountName, client, { includeDerived: false })
+      );
+
+      // 2026-12-28 Item 01：确定性前检——仅在原权威算法必然拒绝时提前返回相同业务码，跳过全历史重建
+      const precheck = navFastPath.evaluateDeterministicReject({ rec, input, today: todayStr });
+      if (precheck.reject) {
+        navWriteMetrics.rejectedBasisPrecheck += 1;
+        calcPath = 'precheck_reject';
+        const error = new Error('首页资产基准不完整，未写入净值：' + (precheck.reason || 'valuation_incomplete'));
+        error.code = 'NAV_BASIS_INCOMPLETE';
+        error.status = 409;
+        error.reasons = precheck.detailReasons;
         throw error;
       }
-      rec = { ...rec, nav: calculated.nav, totalAsset: calculated.totalAsset,
-        invested: NavMath.investedAt(input.navHistory, input.cashFlows, input.cashBase, rec.date),
-        hkRate: rec.date === CoreDate.todayInZone('Asia/Shanghai') ? input.hkRate : rec.hkRate };
-      savedNavInfo = { date: rec.date, nav: rec.nav, totalAsset: rec.totalAsset, invested: rec.invested,
-        hkRate: rec.hkRate != null && rec.hkRate > 0 ? rec.hkRate : null,
-        valuationComplete: input.valuation ? input.valuation.complete !== false : null,
-        totalAssetComplete: input.totalAssetComplete === true,
-        valuationAsOf: input.valuation ? input.valuation.asOf || null : null };
-      homepageBasis = calculated.basis;
-      if (homepageBasis && rec.date === CoreDate.todayInZone('Asia/Shanghai')) {
-        homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
-        homepageBasis.cash = input.cash;
-        homepageBasis.hkRate = input.hkRate;
+
+      // 2026-12-29 F-01：计算目标日前全部历史输入（收盘价/汇率/净值/交易/现金流/锚点）的确定性指纹
+      if (rec.date === todayStr) {
+        try {
+          const [dpRes, fxRes] = await Promise.all([
+            client.query(
+              `SELECT price_date, code, market, price, quality, is_final, revision
+                 FROM daily_prices
+                WHERE username=$1 AND account_name=$2 AND price_date < $3::date`,
+              [username, accountName, todayStr]
+            ),
+            client.query(
+              `SELECT rate_date, 'HKDCNY' AS pair, rate::float8 AS rate, true AS is_final
+                 FROM market.fx_rates
+                WHERE base_currency='HKD' AND quote_currency='CNY' AND rate_date < $1::date`,
+              [todayStr]
+            ),
+          ]);
+          historyBasisFingerprint = navFastPath.computeHistoryBasisFingerprint({
+            input,
+            dailyPrices: dpRes.rows || [],
+            fxRates: fxRes.rows || [],
+            beforeDate: todayStr,
+          });
+        } catch (_) {
+          historyBasisFingerprint = null;
+        }
       }
+
+      // 2026-12-28 Item 06 + 2026-12-29 F-01：当日快路径资格判定（强制验证历史基准指纹匹配）
+      let usedFastPath = false;
+      const allowFastPath = receiptDelta || !bumpVersion;
+      if (allowFastPath) {
+        let isQuarantined = false;
+        let hasPendingQueue = Boolean(navDirtyFrom);
+        if (accountId && !hasPendingQueue) {
+          try {
+            const [qEntry, quarantined] = await Promise.all([
+              navReplayRepository.readReplayQueueEntry(accountId, client),
+              navReplayRepository.isAccountQuarantined(accountId, client),
+            ]);
+            isQuarantined = Boolean(quarantined);
+            if (qEntry && qEntry.status !== 'completed') hasPendingQueue = true;
+          } catch (_) {
+            // 隔离表尚未迁移或测试桩无表时保守回退完整算法
+            hasPendingQueue = true;
+          }
+        }
+        const fpCheck = navFastPath.canUseTodayFastPath({
+          rec,
+          fromDate,
+          input,
+          today: todayStr,
+          hasPendingDirty: hasPendingQueue,
+          isQuarantined,
+          currentHistoryFingerprint: historyBasisFingerprint,
+        });
+        if (fpCheck.eligible) {
+          const fastResult = await requestTiming.measure('navCalcFast', async () => {
+            const candidate = { ...rec, date: todayStr, snapshot_at: serverSnapshotAt };
+            const gap = await intervalHasGap(input, fpCheck.previous, candidate);
+            return navFastPath.computeTodayFastPathNav({
+              previous: fpCheck.previous,
+              currentTotal: fpCheck.currentTotal,
+              input,
+              today: todayStr,
+              serverSnapshotAt,
+              intervalHasGapResult: gap,
+            });
+          });
+          if (fastResult.ok) {
+            usedFastPath = true;
+            calcPath = 'fast';
+            const calculated = fastResult.row;
+            verifiedPrevBasis = {
+              date: fpCheck.previous.date,
+              nav: fpCheck.previous.nav,
+              totalAsset: fpCheck.previous.totalAsset,
+              snapshot_at: fpCheck.previous.snapshot_at || null,
+            };
+            rec = {
+              ...rec,
+              nav: calculated.nav,
+              totalAsset: calculated.totalAsset,
+              invested: calculated.invested,
+              hkRate: input.hkRate,
+            };
+            savedNavInfo = {
+              date: rec.date,
+              nav: rec.nav,
+              totalAsset: rec.totalAsset,
+              invested: rec.invested,
+              hkRate: rec.hkRate != null && rec.hkRate > 0 ? rec.hkRate : null,
+              valuationComplete: input.valuation ? input.valuation.complete !== false : null,
+              totalAssetComplete: input.totalAssetComplete === true,
+              valuationAsOf: input.valuation ? input.valuation.asOf || null : null,
+            };
+            homepageBasis = calculated.basis;
+            if (homepageBasis) {
+              homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
+              homepageBasis.cash = input.cash;
+              homepageBasis.hkRate = input.hkRate;
+            }
+          } else {
+            fastPathFallbackReason = fastResult.reason;
+            recordNavFallbackReason(fastResult.reason);
+          }
+        } else {
+          fastPathFallbackReason = fpCheck.reason;
+          recordNavFallbackReason(fpCheck.reason);
+        }
+      }
+
+      if (!usedFastPath) {
+        calcPath = 'full';
+        await requestTiming.measure('navCalcFull', async () => {
+          // 首条净值判定：账户在目标日之前没有任何净值记录。旧写法用「库里一条净值都没有」判断，
+          // 导致重算账户首日（该日记录已存在）时永远拿不到初始基准而报 missing_nav_basis。
+          const hasEarlierNav = input.navHistory.some(n => String(n.date instanceof Date ? CoreDate.dateInZone(n.date, 'Asia/Shanghai') : n.date).slice(0, 10) < rec.date);
+          const candidate = { ...rec, snapshot_at: serverSnapshotAt,
+            diagnostics: { homepageBasis: { initial: !hasEarlierNav } } };
+          input.navHistory = input.navHistory.filter(n => n.date !== rec.date).concat(candidate);
+          const totals = await computeNavHistoryTotals(username, accountName, input, client.query.bind(client));
+          savedTotals = totals;
+          const performance = await buildNavPerformance(input, totals, { requireLive: false });
+          canonicalPerformance = performance;
+          const calculated = performance.find(n => n.date === rec.date);
+          if (!(calculated?.nav > 0) || calculated.totalAsset == null) {
+            navWriteMetrics.rejectedBasisFull += 1;
+            const error = new Error('首页资产基准不完整，未写入净值：' + (calculated?.basisStatus || 'missing_nav_basis'));
+            error.code = 'NAV_BASIS_INCOMPLETE'; error.status = 409;
+            throw error;
+          }
+          rec = { ...rec, nav: calculated.nav, totalAsset: calculated.totalAsset,
+            invested: NavMath.investedAt(input.navHistory, input.cashFlows, input.cashBase, rec.date),
+            hkRate: rec.date === todayStr ? input.hkRate : rec.hkRate };
+          savedNavInfo = { date: rec.date, nav: rec.nav, totalAsset: rec.totalAsset, invested: rec.invested,
+            hkRate: rec.hkRate != null && rec.hkRate > 0 ? rec.hkRate : null,
+            valuationComplete: input.valuation ? input.valuation.complete !== false : null,
+            totalAssetComplete: input.totalAssetComplete === true,
+            valuationAsOf: input.valuation ? input.valuation.asOf || null : null };
+          homepageBasis = calculated.basis;
+          if (homepageBasis && rec.date === todayStr) {
+            homepageBasis.positions = input.positions.map(p => ({ code: p.code, quantity: p.quantity, price: p.price, market: p.market, subtype: p.subtype }));
+            homepageBasis.cash = input.cash;
+            homepageBasis.hkRate = input.hkRate;
+            if (homepageBasis.previousDate && Number(homepageBasis.previousNav) > 0 && Number(homepageBasis.previousTotalAsset) > 0) {
+              const prevPerfRow = performance.find(p => navFastPath.dateText(p.date) === navFastPath.dateText(homepageBasis.previousDate));
+              verifiedPrevBasis = {
+                date: navFastPath.dateText(homepageBasis.previousDate),
+                nav: Number(homepageBasis.previousNav),
+                totalAsset: Number(homepageBasis.previousTotalAsset),
+                snapshot_at: (prevPerfRow && prevPerfRow.snapshot_at) || null,
+              };
+            }
+          }
+        });
+      }
+
       // #327：精简回执复用本事务已加载的 input 与估值证据计算归因，避免前端保存成功后把今日盈亏清空成“未就绪”。
       // 改日期时先排除旧日期 fromDate 并按日期升序排列；历史日编辑不得拿历史 totalAsset 冒充当日最新总资产。
       if (bumpVersion) {
-        try {
-          const todayStr = CoreDate.todayInZone('Asia/Shanghai');
-          const updatedCandidate = {
-            ...candidate,
-            nav: rec.nav,
-            totalAsset: rec.totalAsset,
-            invested: rec.invested,
-            hkRate: rec.hkRate,
-            diagnostics: homepageBasis ? { homepageBasis } : candidate.diagnostics,
-          };
-          const sortedHistory = input.navHistory
-            .filter(n => n.date !== rec.date && (!fromDate || n.date !== fromDate))
-            .concat(updatedCandidate)
-            .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-          const latestNavRow = sortedHistory[sortedHistory.length - 1];
-          const attributionInput = { ...input, navHistory: sortedHistory };
-          const useLiveAuthoritative = latestNavRow
-            && latestNavRow.date === todayStr
-            && rec.date === latestNavRow.date
-            && attributionInput.authoritativeTotalAsset != null;
-          const attributionTotal = useLiveAuthoritative
-            ? attributionInput.authoritativeTotalAsset
-            : (latestNavRow ? latestNavRow.totalAsset : rec.totalAsset);
-          savedNavAttribution = await computeNavAttribution(username, accountName, attributionInput, attributionTotal, client.query.bind(client));
-        } catch (attrErr) {
-          console.warn('[upsertNav] 事务内归因计算失败:', attrErr.message);
-          savedNavAttribution = { complete: false, reason: 'attribution_refresh_failed' };
+        await requestTiming.measure('navAttribution', async () => {
+          try {
+            const updatedCandidate = {
+              ...rec,
+              snapshot_at: serverSnapshotAt,
+              diagnostics: homepageBasis ? { homepageBasis } : {},
+            };
+            const sortedHistory = input.navHistory
+              .filter(n => n.date !== rec.date && (!fromDate || n.date !== fromDate))
+              .concat(updatedCandidate)
+              .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+            const latestNavRow = sortedHistory[sortedHistory.length - 1];
+            const attributionInput = { ...input, navHistory: sortedHistory };
+            const useLiveAuthoritative = latestNavRow
+              && latestNavRow.date === todayStr
+              && rec.date === latestNavRow.date
+              && attributionInput.authoritativeTotalAsset != null;
+            const attributionTotal = useLiveAuthoritative
+              ? attributionInput.authoritativeTotalAsset
+              : (latestNavRow ? latestNavRow.totalAsset : rec.totalAsset);
+            savedNavAttribution = await computeNavAttribution(username, accountName, attributionInput, attributionTotal, client.query.bind(client));
+          } catch (attrErr) {
+            console.warn('[upsertNav] 事务内归因计算失败:', attrErr.message);
+            savedNavAttribution = { complete: false, reason: 'attribution_refresh_failed' };
+          }
+        });
+      }
+    }
+    await requestTiming.measure('navWrite', async () => {
+      // 修改记录日期（2026-08-04 阻断修复）：先删除旧日期，防止"改日期后新旧两条并存"
+      if (fromDate && fromDate !== rec.date) {
+        await client.query(
+          'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date',
+          [username, accountName, fromDate]
+        );
+      }
+      await client.query(
+        'INSERT INTO nav_history (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate) VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9) ' +
+        'ON CONFLICT (username, account_name, nav_date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate',
+        [username, accountName, accountId, rec.date, round(rec.nav, 6), round(rec.totalAsset, 2), (rec.invested == null ? null : round(rec.invested, 2)), serverSnapshotAt, (rec.hkRate != null && rec.hkRate > 0) ? round(rec.hkRate, 6) : null]
+      );
+      // F-11：任何写入都必须先清除上一条操作的 receiptToken，只保留本次操作自己的标识；
+      // 否则别的窗口/后台重算改写过记录后，旧标识仍会让断网核对误认成本次保存成功。
+      if (homepageBasis) {
+        const diagPatch = { homepageBasis };
+        if (receiptToken) diagPatch.receiptToken = receiptToken;
+        if (historyBasisFingerprint && verifiedPrevBasis) {
+          diagPatch.historyBasisFingerprint = historyBasisFingerprint;
+          diagPatch.verifiedPrev = verifiedPrevBasis;
+        }
+        await client.query(`UPDATE nav_history SET diagnostics=((((COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')-'receiptToken')-'historyBasisFingerprint')-'verifiedPrev')||$4::jsonb
+        WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+        [username, accountName, rec.date, JSON.stringify(diagPatch)]);
+      }
+      if (rec.calculationMode === 'manual') await client.query(`UPDATE nav_history SET
+        diagnostics=((COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')-'receiptToken')||$4::jsonb
+        WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+      [username, accountName, rec.date, JSON.stringify(receiptToken ? { manualNavOverride: true, receiptToken } : { manualNavOverride: true })]);
+      if (!homepageBasis && rec.calculationMode !== 'manual') {
+        await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'receiptToken')||$4::jsonb
+          WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+        [username, accountName, rec.date, JSON.stringify(receiptToken ? { receiptToken } : {})]);
+      }
+      if(aRows[0]?.cash_income_policy?.enabled && !isImportWrite) {
+        const input=await require('../services/accountCash').loadCashInputs(username,accountName,client);
+        const anchor=NavMath.selectCashAnchor(input.navHistory,rec.date);
+        if(anchor) {
+          const income=round(input.cashFlows.filter(f=>f.origin==='system' && NavMath.isEffectiveFlow(f) && f.date>anchor.date && f.date<=rec.date)
+            .reduce((sum,f)=>sum+Number(f.amount),0),2);
+          await client.query(`UPDATE nav_history SET diagnostics=COALESCE(diagnostics,'{}'::jsonb)||$4::jsonb,
+            calc_status='estimated' WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
+            [username,accountName,rec.date,JSON.stringify({cashIncomeBaseAsset:round(rec.totalAsset-income,2),cashIncomeApplied:income,
+              cashIncomeVersion:'cash-income-v1',cashIncomeIncludesEstimates:true,brokerReconciled:false})]);
         }
       }
-    }
-    // 修改记录日期（2026-08-04 阻断修复）：先删除旧日期，防止"改日期后新旧两条并存"
-    if (fromDate && fromDate !== rec.date) {
-      await client.query(
-        'DELETE FROM nav_history WHERE username=$1 AND account_name=$2 AND nav_date=$3::date',
-        [username, accountName, fromDate]
-      );
-    }
-    await client.query(
-      'INSERT INTO nav_history (username, account_name, account_id, nav_date, nav, total_asset, invested, snapshot_at, hk_rate) VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9) ' +
-      'ON CONFLICT (username, account_name, nav_date) DO UPDATE SET nav = EXCLUDED.nav, total_asset = EXCLUDED.total_asset, invested = EXCLUDED.invested, snapshot_at = COALESCE(EXCLUDED.snapshot_at, nav_history.snapshot_at), hk_rate = EXCLUDED.hk_rate',
-      [username, accountName, accountId, rec.date, round(rec.nav, 6), round(rec.totalAsset, 2), (rec.invested == null ? null : round(rec.invested, 2)), serverSnapshotAt, (rec.hkRate != null && rec.hkRate > 0) ? round(rec.hkRate, 6) : null]
-    );
-    // F-11：任何写入都必须先清除上一条操作的 receiptToken，只保留本次操作自己的标识；
-    // 否则别的窗口/后台重算改写过记录后，旧标识仍会让断网核对误认成本次保存成功。
-    if (homepageBasis) await client.query(`UPDATE nav_history SET diagnostics=((COALESCE(diagnostics,'{}'::jsonb)-'manualNavOverride')-'receiptToken')||$4::jsonb
-      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
-    [username, accountName, rec.date, JSON.stringify(receiptToken ? { homepageBasis, receiptToken } : { homepageBasis })]);
-    if (rec.calculationMode === 'manual') await client.query(`UPDATE nav_history SET
-      diagnostics=((COALESCE(diagnostics,'{}'::jsonb)-'homepageBasis')-'receiptToken')||$4::jsonb
-      WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
-    [username, accountName, rec.date, JSON.stringify(receiptToken ? { manualNavOverride: true, receiptToken } : { manualNavOverride: true })]);
-    if (!homepageBasis && rec.calculationMode !== 'manual') {
-      await client.query(`UPDATE nav_history SET diagnostics=(COALESCE(diagnostics,'{}'::jsonb)-'receiptToken')||$4::jsonb
-        WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
-      [username, accountName, rec.date, JSON.stringify(receiptToken ? { receiptToken } : {})]);
-    }
-    if(aRows[0]?.cash_income_policy?.enabled && !isImportWrite) {
-      const input=await require('../services/accountCash').loadCashInputs(username,accountName,client);
-      const anchor=NavMath.selectCashAnchor(input.navHistory,rec.date);
-      if(anchor) {
-        const income=round(input.cashFlows.filter(f=>f.origin==='system' && NavMath.isEffectiveFlow(f) && f.date>anchor.date && f.date<=rec.date)
-          .reduce((sum,f)=>sum+Number(f.amount),0),2);
-        await client.query(`UPDATE nav_history SET diagnostics=COALESCE(diagnostics,'{}'::jsonb)||$4::jsonb,
-          calc_status='estimated' WHERE username=$1 AND account_name=$2 AND nav_date=$3::date`,
-          [username,accountName,rec.date,JSON.stringify({cashIncomeBaseAsset:round(rec.totalAsset-income,2),cashIncomeApplied:income,
-            cashIncomeVersion:'cash-income-v1',cashIncomeIncludesEstimates:true,brokerReconciled:false})]);
+      // 2026-12-28 Item 09：手工改净值或改日期时合并最早影响日入重算队列（取新旧日期较早者）
+      if (accountId && (rec.calculationMode === 'manual' || (fromDate && fromDate !== rec.date))) {
+        const earliest = fromDate && fromDate < rec.date ? fromDate : rec.date;
+        if (earliest < todayStr) {
+          await client.query(
+            'SAVEPOINT nav_replay_enqueue'
+          ).catch(() => {});
+          try {
+            await navReplayRepository.enqueueEarliestReplay({
+              accountId,
+              username,
+              accountName,
+              earliestDate: earliest,
+              reason: fromDate && fromDate !== rec.date ? 'manual_nav_date_move' : 'manual_nav_edit',
+            }, client);
+            await client.query('RELEASE SAVEPOINT nav_replay_enqueue').catch(() => {});
+          } catch (_) {
+            await client.query('ROLLBACK TO SAVEPOINT nav_replay_enqueue').catch(() => {});
+          }
+        }
       }
-    }
-    // bumpVersion：仅前端主动保存净值时提升总版本（并发乐观锁基准）；
-    // 后台任务（replayNav/navSnapshot）只提升 nav_version，靠数据集级版本防旧快照覆盖前端保存
-    await client.query(
-      bumpVersion
-        ? `INSERT INTO account_data (username, account_name, data, version, nav_version)
-           VALUES ($1,$2,'{}',0,1)
-           ON CONFLICT (username, account_name)
-           DO UPDATE SET nav_version = account_data.nav_version + 1, version = account_data.version + 1`
-        : `INSERT INTO account_data (username, account_name, data, version, nav_version)
-           VALUES ($1,$2,'{}',0,1)
-           ON CONFLICT (username, account_name)
-           DO UPDATE SET nav_version = account_data.nav_version + 1`,
-      [username, accountName]
-    );
+      // bumpVersion：仅前端主动保存净值时提升总版本（并发乐观锁基准）；
+      // 后台任务（replayNav/navSnapshot）只提升 nav_version，靠数据集级版本防旧快照覆盖前端保存
+      await client.query(
+        bumpVersion
+          ? `INSERT INTO account_data (username, account_name, data, version, nav_version)
+             VALUES ($1,$2,'{}',0,1)
+             ON CONFLICT (username, account_name)
+             DO UPDATE SET nav_version = account_data.nav_version + 1, version = account_data.version + 1`
+          : `INSERT INTO account_data (username, account_name, data, version, nav_version)
+             VALUES ($1,$2,'{}',0,1)
+             ON CONFLICT (username, account_name)
+             DO UPDATE SET nav_version = account_data.nav_version + 1`,
+        [username, accountName]
+      );
+    });
     const receipt = bumpVersion ? await readReceiptInTransaction('saved') : null;
-    await client.query('COMMIT');
+    await requestTiming.measure('navCommit', () => client.query('COMMIT'));
+    if (calcPath === 'fast') navWriteMetrics.savedFast += 1;
+    else if (calcPath === 'manual') navWriteMetrics.savedManual += 1;
+    else navWriteMetrics.savedFull += 1;
     if (canonicalPerformance || savedNavInfo || receipt) {
-      return { performanceHistory: canonicalPerformance, navReturnTotals: savedTotals, savedNavInfo, navAttribution: savedNavAttribution, receipt };
+      return {
+        performanceHistory: canonicalPerformance,
+        navReturnTotals: savedTotals,
+        savedNavInfo,
+        navAttribution: savedNavAttribution,
+        receipt,
+        calcPath,
+        fastPathFallbackReason,
+      };
     }
   } catch (e) {
     await client.query('ROLLBACK');
     if (rec.calculationMode === 'system' && ['40001', '40P01'].includes(e.code)) {
+      if (e.code === '40001') navWriteMetrics.rejectedConcurrentSerialization += 1;
+      else navWriteMetrics.rejectedConcurrentDeadlock += 1;
       e.status = 409;
       e.code = 'NAV_CONCURRENT_CONFLICT';
       e.message = '净值输入已并发变化，请刷新后重试';
@@ -1673,9 +1935,26 @@ async function readNavSaveReceipt(username, accountName, date) {
   };
 }
 
+async function withReadOnlyAccountSnapshot(username, accountName, runner) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const input = await loadAccountDataInSession(username, accountName, client, { includeDerived: false });
+    const result = await runner(input, client.query.bind(client));
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   loadAccountData,
   loadAccountDataInSession,
+  withReadOnlyAccountSnapshot,
   loadAccountSummary,
   saveAccountData,
   buildInstrumentIdMap,
@@ -1686,6 +1965,8 @@ module.exports = {
   loadDailyPrices,
   upsertNav,
   readNavSaveReceipt,
+  getNavWriteDiagnostics,
+  resetNavWriteDiagnosticsForTest,
   upsertIndexPoints,
   loadIndexPoints,
   migrateAccountsTable,

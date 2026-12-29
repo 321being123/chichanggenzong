@@ -4,7 +4,7 @@ const path = require('path');
 const vm = require('vm');
 const root = path.resolve(__dirname, '../..');
 const trade = fs.readFileSync(path.join(root, 'public/shared/core-trade.js'), 'utf8');
-const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'public/js/views/account-bootstrap.js'), 'utf8');
 const apiClient = fs.readFileSync(path.join(root, 'public/js/api/client.js'), 'utf8');
 const part = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end));
 const helpers = part(trade, 'var _visionQueue =', 'function newSmartRowId()');
@@ -215,6 +215,7 @@ function context() {
   const accountSource = fs.readFileSync(path.join(root, 'public/shared/core-account.js'), 'utf8');
   let invalidations = 0;
   const switching = { currentAccount: 'A', data: { positions: [] }, priceChangeMap: {},
+    document: { getElementById: () => null, querySelector: () => null },
     window: { invalidateSmartImportScope: () => { invalidations++; } },
     loadData: async () => ({ positions: [] }), renderAccountSelect() {}, renderAll() {}, showToast() {}, doAutoRefresh() {} };
   vm.runInNewContext(part(accountSource, 'async function switchAccount(', 'let accountIsNew'), switching);
@@ -225,7 +226,7 @@ function context() {
   let identityInvalidations = 0;
   const auth = { username: 'user', accountIdentity: 'old', myProfile: null,
     api: value => value, fetch: async () => ({ json: async () => ({ username: 'user', accountIdentity: 'new' }) }),
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, querySelector: () => null },
     window: {
       invalidateSmartImportScope: () => { identityInvalidations++; },
       siteApi: { requestRaw: async () => ({ response: { ok: true, status: 200, json: async () => ({ username: 'user', accountIdentity: 'new' }) } }) },

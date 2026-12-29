@@ -356,13 +356,17 @@ async function switchAccount(name) {
   window.currentAccount = name; // 同步全局（仓位对比等独立脚本经 window 读取）
   var scope = typeof captureSmartImportScope === 'function' ? captureSmartImportScope() : null;
   priceChangeMap = {};
-  var loaded = await loadData(name);
+  // 2026-12-28 Item 05：切换账户在持仓首屏优先读精简 holdings，仅当停留在收益/交易明细子页时按需读完整包
+  var activeSubTab = document.querySelector('.nav-tab.active');
+  var needFullNow = Boolean(activeSubTab && (activeSubTab.dataset.page === 'earnings' || activeSubTab.dataset.page === 'trades'));
+  var loaded = (!needFullNow && typeof loadHoldingsData === 'function')
+    ? await loadHoldingsData(name)
+    : await loadData(name);
   if (scope && !isSmartImportScopeCurrent(scope)) return;
-  data = loaded;
-  // loadData() 已从 data.changes 和持仓 price 恢复 priceChangeMap
+  if (loaded && loaded !== data) data = loaded;
   renderAccountSelect();
   renderAll();
-  if (data.positions.length > 0) doAutoRefresh();
+  if (data && Array.isArray(data.positions) && data.positions.length > 0) doAutoRefresh();
   showToast('已切换到「' + currentAccount + '」');
 }
 

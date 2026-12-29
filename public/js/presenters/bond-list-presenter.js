@@ -9,7 +9,18 @@ var bondListState = {
   prefLoadedFor: null, tradeDate: null,
   draftRatings: null, draftSafeties: null, committedFilters: null,
   heldSeq: 0, heldLoadedFor: null, heldPromise: null,
+  listScope: null,
 };
+
+function ensureBondListScope() {
+  if (!bondListState.listScope && typeof window !== 'undefined' && window.siteApi && typeof window.siteApi.createRequestScope === 'function') {
+    bondListState.listScope = window.siteApi.createRequestScope({
+      viewId: 'bond-list:main',
+      bindAuth: true,
+    });
+  }
+  return bondListState.listScope;
+}
 
 function rerenderLoadedBondTables() {
   if (bondListState.loaded && typeof bondListRender === 'function') bondListRender();
@@ -174,25 +185,56 @@ async function loadBondList(forceRefresh, scheduledRead = false, isAutoRefresh =
     bondListApplyFilters();
     return;
   }
-  // 请求序号守卫（防旧响应覆盖新状态）：真正发请求才领序号，旧响应直接丢弃（不渲染、不写状态、不提示）。
-  // loading 仅作 UI 提示，不再拦截新调用，每次取数都领新序号作废旧请求。
+  // 2026-12-28 Item 08：列表读取统一接入 siteApi.createRequestScope（同键共享在途只读 + 切号自动作废），
+  // 同时保留 seq 计数兼容既有单测与自动刷新收口。
   var seq = (bondListState.seq = (bondListState.seq || 0) + 1);
+  var perfStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  var perfReported = false;
+  var reportBondPerf = function (timings, outcome) {
+    if (isAutoRefresh || perfReported) return;
+    perfReported = true;
+    if (window.SiteTelemetry && typeof window.SiteTelemetry.trackPerf === 'function') {
+      window.SiteTelemetry.trackPerf('bond_list_load', timings, {
+        page_key: 'bond.list',
+        module: 'convertible_bond',
+        entry: forceRefresh ? 'refresh' : 'load',
+        outcome: outcome,
+      });
+    }
+  };
   bondListState.loading = true;
   bondListSetRefreshButton(true);
   var triggerAutoRefresh = false;
+  var scope = ensureBondListScope();
   try {
     var url = '/api/bond-analysis/bonds?limit=1000' + (forceRefresh ? ('&refresh=1' + (isAutoRefresh ? '&auto=1' : '')) : '');
     // 批次4：取数统一走 siteApi（View 不直接 fetch），错误与 JSON 解析由客户端归一。
     var needPref = Boolean(identity && bondListState.prefLoadedFor !== identity);
+    var runFetch = function (ctx) {
+      var reqOpts = { cache: 'no-store' };
+      if (ctx && ctx.signal) reqOpts.signal = ctx.signal;
+      return window.siteApi.get(url, reqOpts);
+    };
+    var readPromise = scope
+      ? scope.run(runFetch, { readKey: forceRefresh ? '' : ('GET ' + url) }).then(function (w) { return w && !w.stale ? w.result : null; })
+      : runFetch({});
     var fetched = await Promise.all([
-      window.siteApi.get(url, { cache: 'no-store' }),
+      readPromise,
       needPref ? fetchBondListFilterPreference(identity) : Promise.resolve({ applied: false }),
       ensureHeldBondCodes(forceRefresh && !isAutoRefresh),
     ]);
     var result = fetched[0];
     var prefOutcome = fetched[1];
-    if (bondListState.seq !== seq) return;
-    if (!result.ok) throw new Error('接口返回 ' + result.status);
+    if (!result || bondListState.seq !== seq) {
+      reportBondPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfStart) }, 'aborted');
+      return;
+    }
+    if (!result.ok) {
+      var httpErrOutcome = result.status === 408 || result.status === 504 ? 'timeout' : (result.status === 401 || result.status === 403 || result.status === 409 ? 'rejected' : 'error');
+      reportBondPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfStart) }, httpErrOutcome);
+      throw new Error('接口返回 ' + result.status);
+    }
+    var perfRespAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     var data = result.payload;
     bondListState.rows = Array.isArray(data.data) ? data.data : [];
     bondListState.tradeDate = data.trade_date || null;
@@ -203,10 +245,29 @@ async function loadBondList(forceRefresh, scheduledRead = false, isAutoRefresh =
     }
     bondListShowUpdated(data, forceRefresh);
     bondListApplyFilters();
+    var perfDoneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var isStaleBond = Boolean(data && (data.stale === true || data.isStale === true));
+    if (isStaleBond) {
+      reportBondPerf({
+        request_to_response: Math.max(0, perfRespAt - perfStart),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+      }, 'stale');
+    } else {
+      reportBondPerf({
+        request_to_response: Math.max(0, perfRespAt - perfStart),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+        intent_to_trusted: Math.max(0, perfDoneAt - perfStart),
+      }, 'ok');
+    }
     // 2026-12-24 方案 A：首屏先秒开渲染本地缓存；交易时段且服务端判定共享缓存过期时，
     // 自动复用同一受控刷新入口发起一次单飞共享刷新（带 auto=1 遵守 5 分钟冷却）。
     triggerAutoRefresh = !forceRefresh && !isAutoRefresh && data && data.should_auto_refresh === true;
   } catch (error) {
+    var errMsg = String((error && error.message) || '').toLowerCase();
+    var errOutcome = (bondListState.seq !== seq || (error && (error.aborted || error.name === 'AbortError')))
+      ? 'aborted'
+      : (error && (error.code === 'TIMEOUT' || error.name === 'TimeoutError' || /timeout|超时/.test(errMsg)) ? 'timeout' : 'error');
+    reportBondPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfStart) }, errOutcome);
     if (bondListState.seq !== seq) return;
     bondListShowError(error);
   } finally {

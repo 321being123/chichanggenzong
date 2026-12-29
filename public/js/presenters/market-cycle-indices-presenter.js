@@ -12,9 +12,16 @@ var mviState = {
   loading: false,
   refreshing: false,
   historyLoading: false,
-  seq: 0,
-  historySeq: 0,
+  overviewScope: null,
+  historyScope: null,
 };
+
+function mviEnsureScope(prop, viewId) {
+  if (!mviState[prop] && typeof window !== 'undefined' && window.siteApi && typeof window.siteApi.createRequestScope === 'function') {
+    mviState[prop] = window.siteApi.createRequestScope({ viewId: viewId });
+  }
+  return mviState[prop];
+}
 
 async function loadMarketCycleIndices(force, options) {
   var skipHistory = Boolean(options && options.skipHistory);
@@ -28,25 +35,77 @@ async function loadMarketCycleIndices(force, options) {
     }
     return;
   }
-  if (mviState.loading) return;
+  var scope = mviEnsureScope('overviewScope', 'mvi:overview');
+  var perfStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  var perfReported = false;
+  var reportOverviewPerf = function (timings, outcome) {
+    if (perfReported) return;
+    perfReported = true;
+    if (window.SiteTelemetry && typeof window.SiteTelemetry.trackPerf === 'function') {
+      window.SiteTelemetry.trackPerf('indices_overview_load', timings, {
+        page_key: skipHistory ? 'home' : 'market.volatility',
+        module: 'market_volatility',
+        entry: force ? 'refresh' : 'load',
+        outcome: outcome,
+      });
+    }
+  };
   mviState.loading = true;
-  var seq = ++mviState.seq;
   if (typeof mviSetStatus === 'function') mviSetStatus('正在读取常见指数数据...');
+  var exec = async function (ctx) {
+    var res = await window.siteApi.get('/api/market-volatility/indices/overview', ctx && ctx.signal ? { signal: ctx.signal } : undefined);
+    return res;
+  };
   try {
-    var res = await window.siteApi.get('/api/market-volatility/indices/overview');
-    if (seq !== mviState.seq) return;
-    if (!res.ok) throw new Error('接口返回 ' + res.status);
+    var wrapped = scope
+      ? await scope.run(exec, { readKey: force ? '' : 'GET /api/market-volatility/indices/overview' })
+      : { stale: false, result: await exec({}) };
+    if (!wrapped || wrapped.stale) {
+      reportOverviewPerf({
+        request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfStart),
+      }, 'aborted');
+      return;
+    }
+    var res = wrapped.result;
+    if (!res.ok) {
+      var perfErrAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      var httpOutcome = res.status === 408 || res.status === 504 ? 'timeout' : (res.status === 401 || res.status === 403 || res.status === 409 ? 'rejected' : 'error');
+      reportOverviewPerf({ request_to_response: Math.max(0, perfErrAt - perfStart) }, httpOutcome);
+      throw new Error('接口返回 ' + res.status);
+    }
+    var perfRespAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     mviState.overview = res.payload || { asOfDate: null, indices: [] };
     if (typeof mviRender === 'function') mviRender();
+    var perfDoneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var isStalePayload = Boolean(res.payload && (res.payload.stale === true || res.payload.isStale === true));
+    if (isStalePayload) {
+      reportOverviewPerf({
+        request_to_response: Math.max(0, perfRespAt - perfStart),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+      }, 'stale');
+    } else {
+      reportOverviewPerf({
+        request_to_response: Math.max(0, perfRespAt - perfStart),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+        intent_to_trusted: Math.max(0, perfDoneAt - perfStart),
+      }, 'ok');
+    }
     if (!skipHistory) {
       await loadMarketCycleIndexHistory(mviState.selectedCode);
     }
   } catch (e) {
-    if (seq === mviState.seq && typeof mviSetLoadError === 'function') {
+    var perfFailAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var errMsg = String((e && e.message) || '').toLowerCase();
+    var errOutcome = (e && (e.aborted || e.name === 'AbortError'))
+      ? 'aborted'
+      : (e && (e.code === 'TIMEOUT' || e.name === 'TimeoutError' || /timeout|超时/.test(errMsg)) ? 'timeout' : 'error');
+    reportOverviewPerf({ request_to_response: Math.max(0, perfFailAt - perfStart) }, errOutcome);
+    if (e && e.aborted) return;
+    if (typeof mviSetLoadError === 'function') {
       mviSetLoadError(e);
     }
   } finally {
-    if (seq === mviState.seq) mviState.loading = false;
+    mviState.loading = false;
   }
 }
 
@@ -57,23 +116,29 @@ async function loadMarketCycleIndexHistory(code) {
     if (typeof mviRenderChartSection === 'function') mviRenderChartSection();
     return;
   }
-  var seq = ++mviState.historySeq;
+  var scope = mviEnsureScope('historyScope', 'mvi:history');
   mviState.historyLoading = true;
   if (typeof mviRenderChartSection === 'function') mviRenderChartSection();
+  var url = '/api/market-volatility/indices/history?code=' + encodeURIComponent(targetCode);
+  var exec = async function (ctx) {
+    return window.siteApi.get(url, ctx && ctx.signal ? { signal: ctx.signal } : undefined);
+  };
   try {
-    var res = await window.siteApi.get('/api/market-volatility/indices/history?code=' + encodeURIComponent(targetCode));
-    if (seq !== mviState.historySeq) return;
+    var wrapped = scope
+      ? await scope.run(exec, { readKey: 'GET ' + url })
+      : { stale: false, result: await exec({}) };
+    if (!wrapped || wrapped.stale) return;
+    var res = wrapped.result;
     if (!res.ok) throw new Error('接口返回 ' + res.status);
     mviState.historyCache[targetCode] = res.payload || { index: null, history: [] };
   } catch (e) {
-    if (seq === mviState.historySeq && typeof mviSetChartError === 'function') {
+    if (e && e.aborted) return;
+    if (typeof mviSetChartError === 'function') {
       mviSetChartError(e);
     }
   } finally {
-    if (seq === mviState.historySeq) {
-      mviState.historyLoading = false;
-      if (typeof mviRenderChartSection === 'function') mviRenderChartSection();
-    }
+    mviState.historyLoading = false;
+    if (typeof mviRenderChartSection === 'function') mviRenderChartSection();
   }
 }
 

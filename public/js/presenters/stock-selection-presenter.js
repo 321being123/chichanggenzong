@@ -435,11 +435,29 @@ async function ssLoadRealtimeSelection() {
     if (initResults[2] && initResults[2].error && initResults[2].error.status === 401 && ssHandleAuthFailure(requestOwner, initResults[2].error)) return;
     ssState.industries = (initResults[2] && initResults[2].industries) || [];
     if (typeof ssRenderExclusions === 'function') ssRenderExclusions(ssState);
+    var perfReqAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var perfReported = false;
+    var reportScreenPerf = function (timings, outcome) {
+      if (perfReported) return;
+      perfReported = true;
+      if (window.SiteTelemetry && typeof window.SiteTelemetry.trackPerf === 'function') {
+        window.SiteTelemetry.trackPerf('stock_selection_screen', timings, {
+          page_key: 'stock.selection',
+          module: 'stock_selection',
+          entry: 'screen',
+          outcome: outcome,
+        });
+      }
+    };
     var screen = await api.screen({
       market: ssState.market, asOfDate: asOfDate, strategyCode: ssRealtimeStrategyCode(),
       limit: SS_PAGE_SIZE, offset: 0, personalFlags: true,
     });
-    if (!guard.current()) return;
+    if (!guard.current()) {
+      reportScreenPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfReqAt) }, 'aborted');
+      return;
+    }
+    var perfRespAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     ssApplyRealtimeScreen(screen, false);
     if (ssState.realtimeMeta) ssState.realtimeMeta.durationMs = Date.now() - screenStartedAt;
     if (typeof ssRenderCandidates === 'function') ssRenderCandidates(ssState);
@@ -448,7 +466,30 @@ async function ssLoadRealtimeSelection() {
     if (typeof ssRenderDetail === 'function') ssRenderDetail(ssState);
     if (typeof ssRenderViewMode === 'function') ssRenderViewMode(ssState);
     if (typeof ssSetStatus === 'function') ssSetStatus('');
+    var perfDoneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var isStaleScreen = Boolean(screen && (screen.stale === true || screen.isStale === true));
+    if (isStaleScreen) {
+      reportScreenPerf({
+        request_to_response: Math.max(0, perfRespAt - perfReqAt),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+      }, 'stale');
+    } else {
+      reportScreenPerf({
+        request_to_response: Math.max(0, perfRespAt - perfReqAt),
+        response_to_render: Math.max(0, perfDoneAt - perfRespAt),
+        intent_to_trusted: Math.max(0, Date.now() - screenStartedAt),
+      }, 'ok');
+    }
   } catch (error) {
+    var errMsg = String((error && error.message) || '').toLowerCase();
+    var errOutcome = (!guard.current() || (error && (error.aborted || error.name === 'AbortError')))
+      ? 'aborted'
+      : (error && (error.status === 401 || error.status === 403 || error.status === 409)
+        ? 'rejected'
+        : (error && (error.code === 'TIMEOUT' || error.status === 408 || error.status === 504 || error.name === 'TimeoutError' || /timeout|超时/.test(errMsg)) ? 'timeout' : 'error'));
+    if (typeof reportScreenPerf === 'function') {
+      reportScreenPerf({ request_to_response: Math.max(0, Date.now() - screenStartedAt) }, errOutcome);
+    }
     if (guard.current() && error && error.status === 401) { ssHandleAuthFailure(requestOwner, error); return; }
     if (guard.current() && error && error.code === 'STOCK_SELECTION_REALTIME_DISABLED') {
       ssState.realtimeDisabled = true;

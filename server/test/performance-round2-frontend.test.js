@@ -5,14 +5,14 @@ const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
 
-const index = fs.readFileSync('public/index.html', 'utf8');
+const bootstrap = fs.readFileSync('public/js/views/account-bootstrap.js', 'utf8');
 const presenter = fs.readFileSync('public/js/presenters/session-presenter.js', 'utf8');
-const codeStart = index.indexOf('// 首页轻量账户摘要');
-const codeEnd = index.indexOf('// 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据');
-assert.ok(codeStart > 0 && codeEnd > codeStart, 'index.html 账户读取函数区必须存在');
-const accountCode = index.slice(codeStart, codeEnd);
+const codeStart = bootstrap.indexOf('// 首页轻量账户摘要');
+const codeEnd = bootstrap.indexOf('// 阶段二局部接口公用：从 API 返回的 data 对象刷新内存数据');
+assert.ok(codeStart > 0 && codeEnd > codeStart, 'account-bootstrap.js 账户读取函数区必须存在');
+const accountCode = bootstrap.slice(codeStart, codeEnd);
 // 目标性结构断言：摘要初始化块内不得回头调用 ensureFullAccountData（否则会与等待摘要就绪形成循环等待）。
-const summaryBlock = index.slice(index.indexOf('accountDataReady = (async function () {'), index.indexOf('window.accountDataReady = accountDataReady;'));
+const summaryBlock = bootstrap.slice(bootstrap.indexOf('accountDataReady = (async function () {'), bootstrap.indexOf('window.accountDataReady = accountDataReady;'));
 assert.ok(!/(?:await|return)\s+ensureFullAccountData\s*\(/.test(summaryBlock), '摘要初始化不得等待完整账户数据，禁止循环等待');
 
 function deferred() {

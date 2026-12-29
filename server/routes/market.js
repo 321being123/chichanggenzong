@@ -33,39 +33,85 @@ router.get('/market-state', requireLogin, asyncHandler(async (req, res) => {
 }));
 
 // 普通读取走最近有效缓存；港股交易时段的持仓刷新才显式请求实时汇率。
-const { getCurrentFxRateSnapshot, ensureRealtimeHkRate, isHkTradingTime } = require('../jobs/hkRate');
+const {
+  getCurrentFxRateSnapshot,
+  ensureRealtimeHkRate,
+  isHkTradingTime,
+  getRealtimeRefreshStatus,
+  REALTIME_RATE_MAX_AGE_MS,
+} = require('../jobs/hkRate');
 const { waitWithBudget, createInFlightMerger } = require('../services/interactiveBudget');
-// 交互等待预算：实时汇率超过该时长仍未确认就先返回最近确认值，并标明更新中；共享请求继续执行，不因单个请求超时取消。
+// 交互等待预算：仅在当日缺少可信快照时使用；当日已有可信快照但超过 5 分钟时先返回并异步单飞刷新。
 const HK_RATE_INTERACTIVE_WAIT_MS = Math.min(Math.max(Number(process.env.HK_RATE_INTERACTIVE_WAIT_MS) || 1500, 100), 10000);
 const hkRateInflight = createInFlightMerger();
 const SHANGHAI_DATE_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
 function fakeRateNotice() {
   // 不再用 0.868 兼容值冒充已确认汇率：没有可用快照时明确返回 confirmed=false 且 rate=null。
-  return { rate: null, source: 'none', realtime: false, updating: false, confirmed: false, rateDate: null, fetchedAt: null };
+  return { rate: null, source: 'none', realtime: false, updating: false, confirmed: false, stale: true, refreshStatus: 'unconfirmed', rateDate: null, fetchedAt: null };
 }
-async function cachedRatePayload(extra) {
-  const snapshot = await getCurrentFxRateSnapshot().catch(() => null);
+function snapshotToPayload(snapshot, today, extra) {
   if (!snapshot || !(snapshot.rate > 0)) return Object.assign(fakeRateNotice(), extra || {});
-  const today = SHANGHAI_DATE_FMT.format(new Date());
+  const fetchedMs = snapshot.fetchedAt ? new Date(snapshot.fetchedAt).getTime() : NaN;
+  const sameDay = String(snapshot.rateDate || '') === today;
+  const freshWindow = sameDay && Number.isFinite(fetchedMs) && (Date.now() - fetchedMs) >= 0 && (Date.now() - fetchedMs) < (REALTIME_RATE_MAX_AGE_MS || 5 * 60 * 1000);
+  const bg = typeof getRealtimeRefreshStatus === 'function' ? getRealtimeRefreshStatus(today) : null;
   return Object.assign({
     rate: snapshot.rate,
-    source: 'global_cache',
-    realtime: false,
+    source: freshWindow ? 'realtime_cache' : 'global_cache',
+    realtime: freshWindow,
     updating: false,
     confirmed: true,
-    stale: String(snapshot.rateDate || '') !== today,
+    stale: !sameDay || !freshWindow,
+    sameDay,
+    refreshStatus: freshWindow ? 'fresh' : (bg && bg.status === 'failed' ? 'failed' : 'stale'),
+    lastRefreshError: bg && bg.status === 'failed' ? bg.lastError : null,
     rateDate: snapshot.rateDate || null,
     fetchedAt: snapshot.fetchedAt || null,
   }, extra || {});
 }
+async function cachedRatePayload(extra) {
+  const today = SHANGHAI_DATE_FMT.format(new Date());
+  const snapshot = await getCurrentFxRateSnapshot().catch(() => null);
+  return snapshotToPayload(snapshot, today, extra);
+}
 router.get('/hkrate', requireLogin, asyncHandler(async (req, res) => {
   const realtimeRequested = String(req.query.realtime || '') === '1';
+  const today = SHANGHAI_DATE_FMT.format(new Date());
   if (realtimeRequested && await isHkTradingTime(new Date(), { allowUnknown: true })) {
-    const shanghaiDay = SHANGHAI_DATE_FMT.format(new Date());
-    const outcome = await waitWithBudget(
-      hkRateInflight.run(`HKD:CNY:realtime:${shanghaiDay}`, () => ensureRealtimeHkRate()),
-      HK_RATE_INTERACTIVE_WAIT_MS
-    );
+    const snapshot = await getCurrentFxRateSnapshot().catch(() => null);
+    const fetchedMs = snapshot && snapshot.fetchedAt ? new Date(snapshot.fetchedAt).getTime() : NaN;
+    const sameDay = Boolean(snapshot && snapshot.rate > 0 && String(snapshot.rateDate || '') === today);
+    const maxAgeMs = REALTIME_RATE_MAX_AGE_MS || 5 * 60 * 1000;
+    const isFreshSameDay = sameDay && Number.isFinite(fetchedMs) && (Date.now() - fetchedMs) >= 0 && (Date.now() - fetchedMs) < maxAgeMs;
+
+    // 1. 当日 5 分钟有效快照：直接返回，零等待零外采
+    if (isFreshSameDay) {
+      return res.json(snapshotToPayload(snapshot, today, {
+        source: 'realtime_cache',
+        realtime: true,
+        updating: false,
+        stale: false,
+        refreshStatus: 'fresh',
+      }));
+    }
+
+    const inflightKey = `HKD:CNY:realtime:${today}`;
+    // 2. 当日已有可信快照但已超过 5 分钟：立即返回最近可信值，同时在许可窗口内异步单飞刷新（处理异步失败并自动释放在途键）
+    if (sameDay) {
+      hkRateInflight.run(inflightKey, () => ensureRealtimeHkRate({ expectedDate: today })).catch(() => {});
+      return res.json(snapshotToPayload(snapshot, today, {
+        source: 'global_cache',
+        realtime: false,
+        updating: true,
+        stale: true,
+        refreshStatus: 'updating',
+      }));
+    }
+
+    // 3. 当日无可用快照：保留有界等待（默认 <= 1.5s），超时或失败返回最近确认值并标明状态
+    const sharedPromise = hkRateInflight.run(inflightKey, () => ensureRealtimeHkRate({ expectedDate: today }));
+    sharedPromise.catch(() => {});
+    const outcome = await waitWithBudget(sharedPromise, HK_RATE_INTERACTIVE_WAIT_MS);
     if (outcome.value && outcome.value.rate > 0) {
       return res.json({
         rate: outcome.value.rate,
@@ -74,12 +120,17 @@ router.get('/hkrate', requireLogin, asyncHandler(async (req, res) => {
         updating: false,
         confirmed: true,
         stale: false,
+        sameDay: String(outcome.value.rateDate || '') === today,
+        refreshStatus: 'fresh',
         rateDate: outcome.value.rateDate || null,
         fetchedAt: outcome.value.fetchedAt || null,
       });
     }
-    // 未在交互预算内确认或实时源失败：立即返回最近确认值并标明是否仍在后台更新，不阻断估值与页面刷新。
-    return res.json(await cachedRatePayload({ updating: outcome.pending === true }));
+    const fallbackSnapshot = await getCurrentFxRateSnapshot().catch(() => snapshot);
+    return res.json(snapshotToPayload(fallbackSnapshot, today, {
+      updating: outcome.pending === true,
+      refreshStatus: outcome.pending ? 'updating' : 'failed',
+    }));
   }
   res.json(await cachedRatePayload());
 }));

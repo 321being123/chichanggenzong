@@ -74,9 +74,42 @@
     perf_timing: true,
   };
 
-  // 12.2 客户端相对耗时：仅上报分档，不传原始毫秒或页面明细；沿用既有统计同意、退出与限流。
-  var PERF_FLOWS = { feedback_submit: true, holdings_refresh: true };
-  var PERF_STAGES = ['click_to_request', 'request_to_response', 'response_to_render', 'render_to_confirm'];
+  // 12.2 / 2026-12-28 Item 12 客户端相对耗时：仅上报白名单流程与分档，不传原始毫秒、账户、证券或页面明细；沿用既有统计同意、退出与限流。
+  var FALLBACK_PERF_FLOWS = {
+    feedback_submit: true,
+    holdings_refresh: true,
+    holdings_enter: true,
+    nav_save: true,
+    bond_list_load: true,
+    indices_overview_load: true,
+    stock_selection_screen: true,
+    deeplink_open: true,
+  };
+  var FALLBACK_PERF_STAGES = [
+    'click_to_request',
+    'request_to_response',
+    'response_to_render',
+    'render_to_confirm',
+    'intent_to_trusted',
+    'intent_to_fresh',
+    'intent_to_confirmed',
+  ];
+
+  function isAllowedPerfFlow(flow) {
+    var cat = catalog();
+    if (cat && cat.PERF_TIMING && Array.isArray(cat.PERF_TIMING.flows)) {
+      return cat.PERF_TIMING.flows.indexOf(flow) >= 0;
+    }
+    return Boolean(FALLBACK_PERF_FLOWS[flow]);
+  }
+
+  function perfStagesList() {
+    var cat = catalog();
+    if (cat && cat.PERF_TIMING && Array.isArray(cat.PERF_TIMING.stages)) {
+      return cat.PERF_TIMING.stages;
+    }
+    return FALLBACK_PERF_STAGES;
+  }
 
   function perfBucket(ms) {
     var value = Number(ms);
@@ -89,23 +122,46 @@
     return '10000_plus';
   }
 
-  function buildPerfProperties(flow, timings) {
-    if (!PERF_FLOWS[flow] || !timings || typeof timings !== 'object') return null;
+  var FALLBACK_PERF_OUTCOMES = {
+    ok: true,
+    stale: true,
+    error: true,
+    timeout: true,
+    aborted: true,
+    rejected: true,
+  };
+
+  function isAllowedPerfOutcome(outcome) {
+    if (!outcome) return false;
+    var cat = catalog();
+    if (cat && cat.PERF_TIMING && Array.isArray(cat.PERF_TIMING.outcomes)) {
+      return cat.PERF_TIMING.outcomes.indexOf(outcome) >= 0;
+    }
+    return Boolean(FALLBACK_PERF_OUTCOMES[outcome]);
+  }
+
+  function buildPerfProperties(flow, timings, outcome) {
+    if (!isAllowedPerfFlow(flow) || !timings || typeof timings !== 'object') return null;
+    var stages = perfStagesList();
     var props = { flow: flow };
     var any = false;
-    for (var i = 0; i < PERF_STAGES.length; i += 1) {
-      var name = PERF_STAGES[i];
+    for (var i = 0; i < stages.length; i += 1) {
+      var name = stages[i];
       var bucket = perfBucket(timings[name]);
       if (bucket) { props[name] = bucket; any = true; }
+    }
+    if (isAllowedPerfOutcome(outcome)) {
+      props.outcome = outcome;
+      any = true;
     }
     return any ? props : null;
   }
 
   function trackPerf(flow, timings, options) {
     try {
-      var props = buildPerfProperties(flow, timings);
-      if (!props || disabled()) return null;
       var opts = options || {};
+      var props = buildPerfProperties(flow, timings, opts.outcome);
+      if (!props || disabled()) return null;
       enqueueEvent('perf_timing', opts.page_key || currentPage || 'home', opts.module || currentFeature || '',
         opts.entry || 'timing', props, {});
       return props;

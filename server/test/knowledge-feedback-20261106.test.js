@@ -39,7 +39,7 @@ check('#19 文章详情与分享接口都返回作者昵称', () => {
 });
 
 check('#20 顶栏固定在视口最上端', () => {
-  const css = read('public/shared/style.css');
+  const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css') + '\n' + read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   const rule = css.match(/(?:^|\n)\.nav \{[^}]*\}/);
   assert.ok(rule, '缺少顶栏规则');
   assert.ok(/position:\s*fixed/.test(rule[0]), '顶栏必须固定定位，滚动或回弹都不会离开最上端');
@@ -48,29 +48,29 @@ check('#20 顶栏固定在视口最上端', () => {
 });
 
 check('#20 固定顶栏后有占位，内容不被遮挡', () => {
-  const css = read('public/shared/style.css');
+  const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css') + '\n' + read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   assert.ok(/body:has\(\.nav\)\s*\{[^}]*padding-top:\s*var\(--site-nav-height, 52px\)/.test(css), '带顶栏的页面需补回顶部占位，并跟随手机端真实导航高度');
 });
 
 check('#21 禁止整页下拉回弹', () => {
-  const css = read('public/shared/style.css');
+  const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css') + '\n' + read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   assert.ok(/html,\s*body\s*\{[^}]*overscroll-behavior-y:\s*none/.test(css), '根滚动容器需禁止下拉回弹，否则固定顶栏下方仍会露出空白');
 });
 
 check('#21 回弹露出的画布与顶栏同色', () => {
-  const css = read('public/shared/style.css');
+  const css = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css') + '\n' + read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   assert.ok(/html\s*\{\s*background:\s*var\(--bg-canvas\)/i.test(css), '根元素需给出与浅色画布一致的背景变量，否则下拉回弹会露出空白');
 });
 
 check('#21 编辑器图标不被 CSP 挤成占位块', () => {
-  const css = read('public/css/knowledge.css');
+  const css = read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   assert.ok(/body\s*>\s*svg\[version="1\.1"\]\s*\{[^}]*position:\s*absolute/.test(css), 'CSP 的 style-src-attr none 会忽略 sprite 自带的内联样式，必须由外部样式设为 absolute，否则它按 300×150 占据文档流、把页面顶部撑出空白');
   assert.ok(/body\s*>\s*svg\[version="1\.1"\]\s*\{[^}]*width:\s*0/.test(css), '图标 sprite 宽度必须为 0');
   assert.ok(/body\s*>\s*svg\[version="1\.1"\]\s*\{[^}]*height:\s*0/.test(css), '图标 sprite 高度必须为 0');
 });
 
 check('#22 编辑器高度跟随正文（2026-12-05 迁至 Tiptap 自适应画布）', () => {
-  const css = read('public/css/knowledge.css');
+  const css = read('public/css/knowledge.css') + '\n' + read('public/css/knowledge-editor.css');
   const rule = css.match(/\.se-prosemirror \{[^}]*\}/);
   assert.ok(rule, '缺少 .se-prosemirror 编辑区样式');
   assert.ok(/height:\s*auto/.test(rule[0]), '编辑器高度应随正文自适应，不写死固定高度');

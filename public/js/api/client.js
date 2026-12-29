@@ -297,34 +297,142 @@
     return result.response;
   }
 
-  // FIX-22：统一并发请求作用域（AbortController + 不可变会话/视角序号），切账号或快切视图自动取消旧请求防回填
+  // FIX-22 & 2026-12-28 Item 08：统一并发请求作用域与在途只读共享复用。
+  // 1. 同一主体、会话代次、账户、页面、读操作与参数完全一致时复用同一个底层在途只读请求；
+  // 2. 单个消费者退出/切换只移除自身引用，不影响其他消费者；最后一个消费者退出时才 abort 底层请求；
+  // 3. 默认绑定当前登录身份与会话代次，切号/退出/撤权后迟到响应自动判 stale；
+  // 4. 写入操作不传 readKey，保持独立顺序与幂等语义。
+  var sharedInflightReads = new Map();
+
+  function buildSharedReadKey(readKey, info, startIdentity, startEpoch, runOpts) {
+    if (!readKey) return '';
+    var acct = (runOpts && runOpts.accountKey !== undefined)
+      ? String(runOpts.accountKey || '')
+      : String(info.accountKey || info.account || '');
+    var page = (runOpts && runOpts.pageKey !== undefined)
+      ? String(runOpts.pageKey || '')
+      : String(info.viewId || info.pageKey || '');
+    return [
+      String(startIdentity || ''),
+      String(startEpoch || 0),
+      acct,
+      page,
+      String(readKey),
+    ].join('|');
+  }
+
   function createRequestScope(meta) {
-    var info = Object.assign({ username: '', accountIdentity: '', sessionEpoch: 0, viewId: '' }, meta || {});
+    var info = Object.assign({ username: '', accountIdentity: '', sessionEpoch: 0, viewId: '', accountKey: '', bindAuth: true }, meta || {});
     var seq = 0;
     var currentController = null;
+    var currentSharedCleanup = null;
     var disposed = false;
 
-    function abortInFlight() {
+    function releaseCurrent() {
+      if (currentSharedCleanup) {
+        var cleanup = currentSharedCleanup;
+        currentSharedCleanup = null;
+        try { cleanup(); } catch (_) {}
+      }
       if (currentController) {
         try { currentController.abort(); } catch (_) {}
         currentController = null;
       }
     }
 
+    function authStillMatches(startIdentity, startEpoch) {
+      if (info.bindAuth === false) return true;
+      return currentAuthIdentity() === startIdentity && currentAuthEpoch() === startEpoch;
+    }
+
     return {
       meta: function () { return Object.assign({}, info, { scopeSeq: seq }); },
-      abort: abortInFlight,
-      dispose: function () { disposed = true; seq++; abortInFlight(); },
-      isCurrent: function (tokenSeq) { return !disposed && tokenSeq === seq; },
-      run: async function (fn) {
+      abort: releaseCurrent,
+      bump: function () { seq++; releaseCurrent(); return seq; },
+      invalidate: function () { seq++; releaseCurrent(); return seq; },
+      dispose: function () { disposed = true; seq++; releaseCurrent(); },
+      isCurrent: function (tokenSeq, startIdentity, startEpoch) {
+        if (disposed || tokenSeq !== seq) return false;
+        if (startIdentity !== undefined && !authStillMatches(startIdentity, startEpoch)) return false;
+        return true;
+      },
+      run: async function (fn, runOpts) {
         if (disposed) return { stale: true, aborted: true, result: null };
-        abortInFlight();
+        releaseCurrent();
         var mySeq = ++seq;
+        var startIdentity = currentAuthIdentity();
+        var startEpoch = currentAuthEpoch();
+        var sharedKey = runOpts && runOpts.readKey
+          ? buildSharedReadKey(runOpts.readKey, info, startIdentity, startEpoch, runOpts)
+          : '';
+        var callMeta = Object.assign({}, info, {
+          scopeSeq: mySeq,
+          authIdentity: startIdentity,
+          authEpoch: startEpoch,
+          sharedReadKey: sharedKey || undefined,
+        });
+
+        // 同键在途只读请求复用：引用计数管理底层 AbortController，最后一个消费者退出才取消底层请求
+        if (sharedKey) {
+          var consumerToken = { seq: mySeq, active: true };
+          var entry = sharedInflightReads.get(sharedKey);
+          if (!entry) {
+            var sharedCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+            var consumers = new Set();
+            entry = {
+              key: sharedKey,
+              controller: sharedCtrl,
+              consumers: consumers,
+              settled: false,
+              promise: null,
+            };
+            sharedInflightReads.set(sharedKey, entry);
+            var startedPromise;
+            try {
+              startedPromise = Promise.resolve(fn({ signal: sharedCtrl ? sharedCtrl.signal : undefined, seq: mySeq, meta: callMeta }));
+            } catch (syncErr) {
+              startedPromise = Promise.reject(syncErr);
+            }
+            entry.promise = startedPromise.finally(function () {
+              entry.settled = true;
+              if (sharedInflightReads.get(sharedKey) === entry) {
+                sharedInflightReads.delete(sharedKey);
+              }
+            });
+          }
+          entry.consumers.add(consumerToken);
+          var detachConsumer = function () {
+            if (!consumerToken.active) return;
+            consumerToken.active = false;
+            entry.consumers.delete(consumerToken);
+            if (!entry.settled && entry.consumers.size === 0) {
+              if (sharedInflightReads.get(sharedKey) === entry) {
+                sharedInflightReads.delete(sharedKey);
+              }
+              if (entry.controller) {
+                try { entry.controller.abort(); } catch (_) {}
+              }
+            }
+          };
+          currentSharedCleanup = detachConsumer;
+          try {
+            var sharedRes = await entry.promise;
+            var abortedSelf = !consumerToken.active || Boolean(entry.controller && entry.controller.signal.aborted);
+            if (disposed || mySeq !== seq || abortedSelf || !authStillMatches(startIdentity, startEpoch)) {
+              return { stale: true, aborted: abortedSelf, result: null };
+            }
+            return { stale: false, aborted: false, result: sharedRes };
+          } finally {
+            if (currentSharedCleanup === detachConsumer) currentSharedCleanup = null;
+            detachConsumer();
+          }
+        }
+
         var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
         currentController = ctrl;
         try {
-          var res = await fn({ signal: ctrl ? ctrl.signal : undefined, seq: mySeq, meta: Object.assign({}, info, { scopeSeq: mySeq }) });
-          if (disposed || mySeq !== seq || (ctrl && ctrl.signal.aborted)) {
+          var res = await fn({ signal: ctrl ? ctrl.signal : undefined, seq: mySeq, meta: callMeta });
+          if (disposed || mySeq !== seq || (ctrl && ctrl.signal.aborted) || !authStillMatches(startIdentity, startEpoch)) {
             return { stale: true, aborted: Boolean(ctrl && ctrl.signal.aborted), result: null };
           }
           return { stale: false, aborted: false, result: res };
@@ -335,12 +443,17 @@
     };
   }
 
+  function sharedInflightReadCount() {
+    return sharedInflightReads.size;
+  }
+
   global.siteApi = {
     request: request,
     requestRaw: requestRaw,
     requestOrThrow: requestOrThrow,
     fetchResponse: fetchResponse,
     createRequestScope: createRequestScope,
+    _sharedInflightReadCount: sharedInflightReadCount,
     jsonHeaders: jsonHeaders,
     get: function (path, options) { return request(path, Object.assign({ method: 'GET' }, options || {})); },
     getRaw: function (path, options) { return requestRaw(path, Object.assign({ method: 'GET' }, options || {})); },

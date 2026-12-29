@@ -20,7 +20,16 @@ var arbState = {
   detailSeq: 0,
   unreadSeq: 0,
   seenSeq: 0,
+  listScope: null,
+  detailScope: null,
 };
+
+function arbEnsureScope(prop, viewId) {
+  if (!arbState[prop] && typeof window !== 'undefined' && window.siteApi && typeof window.siteApi.createRequestScope === 'function') {
+    arbState[prop] = window.siteApi.createRequestScope({ viewId: viewId, bindAuth: true });
+  }
+  return arbState[prop];
+}
 
 function stopArbUnreadPolling() {
   if (arbState.unreadTimer) {
@@ -138,14 +147,22 @@ async function markArbSeen(caseId) {
 
 // 加载数据
 async function loadArbitrage() {
-  // 请求序号守卫（防旧响应覆盖新状态）：每次取数领新序号作废旧请求，loading 仅作 UI 提示，不再拦截新调用。
+  // 2026-12-28 Item 08：统一接入 siteApi.createRequestScope（同键共享在途只读 + 切号自动作废）。
   var seq = (arbState.seq = (arbState.seq || 0) + 1);
   arbSyncTabFromUrl();
   arbState.loading = true;
   arbSetStatus('\u6b63\u5728\u8bfb\u53d6\u5957\u5229\u6570\u636e...');
+  var url = '/api/arbitrage?type=' + arbState.type + '&page=1&page_size=100';
+  var scope = arbEnsureScope('listScope', 'arbitrage:list');
   try {
-    var res = await window.siteApi.get('/api/arbitrage?type=' + arbState.type + '&page=1&page_size=100');
-    if (arbState.seq !== seq) return;
+    var exec = function (ctx) {
+      return window.siteApi.get(url, ctx && ctx.signal ? { signal: ctx.signal } : undefined);
+    };
+    var wrapped = scope
+      ? await scope.run(exec, { readKey: 'GET ' + url })
+      : { stale: false, result: await exec({}) };
+    if (!wrapped || wrapped.stale || arbState.seq !== seq) return;
+    var res = wrapped.result;
     if (!res.ok) throw new Error('\u63a5\u53e3\u8fd4\u56de ' + res.status);
     var json = res.payload;
     arbState.data = json;
@@ -159,7 +176,7 @@ async function loadArbitrage() {
     arbOpenDetailFromUrl();
     arbSetStatus('');
   } catch (e) {
-    if (arbState.seq !== seq) return;
+    if (arbState.seq !== seq || (e && e.aborted)) return;
     arbSetStatus('\u6570\u636e\u52a0\u8f7d\u5931\u8d25\uff1a' + (e.message || e));
   } finally {
     if (arbState.seq === seq) arbState.loading = false;
@@ -173,11 +190,19 @@ async function openArbDetail(caseId, skipPush) {
   arbState.detailData = null;
   if (!arbDetailLoading()) return;
 
-  // 取数段开头领序号：旧详情响应不得覆盖新详情/新列表。
+  // 2026-12-28 Item 08：详情取数统一接入 siteApi.createRequestScope。
   var seq = (arbState.detailSeq = (arbState.detailSeq || 0) + 1);
+  var url = '/api/arbitrage/' + caseId;
+  var scope = arbEnsureScope('detailScope', 'arbitrage:detail');
   try {
-    var res = await window.siteApi.get('/api/arbitrage/' + caseId);
-    if (arbState.detailSeq !== seq) return;
+    var exec = function (ctx) {
+      return window.siteApi.get(url, ctx && ctx.signal ? { signal: ctx.signal } : undefined);
+    };
+    var wrapped = scope
+      ? await scope.run(exec, { readKey: 'GET ' + url })
+      : { stale: false, result: await exec({}) };
+    if (!wrapped || wrapped.stale || arbState.detailSeq !== seq) return;
+    var res = wrapped.result;
     if (!res.ok) throw new Error('\u63a5\u53e3\u8fd4\u56de ' + res.status);
     var d = res.payload;
     arbState.detailData = d;
@@ -187,7 +212,7 @@ async function openArbDetail(caseId, skipPush) {
     }
     if (window.SiteTelemetry && window.SiteTelemetry.trackDetail) window.SiteTelemetry.trackDetail({ page_key: 'arbitrage.detail', module: 'arbitrage', entry: 'list', detail_key: String(caseId), properties: { detail_type: 'arbitrage' } });
   } catch (e) {
-    if (arbState.detailSeq !== seq) return;
+    if (arbState.detailSeq !== seq || (e && e.aborted)) return;
     arbDetailError(e);
   }
 }

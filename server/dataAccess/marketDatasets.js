@@ -321,6 +321,12 @@ async function readIndustryClassification({ tsCode, cacheMs, asOfDate, officialO
   }
 }
 
+// 实际控制人：优先走官方资料源，缺失或失败由调用方决定回退备源。
+async function readActualControllers({ codes = [], maxAgeMs } = {}) {
+  const rows = await official.resolveCnActualControllers(maxAgeMs == null ? { codes } : { codes, maxAgeMs });
+  return Array.isArray(rows) ? rows : [];
+}
+
 // ---------- 指数：收盘序列与估值 ----------
 
 // 指数收盘序列（页面 K 线与净值基准共用同一形状：{ date, close, source_code }）。
@@ -1153,6 +1159,7 @@ module.exports = {
   readIndexValuationSeries,
   readHkDailyByTencent,
   readIndustryClassification,
+  readActualControllers,
   readMinuteQuotes,
   readMoneySupplySeries,
   readCachedRealtimeQuotes,

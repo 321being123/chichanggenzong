@@ -21,7 +21,12 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 async function testHomeBudgetAndBondListIsolation() {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  let totalGz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 4 }).length;
+  // 与生产 Linux 及 public/dist/ 产物口径一致：统一按 LF 规范化后计算 gzip 体积，避免 Windows CRLF 虚增。
+  const gzipLf = (bufOrStr) => zlib.gzipSync(
+    Buffer.from(String(bufOrStr).replace(/\r\n/g, '\n'), 'utf8'),
+    { level: 4 }
+  ).length;
+  let totalGz = gzipLf(html);
 
   for (const m of html.matchAll(/<link\b([^>]*)>/gi)) {
     const attrs = m[1];
@@ -31,7 +36,7 @@ async function testHomeBudgetAndBondListIsolation() {
     const rel = hm[1].split('?')[0].replace(/^\//, '');
     const full = path.join(ROOT, 'public', rel);
     assert.ok(fs.existsSync(full), `首页急切样式不存在: ${rel}`);
-    totalGz += zlib.gzipSync(fs.readFileSync(full), { level: 4 }).length;
+    totalGz += gzipLf(fs.readFileSync(full, 'utf8'));
   }
 
   for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
@@ -42,7 +47,7 @@ async function testHomeBudgetAndBondListIsolation() {
     const rel = sm[1].split('?')[0].replace(/^\//, '');
     const full = path.join(ROOT, 'public', rel);
     assert.ok(fs.existsSync(full), `首页急切脚本不存在: ${rel}`);
-    totalGz += zlib.gzipSync(fs.readFileSync(full), { level: 4 }).length;
+    totalGz += gzipLf(fs.readFileSync(full, 'utf8'));
   }
 
   const kib = totalGz / 1024;

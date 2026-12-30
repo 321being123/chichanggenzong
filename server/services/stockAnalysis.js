@@ -11,20 +11,20 @@ const { statementApiFields } = require('./stockStatements');
 const { evaluateStockFreshness, isoDateSafe, STOCK_FORMULA_VERSION } = require('./analysisFreshness');
 const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess } = require('./datasetCursors');
 const { resolveProviderCode } = require('./securityIdentity');
-const { resolveCnActualControllers } = require('../dataAccess/adapters/lixingerDatasetAdapter');
+const { readActualControllers } = require('../dataAccess/marketDatasets');
 const CoreDate = require('../../public/shared/core-date.js');
 
 /**
- * 实际控制人首选理杏仁官方 `cn/company/profile`，缺失/异常时回退东方财富 F10；
+ * 实际控制人首选官方资料源，缺失/异常时回退东方财富 F10；
  * 两者均未取到有效名称时保留上一轮已有记录，禁止空值覆盖已有正确数据。
  */
 async function fetchPreferredActualController(tsCode, prevController = null) {
   try {
-    const rows = await resolveCnActualControllers({ codes: [tsCode] });
+    const rows = await readActualControllers({ codes: [tsCode] });
     const hit = Array.isArray(rows) ? rows.find(item => item && String(item.name || '').trim()) : null;
     if (hit) return hit;
   } catch (error) {
-    console.warn(`[stock-analysis] 理杏仁实际控制人查询失败（${tsCode}），回退东方财富 F10:`, error && error.message ? error.message : String(error));
+    console.warn(`[stock-analysis] 首选实际控制人查询失败（${tsCode}），回退东方财富 F10:`, error && error.message ? error.message : String(error));
   }
   try {
     const em = await fetchActualController(tsCode);

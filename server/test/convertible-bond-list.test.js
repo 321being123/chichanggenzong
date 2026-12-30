@@ -106,7 +106,8 @@ check('前端含上市转债子页、脚本和只读接口', () => {
   assert.ok(html.indexOf('shared/bond-list-contract.js') >= 0
     && html.indexOf('shared/bond-list-contract.js') < html.indexOf('js/bond-list.js'), '列表列与筛选排序契约必须先于列表脚本加载');
   const sharedMarks = fs.readFileSync(path.join(root, 'public', 'shared', 'bond-marks.js'), 'utf8');
-  assert.ok(js.includes('bondLifecycleMark(row)') && sharedMarks.includes('call_status') && sharedMarks.includes('bond-lifecycle-mark-call') && sharedMarks.includes('bond-lifecycle-mark-maturity'), '上市列表转债名称缺少强赎/临近到期标识');
+  assert.ok(/bondLifecycleMark\(\s*(row|\{[\s\S]*?call_status:\s*row\.call_status[\s\S]*?maturity_date:\s*row\.maturity_date[\s\S]*?\})\s*\)/.test(js)
+    && sharedMarks.includes('call_status') && sharedMarks.includes('bond-lifecycle-mark-call') && sharedMarks.includes('bond-lifecycle-mark-maturity'), '上市列表转债名称缺少强赎/临近到期标识');
   ['最快回售触发日', '最快回售剩余年限', '预期回售到账日', '回售到账税前收益', '回售到账税后收益'].forEach(function(title) {
     assert.ok(!js.includes("'" + title + "'"), '列表仍展示已取消列：' + title);
   });

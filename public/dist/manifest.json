@@ -1,5 +1,5 @@
 {
-  "version": "0.9.7.3",
+  "version": "0.9.7.4",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/admin-shell.css": "/dist/assets/css/admin-shell.94879a98.css",
@@ -117,7 +117,7 @@
     "/shared/bond-marks.js": "/dist/assets/shared/bond-marks.979c28cd.js",
     "/shared/business-table.js": "/dist/assets/shared/business-table.94d7eb6f.js",
     "/shared/cash-income-panel.js": "/dist/assets/shared/cash-income-panel.61c7b1fb.js",
-    "/shared/chart-interaction.js": "/dist/assets/shared/chart-interaction.fb6b30c3.js",
+    "/shared/chart-interaction.js": "/dist/assets/shared/chart-interaction.f139f3c3.js",
     "/shared/chart-theme.js": "/dist/assets/shared/chart-theme.38512f08.js",
     "/shared/classroom-company-name.js": "/dist/assets/shared/classroom-company-name.b746e7dc.js",
     "/shared/core-account.js": "/dist/assets/shared/core-account.88a94c36.js",

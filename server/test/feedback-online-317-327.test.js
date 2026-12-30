@@ -346,11 +346,13 @@ async function main() {
     await ctx.loadHomeWorkbench();
   });
 
-  // ---------- #322 ----------
-  await test('#322 个股基本信息区三列/两列/单列及 760px 下 dt 解除最小宽度', () => {
-    assert.ok(stockCss.includes('.stock-analysis-info-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))'));
-    assert.ok(stockCss.includes('.stock-analysis-info-item{display:flex;align-items:baseline;justify-content:flex-start'));
-    assert.ok(stockCss.includes('.stock-analysis-info-item dd{margin:0;display:flex;align-items:baseline;justify-content:flex-start;gap:6px;flex-wrap:wrap;text-align:left'));
+  // ---------- #322 / #331（2026-12-30 用户确认保留 0.9.7.6 现行排版） ----------
+  await test('#322/#331 个股基本信息区按条目数 2/3/4 列自适应、两端对齐及 760px 下 dt 解除最小宽度', () => {
+    assert.ok(stockCss.includes('.stock-analysis-info-list[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}'));
+    assert.ok(stockCss.includes('.stock-analysis-info-list[data-count="3"],.stock-analysis-info-list[data-count="6"]{grid-template-columns:repeat(3,minmax(0,1fr))}'));
+    assert.ok(stockCss.includes('.stock-analysis-info-list[data-count="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}'));
+    assert.ok(stockCss.includes('.stock-analysis-info-item{display:flex;align-items:baseline;justify-content:space-between'));
+    assert.ok(stockCss.includes('.stock-analysis-info-item dd{margin:0;display:flex;align-items:baseline;justify-content:flex-end;gap:6px;flex-wrap:wrap;text-align:right'));
     const mobileBlock = stockCss.slice(stockCss.indexOf('@media (max-width:760px)'));
     assert.ok(mobileBlock.includes('min-width:0') && mobileBlock.includes('white-space:normal'), '手机端 dt 必须解除 min-width:96px 与 nowrap');
   });

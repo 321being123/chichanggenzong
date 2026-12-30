@@ -810,6 +810,7 @@ async function cleanup() {
       let insertedIdx = false;
 
       const origLoadUniverse = selectionRepo.loadUniverse;
+      let prevIncrementalEnabled;
       const clientSel = await pool.connect();
       try {
         const { rows: [src] } = await clientSel.query(`SELECT source_id FROM ops.data_sources WHERE source_code='lixinger_official' LIMIT 1`);
@@ -926,6 +927,8 @@ async function cleanup() {
           return viewOf(live);
         };
 
+        prevIncrementalEnabled = process.env.SCREEN_INCREMENTAL_ENABLED;
+        process.env.SCREEN_INCREMENTAL_ENABLED = '1';
         realtimeCache.clearUnifiedScreenCache();
         const baseLive = await selectionService.loadScreenDataset({ market: 'CN', strategyCode: STRATEGY, asOfDate: AS_OF_SEL });
         const baseV = viewOf(baseLive);
@@ -1026,6 +1029,8 @@ async function cleanup() {
           txWriter.release();
         }
       } finally {
+        if (prevIncrementalEnabled === undefined) delete process.env.SCREEN_INCREMENTAL_ENABLED;
+        else process.env.SCREEN_INCREMENTAL_ENABLED = prevIncrementalEnabled;
         selectionRepo.loadUniverse = origLoadUniverse;
         realtimeCache.clearUnifiedScreenCache();
         await clientSel.query('ROLLBACK').catch(() => {});

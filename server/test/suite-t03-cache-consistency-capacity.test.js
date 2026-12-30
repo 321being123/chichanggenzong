@@ -12,6 +12,8 @@
 const assert = require('assert');
 const {
   createPublicReadCache,
+  publicReadCache,
+  publishDatasetInvalidation,
   estimatePayloadBytes,
   assertPublicNamespace,
   DEFAULT_MAX_BYTES,
@@ -171,27 +173,145 @@ async function main() {
     assert.strictEqual(cache.get('bond_list', 'k1', 'rev:1'), null);
   });
 
-  // 7. 同日等量数据更正：版本号变化必须触发缓存 miss 并重新构建
+  // 7. F-04：直接调用真实生产写入服务 convertibleBondListService.buildDailyMetrics()，
+  //    验证事务内真实调用 datasetRevisionRepository.bumpRevision 且提交后真实调用 publishDatasetInvalidation 清理缓存！
   await tracker.runScenario('same_day_equal_row_correction_detected_by_version', async () => {
-    const cache = createPublicReadCache({ maxBytes: 1024 * 1024 });
-    let version = 'rev:10:rows=301';
-    let value = 100.0;
-    const r1 = await cache.getOrBuild({
-      namespace: 'bond_list', key: 'daily:2026-12-28',
-      readVersion: async () => version,
-      build: async () => ({ count: 301, price: value }),
-    });
-    assert.strictEqual(r1.value.price, 100.0);
-    // 同日等量（仍 301 行）但价格更正，revision 递增
-    version = 'rev:11:rows=301';
-    value = 105.5;
-    const r2 = await cache.getOrBuild({
-      namespace: 'bond_list', key: 'daily:2026-12-28',
-      readVersion: async () => version,
-      build: async () => ({ count: 301, price: value }),
-    });
-    assert.strictEqual(r2.cacheHit, false, '同日等量更正变更 revision 后必须 miss');
-    assert.strictEqual(r2.value.price, 105.5);
+    const bondListService = require('../services/convertibleBondListService');
+    const bondListRepo = require('../repositories/convertibleBondListServiceRepository');
+    const revisionRepo = require('../repositories/datasetRevisionRepository');
+    const redemptionService = require('../services/convertibleBondRedemptionService');
+    const { pool } = require('../db');
+    const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
+
+    const origConnect = pool.connect;
+    const origQuery = pool.query;
+    const origBump = revisionRepo.bumpRevision;
+    const origCallStates = redemptionService.getLatestCallStateMap;
+    const origLocalInvalidate = publicReadCache.handleLocalInvalidation.bind(publicReadCache);
+
+    const events = [];
+    const writtenMetrics = new Map();
+    let insertUsedTxClient = false;
+    let bumpUsedSameTxClient = false;
+    const sampleUniverseRow = {
+      instrument_id: 9001,
+      stock_instrument_id: 8001,
+      trade_date: '2026-12-28',
+      bond_code: '110081.SH',
+      bond_name: '闻泰转债',
+      close: 112.5,
+      conversion_value: 105,
+      bond_value: 98,
+      conversion_premium_pct: 7.14,
+      maturity_date: '2027-07-28',
+      stock_close: 30,
+      stock_dividend_yield: 0.01,
+      current_conv_price: 28,
+      remain_size: 390640334.6,
+      issue_size: 8600000000,
+      profile_payload: {},
+    };
+    // 严格分离 pool.query 与事务 client.query：任何写入误走连接池都会被立即检出！
+    const handleSql = (viaTx) => async (sql, params = []) => {
+      const s = String(sql);
+      const upper = s.trim().toUpperCase();
+      if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
+        events.push(`${viaTx ? 'TX' : 'POOL'}:${upper}`);
+        return { rows: [] };
+      }
+      if (/INSERT INTO analytics\.convertible_bond_list_metrics_daily/i.test(s)) {
+        if (viaTx) insertUsedTxClient = true;
+        events.push(`${viaTx ? 'TX' : 'POOL'}:INSERT_METRIC`);
+        const rec = {
+          tradeDate: String(params[0]).slice(0, 10),
+          instrumentId: params[1],
+          formulaVersion: params[2],
+          doubleLow: params[18],
+          dataStatus: params[22],
+        };
+        writtenMetrics.set(`${rec.tradeDate}:${rec.instrumentId}`, rec);
+        return { rows: [] };
+      }
+      if (/SELECT[\s\S]*FROM\s+market\.convertible_bond_daily_metrics/i.test(s) || /core\.instruments/i.test(s)) {
+        if (/stock_instrument_id|bond_code|conversion_value/i.test(s)) return { rows: [sampleUniverseRow] };
+      }
+      return { rows: [] };
+    };
+    const txQuery = handleSql(true);
+    const poolQueryStub = handleSql(false);
+    const client = { query: txQuery, release: () => { events.push('TX:RELEASE'); } };
+
+    publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.BOND_LIST_DAILY, ['bond_list']);
+    publicReadCache.set('bond_list', 't03:prod:2026-12-28', { price: 100.0 }, { versionTag: 'rev:10' });
+    assert.ok(publicReadCache.get('bond_list', 't03:prod:2026-12-28', 'rev:10'), '写入前缓存必须存在');
+
+    try {
+      pool.connect = async () => client;
+      pool.query = poolQueryStub;
+      redemptionService.getLatestCallStateMap = async () => new Map();
+      publicReadCache.handleLocalInvalidation = (keys, meta) => {
+        events.push(`CACHE:INVALIDATE:${(Array.isArray(keys) ? keys : [keys]).join(',')}`);
+        return origLocalInvalidate(keys, meta);
+      };
+      revisionRepo.bumpRevision = async (key, meta, txClient) => {
+        bumpUsedSameTxClient = txClient === client;
+        events.push(`REV:BUMP:${key}:${meta && meta.dataAsOf}`);
+        return { revision: 11 };
+      };
+
+      const res = await bondListService.buildDailyMetrics({ tradeDate: '2026-12-28', reason: 't03_verify' });
+      assert.strictEqual(res.count, 1, '真实 buildDailyMetrics 必须处理 1 条样本');
+      // 先断言实际写入发生，再断言事务连接归属，确保“跳过写入”与“脱离事务”产生互不重叠的精确错误
+      assert.strictEqual(writtenMetrics.size, 1, 'buildDailyMetrics 必须实际写入 1 条每日指标');
+      assert.strictEqual(insertUsedTxClient, true, '每日指标 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
+      // 独立检查各项写入字段，确保每个错误产生互不重叠的精确断言消息
+      const written = [...writtenMetrics.values()][0];
+      assert.strictEqual(written.instrumentId, 9001, `写入字段 instrument_id 不符: 实得 ${written.instrumentId}`);
+      assert.strictEqual(written.tradeDate, '2026-12-28', `写入字段 trade_date 不符: 实得 ${written.tradeDate}`);
+      assert.strictEqual(written.formulaVersion, bondListService.FORMULA_VERSION, `写入字段 formula_version 不符: 实得 ${written.formulaVersion}`);
+      const expectedDoubleLow = 112.5 + (112.5 / 105 - 1) * 100;
+      assert.ok(
+        Number.isFinite(written.doubleLow) && Math.abs(written.doubleLow - expectedDoubleLow) < 0.05,
+        `写入字段 double_low 不符: 实得 ${written.doubleLow} 预期约 ${expectedDoubleLow.toFixed(2)}`
+      );
+      // 先断言版本推进实际执行，再断言是否复用同一事务连接
+      const beginIdx = events.indexOf('TX:BEGIN');
+      const insertIdx = events.indexOf('TX:INSERT_METRIC');
+      const bumpIdx = events.indexOf(`REV:BUMP:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}:2026-12-28`);
+      const commitIdx = events.indexOf('TX:COMMIT');
+      const invIdx = events.indexOf(`CACHE:INVALIDATE:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}`);
+      assert.ok(bumpIdx >= 0, 'buildDailyMetrics 必须实际执行 bumpRevision 版本推进');
+      assert.strictEqual(bumpUsedSameTxClient, true, 'bumpRevision 必须复用同一事务 client 连接（严禁脱离事务单独推进版本）');
+      assert.ok(beginIdx >= 0 && insertIdx > beginIdx, `指标写入必须发生在 TX:BEGIN 之后: ${events.join(' -> ')}`);
+      assert.ok(bumpIdx > insertIdx, `版本推进必须发生在指标写入之后: ${events.join(' -> ')}`);
+      assert.ok(commitIdx > bumpIdx, `bumpRevision 必须在 TX:COMMIT 之前同一事务内完成: ${events.join(' -> ')}`);
+      assert.ok(invIdx > commitIdx, `缓存失效必须严格发生在 TX:COMMIT 之后（严禁提交前提前清缓存）: ${events.join(' -> ')}`);
+
+      assert.strictEqual(
+        publicReadCache.get('bond_list', 't03:prod:2026-12-28', 'rev:10'),
+        null,
+        'buildDailyMetrics 提交后必须真实调用 publishDatasetInvalidation 清除旧缓存'
+      );
+      // 重读直接读取上面实际落库的 written（禁止硬编码假数值！）
+      const reread = await publicReadCache.getOrBuild({
+        namespace: 'bond_list',
+        key: 't03:prod:2026-12-28',
+        versionTag: 'rev:11',
+        build: async () => written,
+      });
+      assert.strictEqual(reread.cacheHit, false);
+      assert.strictEqual(reread.value && reread.value.instrumentId, 9001, '失效后重读 instrument_id 不符');
+      assert.strictEqual(reread.value && reread.value.tradeDate, '2026-12-28', '失效后重读 trade_date 不符');
+      assert.strictEqual(reread.value && reread.value.formulaVersion, bondListService.FORMULA_VERSION, '失效后重读 formula_version 不符');
+      assert.strictEqual(reread.value && reread.value.doubleLow, written.doubleLow, '失效后重读 double_low 不符');
+    } finally {
+      pool.connect = origConnect;
+      pool.query = origQuery;
+      revisionRepo.bumpRevision = origBump;
+      redemptionService.getLatestCallStateMap = origCallStates;
+      publicReadCache.handleLocalInvalidation = origLocalInvalidate;
+      publicReadCache.handleLocalInvalidation([DATASET_REVISION_KEYS.BOND_LIST_DAILY]);
+    }
   });
 
   // 8. 无实际数据变化时命中缓存且不无意义更新版本号

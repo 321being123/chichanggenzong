@@ -22,11 +22,11 @@ const {
 } = require('../services/jobDefinitions');
 const {
   resolveScheduleForDate,
-  isSlotDayAllowed,
   expectedDataDate,
   slotMode,
   dependenciesForMode,
   selectionBusinessKeyOf,
+  syncScheduleSlots,
 } = require('../services/jobScheduleSlots');
 
 function scheduledDate(dateTextValue, hour, minute) {
@@ -56,23 +56,8 @@ function calendarRow(date) {
   };
 }
 
-function installCalendarStub() {
-  pool.query = async (sql, params = []) => {
-    if (String(sql).includes('FROM market.trade_calendar') && String(sql).includes("exchange='HKEX'")) {
-      const dates = Array.isArray(params[0]) ? params[0] : [params[0]];
-      return { rows: dates.map((value) => calendarRow(String(value).slice(0, 10))).filter(Boolean) };
-    }
-    throw new Error(`T01 禁止未预期数据库查询: ${sql}`);
-  };
-}
-
-function expandSchedules(definition) {
-  const base = [{ hour: definition.hour, minute: definition.minute, mode: definition.mode || 'core' }];
-  const extra = Array.isArray(definition.additionalSchedules) ? definition.additionalSchedules : [];
-  return [...base, ...extra];
-}
-
-// 模拟隔离内存计划表：复现 ops.job_schedule_slots 对 (job_code, scheduled_for) 覆盖与终态保护
+// 隔离内存计划表：仅在 SQL 边界模拟 ops.job_schedule_slots 的写入/终态保护/模式冲突返回，
+// 计划生成、日历判定、收敛开关与冲突隔离全部走真实 syncScheduleSlots()。
 function createInMemoryPlanTable() {
   const slots = new Map();
   let seq = 1;
@@ -83,12 +68,17 @@ function createInMemoryPlanTable() {
       const existing = slots.get(key);
       if (existing) {
         if (existing.status === 'succeeded' || existing.status === 'skipped') {
-          return { action: 'preserved_terminal', slot: existing };
+          return { action: 'preserved_terminal', slot: { ...existing, mode_conflict: false } };
         }
         if (existing.mode !== mode) {
-          return { action: 'mode_collision', existing, incoming: { jobCode, scheduledFor, mode } };
+          return {
+            action: 'mode_collision',
+            existing,
+            incoming: { jobCode, scheduledFor, mode },
+            slot: { ...existing, mode_conflict: true },
+          };
         }
-        return { action: 'idempotent_hit', slot: existing };
+        return { action: 'idempotent_hit', slot: { ...existing, mode_conflict: false } };
       }
       const created = {
         slot_id: seq++,
@@ -98,7 +88,10 @@ function createInMemoryPlanTable() {
         mode,
         trigger_type: triggerType,
         request_payload: { mode, ...payload },
+        result_summary: {},
+        updated_at_exact: new Date().toISOString(),
         status: 'pending',
+        mode_conflict: false,
       };
       slots.set(key, created);
       return { action: 'inserted', slot: created };
@@ -106,47 +99,89 @@ function createInMemoryPlanTable() {
   };
 }
 
+let activePlanTable = createInMemoryPlanTable();
+let activeCollisions = [];
+
+function installCalendarStub() {
+  pool.query = async (sql, params = []) => {
+    const s = String(sql);
+    if (s.includes('FROM market.trade_calendar') && s.includes("exchange='HKEX'")) {
+      const dates = Array.isArray(params[0]) ? params[0] : [params[0]];
+      return { rows: dates.map((value) => calendarRow(String(value).slice(0, 10))).filter(Boolean) };
+    }
+    if (/INSERT INTO ops\.job_schedule_slots/i.test(s)) {
+      const jobCode = params[0];
+      const scheduledFor = params[1] instanceof Date ? params[1] : new Date(params[1]);
+      const businessDate = String(params[2]).slice(0, 10);
+      const triggerType = params[3] || 'scheduled';
+      const payload = typeof params[4] === 'string' ? JSON.parse(params[4] || '{}') : (params[4] || {});
+      const mode = payload.mode || 'core';
+      const res = activePlanTable.upsert({ jobCode, scheduledFor, businessDate, mode, triggerType, payload });
+      if (res.action === 'mode_collision') {
+        const sh = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(scheduledFor);
+        activeCollisions.push({
+          jobCode,
+          businessDate,
+          time: sh,
+          existingMode: res.existing.mode,
+          incomingMode: res.incoming.mode,
+        });
+      }
+      return { rows: [res.slot] };
+    }
+    // reconcileSlot / skipReplacedScheduledSlot 等只读或辅助查询返回空结果
+    if (/ops\.job_schedule_slots|ops\.job_runs|\bjob_runs\b|ops\.job_alerts|ops\.dataset_partitions|ops\.external_circuits|ops\.alert/i.test(s)) {
+      return { rows: [] };
+    }
+    throw new Error(`T01 禁止未预期数据库查询: ${s}`);
+  };
+}
+
+function expandSchedules(definition) {
+  const base = [{ hour: definition.hour, minute: definition.minute, mode: definition.mode || 'core' }];
+  const extra = Array.isArray(definition.additionalSchedules) ? definition.additionalSchedules : [];
+  return [...base, ...extra];
+}
+
+function toShanghaiHourMinute(date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return { hour: Number(map.hour), minute: Number(map.minute) };
+}
+
 async function generatePlanForDate(businessDate, options = {}) {
   const table = options.table || createInMemoryPlanTable();
   const convergence = options.convergence !== undefined ? options.convergence : jobConvergenceEnabled();
-  const collisions = [];
-  const generated = [];
-
-  for (const def of JOB_DEFINITIONS) {
-    if (def.manualOnly || def.disabled) continue;
-    if (convergence && def.supersededBy) continue;
-    if (!convergence && CONVERGED_JOB_CODES.includes(def.jobCode)) continue;
-    if (def.intervalMinutes && def.intervalMinutes > 0) continue;
-
-    for (const schedule of expandSchedules(def)) {
-      const scheduleDef = { ...def, ...schedule };
-      if (scheduleDef.monthly && businessDate.slice(8, 10) !== '01') continue;
-      if (!isSlotDayAllowed(businessDate, scheduleDef)) continue;
-      marketState.invalidateMarketStateCache({ market: 'HK', businessDate });
-      const resolved = await resolveScheduleForDate(def, scheduleDef, businessDate);
-      if (!resolved) continue;
-      const at = scheduledDate(businessDate, resolved.hour, resolved.minute);
-      const mode = resolved.mode || 'core';
-      const result = table.upsert({
-        jobCode: def.jobCode,
-        scheduledFor: at,
-        businessDate,
-        mode,
-        payload: resolved.market ? { market: resolved.market } : {},
+  const now = options.now || scheduledDate(businessDate, 0, 5);
+  const prevTable = activePlanTable;
+  const prevCollisions = activeCollisions;
+  activePlanTable = table;
+  activeCollisions = [];
+  let syncResult;
+  try {
+    marketState.invalidateMarketStateCache({ market: 'HK', businessDate });
+    syncResult = await withEnvVars(
+      { JOB_CONVERGENCE_ENABLED: convergence ? '1' : '0' },
+      () => syncScheduleSlots(now)
+    );
+    assert.ok(syncResult && syncResult.ok === true, '真实 syncScheduleSlots 必须返回 ok=true');
+    assert.ok(Array.isArray(syncResult.slots) && syncResult.slots.length > 0, '真实 syncScheduleSlots 不得返回空计划数组');
+    const collisions = [...activeCollisions];
+    const generated = syncResult.slots
+      .filter((slot) => slot && String(slot.business_date).slice(0, 10) === businessDate)
+      .map((slot) => {
+        const sf = slot.scheduled_for instanceof Date ? slot.scheduled_for : new Date(slot.scheduled_for);
+        const hm = toShanghaiHourMinute(sf);
+        const mode = (slot.request_payload && slot.request_payload.mode) || slot.mode || 'core';
+        return { jobCode: slot.job_code, mode, hour: hm.hour, minute: hm.minute, scheduledFor: sf };
       });
-      if (result.action === 'mode_collision') {
-        collisions.push({
-          jobCode: def.jobCode,
-          businessDate,
-          time: `${String(resolved.hour).padStart(2, '0')}:${String(resolved.minute).padStart(2, '0')}`,
-          existingMode: result.existing.mode,
-          incomingMode: result.incoming.mode,
-        });
-      }
-      generated.push({ jobCode: def.jobCode, mode, hour: resolved.hour, minute: resolved.minute, scheduledFor: at });
-    }
+    return { table, generated, collisions, syncResult };
+  } finally {
+    activePlanTable = prevTable;
+    activeCollisions = prevCollisions;
   }
-  return { table, generated, collisions };
 }
 
 async function main() {
@@ -175,9 +210,9 @@ async function main() {
       assert.ok(generated.length >= 10, `正常交易日应生成充足槽位，实际 ${generated.length}`);
       const unexpected = collisions.filter((c) => !(c.jobCode === 'nav_snapshot' && c.incomingMode === 'reconcile'));
       assert.deepStrictEqual(unexpected, [], `发现未登记的任务模式冲突: ${JSON.stringify(unexpected)}`);
-      // 核心槽位必须齐全
+      // 核心槽位必须齐全（含 15 分钟间隔任务 site_analytics_rollup）
       const codes = new Set(generated.map((g) => g.jobCode));
-      for (const required of ['market_close:A股', 'market_close:港股', 'hk_rate', 'nav_snapshot', 'ipo_calendar_refresh']) {
+      for (const required of ['market_close:A股', 'market_close:港股', 'hk_rate', 'nav_snapshot', 'ipo_calendar_refresh', 'site_analytics_rollup']) {
         assert.ok(codes.has(required), `正常交易日漏排必需任务: ${required}`);
       }
     });

@@ -25,6 +25,7 @@ function bootStockSelectionEnv(fetchImpl) {
       <div id="stock-selection-root">
         <div id="ss-status" hidden></div>
         <div id="ss-screen-status" hidden></div>
+        <div id="ss-candidates"></div>
         <div id="ss-table-wrap"></div>
         <select id="ss-market"><option value="CN">A股</option><option value="HK">港股</option></select>
         <select id="ss-strategy"><option value="investment_essentials_adapted_v2">投资要义</option><option value="graham_net_net_v1">格雷厄姆</option></select>
@@ -68,21 +69,74 @@ function bootSecurityHubEnv(fetchImpl) {
 async function main() {
   const tracker = createSuiteTracker('T07', '前端并发、切换与异常恢复');
 
-  // 1. 真实 stock-selection.js + stock-selection-api.js + client.js 完整装配无报错
+  // 1. 真实 stock-selection.js + stock-selection-api.js + client.js 完整装配 + 真实请求路径与候选渲染行为校验
   await tracker.runScenario('real_stock_selection_scripts_boot_cleanly', async () => {
-    const env = bootStockSelectionEnv(async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => 'application/json' },
-      clone() { return this; },
-      json: async () => ({ rows: [], total: 0 }),
-      text: async () => '{"rows":[],"total":0}',
-    }));
+    const calls = [];
+    const env = bootStockSelectionEnv(async (url, init) => {
+      calls.push({ url: String(url), method: (init && init.method) || 'GET', body: init && init.body });
+      const payload = {
+        total: 1,
+        items: [
+          {
+            code: '600519.SH',
+            name: '贵州茅台',
+            industry: '白酒',
+            pb: 7.2,
+            pe_ttm: 20.5,
+            dividend_yield: 0.0325,
+            market_cap: 1900000000000,
+            selected: true,
+          },
+        ],
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        clone() { return this; },
+        json: async () => payload,
+        text: async () => JSON.stringify(payload),
+      };
+    });
     try {
       assert.deepStrictEqual(env.errors, [], `真实 stock-selection 脚本加载不得报错: ${env.errors.join(' | ')}`);
-      assert.ok(env.window.siteApi, '必须挂载真实 siteApi');
-      assert.ok(env.window.StockSelectionApi || env.window.stockSelectionApi || typeof env.window.ssLoadScreen === 'function' || typeof env.window.loadStockSelection === 'function' || env.window.document.getElementById('stock-selection-root'),
-        '真实 stock-selection 模块必须正常初始化');
+      assert.ok(env.window.siteApi && typeof env.window.siteApi.get === 'function', '必须挂载真实 siteApi');
+      // 严禁回退到测试预创建的 DOM 节点充当模块初始化成功！必须验证两个真实脚本的导出符号
+      assert.ok(
+        env.window.StockSelectionApi
+        && typeof env.window.StockSelectionApi.listRuns === 'function'
+        && typeof env.window.StockSelectionApi.screen === 'function',
+        '真实 stock-selection-api.js 必须导出 StockSelectionApi（listRuns/screen）'
+      );
+      assert.ok(
+        env.window.StockSelectionView
+        && typeof env.window.StockSelectionView.renderMarkets === 'function'
+        && typeof env.window.StockSelectionView.renderCandidates === 'function'
+        && typeof env.window.StockSelectionView.renderPortfolio === 'function',
+        '真实 stock-selection.js 必须导出 StockSelectionView（renderMarkets/renderCandidates/renderPortfolio）'
+      );
+      // F-03：真实调用 StockSelectionApi.screen()，核对请求路径必须精确为 /api/stock-selection/screen（防 /screen_wrong 漏检）
+      const screenRes = await env.window.StockSelectionApi.screen({ market: 'CN', strategyCode: 'investment_essentials_adapted_v2' });
+      assert.strictEqual(calls.length, 1, 'screen() 必须实际发起 1 次 HTTP 请求');
+      assert.strictEqual(calls[0].url, '/api/stock-selection/screen', `screen() 请求路径错误：${calls[0].url}`);
+      assert.strictEqual(String(calls[0].method).toUpperCase(), 'POST', 'screen() 必须使用 POST 方法');
+      const sentBody = JSON.parse(calls[0].body);
+      assert.strictEqual(sentBody.market, 'CN', 'screen() 必须序列化 market=CN');
+      assert.strictEqual(sentBody.strategyCode, 'investment_essentials_adapted_v2', `screen() 必须传递策略参数 strategyCode，实得: ${calls[0].body}`);
+      assert.strictEqual(screenRes.items[0].code, '600519.SH');
+
+      // F-03：真实调用 StockSelectionView.renderCandidates()，核对 DOM 真实渲染证券代码与名称（防空转函数漏检）
+      env.window.StockSelectionView.renderCandidates({
+        market: 'CN',
+        candidates: screenRes.items,
+        totalCandidates: 1,
+        candidatePage: 1,
+        candidatePageSize: 20,
+      });
+      const candHtml = env.document.getElementById('ss-candidates').innerHTML || '';
+      const candText = env.document.getElementById('ss-candidates').textContent || '';
+      assert.ok(candHtml.length > 0 && candText.includes('600519') && candText.includes('贵州茅台'),
+        `renderCandidates() 必须真实渲染候选证券代码与名称，实得: ${candText.slice(0, 120)}`);
       assertSettledUI(env, { statusSelectors: ['#ss-status', '#ss-screen-status'] });
     } finally {
       env.close();
@@ -123,13 +177,16 @@ async function main() {
     }));
     try {
       assert.deepStrictEqual(env.errors, []);
-      if (typeof env.window.securityHubShowHubError === 'function') {
-        env.window.securityHubShowHubError('测试异常收口');
-        const bar = env.document.getElementById('security-hub-bar');
-        assert.strictEqual(bar.hidden, false);
-        assert.ok(bar.textContent.includes('测试异常收口'));
-        assert.ok(bar.textContent.includes('重试'), '错误态必须保留可点击重试按钮');
-      }
+      assert.strictEqual(
+        typeof env.window.securityHubShowHubError,
+        'function',
+        '真实 security-hub.js 必须导出 securityHubShowHubError（禁止函数缺失时静默跳过断言）'
+      );
+      env.window.securityHubShowHubError('测试异常收口');
+      const bar = env.document.getElementById('security-hub-bar');
+      assert.strictEqual(bar.hidden, false);
+      assert.ok(bar.textContent.includes('测试异常收口'));
+      assert.ok(bar.textContent.includes('重试'), '错误态必须保留可点击重试按钮');
       assertSettledUI(env);
     } finally {
       env.close();

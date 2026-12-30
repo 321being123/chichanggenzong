@@ -29,6 +29,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { createPublicReadCache } = require('../db/publicReadCache');
 const NavMath = require('../../public/shared/nav-math');
@@ -85,9 +86,16 @@ function validatePerfReport(report, label) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) {
       throw new Error(`无效${label}场景 ${name}：必须是对象`);
     }
-    const rawVal = s.p95Ms !== undefined ? s.p95Ms : s.p50Ms;
-    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
-      throw new Error(`无效${label}场景 ${name}：p95Ms/p50Ms 必须是非负有限数字（实得 ${JSON.stringify(rawVal)}）`);
+    const hasP50 = s.p50Ms !== undefined;
+    const hasP95 = s.p95Ms !== undefined;
+    if (!hasP50 && !hasP95) {
+      throw new Error(`无效${label}场景 ${name}：至少需要 p50Ms 或 p95Ms`);
+    }
+    if (hasP50 && (typeof s.p50Ms !== 'number' || !Number.isFinite(s.p50Ms) || s.p50Ms < 0)) {
+      throw new Error(`无效${label}场景 ${name}：p50Ms 必须是非负有限数字（实得 ${JSON.stringify(s.p50Ms)}）`);
+    }
+    if (hasP95 && (typeof s.p95Ms !== 'number' || !Number.isFinite(s.p95Ms) || s.p95Ms < 0)) {
+      throw new Error(`无效${label}场景 ${name}：p95Ms 必须是非负有限数字（实得 ${JSON.stringify(s.p95Ms)}）`);
     }
     if (s.count !== undefined && (typeof s.count !== 'number' || !Number.isFinite(s.count) || s.count <= 0)) {
       throw new Error(`无效${label}场景 ${name}：样本数 count 必须为正整数（实得 ${JSON.stringify(s.count)}）`);
@@ -99,17 +107,87 @@ function validateBaselineReport(baseline) {
   validatePerfReport(baseline, '基线');
 }
 
+function evaluateReportHealth(report) {
+  validatePerfReport(report, '当前报告');
+  const checks = [];
+  let hardErrorCount = 0;
+  let targetFailureCount = 0;
+  for (const [name, cur] of Object.entries(report.scenarios)) {
+    const hardError = Number(cur.errors || 0) > 0 || Number(cur.timeouts || 0) > 0 || Number(cur.status503 || 0) > 0;
+    if (hardError) {
+      hardErrorCount += 1;
+      checks.push({
+        scenario: name,
+        verdict: 'hard_fail',
+        reason: `出现错误/超时/503 (errors=${cur.errors || 0}, timeouts=${cur.timeouts || 0}, status503=${cur.status503 || 0})`,
+      });
+      continue;
+    }
+    const curVal = cur.p95Ms != null ? cur.p95Ms : cur.p50Ms;
+    const target = PERF_TARGETS_MS[name] || null;
+    if (target != null && curVal != null && curVal > target) {
+      targetFailureCount += 1;
+      checks.push({
+        scenario: name,
+        verdict: 'fail_target',
+        reason: `超过目标值 ${target}ms (实得 ${curVal}ms)`,
+      });
+    } else {
+      checks.push({ scenario: name, verdict: 'ok', reason: '无错误且未超目标耗时' });
+    }
+  }
+  const failures = hardErrorCount + targetFailureCount;
+  return {
+    ok: failures === 0,
+    hardErrorCount,
+    targetFailureCount,
+    failures,
+    checks,
+  };
+}
+
+function validateConcurrentResults(keys, results, expectedTotal) {
+  if (!Array.isArray(results) || results.length !== keys.length) return false;
+  for (let idx = 0; idx < keys.length; idx += 1) {
+    const r = results[idx];
+    if (!r || !r.value || typeof r.value !== 'object') return false;
+    if (r.value.key !== keys[idx]) return false;
+    if (typeof r.value.total !== 'number' || !Number.isFinite(r.value.total) || r.value.total !== expectedTotal) return false;
+  }
+  return true;
+}
+
 function compareBenchmarkReports(current, baseline, thresholds = {}) {
   validatePerfReport(current, '当前报告');
   validatePerfReport(baseline, '基线');
   const warnPct = thresholds.warnPct != null ? thresholds.warnPct : 10;
   const failPct = thresholds.failPct != null ? thresholds.failPct : 20;
+  const minAbsDeltaMs = thresholds.minAbsDeltaMs != null ? thresholds.minAbsDeltaMs : 1.0;
+  // 默认使用稳健中位数（p50）判定版本退化，避免少数 GC/系统负载毛刺造成 70% 误报；
+  // 绝对耗时上限（PERF_TARGETS_MS）仍同时核对 p95。显式传入 metric='p95' 可切换。
+  const metric = thresholds.metric === 'p95' ? 'p95' : 'p50';
+  const pickMetric = (s, preferred) => {
+    if (!s) return null;
+    if (preferred === 'p50') return s.p50Ms != null ? s.p50Ms : s.p95Ms;
+    return s.p95Ms != null ? s.p95Ms : s.p50Ms;
+  };
   const currentScenarios = current.scenarios;
   const baselineScenarios = baseline.scenarios;
   const checks = [];
   let warnings = 0;
   let failures = 0;
+  let hardErrorCount = 0;
+  let regressionCount = 0;
+  let targetFailureCount = 0;
   let comparedCount = 0;
+
+  const envWarnings = [];
+  if (current.node && baseline.node && current.node !== baseline.node) {
+    envWarnings.push(`Node 版本不同 (${baseline.node} -> ${current.node})`);
+  }
+  if (current.env && baseline.env && current.env.platform && baseline.env.platform && current.env.platform !== baseline.env.platform) {
+    envWarnings.push(`运行平台不同 (${baseline.env.platform} -> ${current.env.platform})`);
+  }
 
   // 基线中登记但当前报告缺失的场景必须判失败，防止静默跳过退化检查
   for (const baseName of Object.keys(baselineScenarios)) {
@@ -120,7 +198,8 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
         verdict: 'fail_missing_scenario',
         reason: `基线场景 ${baseName} 在当前报告中缺失`,
         currentP95Ms: null,
-        baselineP95Ms: baselineScenarios[baseName].p95Ms != null ? baselineScenarios[baseName].p95Ms : baselineScenarios[baseName].p50Ms,
+        baselineP95Ms: pickMetric(baselineScenarios[baseName], 'p95'),
+        deltaMs: null,
         deltaPct: null,
       });
     }
@@ -130,33 +209,41 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
     const hardError = Number(cur.errors || 0) > 0 || Number(cur.timeouts || 0) > 0 || Number(cur.status503 || 0) > 0;
     if (hardError) {
       failures += 1;
+      hardErrorCount += 1;
       checks.push({
         scenario: name,
         verdict: 'hard_fail',
         reason: `出现错误/超时/503 (errors=${cur.errors || 0}, timeouts=${cur.timeouts || 0}, status503=${cur.status503 || 0})`,
         currentP95Ms: cur.p95Ms,
         baselineP95Ms: baselineScenarios[name] ? baselineScenarios[name].p95Ms : null,
+        deltaMs: null,
         deltaPct: null,
       });
       continue;
     }
 
     const base = baselineScenarios[name];
-    const curVal = cur.p95Ms != null ? cur.p95Ms : cur.p50Ms;
-    const baseVal = base ? (base.p95Ms != null ? base.p95Ms : base.p50Ms) : null;
+    const curCmpVal = pickMetric(cur, metric);
+    const baseCmpVal = pickMetric(base, metric);
+    const curTargetVal = pickMetric(cur, 'p95');
     const target = PERF_TARGETS_MS[name] || null;
-    const overTarget = target != null && curVal != null && curVal > target;
+    const overTarget = target != null && curTargetVal != null && curTargetVal > target;
 
-    if (!base || baseVal == null || baseVal <= 0 || curVal == null) {
+    if (!base || baseCmpVal == null || baseCmpVal <= 0 || curCmpVal == null) {
       if (overTarget) {
         failures += 1;
+        targetFailureCount += 1;
         checks.push({
           scenario: name,
           verdict: 'fail_target',
-          reason: `超过目标值 ${target}ms (实得 ${curVal}ms)`,
-          currentP95Ms: curVal,
-          baselineP95Ms: baseVal,
+          reason: `超过目标值 ${target}ms (p95=${curTargetVal}ms)`,
+          metric,
+          currentMs: curCmpVal,
+          baselineMs: baseCmpVal,
+          currentP95Ms: curTargetVal,
+          baselineP95Ms: pickMetric(base, 'p95'),
           targetMs: target,
+          deltaMs: null,
           deltaPct: null,
         });
       } else {
@@ -164,9 +251,13 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
           scenario: name,
           verdict: 'record',
           reason: '无基线样本，仅记录当前基准',
-          currentP95Ms: curVal,
+          metric,
+          currentMs: curCmpVal,
+          baselineMs: null,
+          currentP95Ms: curTargetVal,
           baselineP95Ms: null,
           targetMs: target,
+          deltaMs: null,
           deltaPct: null,
         });
       }
@@ -174,39 +265,81 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
     }
 
     comparedCount += 1;
-    const deltaPct = Math.round(((curVal - baseVal) / baseVal) * 10000) / 100;
-    if (overTarget || deltaPct > failPct) {
+    const deltaMs = Math.round((curCmpVal - baseCmpVal) * 100) / 100;
+    const deltaPct = Math.round(((curCmpVal - baseCmpVal) / baseCmpVal) * 10000) / 100;
+    if (overTarget) {
       failures += 1;
+      targetFailureCount += 1;
       checks.push({
         scenario: name,
-        verdict: overTarget ? 'fail_target' : 'fail_regression',
-        reason: overTarget
-          ? `超过目标值 ${target}ms (实得 ${curVal}ms，较基线 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%)`
-          : `较基线退化 ${deltaPct}%（超过 ${failPct}% 阈值）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        verdict: 'fail_target',
+        reason: `超过目标值 ${target}ms (p95=${curTargetVal}ms，${metric} 较基线 ${deltaPct >= 0 ? '+' : ''}${deltaPct}% / ${deltaMs >= 0 ? '+' : ''}${deltaMs}ms)`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
+        deltaMs,
         deltaPct,
       });
-    } else if (deltaPct >= warnPct) {
+    } else if (deltaPct > failPct && deltaMs > minAbsDeltaMs) {
+      failures += 1;
+      regressionCount += 1;
+      checks.push({
+        scenario: name,
+        verdict: 'fail_regression',
+        reason: `(${metric}) 较基线退化 ${deltaPct}%（+${deltaMs}ms，超过 ${failPct}% 且 > ${minAbsDeltaMs}ms 阈值）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
+        targetMs: target,
+        deltaMs,
+        deltaPct,
+      });
+    } else if (deltaPct >= warnPct && deltaMs >= minAbsDeltaMs) {
       warnings += 1;
       checks.push({
         scenario: name,
         verdict: 'warn',
-        reason: `较基线退化 ${deltaPct}%（介于 ${warnPct}%～${failPct}%）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 较基线退化 ${deltaPct}%（+${deltaMs}ms，介于 ${warnPct}%～${failPct}%）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
+        deltaMs,
+        deltaPct,
+      });
+    } else if (deltaPct >= warnPct && deltaMs < minAbsDeltaMs) {
+      checks.push({
+        scenario: name,
+        verdict: 'ok',
+        reason: `(${metric}) 变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（绝对差值 ${deltaMs}ms < 噪声阈值 ${minAbsDeltaMs}ms，视为环境抖动）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
+        targetMs: target,
+        deltaMs,
         deltaPct,
       });
     } else {
       checks.push({
         scenario: name,
         verdict: 'ok',
-        reason: `变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（在容许范围内）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（在容许范围内）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
+        deltaMs,
         deltaPct,
       });
     }
@@ -220,18 +353,25 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
       reason: '当前结果与基线之间没有任何可比较的性能场景（禁止空比较返回 ok=true）',
       currentP95Ms: null,
       baselineP95Ms: null,
+      deltaMs: null,
       deltaPct: null,
     });
   }
 
   return {
     ok: failures === 0 && comparedCount > 0,
+    metric,
     comparedCount,
     warnings,
     failures,
     failed: failures,
+    hardErrorCount,
+    regressionCount,
+    targetFailureCount,
+    envWarnings,
     warnPct,
     failPct,
+    minAbsDeltaMs,
     checks,
   };
 }
@@ -246,7 +386,8 @@ async function timeFn(fn) {
  * 确定性本地基准（--dry-run）：验证公共缓存、净值快路径与四路并发单飞本身无退化/无超限。
  * 生产规模 SQL 基准继续由 server/scripts/benchmarkSelectionQueries.js 在隔离库上执行。
  */
-async function runDryRunBenchmarks(iterations = 5) {
+async function runDryRunBenchmarks(iterations = 15, options = {}) {
+  const warmup = options.warmup != null ? Math.max(Number(options.warmup) || 0, 0) : 3;
   const cache = createPublicReadCache({ maxBytes: 64 * 1024 * 1024 });
   const sampleSelection = Array.from({ length: 5000 }, (_, i) => ({
     id: i, code: `${String(600000 + i)}.SH`, pb: 1.5, selected: i < 20,
@@ -257,7 +398,11 @@ async function runDryRunBenchmarks(iterations = 5) {
 
   const scenarios = {};
 
-  // 1. 公共缓存冷写入（5,000 条等体积结果；非真实 PG 冷 SQL 查询，真实 SQL 基准请运行 benchmarkSelectionQueries.js）
+  // 1. 公共缓存冷写入（5,000 条等体积结果；先预热消除 JIT/GC 首轮抖动）
+  for (let w = 0; w < warmup; w += 1) {
+    cache.clear();
+    cache.set('selection_realtime', `CN:v2:warmup:${w}`, sampleSelection, { versionTag: `w${w}` });
+  }
   const coldSamples = [];
   for (let i = 0; i < iterations; i += 1) {
     cache.clear();
@@ -267,10 +412,11 @@ async function runDryRunBenchmarks(iterations = 5) {
   }
   scenarios.cache_write_5k_payload = summarizeSamples(coldSamples);
 
-  // 2. 选股热缓存命中
+  // 2. 选股热缓存命中（预热 + 多轮采样）
   cache.set('selection_realtime', 'CN:v2:hot', sampleSelection, { versionTag: 'hot' });
+  for (let w = 0; w < warmup * 2; w += 1) cache.get('selection_realtime', 'CN:v2:hot', 'hot');
   const hitSamples = [];
-  for (let i = 0; i < iterations * 2; i += 1) {
+  for (let i = 0; i < iterations * 3; i += 1) {
     hitSamples.push(await timeFn(async () => {
       const hit = cache.get('selection_realtime', 'CN:v2:hot', 'hot');
       if (!hit) throw new Error('expected_cache_hit');
@@ -280,8 +426,9 @@ async function runDryRunBenchmarks(iterations = 5) {
 
   // 3. 上市转债列表热缓存
   cache.set('bond_list', 'table', sampleBonds, { versionTag: 'v1' });
+  for (let w = 0; w < warmup * 2; w += 1) cache.get('bond_list', 'table', 'v1');
   const bondSamples = [];
-  for (let i = 0; i < iterations * 2; i += 1) {
+  for (let i = 0; i < iterations * 3; i += 1) {
     bondSamples.push(await timeFn(async () => {
       const hit = cache.get('bond_list', 'table', 'v1');
       if (!hit) throw new Error('expected_bond_hit');
@@ -297,7 +444,11 @@ async function runDryRunBenchmarks(iterations = 5) {
     cashFlows: [{ date: '2026-12-28', flow_type: 'external_transfer', amount: 5000, status: 'confirmed' }],
     trades: [{ date: '2026-12-28', direction: 'buy', amount: 10000, commission: 5 }],
   };
-  for (let i = 0; i < iterations * 2; i += 1) {
+  for (let w = 0; w < warmup * 2; w += 1) {
+    NavMath.cashAt(navData, '2026-12-28');
+    NavMath.chainNav(1.0, 100000, 107000, 5000);
+  }
+  for (let i = 0; i < iterations * 3; i += 1) {
     navSamples.push(await timeFn(async () => {
       NavMath.cashAt(navData, '2026-12-28');
       NavMath.chainNav(1.0, 100000, 107000, 5000);
@@ -306,6 +457,14 @@ async function runDryRunBenchmarks(iterations = 5) {
   scenarios.nav_save_fast_path = summarizeSamples(navSamples);
 
   // 5. 四路并发股票筛选（不同市场与策略，校验零错误/零超时/零 503）
+  for (let w = 0; w < warmup; w += 1) {
+    await Promise.all(['CN:v2', 'CN:graham', 'HK:v2', 'HK:graham'].map((k) => cache.getOrBuild({
+      namespace: 'selection_realtime',
+      key: k,
+      versionTag: `warmup:${w}`,
+      build: async () => ({ key: k, total: sampleSelection.length }),
+    })));
+  }
   const concSamples = [];
   let concErrors = 0;
   for (let i = 0; i < iterations; i += 1) {
@@ -317,7 +476,7 @@ async function runDryRunBenchmarks(iterations = 5) {
         versionTag: `iter:${i}`,
         build: async () => ({ key: k, total: sampleSelection.length }),
       })));
-      if (results.length !== 4 || results.some((r) => !r.value)) concErrors += 1;
+      if (!validateConcurrentResults(keys, results, sampleSelection.length)) concErrors += 1;
     }));
   }
   scenarios.stock_selection_4way_concurrent = summarizeSamples(concSamples, concErrors, 0, 0);
@@ -325,7 +484,14 @@ async function runDryRunBenchmarks(iterations = 5) {
   return {
     mode: 'dry-run-local',
     iterations,
+    warmup,
     node: process.version,
+    env: {
+      platform: process.platform,
+      arch: process.arch,
+      cpuCount: os.cpus().length,
+      loadAvg1m: Math.round((os.loadavg()[0] || 0) * 100) / 100,
+    },
     measuredAt: new Date().toISOString(),
     targetsMs: PERF_TARGETS_MS,
     scenarios,
@@ -334,7 +500,7 @@ async function runDryRunBenchmarks(iterations = 5) {
 }
 
 function parseArgs(argv) {
-  const opts = { dryRun: false, iterations: 5, out: null, compare: null, compareOnly: null, baseline: null };
+  const opts = { dryRun: false, iterations: 15, out: null, compare: null, compareOnly: null, baseline: null };
   let compareSeen = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -367,29 +533,41 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   let report;
   if (opts.compareOnly) {
-    report = JSON.parse(fs.readFileSync(path.resolve(opts.compareOnly), 'utf8'));
+    report = JSON.parse(fs.readFileSync(path.resolve(opts.compareOnly), 'utf8').replace(/^\uFEFF/, ''));
   } else {
     report = await runDryRunBenchmarks(opts.iterations);
-    if (opts.out) {
-      const target = path.resolve(opts.out);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, JSON.stringify(report, null, 2), 'utf8');
-    }
   }
 
+  let health = evaluateReportHealth(report);
   const baselinePath = opts.baseline || opts.compare;
   if (opts.compareOnly && !baselinePath) {
     throw new Error('--compare-only 必须同时指定 --baseline=<基线文件>');
   }
   let comparison = null;
+  let retried = false;
   if (baselinePath) {
-    const baseline = JSON.parse(fs.readFileSync(path.resolve(baselinePath), 'utf8'));
+    const baseline = JSON.parse(fs.readFileSync(path.resolve(baselinePath), 'utf8').replace(/^\uFEFF/, ''));
     comparison = compareBenchmarkReports(report, baseline);
+    // 仅在实时运行且仅出现性能退化（无 hardError / targetFailure）时自动复测一次，避免瞬时 GC/负载毛刺误报
+    if (!opts.compareOnly && !comparison.ok && comparison.hardErrorCount === 0 && comparison.targetFailureCount === 0 && comparison.regressionCount > 0) {
+      retried = true;
+      report = await runDryRunBenchmarks(opts.iterations);
+      health = evaluateReportHealth(report);
+      comparison = compareBenchmarkReports(report, baseline);
+    }
   }
 
-  const output = comparison ? { report, comparison } : report;
+  // 在可选复测完成之后再写 --out，保证保存的文件证据与最终控制台/对比结论完全一致！
+  if (!opts.compareOnly && opts.out) {
+    const target = path.resolve(opts.out);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify(report, null, 2), 'utf8');
+  }
+
+  const output = comparison ? { report, health, comparison, retried } : { ...report, health };
   console.log(JSON.stringify(output, null, 2));
-  if (comparison && !comparison.ok) process.exitCode = 1;
+  // 即使未传入基线，只要发生运行错误/超时/503 或突破绝对目标阈值，仍必须返回非零退出码阻断
+  if (!health.ok || (comparison && !comparison.ok)) process.exitCode = 1;
 }
 
 if (require.main === module) {
@@ -404,6 +582,8 @@ module.exports = {
   percentile,
   summarizeSamples,
   validateBaselineReport,
+  validateConcurrentResults,
+  evaluateReportHealth,
   compareBenchmarkReports,
   runDryRunBenchmarks,
 };

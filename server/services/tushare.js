@@ -81,7 +81,7 @@ function classifyUpstreamError(payload, statusCode, apiName) {
   if (/当日|每日|当天|日频|今日.*次数|次数.*耗尽|额度.*耗尽|配额.*耗尽|daily.*quota|daily.*limit/i.test(message)) {
     return new TushareRequestError('QUOTA_EXHAUSTED', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
   }
-  if (statusCode === 429 || /429|频率|频次|限速|配额|rate.?limit|quota/i.test(message)) {
+  if (statusCode === 429 || code === 40203 || /429|每分钟最多访问|频率|频次|限速|配额|rate.?limit|quota/i.test(message)) {
     return new TushareRequestError('RATE_LIMIT', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
   }
   if (/参数|parameter|invalid/i.test(message)) {

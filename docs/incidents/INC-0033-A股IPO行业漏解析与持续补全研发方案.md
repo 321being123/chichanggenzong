@@ -566,3 +566,5 @@ v10 修复代码前后格式、代码标签、大类与子类拼接和标准号�
 > 2026-12-30 路由核对（第一轮验收整改 `integrate/0.9.7.4-all`）：`jobOrchestrator.js` 仅在 `runDueSlots` 隔离 `syncScheduleSlots` 异常避免阻断到期派发，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
 
 > 2026-12-30 路由核对（线上反馈与告警审核整改 `fix/prod-review-20261230`）：`jobOrchestrator.js` 仅在 `runDueSlots` 接入过期临时熔断主动恢复探测 `circuitRecoveryProbe.probeExpiredCircuits`，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-30 路由核对（三轮聚焦整改 F-08）：`tushare.js` 仅补齐 `40203 / 每分钟最多访问` 的 `RATE_LIMIT` 分类，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。

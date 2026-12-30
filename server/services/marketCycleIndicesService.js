@@ -1,11 +1,14 @@
 'use strict';
 
+const crypto = require('crypto');
 const { MARKET_INDICES, MARKET_OVERVIEW_ITEMS, findMarketIndex } = require('../domain/marketIndexCatalog');
 const { buildIndexOverviewItem } = require('../domain/marketCycleIndices');
 const marketStrategyRepository = require('../repositories/marketStrategyRepository');
+const marketStateRepository = require('../repositories/marketStateRepository');
 const datasetRevisionRepository = require('../repositories/datasetRevisionRepository');
 const marketDatasets = require('../dataAccess/marketDatasets');
 const marketState = require('./marketState');
+const { loadHolidays } = require('../config/holidays');
 const requestTiming = require('./requestTiming');
 const { publicReadCache, publishDatasetInvalidation } = require('../db/publicReadCache');
 const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
@@ -299,15 +302,55 @@ async function loadHistoricalOverviewBase() {
   }));
 }
 
-async function getWatermarkVersion() {
+function buildCnHolidaySignature(calendar) {
+  if (!calendar || typeof calendar !== 'object') return 'missing';
+  const years = calendar.years && typeof calendar.years === 'object' ? calendar.years : {};
+  const yearKeys = Object.keys(years).sort();
+  const payload = yearKeys.map(y => `${y}:${Array.isArray(years[y]) ? years[y].slice().sort().join(',') : 'invalid'}`).join(';');
+  const digest = crypto.createHash('sha1').update(payload).digest('hex').slice(0, 12);
+  return `${calendar.updatedAt || 'none'}:${yearKeys.length}:${digest}`;
+}
+
+async function getCalendarVersion(options = {}) {
+  const today = options.today || CoreDate.todayInZone('Asia/Shanghai', options.now || new Date());
+  const readHolidays = options.loadHolidaysFn || loadHolidays;
+  const readHkWm = options.readHkCalendarWatermarkFn
+    || ((start, end) => marketStateRepository.readHkCalendarWatermark(start, end));
+  let cnSig = 'error';
+  try {
+    cnSig = buildCnHolidaySignature(readHolidays());
+  } catch (_) {
+    cnSig = 'error';
+  }
+  let hkSig = 'unverified';
+  try {
+    const res = await readHkWm(today, addDaysIso(today, 45));
+    const row = res && res.rows && res.rows[0] ? res.rows[0] : null;
+    hkSig = row
+      ? `${row.cnt || 0}:${row.open_cnt || 0}:${row.half_cnt || 0}:${row.latest_ingested || 'none'}`
+      : 'empty';
+  } catch (_) {
+    hkSig = 'unverified';
+  }
+  return {
+    today,
+    cnSig,
+    hkSig,
+    verified: cnSig !== 'error' && hkSig !== 'unverified',
+    token: `d:${today}|cn:${cnSig}|hk:${hkSig}`,
+  };
+}
+
+async function getWatermarkVersion(options = {}) {
   let quoteRevFailed = false;
-  const [base, states, quoteRevResult] = await Promise.all([
+  const [base, states, quoteRevResult, calVer] = await Promise.all([
     getHistoryVersion(),
     getSafeMarketStates(),
     datasetRevisionRepository.readRevisions([DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES])
       .catch(() => { quoteRevFailed = true; return null; }),
+    getCalendarVersion(options),
   ]);
-  const unverified = !base || quoteRevFailed || !quoteRevResult || !quoteRevResult.map;
+  const unverified = !base || quoteRevFailed || !quoteRevResult || !quoteRevResult.map || !calVer.verified;
   const prefix = unverified ? `unverified:${Date.now()}:${Math.random().toString(36).slice(2, 8)}|` : '';
   const safeBase = base || `${INDICES_CATALOG_VERSION}|hr:unknown|yr:unknown`;
   const qRev = quoteRevResult && quoteRevResult.map
@@ -318,8 +361,8 @@ async function getWatermarkVersion() {
   const cachedMap = await readCachedIndexQuotes(MARKET_INDICES);
   const cachedAt = latestCachedQuoteText(cachedMap) || 'none';
   if (!cnOpen && !hkOpen) {
-    // 休市版本纳入缓存最后报价时间与修订号：日终入库前用缓存收盘补位，缓存变化产生新 ETag。
-    return `${prefix}${safeBase}|qr:${qRev}|closed|q:${cachedAt}`;
+    // 休市版本纳入业务日期、A/H 休市日历指纹与缓存最后报价时间：跨零点或改日历立即失效 ETag（F-04）。
+    return `${prefix}${safeBase}|${calVer.token}|qr:${qRev}|closed|q:${cachedAt}`;
   }
   // 2026-12-28 Item 03：响应验证前先判定 15 分钟共享实时报价是否到期，不再用每分钟桶无条件击穿 ETag。
   const ttlMs = getIndexRealtimeTtlMs();
@@ -336,7 +379,7 @@ async function getWatermarkVersion() {
   }
   // 若实时缓存已到期，给出到期桶驱动一次受控刷新，未到期时在同一修订号与报价时间下稳定返回 304
   const expiryToken = expired ? `exp:${Math.floor(Date.now() / 5000)}` : 'fresh';
-  return `${prefix}${safeBase}|rt|cn:${cnOpen ? 1 : 0}|hk:${hkOpen ? 1 : 0}|qr:${qRev}|q:${cachedAt}|${expiryToken}|${_lastManualRefreshAt}`;
+  return `${prefix}${safeBase}|${calVer.token}|rt|cn:${cnOpen ? 1 : 0}|hk:${hkOpen ? 1 : 0}|qr:${qRev}|q:${cachedAt}|${expiryToken}|${_lastManualRefreshAt}`;
 }
 
 async function getIndicesOverview(options = {}) {
@@ -552,6 +595,7 @@ async function getIndexHistory(code) {
 
 module.exports = {
   getHistoryVersion,
+  getCalendarVersion,
   getWatermarkVersion,
   getIndicesOverview,
   refreshIndicesRealtime,

@@ -3,9 +3,12 @@
 'use strict';
 
 const assert = require('assert');
+const https = require('https');
+const { EventEmitter } = require('events');
 const { pool } = require('../db/connection');
 const { tokenFingerprint, readCircuitState, resetExternalCallGuard } = require('../services/externalCallGuard');
 const { probeExpiredCircuits } = require('../services/circuitRecoveryProbe');
+const { readTushareHealth } = require('../services/externalApiConfig');
 
 const TS_TOKEN = 'test-ts-probe-token-20261230';
 const TS_FP = tokenFingerprint(TS_TOKEN);
@@ -120,6 +123,49 @@ async function cleanup() {
       assert.strictEqual(res.skipped, 1);
       const row = await readCircuitState('tushare', 'suspend_d', TS_FP);
       assert.strictEqual(row.state, 'open', '未登记探针的接口不得被误关闭');
+    });
+
+    await test('F-08 DB：真实 HTTP 返回 Tushare 40203 限频时准确归类 RATE_LIMIT 并递增退避计数', async () => {
+      await seedOpenCircuit('tushare', 'daily', TS_FP);
+      const origRequest = https.request;
+      https.request = (url, opts, cb) => {
+        const req = new EventEmitter();
+        req.write = () => {};
+        req.destroy = () => {};
+        req.end = () => {
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.setEncoding = () => {};
+          cb(res);
+          process.nextTick(() => {
+            res.emit('data', JSON.stringify({ code: 40203, msg: '抱歉，您每分钟最多访问该接口500次' }));
+            res.emit('end');
+          });
+        };
+        return req;
+      };
+      try {
+        const res = await probeExpiredCircuits({
+          force: true,
+          deps: {
+            loadExpiredOpenCircuits: async () => [
+              { source: 'tushare', api_name: 'daily', token_fingerprint: TS_FP, state: 'open' },
+            ],
+            getProviderRuntime: async () => ({ primary: TS_TOKEN, backup: '' }),
+            readTushareHealth,
+          },
+        });
+        assert.strictEqual(res.recovered, 0);
+        assert.strictEqual(res.failed, 1);
+        assert.strictEqual(res.results[0].code, 'RATE_LIMIT', `40203 应归类为 RATE_LIMIT，实际=${res.results[0].code}`);
+        const row = await readCircuitState('tushare', 'daily', TS_FP);
+        assert.strictEqual(row.state, 'open');
+        assert.strictEqual(row.probe_in_flight, false);
+        assert.strictEqual(Number(row.consecutive_rate_limit_count), 2, '再次限频必须递增退避计数');
+        assert.ok(new Date(row.recover_at).getTime() > Date.now(), '退避 recover_at 必须位于未来');
+      } finally {
+        https.request = origRequest;
+      }
     });
 
     await test('F-02 DB：理杏仁 cn.company.profile 有效响应真正关闭原熔断且不波及兄弟接口', async () => {

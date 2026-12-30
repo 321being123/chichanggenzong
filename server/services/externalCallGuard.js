@@ -702,7 +702,7 @@ async function readCircuitState(source, apiName, fingerprint = 'none', providedC
   const queryable = providedClient || getPool();
   const { rows } = await queryable.query(
     `SELECT source, api_name, token_fingerprint, state, recover_at,
-            probe_in_flight, error_code, last_success_at, updated_at
+            probe_in_flight, error_code, consecutive_rate_limit_count, last_success_at, updated_at
        FROM ops.external_circuits
       WHERE source=$1 AND api_name=$2 AND token_fingerprint=$3`,
     [sourceKey(source), String(apiName || '*').slice(0, 64), String(fingerprint || 'none')]

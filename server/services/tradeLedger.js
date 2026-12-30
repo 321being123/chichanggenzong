@@ -575,7 +575,7 @@ async function refreshPositionPrices(username, accountName, codes, options = {})
   let quotes;
   try {
     const fetcher = options.fetchQuotesByCodes || fetchQuotesByCodes;
-    quotes = await fetcher(uniqueCodes, options.quoteOptions || {});
+    quotes = await fetcher(uniqueCodes, { caller: 'service:tradeLedger.refreshPrices', ...(options.quoteOptions || {}) });
   } catch (e) {
     console.warn('[ledger] 交易已保存，但行情刷新失败:', e.message);
     return { ok: false, refreshed: [], unavailable: uniqueCodes, error: '行情刷新失败' };

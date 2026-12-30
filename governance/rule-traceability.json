@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-30T22:05:00+08:00",
+  "lastReviewed": "2026-12-30T23:15:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",

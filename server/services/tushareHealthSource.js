@@ -44,7 +44,7 @@ function readTushareHealth(token, probeName, probe) {
           error.code = response.statusCode === 401 || payload?.code === 401 || payload?.code === 40101 || /token\s*(无效|错误|不对)|invalid token|无效 token/i.test(error.message)
             ? 'AUTH_ERROR' : response.statusCode === 403 || payload?.code === 2002 || /权限|permission|积分不足|没有接口|无权限/i.test(error.message)
               ? 'PERMISSION_DENIED' : /当日|每日|次数.*耗尽|额度.*耗尽|配额.*耗尽/i.test(error.message)
-                ? 'QUOTA_EXHAUSTED' : /429|频率|频次|限速|配额|rate.?limit|quota/i.test(error.message)
+                ? 'QUOTA_EXHAUSTED' : response.statusCode === 429 || payload?.code === 40203 || /429|每分钟最多访问|频率|频次|限速|配额|rate.?limit|quota/i.test(error.message)
                   ? 'RATE_LIMIT' : 'UPSTREAM_ERROR';
           error.apiName = probeName;
           return reject(error);

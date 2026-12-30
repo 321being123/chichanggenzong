@@ -13,7 +13,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const { probeExpiredCircuits, validateTushareProbeResult } = require('../services/circuitRecoveryProbe');
 const { tokenFingerprint } = require('../services/externalCallGuard');
 const { reconcileSummaryWithSlotState, sanitizeAlertRecord } = require('../services/jobAlertMailer');
-const { buildUpcomingHolidayNotice } = require('../services/marketCycleIndicesService');
+const { buildUpcomingHolidayNotice, getCalendarVersion, getWatermarkVersion } = require('../services/marketCycleIndicesService');
 const { getMarketState } = require('../services/marketState');
 
 async function test(name, fn) {
@@ -42,7 +42,22 @@ function approxLabelRect(el) {
 }
 
 function rectsOverlap(a, b) {
-  return a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.t ? false : (a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b);
+  return a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+}
+
+function segHitsRect(x1, y1, x2, y2, r) {
+  let t0 = 0, t1 = 1;
+  const dx = x2 - x1, dy = y2 - y1;
+  const checks = [[-dx, x1 - r.l], [dx, r.r - x1], [-dy, y1 - r.t], [dy, r.b - y1]];
+  for (const [p, q] of checks) {
+    if (p === 0) { if (q < 0) return false; }
+    else {
+      const t = q / p;
+      if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+      else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+  }
+  return t0 <= t1;
 }
 
 (async () => {
@@ -144,7 +159,7 @@ function rectsOverlap(a, b) {
       assert.strictEqual(kp.secondMin.value, 35);
       assert.strictEqual(kp.latest.value, 60);
 
-      // 边缘极性：高点即使贴顶也不可翻到下方，低点贴底也不可翻到上方
+      // 边缘极性：高点即使贴顶也严格在点上方（底边 <= pt.y），低点贴底也严格在点下方（顶边 >= pt.y）
       const edgePts = [
         { x: 40, y: 12, value: 100, index: 0 },
         { x: 200, y: 198, value: 0, index: 1 },
@@ -153,8 +168,8 @@ function rectsOverlap(a, b) {
       const laid = ci.layoutChartAnnotations([{ pts: edgePts }], { left: 20, right: 420, top: 10, bottom: 200 });
       const hi = laid.find(it => it.kind === 'max');
       const lo = laid.find(it => it.kind === 'min');
-      assert.ok(hi && hi.ty <= hi.pt.y + 12, '高点应留在顶端附近不翻到下方');
-      assert.ok(lo && lo.ty >= lo.pt.y - 4, '低点应留在底端附近不翻到上方');
+      assert.ok(hi && hi.ty + 2 <= hi.pt.y, `高点文本框底边(${hi && (hi.ty + 2)})必须严格 <= pt.y(${hi && hi.pt.y})`);
+      assert.ok(lo && lo.ty - 11 >= lo.pt.y, `低点文本框顶边(${lo && (lo.ty - 11)})必须严格 >= pt.y(${lo && lo.pt.y})`);
 
       // 窄屏隐藏次高/次低，保留最新/最高/最低
       const narrow = ci.layoutChartAnnotations([{ pts }], { left: 20, right: 320, top: 10, bottom: 220 }, { mobile: true });
@@ -162,6 +177,128 @@ function rectsOverlap(a, b) {
     } finally {
       dom.window.close();
     }
+  });
+
+  await test('F-03 首页可转债周期图贴边（100%/0%）不丢主高低点、极性严格且零重叠零穿线', () => {
+    const env = bootFrontendEnv({
+      html: '<div id="home-bond-cycle-summary"></div><div id="home-bond-cycle-chart"></div>',
+      scripts: ['js/utils.js', 'shared/chart-theme.js', 'shared/chart-annotations.js', 'shared/chart-interaction.js', 'js/home-dashboard.js'],
+      globals: { escapeHtml: (s) => String(s == null ? '' : s) },
+    });
+    try {
+      const homeRows = [50, 100, 30, 0, 75, 20, 60].map((v, i) => ({
+        date: `2026-01-${String(i + 1).padStart(2, '0')}`,
+        composite_value: 100 + v,
+        rolling_percentile: v,
+      }));
+      env.window.renderHomeBondCycle({ history: homeRows, latest: homeRows[homeRows.length - 1], source_trade_date: '2026-01-07' });
+      const labelEls = Array.from(env.document.querySelectorAll('#home-bond-cycle-chart svg text[data-extremum]'));
+      const circleEls = Array.from(env.document.querySelectorAll('#home-bond-cycle-chart svg g.chart-extrema-group circle'));
+      const texts = labelEls.map(el => el.textContent);
+      assert.ok(texts.includes('高 200.00') && texts.includes('低 100.00'), `主高低点缺失(综合估值): ${texts.join(', ')}`);
+      assert.ok(texts.includes('高 100.0%') && texts.includes('低 0.0%'), `主高低点缺失(周期分位贴边): ${texts.join(', ')}`);
+      const rects = labelEls.map(el => ({ ...approxLabelRect(el), kind: el.getAttribute('data-extremum') }));
+      for (let i = 0; i < rects.length; i += 1) {
+        const ptY = Number(circleEls[i].getAttribute('cy'));
+        if (rects[i].kind === 'max' || rects[i].kind === 'secondMax') {
+          assert.ok(rects[i].b <= ptY, `${rects[i].text} 底边(${rects[i].b})必须 <= ptY(${ptY})`);
+        }
+        if (rects[i].kind === 'min' || rects[i].kind === 'secondMin') {
+          assert.ok(rects[i].t >= ptY, `${rects[i].text} 顶边(${rects[i].t})必须 >= ptY(${ptY})`);
+        }
+        for (let j = i + 1; j < rects.length; j += 1) {
+          assert.ok(!rectsOverlap(rects[i], rects[j]), `首页双曲线标注发生重叠: "${rects[i].text}" vs "${rects[j].text}"`);
+        }
+      }
+      const paths = Array.from(env.document.querySelectorAll('#home-bond-cycle-chart svg path.home-cycle-path')).map(p => {
+        const nums = (p.getAttribute('d') || '').match(/-?\d+(\.\d+)?/g).map(Number);
+        const pts = [];
+        for (let i = 0; i < nums.length - 1; i += 2) pts.push({ x: nums[i], y: nums[i + 1] });
+        return pts;
+      });
+      for (const r of rects) {
+        if (r.kind === 'latest') continue;
+        for (const pts of paths) {
+          for (let k = 1; k < pts.length; k += 1) {
+            assert.ok(!segHitsRect(pts[k - 1].x, pts[k - 1].y, pts[k].x, pts[k].y, r),
+              `首页标注 "${r.text}" 与折线发生穿字碰撞`);
+          }
+        }
+      }
+    } finally {
+      env.close();
+    }
+  });
+
+  await test('F-03/F-07 holdings 声明懒加载 chart-annotations 且 Chart.js 加载完成后自动重绘', async () => {
+    const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+    const dom = new JSDOM(html);
+    const annScript = dom.window.document.querySelector('script[src^="shared/chart-annotations.js"]');
+    assert.ok(annScript, 'index.html 缺少 chart-annotations.js 脚本声明');
+    const sections = (annScript.getAttribute('data-lazy-section') || '').split(/\s+/);
+    assert.ok(sections.includes('holdings'), `holdings 必须包含在 chart-annotations.js 懒加载分组中，实际=${sections.join(',')}`);
+    dom.window.close();
+
+    const env = bootFrontendEnv({
+      html: '<canvas id="c"></canvas>',
+      scripts: ['shared/chart-theme.js', 'shared/chart-interaction.js'],
+    });
+    let drawnTexts = 0;
+    let loadCount = 0;
+    env.window.LazySections = {
+      ensureSection: (sec) => {
+        assert.strictEqual(sec, 'chart-annotations');
+        loadCount += 1;
+        vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/shared/chart-annotations.js'), 'utf8'), env.dom.getInternalVMContext());
+        return Promise.resolve();
+      },
+    };
+    const fakeChart = {
+      config: { type: 'line' },
+      canvas: env.document.getElementById('c'),
+      chartArea: { left: 20, right: 400, top: 20, bottom: 200 },
+      data: { datasets: [{ data: [1, 1.5, 1.2], borderColor: '#2563eb' }] },
+      getDatasetMeta: () => ({ hidden: false, data: [{ x: 30, y: 180 }, { x: 200, y: 40 }, { x: 380, y: 120 }] }),
+      ctx: { save() {}, restore() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, setLineDash() {}, strokeText() { drawnTexts += 1; }, fillText() {} },
+      draw() { env.window.ChartInteraction.chartJsExtremaPlugin.afterDatasetsDraw(this, {}, { enabled: true }); },
+    };
+    try {
+      fakeChart.draw();
+      assert.strictEqual(drawnTexts, 0, '加载完成前尚未绘制标注');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.strictEqual(loadCount, 1);
+      assert.ok(drawnTexts >= 2, `懒加载完成后 Chart.js 应自动重绘并画出标注，实际=${drawnTexts}`);
+    } finally {
+      env.close();
+    }
+  });
+
+  await test('F-04 getCalendarVersion 随业务日、A 股日历与港股水位变化，失败返回 unverified', async () => {
+    const baseCal = { updatedAt: '2026-12-30', years: { 2026: ['2026-01-01'], 2027: ['2027-01-01'] } };
+    const baseHk = async () => ({ rows: [{ cnt: 46, open_cnt: 30, half_cnt: 1, latest_ingested: '2026-12-30T01:00:00Z' }] });
+    const v1 = await getCalendarVersion({ today: '2026-12-30', loadHolidaysFn: () => baseCal, readHkCalendarWatermarkFn: baseHk });
+    const vNextDay = await getCalendarVersion({ today: '2026-12-31', loadHolidaysFn: () => baseCal, readHkCalendarWatermarkFn: baseHk });
+    const vCnChanged = await getCalendarVersion({
+      today: '2026-12-30',
+      loadHolidaysFn: () => ({ updatedAt: '2026-12-30', years: { 2026: ['2026-01-01'], 2027: ['2027-01-01', '2027-01-04'] } }),
+      readHkCalendarWatermarkFn: baseHk,
+    });
+    const vHkChanged = await getCalendarVersion({
+      today: '2026-12-30',
+      loadHolidaysFn: () => baseCal,
+      readHkCalendarWatermarkFn: async () => ({ rows: [{ cnt: 46, open_cnt: 29, half_cnt: 2, latest_ingested: '2026-12-30T02:00:00Z' }] }),
+    });
+    const vHkErr = await getCalendarVersion({
+      today: '2026-12-30',
+      loadHolidaysFn: () => baseCal,
+      readHkCalendarWatermarkFn: async () => { throw new Error('db down'); },
+    });
+    assert.strictEqual(v1.verified, true);
+    assert.notStrictEqual(v1.token, vNextDay.token, '跨日必须改变日历版本指纹');
+    assert.notStrictEqual(v1.token, vCnChanged.token, 'A 股日历修改必须改变版本指纹');
+    assert.notStrictEqual(v1.token, vHkChanged.token, '港股日历修订必须改变版本指纹');
+    assert.strictEqual(vHkErr.verified, false, '港股水位读取失败必须标记未核验');
+    assert.strictEqual(typeof getWatermarkVersion, 'function');
   });
 
   await test('F-04 真实 marketState：缺少年份的 A 股日历必须返回 unknown，不得误报 open', async () => {

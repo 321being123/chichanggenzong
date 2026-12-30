@@ -31,6 +31,11 @@ if (!files.length) {
   console.error('用法：node server/test/run-one.js <测试文件> [--timeout-ms=300000]');
   process.exit(2);
 }
+if (files.length > 1) {
+  console.error(`run-one.js 一次只接受单个测试文件，收到 ${files.length} 个（${files.join(', ')}）。`);
+  console.error('运行多组业务专项请使用：npm.cmd run test:business -- --suites=T01,T02');
+  process.exit(2);
+}
 
 const target = path.resolve(rootDir, files[0]);
 if (!fs.existsSync(target)) {

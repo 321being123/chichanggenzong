@@ -2018,6 +2018,13 @@
       "note": "证券分析全景用例编排：身份解析、角色标注、A/H 比价与游客/登录裁剪；0 SQL/0 联网/0 DOM"
     },
     {
+      "path": "server/services/postDeployAcceptance.js",
+      "role": "application",
+      "batch": 7,
+      "status": "registered",
+      "note": "部署后八时点自动验收与预期任务漏排/模式碰撞纯逻辑判定；0 SQL/0 联网/0 DOM"
+    },
+    {
       "path": "server/routes/securityHub.js",
       "role": "route",
       "batch": 7,

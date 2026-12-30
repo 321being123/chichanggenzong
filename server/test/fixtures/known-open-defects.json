@@ -1,0 +1,6 @@
+{
+  "_comment": "已知待修复线上缺陷基线（只减不增）。每条缺陷必须同时匹配 suite、scenario、expectedErrorType 与 expectedErrorPattern，任何无关新异常（如 TypeError/ReferenceError）一律硬失败，严禁吞掉新 Bug。设置 STRICT_KNOWN_DEFECTS=1 可将已知缺陷也转为硬失败用于验收修复分支。",
+  "updatedAt": "2026-12-30",
+  "baseCommit": "e00aa42b",
+  "defects": []
+}

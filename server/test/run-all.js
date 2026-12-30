@@ -19,6 +19,7 @@ const { TEST_DATABASE, ensureTestDatabase, cleanupTestArtifacts } = require('./l
 const { templateName, dropTemplate } = require('./helpers/migrated-database');
 const { formatDuration, summarizeTimings } = require('./lib/testTimings');
 const { isPureTestFile } = require('./lib/pureTestRegistry');
+const { parseCoverageLines, buildBusinessCoverageReport, formatCoverageTable } = require('./lib/businessCoverage');
 
 const testDir = __dirname;
 const rootDir = path.join(__dirname, '..', '..');
@@ -34,6 +35,7 @@ const CI_ALLOWED_SKIPS = new Set(['skill-host-contract.test.js']);
 let allowedSkip = 0;
 const failed = [];
 const timings = [];
+const suiteCoverages = [];
 const isCI = process.env.CI === '1';
 // 所有测试子进程统一隔离真实邮件；空字符串可阻止 dotenv 从开发机 .env 回填真实收件人。
 // Python Guard 生产默认开启；测试进程显式关闭，避免纯函数回归因本机数据库状态产生外部副作用。
@@ -129,6 +131,7 @@ async function runNode(file, env = testEnv, budget = childTimeoutMs(NODE_TEST_TI
   untrackChild(r.pid, !runControl.isProcessAlive(r.pid));
   timings.push({ file: path.relative(rootDir, file), durationMs: r.durationMs, kind: 'file' });
   const out = r.out || '';
+  for (const cov of parseCoverageLines(out)) suiteCoverages.push(cov);
   const lines = out.split('\n').map(s => s.trim()).filter(Boolean);
   const last = (lines[lines.length - 1] || '(无输出)') + ' · 耗时 ' + formatDuration(r.durationMs);
   const verdict = classifyTestResult(r, out);
@@ -222,7 +225,7 @@ async function runPurePhase() {
   } finally {
     try { fs.rmSync(pureTmpDataDir, { recursive: true, force: true }); } catch (_) {}
   }
-  return { supervisorStartedAt: runStartedAt, pass, fail, skip, partialSkip, allowedSkip, failed: failed.slice(), timings: timings.slice() };
+  return { supervisorStartedAt: runStartedAt, pass, fail, skip, partialSkip, allowedSkip, failed: failed.slice(), timings: timings.slice(), suiteCoverages: suiteCoverages.slice() };
 }
 
 async function runExtraNode() {
@@ -343,6 +346,7 @@ async function runWorker() {
       if (Number.isFinite(pure.supervisorStartedAt)) totalStartedAt = pure.supervisorStartedAt;
       failed.push(...pure.failed);
       timings.push(...pure.timings);
+      if (Array.isArray(pure.suiteCoverages)) suiteCoverages.push(...pure.suiteCoverages);
     } finally {
       try { fs.unlinkSync(process.env.TEST_ALL_PURE_RESULT_FILE); } catch (_) {}
     }
@@ -352,6 +356,7 @@ async function runWorker() {
     if (Number.isFinite(pure.supervisorStartedAt)) totalStartedAt = pure.supervisorStartedAt;
     failed.push(...pure.failed);
     timings.push(...pure.timings);
+    if (Array.isArray(pure.suiteCoverages)) suiteCoverages.push(...pure.suiteCoverages);
   }
   // 工作进程也执行模板清理等测试库操作，不能只给测试子文件设置 NODE_ENV。
   process.env.NODE_ENV = 'test';
@@ -414,27 +419,50 @@ async function runWorker() {
     report.slowest.forEach(item => console.log('  ' + formatDuration(item.durationMs) + '  ' + item.file));
   }
 
-  // 测试证据落盘（F15）：把本轮结果绑定到"哪份代码树"，供发布前置校验核对。
-// 只覆盖影响运行结果的目录（见 lib/codeTreeHash.js），因此纯文档变更可复用有效证据，
-// 源码一改指纹就变、必须重跑。写失败不改变本轮结论，但会让发布时缺少证据而阻断。
+  // 测试证据落盘（F15 + F07）：先完成覆盖完整性判定并写入 business-coverage.json，
+  // 再写入绑定同一 runId / codeTreeHash 的最终 last-run.json，杜绝退出码与落盘失败数撕裂。
 try {
   const { worktreeCodeTreeHash, headCommit } = require('./lib/codeTreeHash');
   const evidenceDir = path.join(rootDir, 'data', 'test-evidence');
   fs.mkdirSync(evidenceDir, { recursive: true });
+  const computedTreeHash = worktreeCodeTreeHash(rootDir);
+  const coverageReport = buildBusinessCoverageReport({
+    suiteSummaries: suiteCoverages,
+    runStats: { pass, fail, skip, partialSkip, runId, codeTreeHash: computedTreeHash },
+  });
+  const skipCoverageAllowed = !isCI && String(process.env.SKIP_COVERAGE_GATE || '') === '1';
+  if (!coverageReport.complete && !skipCoverageAllowed) {
+    fail++;
+    failed.push('business-coverage-incomplete');
+    console.error('业务覆盖报告不完整（missing=' + (coverageReport.missingSuites || []).join(',')
+      + ' empty=' + (coverageReport.emptySuites || []).join(',')
+      + ' duplicate=' + (coverageReport.duplicateSuites || []).join(',') + '），全量门禁判定失败');
+  }
+  try {
+    fs.writeFileSync(path.join(evidenceDir, 'business-coverage.json'), JSON.stringify(coverageReport, null, 2));
+  } catch (writeErr) {
+    fail++;
+    failed.push('business-coverage-write-failed');
+    console.error('业务覆盖报告写入失败：' + writeErr.message);
+  }
   const evidence = {
     command: 'node server/test/run-all.js',
     finishedAt: new Date().toISOString(),
     sha: headCommit(rootDir),
-    codeTreeHash: worktreeCodeTreeHash(rootDir),
+    codeTreeHash: computedTreeHash,
     node: process.version,
     pass, fail, skip, partialSkip,
     failedFiles: failed.slice(0, 200),
     runId,
+    businessCoverageComplete: Boolean(coverageReport.complete),
   };
   fs.writeFileSync(path.join(evidenceDir, 'last-run.json'), JSON.stringify(evidence, null, 2));
-  console.log('测试证据已写入 data/test-evidence/last-run.json（代码树 ' + String(evidence.codeTreeHash).slice(0, 12) + '…）');
+  console.log('测试证据已写入 data/test-evidence/last-run.json 与 business-coverage.json（代码树 ' + String(evidence.codeTreeHash).slice(0, 12) + '…）');
+  console.log(formatCoverageTable(coverageReport));
 } catch (error) {
-  console.error('测试证据写入失败（不影响本轮判定，但发布前置会因缺少证据而阻断）：' + error.message);
+  fail++;
+  failed.push('test-evidence-write-failed');
+  console.error('测试证据写入失败（发布前置会阻断）：' + error.message);
 }
 
 console.log('\n========================================');

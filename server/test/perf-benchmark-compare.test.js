@@ -1,0 +1,76 @@
+// @test-tier: pure
+'use strict';
+
+/**
+ * 独立性能基准对比门禁单元测试（B）
+ */
+
+const assert = require('assert');
+const {
+  percentile,
+  compareBenchmarkReports,
+  runDryRunBenchmarks,
+} = require('../scripts/perfBenchmark');
+
+async function main() {
+  // 1. 分位数计算
+  assert.strictEqual(percentile([10, 20, 30, 40, 50], 50), 30);
+  assert.strictEqual(percentile([10, 20, 30, 40, 50], 95), 50);
+
+  // 2. <10% 记录(ok)、10-20% 告警(warn)、>20% 阻断(fail_regression)
+  const baseline = {
+    scenarios: {
+      stock_selection_cache_hit: { p95Ms: 100 },
+      bond_list_cached: { p95Ms: 200 },
+      indices_history_cached: { p95Ms: 300 },
+    },
+  };
+  const current = {
+    scenarios: {
+      stock_selection_cache_hit: { p95Ms: 105 },   // +5% -> ok
+      bond_list_cached: { p95Ms: 230 },            // +15% -> warn
+      indices_history_cached: { p95Ms: 390 },      // +30% -> fail_regression
+    },
+  };
+  const cmp = compareBenchmarkReports(current, baseline);
+  assert.strictEqual(cmp.ok, false, '退化 > 20% 必须阻断发布');
+  assert.strictEqual(cmp.warnings, 1);
+  assert.strictEqual(cmp.failures, 1);
+  assert.strictEqual(cmp.checks.find((c) => c.scenario === 'stock_selection_cache_hit').verdict, 'ok');
+  assert.strictEqual(cmp.checks.find((c) => c.scenario === 'bond_list_cached').verdict, 'warn');
+  assert.strictEqual(cmp.checks.find((c) => c.scenario === 'indices_history_cached').verdict, 'fail_regression');
+
+  // 3. 出现错误 / 超时 / 503 直接 hard_fail
+  const hard = compareBenchmarkReports({
+    scenarios: { stock_selection_4way_concurrent: { p95Ms: 100, errors: 0, timeouts: 0, status503: 1 } },
+  }, { scenarios: { stock_selection_4way_concurrent: { p95Ms: 100 } } });
+  assert.strictEqual(hard.ok, false);
+  assert.strictEqual(hard.checks[0].verdict, 'hard_fail');
+
+  // 4. 无效基线（如普通 package.json / 空 scenarios）与异常值/缺场景/空比较必须全部拒绝
+  assert.throws(() => compareBenchmarkReports(current, { name: 'portfolio-server', version: '0.9.7.3' }), /scenarios/);
+  assert.throws(() => compareBenchmarkReports(current, { scenarios: {} }), /为空/);
+  assert.throws(() => compareBenchmarkReports({ scenarios: { a: { p95Ms: 'abc', count: 5 } } }, { scenarios: { a: { p95Ms: 10, count: 5 } } }), /非负有限数字/);
+  assert.throws(() => compareBenchmarkReports({ scenarios: { a: { p95Ms: true, count: 5 } } }, { scenarios: { a: { p95Ms: 10, count: 5 } } }), /非负有限数字/);
+  assert.throws(() => compareBenchmarkReports({ scenarios: { a: { p95Ms: -1, count: 5 } } }, { scenarios: { a: { p95Ms: 10, count: 5 } } }), /非负有限数字/);
+  assert.throws(() => compareBenchmarkReports({ scenarios: { a: { p95Ms: 10, count: 0 } } }, { scenarios: { a: { p95Ms: 10, count: 5 } } }), /正整数/);
+  assert.throws(() => compareBenchmarkReports({ scenarios: { a: { p95Ms: 10, count: 5 } } }, { scenarios: { a: { p95Ms: 10, count: 0 } } }), /正整数/);
+  const missingScenario = compareBenchmarkReports({ scenarios: { a: { p95Ms: 10, count: 5 } } }, { scenarios: { a: { p95Ms: 10, count: 5 }, b: { p95Ms: 10, count: 5 } } });
+  assert.strictEqual(missingScenario.ok, false, '基线场景在当前报告缺失必须失败');
+  assert.ok(missingScenario.checks.some((c) => c.scenario === 'b' && c.verdict === 'fail_missing_scenario'));
+  const noOverlap = compareBenchmarkReports({ scenarios: { a: { p95Ms: 10, count: 5 } } }, { scenarios: { b: { p95Ms: 10, count: 5 } } });
+  assert.strictEqual(noOverlap.ok, false, '无重叠场景的空比较严禁返回 ok=true');
+  assert.ok(noOverlap.checks.some((c) => c.verdict === 'invalid_baseline'), '应明确包含 invalid_baseline 判定');
+
+  // 5. dry-run 本地基准真实跑通且零错误
+  const dry = await runDryRunBenchmarks(3);
+  assert.ok(dry.scenarios.stock_selection_cache_hit.p95Ms < 500);
+  assert.strictEqual(dry.scenarios.stock_selection_4way_concurrent.errors, 0);
+
+  console.log('PASS perf-benchmark-compare.test.js: 5/5');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

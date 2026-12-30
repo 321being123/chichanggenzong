@@ -46,7 +46,8 @@ const {
 3. **强制注入毒性边界夹具（Toxic Fixtures）**
    - 凡涉及账户/主体/批次标识，必须至少覆盖一次 `TOXIC_FIXTURES.HEX64_ACCOUNT_ID`（首字符为字母的 64 位十六进制串，`Number()` 必得 `NaN`）；
    - 凡涉及数据库时间回读或上海日界，必须覆盖 `Date` 实例（`TOXIC_FIXTURES.PG_TIMESTAMPTZ_CROSS_UTC_DAY()`）而非仅传 `'YYYY-MM-DD'` 字符串；
-   - 凡涉及市场/代码消歧或金额百分比展示，必须覆盖 `HOMOMORPHIC_CODES`（`00700.HK` vs `000700.SZ`、重名 A/H 股）、`0` vs `null` 及 `UNIT_CANARIES` 量纲合理区间（如股息率 `0.0325` → `'3.25%'`，严防 `0.03%` 或 `325%`）。
+   - 凡涉及市场/代码消歧或金额百分比展示，必须覆盖 `HOMOMORPHIC_CODES`（`00700.HK` vs `000700.SZ`、重名 A/H 股）、`0` vs `null` 及 `UNIT_CANARIES` 量纲合理区间（如股息率 `0.0325` → `'3.25%'`、剩余规模原始元 `390640334.60` → `'3.91亿'`、市值 `7197000000` → `'71.97亿'`、负市盈率 `-2630.91`，严防夹具提前替业务代码换算单位）。
+   - 新增线上 Bug 沉淀为永久回归时，先在未修复态验证必红；确需在修复分支合入前纳入主线追踪的已知缺陷，登记至 `server/test/fixtures/known-open-defects.json`（只减不增），通过 `server/test/lib/businessCoverage.js` 的 `createSuiteTracker` 执行真实严格断言并在 `data/test-evidence/business-coverage.json` 留痕；修复分支合入验收时设置 `STRICT_KNOWN_DEFECTS=1` 转硬失败验证。
 4. **UI 真实事件序列与负向后置状态收口**
    - 操作 `<select>`、`<input>`、`<form>` 或 `[data-act]` 控件时，使用 `userEvents.selectOption / click / typeInput / submitForm`，验证点击展开 `<select>` 不会提前触发重绘或丢失选中值；
    - 异步渲染结束后调用 `assertSettledUI(env, { statusSelectors })`，同时验证正向结果渲染与**负向收口**（加载提示已隐藏、按钮解除忙碌态、`[hidden]` 元素计算样式为 `none`、可见 DOM 不含 `[object ...]` 非法序列化文本、新渲染的 `data-act` 在 `window` 可解析）。

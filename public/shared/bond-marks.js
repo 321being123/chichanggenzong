@@ -63,6 +63,9 @@
   // 列表名称旁统一入口：强赎类状态优先，其次到期提醒。
   function lifecycleMark(row, now) {
     if (!row) return '';
+    if (row.call_status === 'announced' && row.official_status === 'exercise' && !row.last_trade_date && !row.last_conversion_date) {
+      return mark('bond-lifecycle-mark-call', '已决定强赎（待实施公告披露）');
+    }
     var status = STATUS_MARKS[row.call_status];
     if (status) return mark(status[0], status[1]);
     return maturityMark(row.maturity_date, now);

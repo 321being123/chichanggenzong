@@ -56,10 +56,24 @@ async function ensureMaster(client, tsCode, sources, metadata) {
   }
   const controller = raw.actual_controller;
   if (controller && controller.name) {
+    const controllerSourceId = (controller.source_code && sources[controller.source_code]) || sources.eastmoney || null;
+    const validFrom = asDate(legacy.list_date);
+    const confidence = controller.name ? 0.8 : null;
     await client.query(`UPDATE core.company_controllers SET is_current=false,valid_to=CURRENT_DATE WHERE company_id=$1 AND is_current=true AND controller_name<>$2`, [company.company_id, controller.name]);
-    await client.query(`INSERT INTO core.company_controllers(company_id,controller_name,controller_type,control_ratio,source_id,valid_from,is_current,confidence,raw_data)
-      VALUES($1,$2,$3,$4,$5,$6,true,$7,$8::jsonb) ON CONFLICT(company_id,controller_name,valid_from) DO UPDATE SET controller_type=EXCLUDED.controller_type,control_ratio=EXCLUDED.control_ratio,is_current=true,raw_data=EXCLUDED.raw_data`,
-      [company.company_id, controller.name, controller.type || 'other', finite(controller.hold_ratio), sources.eastmoney, asDate(legacy.list_date), controller.name ? 0.8 : null, JSON.stringify(controller)]);
+    if (validFrom) {
+      await client.query(`INSERT INTO core.company_controllers(company_id,controller_name,controller_type,control_ratio,source_id,valid_from,is_current,confidence,raw_data)
+        VALUES($1,$2,$3,$4,$5,$6,true,$7,$8::jsonb) ON CONFLICT(company_id,controller_name,valid_from) DO UPDATE SET controller_type=EXCLUDED.controller_type,control_ratio=EXCLUDED.control_ratio,source_id=EXCLUDED.source_id,is_current=true,raw_data=EXCLUDED.raw_data`,
+        [company.company_id, controller.name, controller.type || 'other', finite(controller.hold_ratio), controllerSourceId, validFrom, confidence, JSON.stringify(controller)]);
+    } else {
+      const updated = await client.query(`UPDATE core.company_controllers SET controller_type=$3,control_ratio=$4,source_id=$5,is_current=true,confidence=$6,raw_data=$7::jsonb
+        WHERE company_id=$1 AND controller_name=$2 AND valid_from IS NULL`,
+        [company.company_id, controller.name, controller.type || 'other', finite(controller.hold_ratio), controllerSourceId, confidence, JSON.stringify(controller)]);
+      if (!updated.rowCount) {
+        await client.query(`INSERT INTO core.company_controllers(company_id,controller_name,controller_type,control_ratio,source_id,valid_from,is_current,confidence,raw_data)
+          VALUES($1,$2,$3,$4,$5,NULL,true,$6,$7::jsonb)`,
+          [company.company_id, controller.name, controller.type || 'other', finite(controller.hold_ratio), controllerSourceId, confidence, JSON.stringify(controller)]);
+      }
+    }
   }
   return { companyId: company.company_id, instrumentId: instrument.instrument_id, legacy, currency };
 }

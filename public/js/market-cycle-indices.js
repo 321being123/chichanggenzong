@@ -485,6 +485,17 @@
       return (idx ? 'L' : 'M') + x(idx).toFixed(2) + ' ' + y(rowMetricValue(r, mode)).toFixed(2);
     }).join(' ');
     svg.push('<path class="valuation-line" d="' + mainPath + '"/>');
+    if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
+      var mviExtrema = ChartInteraction.findExtrema(rows.map(function (r, idx) {
+        var v = rowMetricValue(r, mode);
+        return { x: x(idx), y: y(v), value: v, index: idx };
+      }));
+      if (mviExtrema) {
+        svg.push(ChartInteraction.renderSvgExtremaLabels(mviExtrema, { left: L, right: W - R, top: T, bottom: H - B }, {
+          format: function (v) { return fmtNum(v, 2) + valSuffix; }
+        }));
+      }
+    }
 
     function markerRuns(test, lineClass, boundaryY) {
       var groups = [];

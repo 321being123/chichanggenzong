@@ -1235,11 +1235,20 @@ async function renderNavVsIndexChart(canvasId, opts) {
   chartMap[canvasId] = new Chart(ctx, {
     type: 'line',
     data: { labels: labels, datasets: datasets },
+    plugins: (window.ChartInteraction && window.ChartInteraction.chartJsExtremaPlugin) ? [window.ChartInteraction.chartJsExtremaPlugin] : [],
     options: {
       responsive: true,
       maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: {
+        chartJsExtrema: {
+          enabled: true,
+          datasetIndex: 0,
+          format: function (v) {
+            var p = (v - 1) * 100;
+            return (p >= 0 ? '+' : '') + p.toFixed(2) + '%';
+          }
+        },
         legend: {
           position: 'top',
           labels: { padding: 16, font: { size: 12, weight: '500' }, usePointStyle: true }

@@ -1369,6 +1369,80 @@ async function officialStockCode(canonicalCode) {
   return resolved || null;
 }
 
+// 将官方 `cn/company/profile` 单行映射为项目统一实际控制人对象（含 source_code: 'lixinger_official'）。
+// 该接口不提供持股比例（hold_ratio 留空，禁止臆造），保留原始 actualControllerTypes 供后续审计。
+function mapCnActualControllerType(name, types) {
+  const text = String(name || '');
+  const list = (Array.isArray(types) ? types : (types ? [types] : []))
+    .map(item => String(item || '').trim())
+    .filter(Boolean);
+  const joined = `${text} ${list.join(' ')}`;
+  if (/无实际控制人|no_actual_controller|none/i.test(joined)) return '无实际控制人';
+  if (/国资|财政部|人民政府|国有资产|国务院|sasac|state|government/i.test(joined)) return '国资';
+  if (/自然人|individual|person/i.test(list.join(' ')) || /^[\u4e00-\u9fa5·]{2,6}$/.test(text)) return '自然人';
+  if (list.length) return list[0];
+  return text ? '企业或机构' : '';
+}
+
+function mapCnActualController(item, { canonicalCode = null, rawRecordId = null } = {}) {
+  const name = String((item && item.actualControllerName) || '').trim();
+  if (!name) return null;
+  const controllerTypes = (Array.isArray(item && item.actualControllerTypes)
+    ? item.actualControllerTypes
+    : (item && item.actualControllerTypes ? [item.actualControllerTypes] : []))
+    .map(t => String(t || '').trim())
+    .filter(Boolean);
+  return {
+    code: canonicalCode || null,
+    name,
+    type: mapCnActualControllerType(name, controllerTypes),
+    controller_types: controllerTypes,
+    hold_ratio: null,
+    source: '理杏仁官方',
+    source_code: SOURCE,
+    province: (item && item.province) || null,
+    city: (item && item.city) || null,
+    company_name: (item && item.companyName) || null,
+    raw_record_id: rawRecordId || null,
+  };
+}
+
+/**
+ * A 股实际控制人批量获取：`cn/company/profile`（经统一 `lixingerOfficial.callEndpoint` 走守卫与留证）。
+ * 本函数只负责批量拉取与字段映射，不写库、不挂载定时任务，供后续回填/同步入口复用。
+ */
+async function resolveCnActualControllers({ codes = [], maxAgeMs = 24 * 60 * 60 * 1000 } = {}) {
+  const targetsByBare = new Map();
+  for (const input of codes || []) {
+    const canonical = String(input || '').trim().toUpperCase();
+    const match = /^(\d{6})\.(SH|SZ|BJ)$/.exec(canonical);
+    if (!match) continue;
+    const bare = match[1];
+    if (!targetsByBare.has(bare)) targetsByBare.set(bare, []);
+    const list = targetsByBare.get(bare);
+    if (!list.includes(canonical)) list.push(canonical);
+  }
+  const bareCodes = [...targetsByBare.keys()];
+  if (!bareCodes.length) return [];
+  const rows = [];
+  for (let i = 0; i < bareCodes.length; i += VALUATION_CHUNK) {
+    const result = await callEndpoint('cn/company/profile', { stockCodes: bareCodes.slice(i, i + VALUATION_CHUNK) },
+      { dataset: 'stock_actual_controller', maxAgeMs });
+    for (const item of result.rows || []) {
+      const bare = String((item && item.stockCode) || '').trim();
+      const matchedCodes = targetsByBare.get(bare) || [];
+      // 仅在 6 位代码能唯一映射回目标规范代码时产出，避免跨交易所误归属。
+      if (matchedCodes.length !== 1) continue;
+      const mapped = mapCnActualController(item, {
+        canonicalCode: matchedCodes[0],
+        rawRecordId: result.rawRecordId || null,
+      });
+      if (mapped) rows.push(mapped);
+    }
+  }
+  return rows;
+}
+
 module.exports = {
   SOURCE,
   CONTROL_ERROR_CODES,
@@ -1391,6 +1465,8 @@ module.exports = {
   resolveMutualMarketCompanies,
   resolveCompanyProfiles,
   resolveCnCompanyProfiles,
+  mapCnActualController,
+  resolveCnActualControllers,
   resolveIndexValuation,
   resolveMoneySupply,
   resolveSovereignYield10y,

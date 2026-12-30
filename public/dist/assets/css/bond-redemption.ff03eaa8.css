@@ -21,6 +21,7 @@
 .bond-redemption-status-tracking { background:var(--primary-soft); color:var(--primary); }
 .bond-redemption-status-waived,.bond-redemption-status-completed { background:var(--down-soft); color:var(--down); }
 .bond-redemption-status-incomplete,.bond-redemption-status-inactive { background:var(--bg-muted); color:var(--text-muted); }
+.bond-redemption-date-pending { color:var(--text-muted); font-size:12px; white-space:nowrap; }
 .bond-redemption-empty { padding:34px; text-align:center; color:var(--text-muted); }
 @media (max-width:760px) {
   .bond-redemption-hero { display:block; padding:16px; }

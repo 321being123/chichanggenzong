@@ -615,6 +615,19 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
   else if (fxBlocked || valuationBlocked) refreshStatus = 'valuation_incomplete';
   else if (codes.length > 0 && ok === 0 && fail > 0 && reused === 0) refreshStatus = 'error';
   else if (failedCodes.length > 0 || reused > 0) refreshStatus = 'partial';
+  var incompleteMarkets = [];
+  if (failedCodes.length > 0 || reused > 0) {
+    var seenIncomplete = {};
+    failedCodes.forEach(function (code) {
+      var posMatch = requestedPositions.find(function (p) { return p.code === code; });
+      if (posMatch) seenIncomplete[marketForPosition(posMatch)] = true;
+    });
+    reusedCodes.forEach(function (code) {
+      var posMatch = requestedPositions.find(function (p) { return p.code === code; });
+      if (posMatch) seenIncomplete[marketForPosition(posMatch)] = true;
+    });
+    incompleteMarkets = Object.keys(seenIncomplete);
+  }
   return {
     ok: refreshStatus === 'ok' || refreshStatus === 'partial',
     status: refreshStatus,
@@ -627,6 +640,7 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     reusedCount: reused,
     failCount: fail,
     failedCodes: failedCodes,
+    incompleteMarkets: incompleteMarkets,
     navSaved: navSaved,
     navError: navError,
   };
@@ -749,7 +763,15 @@ async function doAutoRefresh() {
   var tradingMarkets = openMarkets.filter(function (market) { return states[market].isTradingNow === true; });
   var marketOpen = tradingMarkets.length > 0;
   var afterClose = isAfterHoldingMarketClose();
+  var heldMarkets = new Set();
+  data.positions.forEach(function (pos) {
+    if (pos && typeof marketForPosition === 'function') {
+      var pm = marketForPosition(pos);
+      if (pm) heldMarkets.add(pm);
+    }
+  });
   var afterCloseMarkets = afterClose ? openMarkets.filter(function (market) {
+    if (heldMarkets.size > 0 && !heldMarkets.has(market)) return false;
     return !autoQuoteRefreshDoneToday(market);
   }) : [];
   if (!marketOpen && afterCloseMarkets.length === 0) {
@@ -766,8 +788,27 @@ async function doAutoRefresh() {
   // doRefresh 成功后 loadData 会整体替换 data 对象，这里不能再要求同一个 data 引用，
   // 否则每次成功刷新都被判成过期，“今日已刷新”永远记不上、定时器反复触发。
   if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
-  if (afterClose && result && result.ok === true && !result.stale && !result.valuationBlocked && !result.fxBlocked) {
-    markAutoQuoteRefreshDoneToday(refreshMarkets);
+  if (afterClose && result && result.ok === true && !result.skipped && !result.stale && !result.valuationBlocked && !result.fxBlocked) {
+    var incompleteSet = {};
+    var hasUnattributedPartial = false;
+    if (Array.isArray(result.incompleteMarkets) && result.incompleteMarkets.length) {
+      result.incompleteMarkets.forEach(function (m) { incompleteSet[m] = true; });
+    } else if (Array.isArray(result.failedCodes) && result.failedCodes.length) {
+      result.failedCodes.forEach(function (code) {
+        var posMatch = data && Array.isArray(data.positions) ? data.positions.find(function (p) { return p.code === code; }) : null;
+        if (posMatch && typeof marketForPosition === 'function') incompleteSet[marketForPosition(posMatch)] = true;
+        else hasUnattributedPartial = true;
+      });
+    } else if (result.partial === true || result.failCount > 0 || result.reusedCount > 0) {
+      hasUnattributedPartial = true;
+    }
+    var completedMarkets = hasUnattributedPartial
+      ? []
+      : refreshMarkets.filter(function (m) {
+          if (heldMarkets.size > 0 && !heldMarkets.has(m)) return false;
+          return !incompleteSet[m];
+        });
+    if (completedMarkets.length) markAutoQuoteRefreshDoneToday(completedMarkets);
   }
   return result;
 }

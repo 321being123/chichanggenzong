@@ -3509,25 +3509,51 @@ async function prewarmRealtimeScreenOnce(options = {}) {
           continue;
         }
         const startedAt = Date.now();
+        const maxAttempts = Math.max(1, Math.min(3, Number(options.maxAttempts) || 2));
         try {
-          const load = await loadScreenDataset({
-            market,
-            asOfDate,
-            strategyCode,
-            waitMs: 1000,
-          });
-          let writeRes = load && load.cacheWrite ? load.cacheWrite : null;
-          if (load && load.cacheHit && load.cacheKey && load.entry) {
-            // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
-            writeRes = writeScreenCache(load.cacheKey, load.entry, market);
+          let load = null;
+          let writeRes = null;
+          let attempts = 0;
+          let confirmedHit = false;
+          while (attempts < maxAttempts) {
+            attempts += 1;
+            load = await loadScreenDataset({
+              market,
+              asOfDate,
+              strategyCode,
+              waitMs: 1000,
+            });
+            writeRes = load && load.cacheWrite ? load.cacheWrite : null;
+            if (load && load.cacheHit && load.cacheKey && load.entry) {
+              // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
+              writeRes = writeScreenCache(load.cacheKey, load.entry, market);
+            }
+            if (load && load.cacheable === false) {
+              if (attempts < maxAttempts && !(screenPrewarmState.stopped && !options.force)) continue;
+              break;
+            }
+            if (writeRes && !writeRes.stored) break;
+            if (load && load.cacheKey) {
+              confirmedHit = Boolean(readScreenCache(load.cacheKey, market));
+            }
+            break;
           }
+          const watermarkChanged = Boolean(load && load.cacheable === false);
           const rejected = Boolean(writeRes && !writeRes.stored);
+          let status = 'warmed';
+          if (watermarkChanged) status = 'watermark_changed';
+          else if (rejected) status = 'cache_rejected';
+          else if (!confirmedHit) status = 'cache_missing_after_write';
+          else if (load && load.cacheHit) status = 'refreshed_ttl';
           results.push({
             market,
             asOfDate,
             strategyCode,
-            status: rejected ? 'cache_rejected' : (load && load.cacheHit ? 'refreshed_ttl' : 'warmed'),
+            status,
+            attempts,
+            cacheHitConfirmed: confirmedHit && !rejected && !watermarkChanged,
             ...(rejected ? { cacheWriteReason: writeRes.reason || 'unknown', cacheWriteBytes: writeRes.bytes || 0 } : {}),
+            ...(watermarkChanged && load && load.watermarkError ? { watermarkError: load.watermarkError } : {}),
             elapsedMs: Date.now() - startedAt,
           });
         } catch (error) {
@@ -3561,9 +3587,9 @@ function startRealtimeScreenPrewarm(options = {}) {
     if (screenPrewarmState.stopped) return;
     prewarmRealtimeScreenOnce().then(summary => {
       if (!summary || summary.skipped || !Array.isArray(summary.results) || !summary.results.length) return;
-      const warmed = summary.results.filter(r => r.status === 'warmed' || r.status === 'error');
-      if (warmed.length) {
-        console.log('[stock-selection] 实时筛选预热完成:', JSON.stringify(warmed));
+      const notable = summary.results.filter(r => r.status !== 'refreshed_ttl' && r.status !== 'yielded_busy');
+      if (notable.length) {
+        console.log('[stock-selection] 实时筛选预热结果:', JSON.stringify(notable));
       }
     }).catch(() => {});
   };

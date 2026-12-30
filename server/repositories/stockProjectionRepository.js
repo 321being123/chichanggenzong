@@ -6,9 +6,31 @@ const { upsertIndustryPath } = require('./industryRepository');
 const reportMetrics = require('../dataAccess/lixingerReportMetrics');
 const statementMetricPrefix = require('../domain/statementMetricPrefix');
 const { hasUpstreamStatementEvidence } = require('../domain/financialReportEvidence');
+const { DATASET_REVISION_KEYS, selectionInputRevisionKey } = require('../domain/datasetRevisionKeys');
+const { bumpRevision } = require('./datasetRevisionRepository');
 const {
   FACT_MAP, METRICS, analysisMetricValues, asDate, finite, hash, resolvePeriodType, stablePayload,
 } = require('../domain/stockFacts');
+
+async function bumpSelectionRevisionsForInstruments(tx, instrumentIds, sourceLabel) {
+  const uniqueIds = Array.from(new Set((instrumentIds || []).map(Number).filter(id => Number.isFinite(id) && id > 0)));
+  if (!uniqueIds.length) return [];
+  const res = await tx.query(
+    `SELECT DISTINCT market FROM core.instruments WHERE instrument_id = ANY($1::bigint[]) AND asset_class = 'stock'`,
+    [uniqueIds],
+  );
+  const markets = (res && Array.isArray(res.rows) ? res.rows : [])
+    .map(r => String(r.market || '').trim().toUpperCase())
+    .filter(m => m === 'CN' || m === 'HK');
+  const bumped = [];
+  for (const m of markets) {
+    const key = selectionInputRevisionKey(m);
+    if (!key) continue;
+    await bumpRevision(key, { scopeMeta: { writer: sourceLabel } }, tx);
+    bumped.push(key);
+  }
+  return bumped;
+}
 
 async function sourceIds(client) {
   const { rows } = await client.query('SELECT source_code,source_id FROM ops.data_sources');
@@ -1122,14 +1144,20 @@ async function upsertDailyBarsBatch(rows, tx) {
   }
   const batch = Array.from(deduped.values());
   if (!batch.length) return 0;
-  await tx.query(
+  const result = await tx.query(
     `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close,price_adjust)
      SELECT x.instrument_id,x.trade_date,x.source_id,x.close,x.price_adjust
      FROM jsonb_to_recordset($1::jsonb) AS x(instrument_id bigint,trade_date date,source_id integer,close numeric,price_adjust text)
      ON CONFLICT(instrument_id,trade_date,source_id)
-     DO UPDATE SET close=EXCLUDED.close,price_adjust=EXCLUDED.price_adjust,ingested_at=now()`,
+     DO UPDATE SET close=EXCLUDED.close,price_adjust=EXCLUDED.price_adjust,ingested_at=now()
+     WHERE (market.daily_bars.close, market.daily_bars.price_adjust)
+       IS DISTINCT FROM (EXCLUDED.close, EXCLUDED.price_adjust)
+     RETURNING instrument_id`,
     [JSON.stringify(batch)],
   );
+  if (result && Array.isArray(result.rows) && result.rows.length > 0) {
+    await bumpSelectionRevisionsForInstruments(tx, result.rows.map(r => r.instrument_id), 'stockProjectionRepository.upsertDailyBarsBatch');
+  }
   return batch.length;
 }
 
@@ -1179,7 +1207,7 @@ async function upsertDailyValuationsBatch(rows, tx) {
   }
   const batch = Array.from(deduped.values());
   if (!batch.length) return 0;
-  await tx.query(
+  const result = await tx.query(
     `INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_static,pe_ttm,pb,dividend_yield_ttm,total_market_cap,circulating_market_cap,free_float_market_cap,currency_code)
      SELECT x.instrument_id,x.trade_date,x.source_id,x.pe_static,x.pe_ttm,x.pb,x.dividend_yield_ttm,x.total_market_cap,x.circulating_market_cap,x.free_float_market_cap,x.currency_code
      FROM jsonb_to_recordset($1::jsonb) AS x(
@@ -1197,9 +1225,30 @@ async function upsertDailyValuationsBatch(rows, tx) {
        total_market_cap=COALESCE(EXCLUDED.total_market_cap,market.daily_valuations.total_market_cap),
        circulating_market_cap=COALESCE(EXCLUDED.circulating_market_cap,market.daily_valuations.circulating_market_cap),
        free_float_market_cap=COALESCE(EXCLUDED.free_float_market_cap,market.daily_valuations.free_float_market_cap),
-       ingested_at=now()`,
+       ingested_at=now()
+     WHERE (
+       market.daily_valuations.pe_static,
+       market.daily_valuations.pe_ttm,
+       market.daily_valuations.pb,
+       market.daily_valuations.dividend_yield_ttm,
+       market.daily_valuations.total_market_cap,
+       market.daily_valuations.circulating_market_cap,
+       market.daily_valuations.free_float_market_cap
+     ) IS DISTINCT FROM (
+       COALESCE(EXCLUDED.pe_static,market.daily_valuations.pe_static),
+       COALESCE(EXCLUDED.pe_ttm,market.daily_valuations.pe_ttm),
+       COALESCE(EXCLUDED.pb,market.daily_valuations.pb),
+       COALESCE(EXCLUDED.dividend_yield_ttm,market.daily_valuations.dividend_yield_ttm),
+       COALESCE(EXCLUDED.total_market_cap,market.daily_valuations.total_market_cap),
+       COALESCE(EXCLUDED.circulating_market_cap,market.daily_valuations.circulating_market_cap),
+       COALESCE(EXCLUDED.free_float_market_cap,market.daily_valuations.free_float_market_cap)
+     )
+     RETURNING instrument_id`,
     [JSON.stringify(batch)],
   );
+  if (result && Array.isArray(result.rows) && result.rows.length > 0) {
+    await bumpSelectionRevisionsForInstruments(tx, result.rows.map(r => r.instrument_id), 'stockProjectionRepository.upsertDailyValuationsBatch');
+  }
   return batch.length;
 }
 

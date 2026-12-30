@@ -11,7 +11,31 @@ const { statementApiFields } = require('./stockStatements');
 const { evaluateStockFreshness, isoDateSafe, STOCK_FORMULA_VERSION } = require('./analysisFreshness');
 const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess } = require('./datasetCursors');
 const { resolveProviderCode } = require('./securityIdentity');
+const { resolveCnActualControllers } = require('../dataAccess/adapters/lixingerDatasetAdapter');
 const CoreDate = require('../../public/shared/core-date.js');
+
+/**
+ * 实际控制人首选理杏仁官方 `cn/company/profile`，缺失/异常时回退东方财富 F10；
+ * 两者均未取到有效名称时保留上一轮已有记录，禁止空值覆盖已有正确数据。
+ */
+async function fetchPreferredActualController(tsCode, prevController = null) {
+  try {
+    const rows = await resolveCnActualControllers({ codes: [tsCode] });
+    const hit = Array.isArray(rows) ? rows.find(item => item && String(item.name || '').trim()) : null;
+    if (hit) return hit;
+  } catch (error) {
+    console.warn(`[stock-analysis] 理杏仁实际控制人查询失败（${tsCode}），回退东方财富 F10:`, error && error.message ? error.message : String(error));
+  }
+  try {
+    const em = await fetchActualController(tsCode);
+    if (em && String(em.name || '').trim()) {
+      return { ...em, source_code: em.source_code || 'eastmoney' };
+    }
+  } catch (error) {
+    console.warn(`[stock-analysis] 东方财富实际控制人查询失败（${tsCode}）:`, error && error.message ? error.message : String(error));
+  }
+  return prevController && prevController.name ? prevController : null;
+}
 
 // 允许按 TTL 跳过上游的低频数据组。行情、三表、财务指标不在此列：
 // 行情已有 14 天重叠增量，财务有 120 天更正窗口，跳过会改变分析结论。
@@ -296,9 +320,9 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
   const prevController = prevRaw.actual_controller && prevRaw.actual_controller.name ? prevRaw.actual_controller : null;
   const [industryInfo, actualController] = await Promise.all([
     gate('stock_industry', () => fetchIndustry(tsCode), prevIndustry),
-    gate('stock_controller', () => fetchActualController(tsCode), prevController),
+    gate('stock_controller', () => fetchPreferredActualController(tsCode, prevController), prevController),
   ]);
-  meta = Object.assign({}, meta, { tushare_industry: meta.industry }, industryInfo || { industry_system: 'Tushare基础行业', industry_level: '未标注级别', industry_path: [meta.industry].filter(Boolean) }, { actual_controller: actualController || { name: '', type: '', source: '东方财富F10' } });
+  meta = Object.assign({}, meta, { tushare_industry: meta.industry }, industryInfo || { industry_system: 'Tushare基础行业', industry_level: '未标注级别', industry_path: [meta.industry].filter(Boolean) }, { actual_controller: actualController || { name: '', type: '', source: '' } });
   const financialFields = {
     income: statementApiFields('income'),
     balancesheet: statementApiFields('balance'),
@@ -418,6 +442,6 @@ async function listUserStocks(username) {
 }
 
 module.exports = { finite, normalizeStockCode, isOrdinaryAStock, stockExchange, growthMetric, threeYearAverageGrowth, percentile, quantile, selectDividendPlans, selectLatestByPeriod, eventRefreshStart, mergeOfficialEventSources, refreshEvents, refreshDividends, ranges,
-  refreshStockAnalysis, buildAnalysis, getSnapshot, listUserStocks, fetchCninfoEvents, fetchSseLatestReport, fetchSseEvents,
+  refreshStockAnalysis, buildAnalysis, getSnapshot, listUserStocks, fetchPreferredActualController, fetchCninfoEvents, fetchSseLatestReport, fetchSseEvents,
   fetchCninfoEventsByYear, fetchSzseEvents, fetchSzseLatestReport, fetchSseEventsBatch, fetchSzseEventsBatch,
   fetchCninfoEventsBatch, fetchTushareAnnouncementBatch, sourceForUrl };

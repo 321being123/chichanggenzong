@@ -124,16 +124,14 @@ async function main() {
     const redemptionRepo = require('../repositories/convertibleBondRedemptionSyncRepository');
     const { pool } = require('../db');
 
-    const savedDocs = [];
-    const txEvents = [];
     const origConnect = pool.connect;
     const origQuery = pool.query;
 
-    const stubQuery = async (sql) => {
+    const makeStubQuery = ({ failDocInsert = false, eventsLog = [], writtenCallEvents = [] }) => async (sql, params = []) => {
       const s = String(sql);
       const upper = s.trim().toUpperCase();
       if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
-        txEvents.push(upper);
+        eventsLog.push(`TX:${upper}`);
         return { rows: [] };
       }
       if (/FROM\s+ops\.data_sources/i.test(s)) return { rows: [{ source_id: 77 }] };
@@ -146,6 +144,9 @@ async function main() {
       if (/INSERT INTO ops\.ingestion_runs/i.test(s)) return { rows: [{ run_id: 501 }] };
       if (/INSERT INTO ops\.raw_records/i.test(s)) return { rows: [{ raw_record_id: 601 }] };
       if (/FROM\s+event\.convertible_bond_call_events/i.test(s)) {
+        if (/source_key/i.test(s) && params && params[1] === 't06-real-call-1') {
+          return { rows: [] };
+        }
         return {
           rows: [
             {
@@ -171,52 +172,69 @@ async function main() {
         };
       }
       if (/INSERT INTO event\.documents/i.test(s)) {
-        savedDocs.push('ATTEMPTED_SAVE');
-        throw new Error('simulated_db_write_failure');
+        eventsLog.push('REPO:INSERT_DOC');
+        if (failDocInsert) throw new Error('simulated_db_write_failure');
+        return { rows: [{ document_id: 701 }] };
+      }
+      if (/INSERT INTO event\.convertible_bond_call_events/i.test(s)) {
+        eventsLog.push('REPO:INSERT_CALL_EVENT');
+        writtenCallEvents.push({
+          instrumentId: params[0],
+          eventType: params[1],
+          documentId: params[12],
+          sourceKey: params[13],
+          parserVersion: params[17],
+        });
+        return { rows: [] };
       }
       return { rows: [] };
     };
-    const makeClient = () => ({ query: stubQuery, release: () => {} });
-
-    const sampleEvents = [
-      {
-        source: 'sse',
-        source_key: 't06-noise-1',
-        event_date: '2026-12-28',
-        stock_code: '600745',
-        instrument_id: 9001,
-        url: 'https://example.invalid/noise.pdf',
-        title: '关于使用可转债闲置募集资金进行现金管理到期赎回的公告',
-      },
-      {
-        source: 'sse',
-        source_key: 't06-real-call-1',
-        event_date: '2026-12-28',
-        stock_code: '600745',
-        instrument_id: 9001,
-        url: 'https://example.invalid/real-call.pdf',
-        title: '关于提前赎回闻泰转债的实施公告（最后交易日2027-01-15，最后转股日2027-01-18）',
-      },
-    ];
 
     try {
-      pool.connect = async () => makeClient();
-      pool.query = stubQuery;
+      // ① 成功写入闭环：TX:BEGIN -> INSERT_DOC -> INSERT_CALL_EVENT -> TX:COMMIT
+      const okEvents = [];
+      const writtenCallEvents = [];
+      const okStub = makeStubQuery({ failDocInsert: false, eventsLog: okEvents, writtenCallEvents });
+      pool.connect = async () => ({ query: okStub, release: () => {} });
+      pool.query = okStub;
+
+      const okRes = await redemptionSync.syncConvertibleBondCallAnnouncements({
+        fromDate: '2026-12-28',
+        toDate: '2026-12-28',
+        cachedOnly: true,
+      });
+      const bIdx = okEvents.indexOf('TX:BEGIN');
+      const dIdx = okEvents.indexOf('REPO:INSERT_DOC');
+      const eIdx = okEvents.indexOf('REPO:INSERT_CALL_EVENT');
+      const cIdx = okEvents.indexOf('TX:COMMIT');
+      assert.strictEqual(writtenCallEvents.length, 1, `真实 syncConvertibleBondCallAnnouncements 必须实际写入强赎事件事实表（严禁跳过事实表写入），实得: ${okEvents.join(' -> ')}`);
+      assert.strictEqual(writtenCallEvents[0].instrumentId, 9001);
+      assert.strictEqual(writtenCallEvents[0].documentId, 701);
+      assert.strictEqual(writtenCallEvents[0].sourceKey, 't06-real-call-1');
+      assert.strictEqual(writtenCallEvents[0].parserVersion, CALL_PARSER_VERSION);
+      assert.ok(bIdx >= 0 && dIdx > bIdx && eIdx > dIdx && cIdx > eIdx,
+        `事务顺序必须为 BEGIN -> INSERT_DOC -> INSERT_CALL_EVENT -> COMMIT，实得: ${okEvents.join(' -> ')}`);
+      assert.ok(okRes && okRes.matched === 1, `成功写入应报告 matched=1，实得: ${JSON.stringify(okRes)}`);
+
+      // ② 失败回滚闭环：保存文档异常必须 ROLLBACK 且向上抛出
+      const failEvents = [];
+      const failStub = makeStubQuery({ failDocInsert: true, eventsLog: failEvents, writtenCallEvents: [] });
+      pool.connect = async () => ({ query: failStub, release: () => {} });
+      pool.query = failStub;
 
       let threw = null;
       try {
         await redemptionSync.syncConvertibleBondCallAnnouncements({
           fromDate: '2026-12-28',
           toDate: '2026-12-28',
-          officialEvents: sampleEvents,
           cachedOnly: true,
         });
       } catch (err) {
         threw = err;
       }
-      assert.ok(savedDocs.length >= 1, '真实 syncConvertibleBondCallAnnouncements 必须调用 saveDocument -> insert_event_documents');
+      assert.ok(failEvents.includes('REPO:INSERT_DOC'), '失败路径必须实际走到 insert_event_documents');
       assert.ok(threw && /simulated_db_write_failure/.test(threw.message), `保存异常必须向上抛出（禁止吞错假成功），实得: ${threw && threw.message}`);
-      assert.ok(txEvents.includes('ROLLBACK'), `保存失败必须执行事务 ROLLBACK，实得: ${txEvents.join(',')}`);
+      assert.ok(failEvents.includes('TX:ROLLBACK'), `保存失败必须执行事务 ROLLBACK，实得: ${failEvents.join(',')}`);
     } finally {
       pool.connect = origConnect;
       pool.query = origQuery;

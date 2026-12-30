@@ -111,6 +111,8 @@ function findMissedExpectedSlots({
   marketStates = { CN: 'open', HK: 'open' },
   previousMarketStates = null,
   convergence = jobConvergenceEnabled(),
+  now = null,
+  intervalMaxLagMinutes = 30,
 } = {}) {
   const existingExact = new Map();
   const existingByJobTime = new Map();
@@ -182,6 +184,28 @@ function findMissedExpectedSlots({
           severity: def.importance === 'high' ? 'critical' : 'warning',
           reason: 'expected_interval_slot_never_generated',
         });
+      } else if (now) {
+        // 持续性检查：若传入验收时刻 now 且属于当日，验证最近应运行的间隔窗口内存在槽位，
+        // 防止凌晨跑一次后中途停排直至下午仍被误判正常！
+        const nowDate = new Date(now);
+        if (!Number.isNaN(nowDate.getTime())) {
+          const nowShDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(nowDate);
+          if (nowShDate === businessDate) {
+            const lagMs = Math.max(Number(intervalMaxLagMinutes) || 30, interval) * 60000;
+            const latestMs = Math.max(...matchingIntervalSlots.map((s) => new Date(s.scheduled_for).getTime()));
+            if (nowDate.getTime() - latestMs > lagMs) {
+              missed.push({
+                jobCode: def.jobCode,
+                mode: expectedMode,
+                expectedClock: `latest_within_${Math.round(lagMs / 60000)}m`,
+                expectedScheduledFor: new Date(latestMs).toISOString(),
+                businessDate,
+                severity: def.importance === 'high' ? 'critical' : 'warning',
+                reason: 'expected_interval_slot_stale',
+              });
+            }
+          }
+        }
       }
       continue;
     }
@@ -260,6 +284,9 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
   const metadataErrors = [];
 
   // 所有 8 个验收时点统一校验版本/提交/部署批次/业务日/采集时间元数据绑定，严禁旧版本或异常证据冒充通过
+  if (options.requireIdentity && !options.expectedVersion) {
+    metadataErrors.push('正式验收必须指定 expectedVersion（禁止省略版本校验放行）');
+  }
   if (options.expectedVersion) {
     const evVersion = evidence.version || evidence.expectedVersion || null;
     if (!evVersion) {

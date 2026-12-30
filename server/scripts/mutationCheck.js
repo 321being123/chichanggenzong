@@ -2,21 +2,16 @@
 'use strict';
 
 /**
- * 轻量变异测试自检脚本（Mutation Testing Self-Check，F-01 修复版）
+ * 轻量变异测试自检脚本（Mutation Testing Self-Check，F-01 三轮加固版）
  *
  * 核心可信度保障：
  *  1. 全程在临时隔离 detached git worktree 中执行（不修改开发者当前工作树任何源文件）；
- *  2. 所有测试一律经受控入口 server/test/run-one.js 执行（严禁裸 node 启动绕过隔离保护触发 exit=2 假检出）；
- *  3. 注入前必须先跑一遍未变异基线，确认原测试 exit=0 通过；
- *  4. 只有 exit=1 且含真实业务断言失败特征（不含受控入口拒绝/超时/环境异常）才计为 killed；
- *  5. 内置无害注释对照变异（CONTROL_harmless_comment）：若对照被误判 killed，整轮自检直接失败！
- *
- * 用法：
- *   npm.cmd run test:mutation              # 运行全部变异 + 无害对照自检
- *   npm.cmd run test:mutation -- --list    # 仅列出变异清单
- *   npm.cmd run test:mutation -- --dry-run # 仅校验锚点唯一匹配
- *   npm.cmd run test:mutation -- --only=T01_sync_schedule_slots_empty
- *   npm.cmd run test:mutation -- --json
+ *  2. 完整同步当前工作树全部改动（staged + unstaged + untracked + deletion），
+ *     并在运行前强制核对原工作树与隔离工作树的代码指纹完全一致；
+ *  3. 所有测试一律经受控入口 server/test/run-one.js 执行（严禁裸 node 触发 exit=2 假检出）；
+ *  4. 注入前必须先跑一遍未变异基线，确认原测试 exit=0 通过；
+ *  5. 严格按 [COVERAGE] 中的 expectedScenario 失败判定 killed，无关 ENOENT/其他场景异常计 unexpected_failure；
+ *  6. 内置无害注释对照变异（CONTROL_harmless_comment）：若对照被误判 killed，整轮自检直接失败！
  */
 
 const crypto = require('crypto');
@@ -26,11 +21,13 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
+const FINGERPRINT_PATHS = ['server', 'public', 'deploy', 'package.json'];
 
 const CONTROL_MUTANT = Object.freeze({
   id: 'CONTROL_harmless_comment',
   suite: 'T01',
   isControl: true,
+  expectedScenario: null,
   testFile: 'server/test/suite-t01-scheduler-conflicts.test.js',
   targetFile: 'server/services/jobScheduleSlots.js',
   description: '对照：仅给调度主函数增加一条无害注释（预期必须存活 exit=0，防假检出）',
@@ -43,6 +40,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T01_sync_schedule_slots_empty',
     suite: 'T01',
+    expectedScenario: 'all_jobs_normal_trading_day_no_unregistered_collisions',
     testFile: 'server/test/suite-t01-scheduler-conflicts.test.js',
     targetFile: 'server/services/jobScheduleSlots.js',
     description: '让后台调度主函数 syncScheduleSlots 直接返回空计划数组',
@@ -53,6 +51,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T04_admin_courses_wrong_path',
     suite: 'T04',
+    expectedScenario: 'online_course_real_route_auth_guard',
     testFile: 'server/test/suite-t04-core-business-e2e.test.js',
     targetFile: 'server/routes/adminCourses.js',
     description: '把在线课程创建接口 POST / 改成错误路径（测试前置 401 假通过漏洞）',
@@ -63,6 +62,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T04_admin_courses_force_500',
     suite: 'T04',
+    expectedScenario: 'online_course_real_route_auth_guard',
     testFile: 'server/test/suite-t04-core-business-e2e.test.js',
     targetFile: 'server/routes/adminCourses.js',
     description: '保留建课接口但执行后直接返回 HTTP 500',
@@ -71,8 +71,20 @@ const MUTANTS = Object.freeze([
     replace: "return res.status(500).json({ error: 'mutated_500' }); const result = await adminCourseService.createCourse(req.authUser, req.body || {}, { requestId: req.requestId });",
   },
   {
+    id: 'T04_admin_courses_mw_500',
+    suite: 'T04',
+    expectedScenario: 'online_course_real_route_auth_guard',
+    testFile: 'server/test/suite-t04-core-business-e2e.test.js',
+    targetFile: 'server/routes/adminCourses.js',
+    description: '在建课路由前置 router.use 中间件中让已授权请求返回 HTTP 500',
+    mode: 'replace',
+    find: 'router.use(requireLogin, (req, res, next) => {\r\n  setPrivateNoStore(res);\r\n  next();',
+    replace: "router.use(requireLogin, (req, res, next) => {\r\n  if (req.method === 'POST' && req.path === '/') return res.status(500).json({ error: 'mw_500' });\r\n  setPrivateNoStore(res);\r\n  next();",
+  },
+  {
     id: 'T07_stock_selection_view_empty',
     suite: 'T07',
+    expectedScenario: 'real_stock_selection_scripts_boot_cleanly',
     testFile: 'server/test/suite-t07-frontend-concurrency-recovery.test.js',
     targetFile: 'public/js/stock-selection.js',
     description: '清空整个选股页面 JS 文件',
@@ -81,6 +93,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T07_stock_selection_api_empty',
     suite: 'T07',
+    expectedScenario: 'real_stock_selection_scripts_boot_cleanly',
     testFile: 'server/test/suite-t07-frontend-concurrency-recovery.test.js',
     targetFile: 'public/js/api/stock-selection-api.js',
     description: '清空整个选股 API 客户端 JS 文件',
@@ -89,6 +102,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T07_stock_selection_api_wrong_url',
     suite: 'T07',
+    expectedScenario: 'real_stock_selection_scripts_boot_cleanly',
     testFile: 'server/test/suite-t07-frontend-concurrency-recovery.test.js',
     targetFile: 'public/js/api/stock-selection-api.js',
     description: '保留选股 API 函数但请求错误的 /screen_wrong 地址',
@@ -99,6 +113,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T07_stock_selection_render_noop',
     suite: 'T07',
+    expectedScenario: 'real_stock_selection_scripts_boot_cleanly',
     testFile: 'server/test/suite-t07-frontend-concurrency-recovery.test.js',
     targetFile: 'public/js/stock-selection.js',
     description: '保留选股候选列表渲染函数但直接返回不渲染',
@@ -109,6 +124,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T07_security_hub_drop_error_fn',
     suite: 'T07',
+    expectedScenario: 'real_security_hub_scripts_boot_and_error_settled',
     testFile: 'server/test/suite-t07-frontend-concurrency-recovery.test.js',
     targetFile: 'public/js/security-hub.js',
     description: '移除证券全景错误提示函数 window.securityHubShowHubError 导出',
@@ -119,6 +135,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T03_cache_skip_invalidation',
     suite: 'T03',
+    expectedScenario: 'data_mutation_invalidates_bound_namespace',
     testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
     targetFile: 'server/db/publicReadCache.js',
     description: '让公共缓存 handleLocalInvalidation 直接返回 0 不再清理旧条目',
@@ -127,8 +144,20 @@ const MUTANTS = Object.freeze([
     replace: 'handleLocalInvalidation(datasetKeys = [], meta = {}) { return 0;',
   },
   {
+    id: 'T03_bond_list_skip_insert',
+    suite: 'T03',
+    expectedScenario: 'same_day_equal_row_correction_detected_by_version',
+    testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
+    targetFile: 'server/services/convertibleBondListService.js',
+    description: '跳过可转债每日指标实际 INSERT 但保留版本推进与缓存失效',
+    mode: 'replace',
+    find: 'await repository.insert_analytics_convertible_bond_list_metrics_daily([',
+    replace: 'if (false) await repository.insert_analytics_convertible_bond_list_metrics_daily([',
+  },
+  {
     id: 'T03_bond_list_skip_bump_revision',
     suite: 'T03',
+    expectedScenario: 'same_day_equal_row_correction_detected_by_version',
     testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
     targetFile: 'server/services/convertibleBondListService.js',
     description: '删除可转债列表写入后的版本推进调用 bumpRevision',
@@ -137,8 +166,20 @@ const MUTANTS = Object.freeze([
     replace: '// mutated: removed bumpRevision',
   },
   {
+    id: 'T03_bond_list_bump_without_tx',
+    suite: 'T03',
+    expectedScenario: 'same_day_equal_row_correction_detected_by_version',
+    testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
+    targetFile: 'server/services/convertibleBondListService.js',
+    description: '版本推进不再传入当前事务 client 连接',
+    mode: 'replace',
+    find: 'await datasetRevisionRepository.bumpRevision(DATASET_REVISION_KEYS.BOND_LIST_DAILY, { dataAsOf: date }, client).catch(() => {});',
+    replace: 'await datasetRevisionRepository.bumpRevision(DATASET_REVISION_KEYS.BOND_LIST_DAILY, { dataAsOf: date }).catch(() => {});',
+  },
+  {
     id: 'T05_yuan_to_yi_double_div',
     suite: 'T05',
+    expectedScenario: 'bond_analysis_yuan_to_yi_real_converter',
     testFile: 'server/test/suite-t05-financial-units-precision.test.js',
     targetFile: 'server/services/convertibleBondAnalysisCore.js',
     description: '让原始元转亿元函数多除一次一亿（量纲灾难变异）',
@@ -149,6 +190,7 @@ const MUTANTS = Object.freeze([
   {
     id: 'T05_nav_chain_ignore_transfer',
     suite: 'T05',
+    expectedScenario: 'identity_external_transfer_zero_fake_return',
     testFile: 'server/test/suite-t05-financial-units-precision.test.js',
     targetFile: 'public/shared/nav-math.js',
     description: '让净值连乘公式 chainNav 漏算外部资金流 pcf',
@@ -159,17 +201,94 @@ const MUTANTS = Object.freeze([
   {
     id: 'T06_redemption_save_doc_throw',
     suite: 'T06',
+    expectedScenario: 'mixed_history_today_retry_idempotency_and_persistence',
     testFile: 'server/test/suite-t06-history-incremental-mixed.test.js',
     targetFile: 'server/services/convertibleBondRedemptionSync.js',
-    description: '让强赎公告真实保存函数 saveDocument 吞掉异常返回 null',
+    description: '让强赎公告真实保存函数 saveDocument 被跳过',
     mode: 'replace',
     find: 'const documentId = await saveDocument(client, item, parsed, sourceId, rawRecordId);',
     replace: 'const documentId = null; // mutated: skipped saveDocument',
+  },
+  {
+    id: 'T06_redemption_skip_call_event_insert',
+    suite: 'T06',
+    expectedScenario: 'mixed_history_today_retry_idempotency_and_persistence',
+    testFile: 'server/test/suite-t06-history-incremental-mixed.test.js',
+    targetFile: 'server/services/convertibleBondRedemptionSync.js',
+    description: '跳过强赎事件事实表实际 INSERT 写入',
+    mode: 'replace',
+    find: 'await repository.insert_event_convertible_bond_call_events([',
+    replace: 'if (false) await repository.insert_event_convertible_bond_call_events([',
   },
 ]);
 
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function normalizeEolForMatch(text, pattern) {
+  if (text.includes(pattern)) return { find: pattern, matched: true };
+  const lfPat = pattern.replace(/\r\n/g, '\n');
+  if (text.includes(lfPat)) return { find: lfPat, matched: true };
+  const crlfPat = lfPat.replace(/\n/g, '\r\n');
+  if (text.includes(crlfPat)) return { find: crlfPat, matched: true };
+  return { find: pattern, matched: false };
+}
+
+function buildMutatedContent(originalText, mutant) {
+  if (mutant.mode === 'empty') {
+    return '// mutated: emptied by mutationCheck\n';
+  }
+  const norm = normalizeEolForMatch(originalText, mutant.find);
+  const occurrences = norm.matched ? originalText.split(norm.find).length - 1 : 0;
+  if (occurrences !== 1) {
+    throw new Error(`变异锚点匹配次数必须恰好为 1，实际=${occurrences}: ${mutant.id} (${mutant.targetFile})`);
+  }
+  const repl = norm.find.includes('\r\n') ? mutant.replace.replace(/\r?\n/g, '\r\n') : mutant.replace.replace(/\r\n/g, '\n');
+  return originalText.replace(norm.find, repl);
+}
+
+function parseCoverageFromOutput(output) {
+  const lines = String(output || '').split(/\r?\n/);
+  for (const line of lines) {
+    const idx = line.indexOf('[COVERAGE] ');
+    if (idx === -1) continue;
+    try {
+      return JSON.parse(line.slice(idx + '[COVERAGE] '.length));
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 严格判定测试执行结果类别（严禁把 exit=2 入口拒绝、超时、ENOENT 或非预期场景失败误算为 killed）
+ */
+function classifyRunOutcome({ status, timedOut, output, expectedScenario = null }) {
+  const text = String(output || '');
+  if (timedOut) return 'timeout';
+  if (status === 2 || /必须经受控入口运行|绕过隔离测试库/.test(text)) return 'entry_rejected';
+  if (status === 0) return 'survived';
+  if (status !== 1) return 'infra_error';
+
+  const cov = parseCoverageFromOutput(text);
+  if (cov && Array.isArray(cov.failedScenarios)) {
+    const failed = cov.failedScenarios;
+    const isInfraErr = failed.some((f) => f && /ENOENT|EACCES|ECONNREFUSED|SyntaxError/.test(`${f.errorType || ''} ${f.error || ''}`));
+    if (isInfraErr) return 'infra_error';
+    if (expectedScenario) {
+      const hitExpected = failed.some((f) => f && f.name === expectedScenario && f.errorType === 'AssertionError');
+      if (hitExpected) return 'killed';
+      // 兼容空文件变异导致脚本缺失预期导出或抛 TypeError 断言的明确业务失败
+      const hitExpectedAnyAssertion = failed.some((f) => f && f.name === expectedScenario && /AssertionError|ERR_ASSERTION|Error/.test(f.errorType || ''));
+      if (hitExpectedAnyAssertion && !isInfraErr) return 'killed';
+      return 'unexpected_failure';
+    }
+  }
+  if (/ENOENT|EACCES|ECONNREFUSED/.test(text)) return 'infra_error';
+  if (/AssertionError|ERR_ASSERTION/.test(text) && !expectedScenario) return 'killed';
+  return 'unexpected_failure';
 }
 
 function parseArgs(argv) {
@@ -190,36 +309,31 @@ function parseArgs(argv) {
   return opts;
 }
 
-function buildMutatedContent(originalText, mutant) {
-  if (mutant.mode === 'empty') {
-    return '// mutated: emptied by mutationCheck\n';
+function computeSourceFingerprint(dir) {
+  const listRes = spawnSync('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', ...FINGERPRINT_PATHS], {
+    cwd: dir,
+    encoding: 'buffer',
+  });
+  if (listRes.status !== 0) {
+    throw new Error(`计算源码指纹失败 (${dir}): ${(listRes.stderr || '').toString('utf8')}`);
   }
-  const occurrences = originalText.split(mutant.find).length - 1;
-  if (occurrences !== 1) {
-    throw new Error(`变异锚点匹配次数必须恰好为 1，实际=${occurrences}: ${mutant.id} (${mutant.targetFile})`);
+  const files = listRes.stdout.toString('utf8').split('\0').filter(Boolean).sort();
+  const h = crypto.createHash('sha256');
+  for (const rel of files) {
+    h.update(rel);
+    h.update('\0');
+    const abs = path.join(dir, rel);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      h.update(fs.readFileSync(abs));
+    } else {
+      h.update('__DELETED__');
+    }
+    h.update('\0');
   }
-  return originalText.replace(mutant.find, mutant.replace);
+  return h.digest('hex');
 }
 
-/**
- * 严格判定测试执行结果类别（严禁把 exit=2 入口拒绝、超时或环境异常误算为 killed）：
- *  - passed: exit === 0
- *  - entry_rejected: exit === 2 或命中受控入口拒绝文案
- *  - timeout: ETIMEDOUT
- *  - killed: exit === 1 且含明确业务断言/用例失败特征
- *  - infra_error: 其他异常退出
- */
-function classifyRunOutcome({ status, timedOut, output }) {
-  const text = String(output || '');
-  if (timedOut) return 'timeout';
-  if (status === 2 || /必须经受控入口运行|绕过隔离测试库/.test(text)) return 'entry_rejected';
-  if (status === 0) return 'survived';
-  const hasAssertionFailure = /AssertionError|ERR_ASSERTION|✗\s+T\d{2}\/|存在\s+\d+\s+个未预期失败场景|Error:\s+T\d{2}（/.test(text);
-  if (status === 1 && hasAssertionFailure) return 'killed';
-  return 'infra_error';
-}
-
-function runViaControlledRunner(worktreeDir, testFile, timeoutMs) {
+function runViaControlledRunner(worktreeDir, testFile, timeoutMs, expectedScenario = null) {
   const runnerPath = path.join(worktreeDir, 'server', 'test', 'run-one.js');
   const res = spawnSync(process.execPath, [runnerPath, testFile], {
     cwd: worktreeDir,
@@ -229,7 +343,7 @@ function runViaControlledRunner(worktreeDir, testFile, timeoutMs) {
   });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT');
-  const verdict = classifyRunOutcome({ status: res.status, timedOut, output: combined });
+  const verdict = classifyRunOutcome({ status: res.status, timedOut, output: combined, expectedScenario });
   const summaryLine = combined
     .split(/\r?\n/)
     .filter((l) => /Error:|AssertionError|✗|PASS |必须经受控入口/.test(l))
@@ -244,6 +358,59 @@ function linkDir(target, linkPath) {
   fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
+function syncWorkingTreeChanges(srcRoot, wtDir) {
+  // 1. 同步所有相对 HEAD 的改动（同时覆盖已暂存 staged、未暂存 unstaged、删除与重命名！）
+  const diffRes = spawnSync('git', ['diff', '--name-status', '-z', 'HEAD'], { cwd: srcRoot, encoding: 'buffer' });
+  if (diffRes.status !== 0) {
+    throw new Error(`读取工作树差异失败: ${(diffRes.stderr || '').toString('utf8')}`);
+  }
+  const tokens = diffRes.stdout.toString('utf8').split('\0').filter(Boolean);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const oldRel = tokens[i + 1];
+      const newRel = tokens[i + 2];
+      i += 2;
+      if (status.startsWith('R') && oldRel) {
+        fs.rmSync(path.join(wtDir, oldRel), { force: true });
+      }
+      if (newRel && fs.existsSync(path.join(srcRoot, newRel))) {
+        const dst = path.join(wtDir, newRel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(path.join(srcRoot, newRel), dst);
+      }
+      continue;
+    }
+    const rel = tokens[i + 1];
+    i += 1;
+    if (!rel) continue;
+    const src = path.join(srcRoot, rel);
+    const dst = path.join(wtDir, rel);
+    if (status === 'D' || !fs.existsSync(src)) {
+      fs.rmSync(dst, { force: true });
+    } else if (fs.statSync(src).isFile()) {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+    }
+  }
+  // 2. 同步新增未跟踪（未被 .gitignore 忽略）的文件
+  const untrackedRes = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', ...FINGERPRINT_PATHS], {
+    cwd: srcRoot,
+    encoding: 'buffer',
+  });
+  if (untrackedRes.status === 0) {
+    const untracked = untrackedRes.stdout.toString('utf8').split('\0').filter(Boolean);
+    for (const rel of untracked) {
+      const src = path.join(srcRoot, rel);
+      const dst = path.join(wtDir, rel);
+      if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+}
+
 function createIsolatedWorktree() {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-mut-'));
   const wtDir = path.join(tmpBase, 'repo');
@@ -255,18 +422,14 @@ function createIsolatedWorktree() {
     fs.rmSync(tmpBase, { recursive: true, force: true });
     throw new Error(`创建隔离变异工作树失败: ${addRes.stderr || addRes.stdout}`);
   }
-  // 将当前工作树中尚未提交的改动（如本脚本或刚修改的测试文件）同步进隔离工作树，确保测的是当前代码
-  const statusRes = spawnSync('git', ['diff', '--name-only'], { cwd: ROOT, encoding: 'utf8' });
-  const dirtyFiles = String(statusRes.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  for (const rel of dirtyFiles) {
-    const src = path.join(ROOT, rel);
-    const dst = path.join(wtDir, rel);
-    if (fs.existsSync(src)) {
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(src, dst);
-    }
+  syncWorkingTreeChanges(ROOT, wtDir);
+  // 强制核对源工作树与隔离工作树源码指纹完全一致（防止暂存/未跟踪/删除漏同步导致测到旧代码！）
+  const srcFp = computeSourceFingerprint(ROOT);
+  const wtFp = computeSourceFingerprint(wtDir);
+  if (srcFp !== wtFp) {
+    removeIsolatedWorktree({ tmpBase, wtDir });
+    throw new Error(`隔离工作树源码指纹与源工作树不一致（src=${srcFp.slice(0, 12)}, wt=${wtFp.slice(0, 12)}），已中止变异自检`);
   }
-  // 复用依赖联接与最小配置（零修改源工作树）
   linkDir(path.join(ROOT, 'node_modules'), path.join(wtDir, 'node_modules'));
   linkDir(path.join(ROOT, 'venv'), path.join(wtDir, 'venv'));
   linkDir(path.join(ROOT, 'server', 'data', 'models'), path.join(wtDir, 'server', 'data', 'models'));
@@ -278,7 +441,7 @@ function createIsolatedWorktree() {
       fs.copyFileSync(src, dst);
     }
   }
-  return { tmpBase, wtDir };
+  return { tmpBase, wtDir, fingerprint: srcFp };
 }
 
 function removeIsolatedWorktree(ctx) {
@@ -296,12 +459,11 @@ function main() {
 
   if (opts.list) {
     console.log(JSON.stringify([...selected, ...(opts.includeControl ? [CONTROL_MUTANT] : [])].map((m) => ({
-      id: m.id, suite: m.suite, isControl: Boolean(m.isControl), targetFile: m.targetFile, description: m.description,
+      id: m.id, suite: m.suite, isControl: Boolean(m.isControl), expectedScenario: m.expectedScenario, targetFile: m.targetFile, description: m.description,
     })), null, 2));
     return;
   }
 
-  // 预校验所有锚点唯一性
   const allToCheck = [...(opts.includeControl ? [CONTROL_MUTANT] : []), ...selected];
   for (const mutant of allToCheck) {
     const abs = path.join(ROOT, mutant.targetFile);
@@ -314,7 +476,6 @@ function main() {
     return;
   }
 
-  // 简单文件锁防止并发变异运行争抢隔离资源
   const lockPath = path.join(os.tmpdir(), 'portfolio-mutation-check.lock');
   let lockFd = null;
   try {
@@ -330,13 +491,13 @@ function main() {
   let wtCtx = null;
   try {
     wtCtx = createIsolatedWorktree();
-    const { wtDir } = wtCtx;
+    const { wtDir, fingerprint } = wtCtx;
 
     // 1. 基线校验：确认每个目标测试文件在未变异状态下均通过（exit=0）
     const uniqueTestFiles = [...new Set(allToCheck.map((m) => m.testFile))];
     const baselineFailures = [];
     for (const tf of uniqueTestFiles) {
-      const baseRes = runViaControlledRunner(wtDir, tf, opts.timeoutMs);
+      const baseRes = runViaControlledRunner(wtDir, tf, opts.timeoutMs, null);
       if (baseRes.verdict !== 'survived' || baseRes.status !== 0) {
         baselineFailures.push({ testFile: tf, status: baseRes.status, verdict: baseRes.verdict, detail: baseRes.summaryLine });
       }
@@ -355,7 +516,7 @@ function main() {
       let outcome;
       try {
         fs.writeFileSync(targetAbs, mutatedText, 'utf8');
-        outcome = runViaControlledRunner(wtDir, mutant.testFile, opts.timeoutMs);
+        outcome = runViaControlledRunner(wtDir, mutant.testFile, opts.timeoutMs, mutant.expectedScenario);
       } finally {
         fs.writeFileSync(targetAbs, originalBuf);
         if (sha256(fs.readFileSync(targetAbs)) !== originalHash) {
@@ -366,6 +527,7 @@ function main() {
         id: mutant.id,
         suite: mutant.suite,
         isControl: Boolean(mutant.isControl),
+        expectedScenario: mutant.expectedScenario,
         targetFile: mutant.targetFile,
         description: mutant.description,
         verdict: outcome.verdict,
@@ -382,7 +544,7 @@ function main() {
     const killedCount = mutantResults.filter((r) => r.verdict === 'killed').length;
     const survivedCount = mutantResults.filter((r) => r.verdict === 'survived').length;
     const entryRejectedCount = results.filter((r) => r.verdict === 'entry_rejected').length;
-    const infraErrorCount = results.filter((r) => r.verdict === 'infra_error' || r.verdict === 'timeout').length;
+    const infraErrorCount = results.filter((r) => r.verdict === 'infra_error' || r.verdict === 'timeout' || r.verdict === 'unexpected_failure').length;
     const report = {
       ok: controlFalsePositives.length === 0
         && killedCount === mutantResults.length
@@ -390,6 +552,7 @@ function main() {
         && infraErrorCount === 0,
       runner: 'server/test/run-one.js',
       isolatedWorktree: true,
+      sourceFingerprint: fingerprint,
       total: mutantResults.length,
       killed: killedCount,
       survived: survivedCount,
@@ -404,7 +567,7 @@ function main() {
     if (opts.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`\n【变异测试自检报告（隔离工作树 + run-one.js 受控入口）】真实检出 ${killedCount}/${mutantResults.length} (${report.killRatePct}%) · 对照误报 ${controlFalsePositives.length} · 入口拒绝 ${entryRejectedCount} · 环境/超时异常 ${infraErrorCount}`);
+      console.log(`\n【变异测试自检报告（隔离工作树 + 指纹校验 ${fingerprint.slice(0, 12)} + run-one.js）】真实检出 ${killedCount}/${mutantResults.length} (${report.killRatePct}%) · 对照误报 ${controlFalsePositives.length} · 入口拒绝 ${entryRejectedCount} · 异常/非预期 ${infraErrorCount}`);
       for (const r of results) {
         const icon = r.isControl
           ? (r.verdict === 'survived' ? '✅ CONTROL_OK' : '🔴 CONTROL_FALSE_POS')
@@ -431,4 +594,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { MUTANTS, CONTROL_MUTANT, buildMutatedContent, classifyRunOutcome };
+module.exports = { MUTANTS, CONTROL_MUTANT, buildMutatedContent, classifyRunOutcome, computeSourceFingerprint };

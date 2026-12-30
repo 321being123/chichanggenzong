@@ -325,7 +325,53 @@ async function main() {
   });
   assert.ok(offSecondSlot.missed.some((m) => m.jobCode === 'site_analytics_rollup'), '间隔任务秒数非零 (10:15:45) 必须拒收');
 
-  // 21. 清理临时目录检查
+  // 21. F-05 三轮：requireIdentity 强制版本绑定、CLI 短 SHA/非法 max-age 拒收、间隔任务中途停排检出
+  assert.strictEqual(
+    evaluateAcceptanceCheckpoint('post_5m', { slow_request_rate: true, error_rate: true, cache_prewarm_verified: true }, { requireIdentity: true }).ok,
+    false,
+    '正式验收未指定 expectedVersion 必须拒绝放行'
+  );
+  assert.throws(() => parseArgs(['--checkpoint=post_5m', '--expected-commit=e']), /7～40/);
+  assert.throws(() => parseArgs(['--checkpoint=post_5m', '--max-age-minutes=abc']), /正数/);
+  assert.throws(() => parseArgs(['--checkpoint=post_5m', '--max-age-minutes=-5']), /正数/);
+
+  // 凌晨 00:00 跑一次后停排至 14:45 -> 必须检出 expected_interval_slot_stale
+  const staleInterval = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    now: shanghaiScheduledIso('2026-12-28', 14, 45),
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: shanghaiScheduledIso('2026-12-28', 0, 0) },
+    ],
+  });
+  assert.ok(
+    staleInterval.missed.some((m) => m.jobCode === 'site_analytics_rollup' && m.reason === 'expected_interval_slot_stale'),
+    '间隔任务凌晨跑一次后停排至下午 14:45 必须检出 stale'
+  );
+
+  // 22. F-01 三轮：mutationCheck classifyRunOutcome 严禁把 ENOENT 或非预期场景失败计为 killed
+  const { classifyRunOutcome } = require('../scripts/mutationCheck');
+  const enoentOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T01',
+    failedScenarios: [{ name: 'all_jobs_normal_trading_day_no_unregistered_collisions', errorType: 'Error', error: 'ENOENT: no such file or directory' }],
+  });
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: enoentOut, expectedScenario: 'all_jobs_normal_trading_day_no_unregistered_collisions' }),
+    'infra_error',
+    'ENOENT 必须归为 infra_error 而非 killed'
+  );
+  const wrongScenarioOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T01',
+    failedScenarios: [{ name: 'unrelated_scenario', errorType: 'AssertionError', error: 'boom' }],
+  });
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: wrongScenarioOut, expectedScenario: 'all_jobs_normal_trading_day_no_unregistered_collisions' }),
+    'unexpected_failure',
+    '非预期场景失败必须归为 unexpected_failure 而非 killed'
+  );
+
+  // 23. 清理临时目录检查
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 

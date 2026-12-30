@@ -187,9 +187,10 @@ async function main() {
     });
   });
 
-  // 9. 在线课程：校验真实路由注册 + 未登录拦截 + 已授权调用真实 POST / 返回 201（防止路由存在但内部恒返回 500 漏检）
+  // 9. 在线课程：完整经过真实 adminCoursesRouter 全部中间件（含前置 router.use）+ 路由处理链
   await tracker.runScenario('online_course_real_route_auth_guard', async () => {
-    const matchedPost = assertRouterExposesRoute(adminCoursesRouter, 'POST', '/', 'adminCoursesRouter');
+    assertRouterExposesRoute(adminCoursesRouter, 'POST', '/', 'adminCoursesRouter');
+    assertRouterExposesRoute(adminCoursesRouter, 'GET', '/:courseId', 'adminCoursesRouter');
     await withExpressBridge((app) => {
       app.use('/api/admin/courses', adminCoursesRouter);
     }, async (bridge) => {
@@ -202,12 +203,40 @@ async function main() {
       }
     });
 
-    // F-03：执行真实 POST / 处理器链（含真实权限中间件 + asyncHandler + 响应序列化），仅替身 service 层
+    // F-03：授权请求完整经过 adminCoursesRouter 的所有前置中间件（含 router.use）与真实 POST/GET 处理器，
+    // 防止前置中间件注入 HTTP 500 时绕过漏检！
+    const { pool } = require('../db');
+    const accessControl = require('../services/accessControl');
     const adminCourseService = require('../application/adminCourseService');
+    const origQuery = pool.query;
+    const origAttachAccess = accessControl.attachAccess;
     const origCreateCourse = adminCourseService.createCourse;
     const origGetDetail = adminCourseService.getAdminCourseDetail;
     const createdCalls = [];
     try {
+      pool.query = async (sql, params) => {
+        if (/FROM\s+users\s+WHERE\s+username=/i.test(String(sql))) {
+          return {
+            rows: [{
+              username: params[0],
+              role: 'admin',
+              status: 'active',
+              auth_version: 1,
+              permissions: ['course.admin_all'],
+              subject_identity: 'subj-t04-001',
+              analytics_opt_out: false,
+              analytics_pref_version: 1,
+            }],
+          };
+        }
+        return origQuery.call(pool, sql, params);
+      };
+      accessControl.attachAccess = async (user) => {
+        user.roles = ['admin'];
+        user.grantedPermissions = new Set(['course.admin_all']);
+        user.roleExpirations = {};
+        return user;
+      };
       adminCourseService.createCourse = async (user, body) => {
         createdCalls.push({ user: user && user.username, body });
         return { id: 'course-t04-001', title: body.title, status: 'draft' };
@@ -215,57 +244,32 @@ async function main() {
       adminCourseService.getAdminCourseDetail = async (_user, courseId) => (
         { id: courseId, title: 'T04 验证课程', status: 'draft' }
       );
-      const runRouteHandlers = (routeLayer, reqInit) => new Promise((resolve, reject) => {
-        const req = {
-          method: reqInit.method,
-          params: reqInit.params || {},
-          body: reqInit.body || {},
-          query: {},
-          headers: {},
-          requestId: 't04-req-1',
-          authUser: {
-            username: 't04_admin',
-            role: 'admin',
-            permissions: ['course.admin_all'],
-            grantedPermissions: new Set(['course.admin_all']),
-            effectivePermissions: new Set(['course.admin_all']),
-            access: { permissions: ['course.admin_all'], scopes: ['*'] },
-          },
-        };
-        const resp = { statusCode: 200, jsonBody: null };
-        const res = {
-          status(code) { resp.statusCode = code; return res; },
-          json(body) { resp.jsonBody = body; resolve(resp); return res; },
-          setHeader() { return res; },
-          getHeader() { return undefined; },
-        };
-        const handlers = routeLayer.route.stack.map((s) => s.handle);
-        let idx = 0;
-        const next = (err) => {
-          if (err) return reject(err);
-          const fn = handlers[idx++];
-          if (!fn) return resolve(resp);
-          try {
-            const out = fn(req, res, next);
-            if (out && typeof out.catch === 'function') out.catch(reject);
-          } catch (syncErr) {
-            reject(syncErr);
-          }
-        };
-        next();
+
+      await withExpressBridge((app) => {
+        app.use((req, _res, next) => {
+          req.session = { user: 't04_admin', subjectId: 'subj-t04-001', authVersion: 1, destroy: () => {} };
+          next();
+        });
+        app.use('/api/admin/courses', adminCoursesRouter);
+      }, async (bridge) => {
+        const env = bootFrontendEnv({ scripts: ['public/js/api/client.js'], fetch: bridge.fetch });
+        try {
+          const createRes = await env.window.siteApi.post('/api/admin/courses', { title: 'T04 验证课程' });
+          assert.strictEqual(createRes.status, 201, `已授权完整路由链 POST /api/admin/courses 必须返回 HTTP 201，实得 ${createRes.status}`);
+          assert.strictEqual(createRes.payload && createRes.payload.id, 'course-t04-001');
+          assert.strictEqual(createdCalls.length, 1, '真实 POST / 必须调用 adminCourseService.createCourse');
+          assert.strictEqual(createdCalls[0].body.title, 'T04 验证课程');
+
+          const getRes = await env.window.siteApi.get('/api/admin/courses/course-t04-001');
+          assert.strictEqual(getRes.status, 200, `已授权完整路由链 GET /api/admin/courses/:courseId 必须返回 HTTP 200，实得 ${getRes.status}`);
+          assert.strictEqual(getRes.payload && getRes.payload.id, 'course-t04-001');
+        } finally {
+          env.close();
+        }
       });
-
-      const createResp = await runRouteHandlers(matchedPost, { method: 'POST', body: { title: 'T04 验证课程' } });
-      assert.strictEqual(createResp.statusCode, 201, `真实 POST / 创建课程必须返回 HTTP 201，实得 ${createResp.statusCode}`);
-      assert.strictEqual(createResp.jsonBody && createResp.jsonBody.id, 'course-t04-001');
-      assert.strictEqual(createdCalls.length, 1, '真实 POST / 必须调用 adminCourseService.createCourse');
-      assert.strictEqual(createdCalls[0].body.title, 'T04 验证课程');
-
-      const matchedGet = assertRouterExposesRoute(adminCoursesRouter, 'GET', '/:courseId', 'adminCoursesRouter');
-      const getResp = await runRouteHandlers(matchedGet, { method: 'GET', params: { courseId: 'course-t04-001' } });
-      assert.strictEqual(getResp.statusCode, 200, `真实 GET /:courseId 必须返回 HTTP 200，实得 ${getResp.statusCode}`);
-      assert.strictEqual(getResp.jsonBody && getResp.jsonBody.id, 'course-t04-001');
     } finally {
+      pool.query = origQuery;
+      accessControl.attachAccess = origAttachAccess;
       adminCourseService.createCourse = origCreateCourse;
       adminCourseService.getAdminCourseDetail = origGetDetail;
     }

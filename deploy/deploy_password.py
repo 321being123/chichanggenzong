@@ -307,13 +307,28 @@ def verify_local_test_evidence(commit):
         evidence = json.loads(path.read_text(encoding='utf-8'))
     except Exception as exc:
         raise SystemExit(f'发布前置校验失败：测试证据不是合法 JSON（{exc}）') from exc
+    def _is_strict_int(val):
+        return isinstance(val, int) and not isinstance(val, bool)
+
     problems = []
-    try:
-        passed = int(evidence.get('pass') or 0)
-        failed = int(evidence.get('fail') or 0)
-        skipped = int(evidence.get('skip') or 0)
-    except (TypeError, ValueError):
-        passed = failed = skipped = 0
+    raw_pass = evidence.get('pass')
+    raw_fail = evidence.get('fail')
+    raw_skip = evidence.get('skip')
+    if not _is_strict_int(raw_pass):
+        problems.append(f'主测试报告缺少或非法 pass 字段：{raw_pass!r}')
+        passed = 0
+    else:
+        passed = raw_pass
+    if not _is_strict_int(raw_fail):
+        problems.append(f'主测试报告缺少或非法 fail 字段：{raw_fail!r}')
+        failed = 0
+    else:
+        failed = raw_fail
+    if not _is_strict_int(raw_skip):
+        problems.append(f'主测试报告缺少或非法 skip 字段：{raw_skip!r}')
+        skipped = 0
+    else:
+        skipped = raw_skip
     if failed > 0:
         problems.append(f"有 {failed} 个测试失败")
     if passed <= 0:
@@ -321,20 +336,29 @@ def verify_local_test_evidence(commit):
     if skipped > 0:
         # 必需真库段默认开启；任何跳过都要解释，不能"跳过了但算绿"。
         problems.append(f"有 {skipped} 项被跳过（必需用例不允许跳过）")
+    raw_failed_files = evidence.get('failedFiles')
+    if raw_failed_files is not None:
+        if not isinstance(raw_failed_files, list):
+            problems.append('主测试报告 failedFiles 必须是数组')
+        elif len(raw_failed_files) > 0 and failed == 0:
+            problems.append(f'主测试报告矛盾：failedFiles 非空 ({len(raw_failed_files)} 项) 但 fail=0')
+    raw_partial_skip = evidence.get('partialSkip')
+    if raw_partial_skip is not None:
+        if not _is_strict_int(raw_partial_skip):
+            problems.append(f'主测试报告 partialSkip 非法：{raw_partial_skip!r}')
+        elif raw_partial_skip > 0 and skipped == 0:
+            problems.append(f'主测试报告矛盾：partialSkip={raw_partial_skip} 但 skip=0')
     expected = worktree_code_tree_hash()
     actual = str(evidence.get('codeTreeHash') or '')
     if actual != expected:
         problems.append(f'测试证据绑定的代码树 {actual[:12] or "空"} 与本次发布 {expected[:12]} 不一致')
 
     # F07：交叉验证八大业务专项覆盖报告（绑定同一 runId 与 codeTreeHash，禁止缺专项/零场景/重复专项/失败/未知缺陷/字段缺失）
-    def _is_strict_int(val):
-        return isinstance(val, int) and not isinstance(val, bool)
-
     ev_run_id = evidence.get('runId')
     if not isinstance(ev_run_id, str) or not ev_run_id.strip():
         problems.append('主测试证据 last-run.json 缺少有效的 runId 字段')
-    if evidence.get('businessCoverageComplete') is False:
-        problems.append('主测试证据 last-run.json 明确声明 businessCoverageComplete=false')
+    if evidence.get('businessCoverageComplete') is not True:
+        problems.append(f"主测试证据 last-run.json 的 businessCoverageComplete 必须为布尔 true（实得 {evidence.get('businessCoverageComplete')!r}）")
 
     defects_path = ROOT / 'server' / 'test' / 'fixtures' / 'known-open-defects.json'
     registered_defect_ids = set()

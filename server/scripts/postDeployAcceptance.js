@@ -42,10 +42,24 @@ function parseArgs(argv) {
     else if (arg.startsWith('--checkpoint=')) opts.checkpoint = arg.slice('--checkpoint='.length);
     else if (arg.startsWith('--url=')) opts.url = arg.slice('--url='.length).replace(/\/+$/, '');
     else if (arg.startsWith('--expected-version=')) opts.expectedVersion = arg.slice('--expected-version='.length);
-    else if (arg.startsWith('--expected-commit=')) opts.expectedCommit = arg.slice('--expected-commit='.length);
+    else if (arg.startsWith('--expected-commit=')) {
+      const sha = arg.slice('--expected-commit='.length).trim();
+      if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
+        throw new Error(`--expected-commit 必须为 7～40 位十六进制 SHA，实得: ${sha}`);
+      }
+      opts.expectedCommit = sha;
+    }
     else if (arg.startsWith('--deploy-id=')) opts.expectedDeployId = arg.slice('--deploy-id='.length);
     else if (arg.startsWith('--business-date=')) opts.expectedBusinessDate = arg.slice('--business-date='.length);
-    else if (arg.startsWith('--max-age-minutes=')) opts.maxAgeMinutes = Number(arg.slice('--max-age-minutes='.length));
+    else if (arg.startsWith('--now=')) opts.now = arg.slice('--now='.length);
+    else if (arg.startsWith('--max-age-minutes=')) {
+      const raw = arg.slice('--max-age-minutes='.length).trim();
+      const num = Number(raw);
+      if (!raw || !Number.isFinite(num) || num <= 0) {
+        throw new Error(`--max-age-minutes 必须为正数，实得: ${raw}`);
+      }
+      opts.maxAgeMinutes = num;
+    }
     else if (arg.startsWith('--evidence=')) opts.evidence = arg.slice('--evidence='.length);
     else throw new Error(`未知参数: ${arg}`);
   }
@@ -116,13 +130,22 @@ async function probeImmediate(url, expectedVersion, expectedCommit = null) {
           continue;
         }
         const ct = String(res.headers.get('content-type') || '').toLowerCase();
-        if (/\.(m?js)(\?|$)/i.test(pathname) && ct.includes('text/html')) {
-          failedAssets.push(`${pathname}:unexpected_html_for_js`);
+        const isJs = /\.(m?js)(\?|$)/i.test(pathname);
+        const isCss = /\.css(\?|$)/i.test(pathname);
+        if (isJs && !/(javascript|ecmascript)/.test(ct)) {
+          failedAssets.push(`${pathname}:invalid_js_content_type(${ct || 'empty'})`);
           continue;
         }
-        if (/\.css(\?|$)/i.test(pathname) && ct.includes('text/html')) {
-          failedAssets.push(`${pathname}:unexpected_html_for_css`);
+        if (isCss && !ct.includes('text/css')) {
+          failedAssets.push(`${pathname}:invalid_css_content_type(${ct || 'empty'})`);
           continue;
+        }
+        if (isJs || isCss) {
+          const text = await res.text().catch(() => '');
+          if (!text.trim()) {
+            failedAssets.push(`${pathname}:empty_body`);
+            continue;
+          }
         }
       } catch (_) {
         failedAssets.push(`${pathname}:ERR`);
@@ -161,7 +184,7 @@ function checkOutcome(val) {
  *  - 双方结论矛盾时一律判失败并保留矛盾说明；
  *  - 若传入 expectedVersion 且外部证据声明了不同的 version/expectedVersion，判定版本不符。
  */
-function mergeEvidence(httpEvidence = {}, fileEvidence = {}, expectedVersion = null) {
+function mergeEvidence(httpEvidence = {}, fileEvidence = {}, expectedVersion = null, expectedCommit = null, fromHttpProbe = false) {
   const merged = { ...httpEvidence };
   for (const [key, fileVal] of Object.entries(fileEvidence || {})) {
     if (!Object.prototype.hasOwnProperty.call(httpEvidence, key) || httpEvidence[key] === undefined) {
@@ -187,6 +210,10 @@ function mergeEvidence(httpEvidence = {}, fileEvidence = {}, expectedVersion = n
   }
   if (expectedVersion && fileEvidence && fileEvidence.expectedVersion && String(fileEvidence.expectedVersion) !== String(expectedVersion)) {
     merged.version_match = { ok: false, detail: `外部证据目标版本 ${fileEvidence.expectedVersion} 与预期 ${expectedVersion} 不符` };
+  }
+  // 当指定了 expectedCommit 且走了实时 HTTP 探针，若 /health 未返回 commit 字段也不允许靠外部文件静默放行
+  if (expectedCommit && fromHttpProbe && (!httpEvidence || !httpEvidence.commit)) {
+    merged.commit_match = { ok: false, detail: `实时 /health 未返回 commit 字段，无法核验预期提交 ${expectedCommit}` };
   }
   // 禁止外部文件覆盖实时 HTTP 返回的 commit（若两者不一致直接判失败）
   if (httpEvidence && httpEvidence.commit && fileEvidence) {
@@ -218,7 +245,7 @@ async function main() {
     // 其余 7 个时点尚未接入无鉴权 HTTP 探针，严禁假绿
     console.error(`[postDeployAcceptance] 时点 ${opts.checkpoint} 暂未接入远程主动采集，请配合 --evidence=<证据JSON> 运行`);
   }
-  const evidence = mergeEvidence(httpEvidence, fileEvidence, opts.expectedVersion);
+  const evidence = mergeEvidence(httpEvidence, fileEvidence, opts.expectedVersion, opts.expectedCommit, fromHttpProbe);
 
   let missedSummary = null;
   if (Array.isArray(evidence.existingSlots) && evidence.businessDate) {
@@ -227,6 +254,7 @@ async function main() {
       businessDate: evidence.businessDate,
       marketStates: evidence.marketStates,
       previousMarketStates: evidence.previousMarketStates || null,
+      now: opts.now || evidence.collectedAt || evidence.now || null,
     });
     // 从实际槽位检测结果自动推导两项结论，不再要求人工重复填写布尔值；若文件显式填 false 则仍判失败
     const derivedSlotsComplete = {
@@ -259,12 +287,14 @@ async function main() {
 
   const evaluation = evaluateAcceptanceCheckpoint(opts.checkpoint, evidence, {
     allowUnverified: opts.allowUnverified,
+    requireIdentity: !opts.allowUnverified,
     fromHttpProbe,
     expectedVersion: opts.expectedVersion,
     expectedCommit: opts.expectedCommit,
     expectedDeployId: opts.expectedDeployId,
     expectedBusinessDate: opts.expectedBusinessDate,
     maxAgeMinutes: opts.maxAgeMinutes,
+    now: opts.now || undefined,
   });
   const liveCommitFailed = Boolean((evidence.commit_match && evidence.commit_match.ok === false) || (evidence.commit_conflict && evidence.commit_conflict.ok === false));
   const missedFailed = Boolean(missedSummary && !missedSummary.ok);

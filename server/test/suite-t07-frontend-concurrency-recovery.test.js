@@ -120,7 +120,9 @@ async function main() {
       assert.strictEqual(calls.length, 1, 'screen() 必须实际发起 1 次 HTTP 请求');
       assert.strictEqual(calls[0].url, '/api/stock-selection/screen', `screen() 请求路径错误：${calls[0].url}`);
       assert.strictEqual(String(calls[0].method).toUpperCase(), 'POST', 'screen() 必须使用 POST 方法');
-      assert.strictEqual(JSON.parse(calls[0].body).market, 'CN', 'screen() 必须序列化 market=CN');
+      const sentBody = JSON.parse(calls[0].body);
+      assert.strictEqual(sentBody.market, 'CN', 'screen() 必须序列化 market=CN');
+      assert.strictEqual(sentBody.strategyCode, 'investment_essentials_adapted_v2', `screen() 必须传递策略参数 strategyCode，实得: ${calls[0].body}`);
       assert.strictEqual(screenRes.items[0].code, '600519.SH');
 
       // F-03：真实调用 StockSelectionView.renderCandidates()，核对 DOM 真实渲染证券代码与名称（防空转函数漏检）

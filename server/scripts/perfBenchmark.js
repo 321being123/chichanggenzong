@@ -86,9 +86,16 @@ function validatePerfReport(report, label) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) {
       throw new Error(`无效${label}场景 ${name}：必须是对象`);
     }
-    const rawVal = s.p95Ms !== undefined ? s.p95Ms : s.p50Ms;
-    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
-      throw new Error(`无效${label}场景 ${name}：p95Ms/p50Ms 必须是非负有限数字（实得 ${JSON.stringify(rawVal)}）`);
+    const hasP50 = s.p50Ms !== undefined;
+    const hasP95 = s.p95Ms !== undefined;
+    if (!hasP50 && !hasP95) {
+      throw new Error(`无效${label}场景 ${name}：至少需要 p50Ms 或 p95Ms`);
+    }
+    if (hasP50 && (typeof s.p50Ms !== 'number' || !Number.isFinite(s.p50Ms) || s.p50Ms < 0)) {
+      throw new Error(`无效${label}场景 ${name}：p50Ms 必须是非负有限数字（实得 ${JSON.stringify(s.p50Ms)}）`);
+    }
+    if (hasP95 && (typeof s.p95Ms !== 'number' || !Number.isFinite(s.p95Ms) || s.p95Ms < 0)) {
+      throw new Error(`无效${label}场景 ${name}：p95Ms 必须是非负有限数字（实得 ${JSON.stringify(s.p95Ms)}）`);
     }
     if (s.count !== undefined && (typeof s.count !== 'number' || !Number.isFinite(s.count) || s.count <= 0)) {
       throw new Error(`无效${label}场景 ${name}：样本数 count 必须为正整数（实得 ${JSON.stringify(s.count)}）`);
@@ -529,14 +536,9 @@ async function main() {
     report = JSON.parse(fs.readFileSync(path.resolve(opts.compareOnly), 'utf8').replace(/^\uFEFF/, ''));
   } else {
     report = await runDryRunBenchmarks(opts.iterations);
-    if (opts.out) {
-      const target = path.resolve(opts.out);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, JSON.stringify(report, null, 2), 'utf8');
-    }
   }
 
-  const health = evaluateReportHealth(report);
+  let health = evaluateReportHealth(report);
   const baselinePath = opts.baseline || opts.compare;
   if (opts.compareOnly && !baselinePath) {
     throw new Error('--compare-only 必须同时指定 --baseline=<基线文件>');
@@ -550,8 +552,16 @@ async function main() {
     if (!opts.compareOnly && !comparison.ok && comparison.hardErrorCount === 0 && comparison.targetFailureCount === 0 && comparison.regressionCount > 0) {
       retried = true;
       report = await runDryRunBenchmarks(opts.iterations);
+      health = evaluateReportHealth(report);
       comparison = compareBenchmarkReports(report, baseline);
     }
+  }
+
+  // 在可选复测完成之后再写 --out，保证保存的文件证据与最终控制台/对比结论完全一致！
+  if (!opts.compareOnly && opts.out) {
+    const target = path.resolve(opts.out);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify(report, null, 2), 'utf8');
   }
 
   const output = comparison ? { report, health, comparison, retried } : { ...report, health };

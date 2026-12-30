@@ -113,7 +113,21 @@ async function main() {
   assert.strictEqual(cmpMode.metric, 'p50', '默认版本对比应使用稳健中位数 p50');
   assert.strictEqual(cmpMode.ok, true, '单次 p95 毛刺（p50 未变且未超目标）不得误报退化');
 
-  console.log('PASS perf-benchmark-compare.test.js: 8/8');
+  // 9. F-02：p95 合法时仍必须独立校验 p50Ms 非法值（禁止放行 NaN%）
+  assert.throws(() => compareBenchmarkReports(
+    { scenarios: { a: { p50Ms: 'abc', p95Ms: 10, count: 5 } } },
+    { scenarios: { a: { p50Ms: 5, p95Ms: 10, count: 5 } } }
+  ), /p50Ms/);
+  assert.throws(() => compareBenchmarkReports(
+    { scenarios: { a: { p50Ms: 5, p95Ms: 10, count: 5 } } },
+    { scenarios: { a: { p50Ms: null, p95Ms: 10, count: 5 } } }
+  ), /p50Ms/);
+  assert.throws(() => compareBenchmarkReports(
+    { scenarios: { a: { p50Ms: -1, p95Ms: 10, count: 5 } } },
+    { scenarios: { a: { p50Ms: 5, p95Ms: 10, count: 5 } } }
+  ), /p50Ms/);
+
+  console.log('PASS perf-benchmark-compare.test.js: 9/9');
 }
 
 main().catch((err) => {

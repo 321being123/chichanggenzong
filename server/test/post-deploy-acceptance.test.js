@@ -194,7 +194,81 @@ async function main() {
   assert.strictEqual(dupCov.runId, 'run-1');
   assert.strictEqual(dupCov.codeTreeHash, 'abc123');
 
-  // 15. 清理临时目录检查
+  // 15. P1-02：全部 8 个验收时点统一拒绝旧版本证据（0.9.7.3 vs expected 0.9.7.4）
+  const staleEvidenceByCheckpoint = {
+    immediate: { version: '0.9.7.3', version_match: true, process_active: true, health_ok: true, static_assets_ok: true, cache_connected: true },
+    post_5m: { version: '0.9.7.3', slow_request_rate: true, error_rate: true, cache_prewarm_verified: true },
+    post_30m: { version: '0.9.7.3', perf_vs_baseline: true },
+    market_open: { version: '0.9.7.3', quote_freshness: true, bond_auto_refresh: true, hk_rate_fresh: true },
+    pre_close: { version: '0.9.7.3', expected_slots_complete: true, no_mode_collisions: true },
+    post_1830_nav_snapshot: { version: '0.9.7.3', nav_snapshot_coverage: true, nav_snapshot_quality: true },
+    post_2330_nav_reconcile: { version: '0.9.7.3', nav_reconcile_executed: true, nav_reconcile_coverage: true, nav_reconcile_diff_zero: true },
+    post_nightly: { version: '0.9.7.3', nightly_datasets_complete: true, no_unresolved_failures: true, alert_recovery_evidence: true },
+  };
+  for (const cp of ACCEPTANCE_CHECKPOINTS) {
+    const res = evaluateAcceptanceCheckpoint(cp.id, staleEvidenceByCheckpoint[cp.id], { expectedVersion: '0.9.7.4' });
+    assert.strictEqual(res.ok, false, `验收时点 ${cp.id} 必须拒绝旧版本 0.9.7.3 证据`);
+    assert.ok(res.metadataErrors.length >= 1, `验收时点 ${cp.id} 必须返回明确的版本绑定错误`);
+  }
+
+  // 16. P1-02：静态资源提取只采集同源 script/stylesheet，忽略外链与 data URI
+  const { extractLocalStaticAssetUrls } = require('../scripts/postDeployAcceptance');
+  const assets = extractLocalStaticAssetUrls(
+    '<html><head><link rel="stylesheet" href="/css/app.css?v=1"><link href="/css/mobile.css" rel="stylesheet"></head><body><script src="/js/main.js"></script><script src="https://cdn.example.com/x.js"></script><script src="data:text/javascript,1"></script></body></html>',
+    'https://cunzaitouzi.cn'
+  );
+  assert.deepStrictEqual(assets.sort(), [
+    'https://cunzaitouzi.cn/css/app.css?v=1',
+    'https://cunzaitouzi.cn/css/mobile.css',
+    'https://cunzaitouzi.cn/js/main.js',
+  ]);
+
+  // 17. P1-05：间隔执行任务（site_analytics_rollup）缺失槽位时必须被检出漏排
+  const intervalMissed = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    existingSlots: [],
+  });
+  assert.ok(
+    intervalMissed.missed.some((m) => m.jobCode === 'site_analytics_rollup' && m.reason === 'expected_interval_slot_never_generated'),
+    '间隔任务 site_analytics_rollup 缺失槽位必须被检出漏排'
+  );
+  const intervalPresent = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: shanghaiScheduledIso('2026-12-28', 10, 15) },
+    ],
+  });
+  assert.ok(
+    !intervalPresent.missed.some((m) => m.jobCode === 'site_analytics_rollup'),
+    '间隔任务已有合规 15 分钟对齐槽位时不得误报漏排'
+  );
+
+  // 18. P2-04：已知缺陷匹配强制要求四个字段同时存在，缺任一字段一律拒绝
+  const incompleteDefs = [
+    { scenario: 's', expectedErrorType: 'TypeError', expectedErrorPattern: 'oops' },
+    { suite: 'T05', expectedErrorType: 'TypeError', expectedErrorPattern: 'oops' },
+    { suite: 'T05', scenario: 's', expectedErrorPattern: 'oops' },
+    { suite: 'T05', scenario: 's', expectedErrorType: 'TypeError' },
+  ];
+  for (const def of incompleteDefs) {
+    const m = matchesExpectedDefect(def, { suiteId: 'T05', scenarioName: 's', error: new TypeError('oops') });
+    assert.strictEqual(m.matched, false, `缺字段的已知缺陷定义必须拒绝匹配: ${JSON.stringify(def)}`);
+  }
+
+  // 19. P1-04：业务覆盖报告明细为空或统计不自洽时必须判定 complete=false
+  const fakeFullCov = buildBusinessCoverageReport({
+    suiteSummaries: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map((suiteId) => ({
+      suiteId, total: 10, passed: 0, failed: 0, knownOpenDefects: [], fixedReadyToClose: [], scenarios: [],
+    })),
+  });
+  assert.strictEqual(fakeFullCov.complete, false, '声明执行 10 个但通过 0 且明细为空必须 complete=false');
+  assert.ok(fakeFullCov.consistencyErrors.length >= 8);
+
+  // 20. 清理临时目录检查
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 

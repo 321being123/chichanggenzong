@@ -347,17 +347,77 @@ def verify_local_test_evidence(commit):
                 items = cov.get(field) or []
                 if items:
                     problems.append(f'业务覆盖报告存在{label}：{", ".join(str(x) for x in items)}')
-            suites = cov.get('suites') or []
+            required_suites = {'T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'}
+            suites = cov.get('suites')
+            if not isinstance(suites, list):
+                problems.append('业务覆盖报告 suites 必须是数组')
+                suites = []
             seen_ids = set()
+            sum_total = 0
+            sum_passed = 0
+            sum_failed = 0
+            sum_known_open = 0
             for item in suites:
-                sid = str((item or {}).get('suiteId') or '')
+                if not isinstance(item, dict):
+                    problems.append('业务覆盖报告存在非对象专项项')
+                    continue
+                sid = str(item.get('suiteId') or '').strip()
                 if not sid or sid in seen_ids:
                     problems.append(f'业务覆盖报告存在重复或空专项：{sid or "(空)"}')
                 seen_ids.add(sid)
-                if int((item or {}).get('total') or 0) <= 0:
+                try:
+                    total = int(item.get('total'))
+                    passed_cnt = int(item.get('passed'))
+                    failed_cnt = int(item.get('failed'))
+                except (TypeError, ValueError):
+                    problems.append(f'业务专项 {sid or "(空)"} 的 total/passed/failed 不是有效整数')
+                    continue
+                known_open_list = item.get('knownOpenDefects')
+                if not isinstance(known_open_list, list):
+                    problems.append(f'业务专项 {sid} 缺少 knownOpenDefects 数组')
+                    known_open_cnt = 0
+                else:
+                    known_open_cnt = len(known_open_list)
+                if total <= 0:
                     problems.append(f'业务专项 {sid} 场景数为 0')
-                if int((item or {}).get('failed') or 0) > 0:
+                if failed_cnt > 0:
                     problems.append(f'业务专项 {sid} 存在失败场景')
+                if passed_cnt + failed_cnt + known_open_cnt != total:
+                    problems.append(f'业务专项 {sid} 计数不自洽：{passed_cnt}+{failed_cnt}+{known_open_cnt} != {total}')
+                scenarios = item.get('scenarios')
+                if not isinstance(scenarios, list) or len(scenarios) == 0:
+                    problems.append(f'业务专项 {sid} 缺少 scenarios 明细')
+                else:
+                    d_total = len(scenarios)
+                    d_passed = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') in ('pass', 'fixed_ready_to_close'))
+                    d_failed = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') == 'fail')
+                    d_known = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') == 'known_open_defect')
+                    if d_total != total or d_passed != passed_cnt or d_failed != failed_cnt or d_known != known_open_cnt:
+                        problems.append(f'业务专项 {sid} 汇总与 scenarios 明细不一致')
+                    if d_passed + d_failed + d_known != d_total:
+                        problems.append(f'业务专项 {sid} scenarios 明细存在未知状态')
+                sum_total += total
+                sum_passed += passed_cnt
+                sum_failed += failed_cnt
+                sum_known_open += known_open_cnt
+            actually_missing = sorted(required_suites - seen_ids)
+            if actually_missing:
+                problems.append(f'业务覆盖报告独立核算缺少专项：{", ".join(actually_missing)}')
+            totals = cov.get('totals')
+            if isinstance(totals, dict):
+                expected_totals = {
+                    'suites': len(suites),
+                    'scenarios': sum_total,
+                    'passed': sum_passed,
+                    'failed': sum_failed,
+                    'knownOpenDefects': sum_known_open,
+                }
+                for key, expected_val in expected_totals.items():
+                    if totals.get(key) is not None and int(totals.get(key)) != expected_val:
+                        problems.append(f'业务覆盖报告 totals.{key}={totals.get(key)} 与独立核算 {expected_val} 不一致')
+            consistency_errs = cov.get('consistencyErrors') or []
+            if consistency_errs:
+                problems.append(f'业务覆盖报告存在 {len(consistency_errs)} 项一致性错误')
         else:
             problems.append('业务覆盖报告根节点必须是 JSON 对象')
     if problems:

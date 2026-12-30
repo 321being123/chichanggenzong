@@ -152,7 +152,32 @@ function findMissedExpectedSlots({
     if (def.manualOnly || def.disabled) continue;
     if (convergence && def.supersededBy) continue;
     if (!convergence && CONVERGED_JOB_CODES.includes(def.jobCode)) continue;
-    if (def.intervalMinutes && def.intervalMinutes > 0) continue;
+    if (def.intervalMinutes && def.intervalMinutes > 0) {
+      if (!isSlotDayAllowed(businessDate, def)) continue;
+      const interval = Math.max(1, Number(def.intervalMinutes));
+      const matchingIntervalSlots = existingSlots.filter((slot) => {
+        if (!slot || slot.job_code !== def.jobCode) return false;
+        if (slotBusinessDateOf(slot) !== businessDate) return false;
+        const triggerType = slot.trigger_type != null ? String(slot.trigger_type).trim() : '';
+        if (triggerType !== 'scheduled') return false;
+        const sf = slot.scheduled_for ? new Date(slot.scheduled_for) : null;
+        if (!sf || Number.isNaN(sf.getTime())) return false;
+        const sh = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', minute: '2-digit' }).format(sf);
+        return Number(sh) % interval === 0;
+      });
+      if (matchingIntervalSlots.length === 0) {
+        missed.push({
+          jobCode: def.jobCode,
+          mode: def.mode || 'core',
+          expectedClock: `every_${interval}m`,
+          expectedScheduledFor: null,
+          businessDate,
+          severity: def.importance === 'high' ? 'critical' : 'warning',
+          reason: 'expected_interval_slot_never_generated',
+        });
+      }
+      continue;
+    }
 
     for (const sched of expandExpectedModes(def)) {
       const schedDef = { ...def, ...sched };
@@ -225,11 +250,70 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
   const allowUnverified = Boolean(options.allowUnverified);
 
   const results = [];
+  const metadataErrors = [];
+
+  // 所有 8 个验收时点统一校验版本/提交/部署批次/业务日/采集时间元数据绑定，严禁旧版本证据冒充通过
+  if (options.expectedVersion) {
+    const evVersion = evidence.version || evidence.expectedVersion || null;
+    if (checkpointId === 'immediate') {
+      if (evidence.version && String(evidence.version) !== String(options.expectedVersion)) {
+        metadataErrors.push(`证据版本 ${evidence.version} 与预期版本 ${options.expectedVersion} 不符`);
+      }
+    } else if (!evVersion) {
+      metadataErrors.push(`缺少证据版本字段 version（预期 ${options.expectedVersion}）`);
+    } else if (String(evVersion) !== String(options.expectedVersion)) {
+      metadataErrors.push(`证据版本 ${evVersion} 与预期版本 ${options.expectedVersion} 不符`);
+    }
+  }
+  if (options.expectedCommit) {
+    const evCommit = evidence.commit || evidence.gitSha || evidence.sha || null;
+    if (!evCommit) {
+      metadataErrors.push(`缺少证据提交字段 commit/gitSha（预期 ${options.expectedCommit}）`);
+    } else if (!String(evCommit).toLowerCase().startsWith(String(options.expectedCommit).toLowerCase())
+      && !String(options.expectedCommit).toLowerCase().startsWith(String(evCommit).toLowerCase())) {
+      metadataErrors.push(`证据提交 ${evCommit} 与预期提交 ${options.expectedCommit} 不符`);
+    }
+  }
+  if (options.expectedDeployId) {
+    const evDeployId = evidence.deployId || evidence.deployBatchId || null;
+    if (!evDeployId) {
+      metadataErrors.push(`缺少证据部署批次字段 deployId（预期 ${options.expectedDeployId}）`);
+    } else if (String(evDeployId) !== String(options.expectedDeployId)) {
+      metadataErrors.push(`证据部署批次 ${evDeployId} 与预期 ${options.expectedDeployId} 不符`);
+    }
+  }
+  if (options.expectedBusinessDate) {
+    const evDate = evidence.businessDate ? String(evidence.businessDate).slice(0, 10) : null;
+    if (!evDate) {
+      metadataErrors.push(`缺少证据业务日期字段 businessDate（预期 ${options.expectedBusinessDate}）`);
+    } else if (evDate !== String(options.expectedBusinessDate).slice(0, 10)) {
+      metadataErrors.push(`证据业务日期 ${evDate} 与预期 ${options.expectedBusinessDate} 不符`);
+    }
+  }
+  if (evidence.collectedAt != null) {
+    const ts = Date.parse(String(evidence.collectedAt));
+    if (Number.isNaN(ts)) {
+      metadataErrors.push(`证据采集时间 collectedAt 非法: ${evidence.collectedAt}`);
+    } else if (options.maxAgeMinutes != null && Number.isFinite(Number(options.maxAgeMinutes))) {
+      const refNow = options.now ? new Date(options.now).getTime() : Date.now();
+      const ageMinutes = (refNow - ts) / 60000;
+      if (ageMinutes > Number(options.maxAgeMinutes)) {
+        metadataErrors.push(`证据已过期（采集距今 ${Math.round(ageMinutes)} 分钟 > 上限 ${options.maxAgeMinutes} 分钟）`);
+      }
+    }
+  } else if (options.requireCollectedAt) {
+    metadataErrors.push('缺少证据采集时间字段 collectedAt');
+  }
+
+  for (const errMsg of metadataErrors) {
+    results.push({ check: 'evidence_binding', status: 'fail', detail: errMsg });
+  }
+
   for (const checkName of checkpoint.checks) {
     const val = evidence[checkName];
     if (val === undefined) {
       results.push({ check: checkName, status: 'unverified', detail: '未提供该项运行证据' });
-    } else if (val === true || (val && val.ok === true)) {
+    } else if (val === true || (val && typeof val === 'object' && val.ok === true)) {
       results.push({ check: checkName, status: 'pass', detail: (val && val.detail) || '通过' });
     } else {
       results.push({ check: checkName, status: 'fail', detail: (val && val.detail) || '核验未通过' });
@@ -246,6 +330,7 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
     complete: failed.length === 0 && unverified.length === 0,
     failedCount: failed.length,
     unverifiedCount: unverified.length,
+    metadataErrors,
     results,
   };
 }

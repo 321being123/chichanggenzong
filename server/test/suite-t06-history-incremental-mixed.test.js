@@ -116,6 +116,77 @@ async function main() {
     assert.strictEqual(cache.get('security_hub', 'k', 'v1'), null);
   });
 
+  // 10. 组合场景：历史存量 + 当天新增 + 失败保留 + 重试成功 + 重复执行幂等落库 + 缓存联动失效
+  await tracker.runScenario('mixed_history_today_retry_idempotency_and_persistence', async () => {
+    const cache = createPublicReadCache({ maxBytes: 1024 * 1024 });
+    cache.bindDatasetToNamespaces('bond_call_events', ['bond_list', 'security_hub']);
+    cache.set('bond_list', 'active', { rev: 1 }, { versionTag: 'v1' });
+
+    // 模拟已落库事实表（主键 docId，旧有效记录不得被失败/不完整解析覆盖）
+    const db = new Map([
+      ['hist-valid', { docId: 'hist-valid', parser_version: ARB_PARSER_VERSION, parsed_payload: { offerPrice: 12.5 }, parse_status: 'ok' }],
+      ['hist-legacy', { docId: 'hist-legacy', parser_version: 'legacy-v0', parsed_payload: { offerPrice: 10.0 }, parse_status: 'ok' }],
+    ]);
+
+    const incomingDocs = [
+      { docId: 'hist-valid', title: '历史有效公告' },
+      { docId: 'hist-legacy', title: '历史旧版公告', parsed: { offerPrice: 10.8 } },
+      { docId: 'today-noise', title: '关于使用可转债闲置募集资金进行现金管理到期赎回的公告' },
+      { docId: 'today-call', title: '关于提前赎回闻泰转债的实施公告', attempts: [
+        { lastTradeDate: '2027-01-15', lastConversionDate: null }, // 首次失败：缺最后转股日
+        { lastTradeDate: '2027-01-15', lastConversionDate: '2027-01-18' }, // 重试成功
+      ] },
+    ];
+
+    let writes = 0;
+    const failedQueue = [];
+    const runBatch = (docs, attemptIdx) => {
+      for (const doc of docs) {
+        if (doc.docId.startsWith('today-')) {
+          const callType = classifyCallEvent(doc.title);
+          if (!callType) continue; // 过滤理财误报
+          const fields = doc.attempts[attemptIdx];
+          if (!eventParseComplete('implementation', fields)) {
+            failedQueue.push(doc); // 失败不得落库覆盖，进入重试队列
+            continue;
+          }
+          const next = { docId: doc.docId, parser_version: CALL_PARSER_VERSION, parsed_payload: fields, parse_status: 'ok' };
+          const prev = db.get(doc.docId);
+          if (!prev || JSON.stringify(prev.parsed_payload) !== JSON.stringify(next.parsed_payload)) {
+            db.set(doc.docId, next);
+            writes += 1;
+          }
+          continue;
+        }
+        const existing = db.get(doc.docId);
+        const decision = getParseRetryDecision(existing, false);
+        if (!decision.shouldParse) continue; // 保护已有当前版本有效事实
+        db.set(doc.docId, { docId: doc.docId, parser_version: ARB_PARSER_VERSION, parsed_payload: doc.parsed, parse_status: 'ok' });
+        writes += 1;
+      }
+    };
+
+    // 首轮批处理
+    runBatch(incomingDocs, 0);
+    assert.strictEqual(db.get('hist-valid').parsed_payload.offerPrice, 12.5, '有效历史存量不得被重放覆盖');
+    assert.strictEqual(db.get('hist-legacy').parsed_payload.offerPrice, 10.8, '旧版历史记录必须被升级重放');
+    assert.strictEqual(db.has('today-noise'), false, '理财赎回误报不得入库');
+    assert.strictEqual(db.has('today-call'), false, '首轮缺关键日期不得标完成入库');
+    assert.strictEqual(failedQueue.length, 1);
+
+    // 重试失败项
+    runBatch(failedQueue, 1);
+    assert.strictEqual(db.has('today-call'), true, '重试补齐关键日期后必须成功入库');
+    assert.strictEqual(writes, 2, '首轮升级旧版 + 重试入库共写 2 次');
+    cache.handleLocalInvalidation(['bond_call_events']);
+    assert.strictEqual(cache.get('bond_list', 'active', 'v1'), null, '增量落库后必须失效关联缓存');
+
+    // 重复执行同一批次（幂等性）
+    runBatch(incomingDocs.map((d) => (d.docId === 'today-call' ? { ...d, attempts: [d.attempts[1]] } : d)), 0);
+    assert.strictEqual(writes, 2, '重复执行相同完整批次必须幂等零重复写入');
+    assert.strictEqual(db.size, 3, '最终事实表仅含 2 条历史 + 1 条有效当日记录');
+  });
+
   tracker.finish();
 }
 

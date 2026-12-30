@@ -28,13 +28,34 @@ const {
   assertSettledUI,
 } = require('./helpers/regression-harness');
 
+/**
+ * 精确校验 Express Router 自身是否真正注册了目标 method + path。
+ * 防止 router.use(requireLogin) 先行拦截并返回 401 时，路由被误删或改错路径仍假通过。
+ */
+function assertRouterExposesRoute(router, method, exactPath, label) {
+  const m = String(method).toLowerCase();
+  const stack = (router && Array.isArray(router.stack)) ? router.stack : [];
+  const matched = stack.find((layer) => {
+    if (!layer || !layer.route) return false;
+    const pathMatches = layer.route.path === exactPath
+      || (Array.isArray(layer.route.path) && layer.route.path.includes(exactPath));
+    return pathMatches && layer.route.methods && layer.route.methods[m] === true;
+  });
+  assert.ok(
+    matched && Array.isArray(matched.route.stack) && matched.route.stack.length > 0,
+    `${label} 必须真实注册 ${method.toUpperCase()} ${exactPath}（禁止仅靠前置 401 中间件假通过）`
+  );
+  return matched;
+}
+
 async function main() {
   const tracker = createSuiteTracker('T04', '核心业务完整流程');
 
-  // 1. 持仓管理：按生产真实前缀 /api 挂载 accounts.js，调用 GET /api/data/:name（严禁 404 放行！）
+  // 1. 持仓管理：按生产真实前缀 /api 挂载 accounts.js，校验真实路由注册 + 认证拦截
   await tracker.runScenario('holdings_real_accounts_route_auth_and_contract', async () => {
     assert.strictEqual(typeof accountsRouter.canBindPositionChange, 'function', 'accounts 路由必须导出真实 canBindPositionChange');
     assert.strictEqual(typeof accountsRouter.loadAccountWithIntradayQuotes, 'function', 'accounts 路由必须导出真实 loadAccountWithIntradayQuotes');
+    assertRouterExposesRoute(accountsRouter, 'GET', '/data/:name', 'accountsRouter');
     await withExpressBridge((app) => {
       app.use('/api', accountsRouter);
     }, async (bridge) => {
@@ -113,7 +134,7 @@ async function main() {
   // 6. 股票筛选：按生产真实方法 POST /api/stock-selection/screen 挂载校验（严禁 404 放行！）
   await tracker.runScenario('stock_selection_real_route_mounted_and_validated', async () => {
     assert.ok(stockSelectionRouter && typeof stockSelectionRouter === 'function', 'stockSelection 必须是真实 Express Router');
-    assert.ok(Array.isArray(stockSelectionRouter.stack) && stockSelectionRouter.stack.length > 0, 'stockSelection 必须注册真实子路由');
+    assertRouterExposesRoute(stockSelectionRouter, 'POST', '/screen', 'stockSelectionRouter');
     await withExpressBridge((app) => {
       app.use('/api/stock-selection', stockSelectionRouter);
     }, async (bridge) => {
@@ -152,6 +173,7 @@ async function main() {
       dnsPromises.lookup = origLookup;
     }
     assert.ok(knowledgeRouter.deriveSummary('# 标题\n这是一段正文摘要。').includes('这是一段正文摘要'));
+    assertRouterExposesRoute(knowledgeRouter, 'POST', '/articles', 'knowledgeRouter');
     await withExpressBridge((app) => {
       app.use('/api/knowledge', knowledgeRouter);
     }, async (bridge) => {
@@ -167,7 +189,7 @@ async function main() {
 
   // 9. 在线课程：按生产真实管理路由 POST /api/admin/courses 挂载校验（严禁 404 放行！）
   await tracker.runScenario('online_course_real_route_auth_guard', async () => {
-    assert.ok(Array.isArray(adminCoursesRouter.stack) && adminCoursesRouter.stack.length > 0, 'adminCourses 必须注册真实子路由');
+    assertRouterExposesRoute(adminCoursesRouter, 'POST', '/', 'adminCoursesRouter');
     await withExpressBridge((app) => {
       app.use('/api/admin/courses', adminCoursesRouter);
     }, async (bridge) => {
@@ -184,6 +206,7 @@ async function main() {
   // 10. 反馈系统：真实挂载 server/routes/feedback.js 并验证未登录写入拦截
   await tracker.runScenario('feedback_real_route_auth_guard', async () => {
     assert.ok(typeof feedbackRouter.createLimiter === 'function', 'feedback 必须导出真实限流器');
+    assertRouterExposesRoute(feedbackRouter, 'POST', '/', 'feedbackRouter');
     await withExpressBridge((app) => {
       app.use('/api/feedback', feedbackRouter);
     }, async (bridge) => {

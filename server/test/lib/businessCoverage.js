@@ -31,30 +31,33 @@ function loadKnownOpenDefects(filePath = DEFAULT_DEFECTS_PATH) {
 }
 
 function matchesExpectedDefect(def, { suiteId, scenarioName, error }) {
-  if (!def) return { matched: false, reason: 'defect_not_registered' };
-  if (def.suite && String(def.suite) !== String(suiteId)) {
+  if (!def || typeof def !== 'object') return { matched: false, reason: 'defect_not_registered' };
+  // 强制四个匹配字段全部存在且非空，缺任一字段一律拒绝，严禁退化为通配吞掉无关异常
+  const requiredFields = ['suite', 'scenario', 'expectedErrorType', 'expectedErrorPattern'];
+  for (const field of requiredFields) {
+    if (typeof def[field] !== 'string' || !def[field].trim()) {
+      return { matched: false, reason: `missing_${field}` };
+    }
+  }
+  if (def.suite !== String(suiteId)) {
     return { matched: false, reason: `suite_mismatch(expected=${def.suite}, actual=${suiteId})` };
   }
-  if (def.scenario && String(def.scenario) !== String(scenarioName)) {
+  if (def.scenario !== String(scenarioName)) {
     return { matched: false, reason: `scenario_mismatch(expected=${def.scenario}, actual=${scenarioName})` };
   }
   const actualType = error && error.name ? String(error.name) : 'Error';
-  if (def.expectedErrorType && actualType !== String(def.expectedErrorType)) {
+  if (actualType !== def.expectedErrorType) {
     return { matched: false, reason: `error_type_mismatch(expected=${def.expectedErrorType}, actual=${actualType})` };
   }
   const message = error && error.message ? String(error.message) : String(error || '');
-  if (def.expectedErrorPattern) {
-    let re;
-    try {
-      re = new RegExp(def.expectedErrorPattern);
-    } catch (_) {
-      return { matched: false, reason: 'invalid_expected_error_pattern' };
-    }
-    if (!re.test(message)) {
-      return { matched: false, reason: `error_message_mismatch(pattern=${def.expectedErrorPattern})` };
-    }
-  } else {
-    return { matched: false, reason: 'missing_expected_error_pattern' };
+  let re;
+  try {
+    re = new RegExp(def.expectedErrorPattern);
+  } catch (_) {
+    return { matched: false, reason: 'invalid_expected_error_pattern' };
+  }
+  if (!re.test(message)) {
+    return { matched: false, reason: `error_message_mismatch(pattern=${def.expectedErrorPattern})` };
   }
   return { matched: true, reason: null };
 }
@@ -194,6 +197,7 @@ function buildBusinessCoverageReport({
   }
   const missingSuites = REQUIRED_BUSINESS_SUITES.filter((id) => !byId.has(id));
   const emptySuites = REQUIRED_BUSINESS_SUITES.filter((id) => byId.has(id) && Number(byId.get(id).total || 0) <= 0);
+  const consistencyErrors = [];
 
   const knownOpenAll = [];
   const fixedReadyAll = [];
@@ -202,11 +206,54 @@ function buildBusinessCoverageReport({
   let failedScenarios = 0;
 
   for (const s of suiteSummaries) {
-    totalScenarios += Number(s.total || 0);
-    passedScenarios += Number(s.passed || 0);
-    failedScenarios += Number(s.failed || 0);
-    for (const d of s.knownOpenDefects || []) knownOpenAll.push({ suiteId: s.suiteId, ...d });
-    for (const f of s.fixedReadyToClose || []) fixedReadyAll.push({ suiteId: s.suiteId, ...f });
+    const sid = s && s.suiteId ? String(s.suiteId) : '(空)';
+    const declaredTotal = Number(s && s.total);
+    const declaredPassed = Number(s && s.passed);
+    const declaredFailed = Number(s && s.failed);
+    const declaredKnownOpen = Array.isArray(s && s.knownOpenDefects) ? s.knownOpenDefects.length : 0;
+    const scenarioList = Array.isArray(s && s.scenarios) ? s.scenarios : null;
+
+    if (!Number.isInteger(declaredTotal) || declaredTotal < 0) {
+      consistencyErrors.push(`${sid}: total 非法 (${JSON.stringify(s && s.total)})`);
+    }
+    if (!Number.isInteger(declaredPassed) || declaredPassed < 0) {
+      consistencyErrors.push(`${sid}: passed 非法 (${JSON.stringify(s && s.passed)})`);
+    }
+    if (!Number.isInteger(declaredFailed) || declaredFailed < 0) {
+      consistencyErrors.push(`${sid}: failed 非法 (${JSON.stringify(s && s.failed)})`);
+    }
+    if (!scenarioList || scenarioList.length === 0) {
+      consistencyErrors.push(`${sid}: 缺少 scenarios 执行明细`);
+    } else {
+      const detailTotal = scenarioList.length;
+      const detailPassed = scenarioList.filter((item) => item && (item.status === 'pass' || item.status === 'fixed_ready_to_close')).length;
+      const detailFailed = scenarioList.filter((item) => item && item.status === 'fail').length;
+      const detailKnownOpen = scenarioList.filter((item) => item && item.status === 'known_open_defect').length;
+      if (detailTotal !== declaredTotal) {
+        consistencyErrors.push(`${sid}: 声明 total=${declaredTotal} 与明细条数 ${detailTotal} 不一致`);
+      }
+      if (detailPassed !== declaredPassed) {
+        consistencyErrors.push(`${sid}: 声明 passed=${declaredPassed} 与明细通过数 ${detailPassed} 不一致`);
+      }
+      if (detailFailed !== declaredFailed) {
+        consistencyErrors.push(`${sid}: 声明 failed=${declaredFailed} 与明细失败数 ${detailFailed} 不一致`);
+      }
+      if (detailKnownOpen !== declaredKnownOpen) {
+        consistencyErrors.push(`${sid}: 声明 knownOpen=${declaredKnownOpen} 与明细已知缺陷数 ${detailKnownOpen} 不一致`);
+      }
+      if (detailPassed + detailFailed + detailKnownOpen !== detailTotal) {
+        consistencyErrors.push(`${sid}: 明细状态汇总 (${detailPassed}+${detailFailed}+${detailKnownOpen}) != 明细总数 ${detailTotal}`);
+      }
+    }
+    if (declaredPassed + declaredFailed + declaredKnownOpen !== declaredTotal) {
+      consistencyErrors.push(`${sid}: 计数不自洽 (passed=${declaredPassed} + failed=${declaredFailed} + knownOpen=${declaredKnownOpen} != total=${declaredTotal})`);
+    }
+
+    totalScenarios += Number.isFinite(declaredTotal) ? declaredTotal : 0;
+    passedScenarios += Number.isFinite(declaredPassed) ? declaredPassed : 0;
+    failedScenarios += Number.isFinite(declaredFailed) ? declaredFailed : 0;
+    for (const d of (s && s.knownOpenDefects) || []) knownOpenAll.push({ suiteId: s.suiteId, ...d });
+    for (const f of (s && s.fixedReadyToClose) || []) fixedReadyAll.push({ suiteId: s.suiteId, ...f });
   }
 
   const dimStatus = (ids) => {
@@ -228,6 +275,7 @@ function buildBusinessCoverageReport({
   if (missingSuites.length) unverifiedList.push(`缺少专项：${missingSuites.join('、')}`);
   if (emptySuites.length) unverifiedList.push(`零场景专项：${emptySuites.join('、')}`);
   if (duplicateSuites.length) unverifiedList.push(`重复专项：${[...new Set(duplicateSuites)].join('、')}`);
+  if (consistencyErrors.length) unverifiedList.push(`明细不一致 ${consistencyErrors.length} 项`);
   if (knownOpenAll.length) {
     unverifiedList.push(`已知待修缺陷 ${knownOpenAll.length} 项：${knownOpenAll.map((d) => `${d.id}(${d.issueRef || d.suiteId})`).join('、')}`);
   }
@@ -257,10 +305,15 @@ function buildBusinessCoverageReport({
     generatedAt: new Date().toISOString(),
     runId: runStats.runId || null,
     codeTreeHash: runStats.codeTreeHash || null,
-    complete: missingSuites.length === 0 && emptySuites.length === 0 && duplicateSuites.length === 0 && failedScenarios === 0,
+    complete: missingSuites.length === 0
+      && emptySuites.length === 0
+      && duplicateSuites.length === 0
+      && consistencyErrors.length === 0
+      && failedScenarios === 0,
     missingSuites,
     emptySuites,
     duplicateSuites: [...new Set(duplicateSuites)],
+    consistencyErrors,
     totals: {
       suites: suiteSummaries.length,
       requiredSuites: REQUIRED_BUSINESS_SUITES.length,

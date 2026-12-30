@@ -80,9 +80,21 @@ async function main() {
     }));
     try {
       assert.deepStrictEqual(env.errors, [], `真实 stock-selection 脚本加载不得报错: ${env.errors.join(' | ')}`);
-      assert.ok(env.window.siteApi, '必须挂载真实 siteApi');
-      assert.ok(env.window.StockSelectionApi || env.window.stockSelectionApi || typeof env.window.ssLoadScreen === 'function' || typeof env.window.loadStockSelection === 'function' || env.window.document.getElementById('stock-selection-root'),
-        '真实 stock-selection 模块必须正常初始化');
+      assert.ok(env.window.siteApi && typeof env.window.siteApi.get === 'function', '必须挂载真实 siteApi');
+      // 严禁回退到测试预创建的 DOM 节点充当模块初始化成功！必须验证两个真实脚本的导出符号
+      assert.ok(
+        env.window.StockSelectionApi
+        && typeof env.window.StockSelectionApi.listRuns === 'function'
+        && typeof env.window.StockSelectionApi.screen === 'function',
+        '真实 stock-selection-api.js 必须导出 StockSelectionApi（listRuns/screen）'
+      );
+      assert.ok(
+        env.window.StockSelectionView
+        && typeof env.window.StockSelectionView.renderMarkets === 'function'
+        && typeof env.window.StockSelectionView.renderCandidates === 'function'
+        && typeof env.window.StockSelectionView.renderPortfolio === 'function',
+        '真实 stock-selection.js 必须导出 StockSelectionView（renderMarkets/renderCandidates/renderPortfolio）'
+      );
       assertSettledUI(env, { statusSelectors: ['#ss-status', '#ss-screen-status'] });
     } finally {
       env.close();
@@ -123,13 +135,16 @@ async function main() {
     }));
     try {
       assert.deepStrictEqual(env.errors, []);
-      if (typeof env.window.securityHubShowHubError === 'function') {
-        env.window.securityHubShowHubError('测试异常收口');
-        const bar = env.document.getElementById('security-hub-bar');
-        assert.strictEqual(bar.hidden, false);
-        assert.ok(bar.textContent.includes('测试异常收口'));
-        assert.ok(bar.textContent.includes('重试'), '错误态必须保留可点击重试按钮');
-      }
+      assert.strictEqual(
+        typeof env.window.securityHubShowHubError,
+        'function',
+        '真实 security-hub.js 必须导出 securityHubShowHubError（禁止函数缺失时静默跳过断言）'
+      );
+      env.window.securityHubShowHubError('测试异常收口');
+      const bar = env.document.getElementById('security-hub-bar');
+      assert.strictEqual(bar.hidden, false);
+      assert.ok(bar.textContent.includes('测试异常收口'));
+      assert.ok(bar.textContent.includes('重试'), '错误态必须保留可点击重试按钮');
       assertSettledUI(env);
     } finally {
       env.close();

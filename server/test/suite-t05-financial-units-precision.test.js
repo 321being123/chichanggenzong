@@ -14,7 +14,7 @@ const securityHubService = require('../services/securityHubService');
 const hubRepo = require('../repositories/securityHubRepository');
 const knowledgeRepo = require('../repositories/knowledgeRepository');
 const { yuanToHundredMillion, finite } = require('../services/convertibleBondAnalysis');
-const { resolveSnapshotFxRate } = require('../services/navAttribution');
+const { resolveSnapshotFxRate, computeNavAttribution } = require('../services/navAttribution');
 const { createSuiteTracker } = require('./lib/businessCoverage');
 const {
   TOXIC_FIXTURES,
@@ -174,16 +174,54 @@ async function main() {
     assertFinancialUnitConversion(navOut, 1.25, 1e-9);
   });
 
-  // 9. 真实 NavMath.chainNav 价格变化与净值变化一致（按真实期初加权资金流口径 prevAsset + flow）
+  // 9. 调用真实 navAttribution.computeNavAttribution 核对持仓价格变化、外部转账与净值归因结果
   await tracker.runScenario('identity_attribution_sum_equals_total_pnl', async () => {
-    const prevAsset = 100000;
-    const priceImpact = 3200.5;
-    const fxImpact = -450.25;
-    const flow = 10000;
-    const nextAsset = prevAsset + flow + priceImpact + fxImpact;
-    const expectedNav = nextAsset / (prevAsset + flow);
-    const actualNav = NavMath.chainNav(1.0, prevAsset, nextAsset, flow);
-    assertFinancialUnitConversion(actualNav, expectedNav, 1e-9);
+    const data = {
+      cashBase: 90000,
+      positions: [
+        { code: '600519', name: '贵州茅台', market: 'CN', subtype: '股票', quoteCurrency: 'CNY', quantity: 100, price: 110 },
+      ],
+      trades: [
+        { date: '2026-12-20', direction: 'buy', code: '600519', market: 'CN', subtype: '股票', quantity: 100, amount: 10000, commission: 0 },
+      ],
+      cashFlows: [
+        { date: '2026-12-25', flow_type: 'external_transfer', amount: 5000, status: 'confirmed' },
+      ],
+      navHistory: [
+        { date: '2026-12-24', total_asset: 90000, nav: 1.0, snapshotSource: 'system' },
+        { date: '2026-12-25', total_asset: 96000, nav: 1.010526316, snapshotSource: 'system' },
+      ],
+    };
+    const stubQuery = async (sql) => {
+      const s = String(sql);
+      if (/FROM\s+market\.fx_rates/i.test(s)) {
+        return {
+          rows: [
+            { rate_date: '2026-12-24', rate: 0.915 },
+            { rate_date: '2026-12-25', rate: 0.915 },
+          ],
+        };
+      }
+      if (/NOT\s*\(dp\.username=\$1\s+AND\s+dp\.account_name=\$2\)/i.test(s)) {
+        return {
+          rows: [
+            { date: '2026-12-24', code: '600519', market: 'CN', price: 100, quality: 'confirmed', is_final: true, source: 'tushare', evidence: {} },
+            { date: '2026-12-25', code: '600519', market: 'CN', price: 110, quality: 'confirmed', is_final: true, source: 'tushare', evidence: {} },
+          ],
+        };
+      }
+      return { rows: [] };
+    };
+    const attr = await computeNavAttribution('t05_user', 't05_acct', data, null, stubQuery);
+    assert.ok(attr && typeof attr === 'object', 'computeNavAttribution 必须返回真实归因对象');
+    assert.strictEqual(attr.complete, true, `真实归因服务应返回 complete=true，实得 reason=${attr.reason}`);
+    assert.strictEqual(attr.previousDate, '2026-12-24', '归因上一快照日必须匹配 2026-12-24');
+    assert.strictEqual(attr.currentDate, '2026-12-25', '归因当前快照日必须匹配 2026-12-25');
+    assertFinancialUnitConversion(attr.priceImpact, 1000, 0.01, '100股从100涨至110价格影响必须为 1000');
+    assertFinancialUnitConversion(attr.fxImpact, 0, 0.01, 'CN股票汇率影响必须为 0');
+    assertFinancialUnitConversion(attr.ledgerChange, 5000, 0.01, '外部转入5000台账变动必须为 5000');
+    const expectedNav = NavMath.chainNav(1.0, 90000, 96000, 5000);
+    assertFinancialUnitConversion(expectedNav, 96000 / 95000, 1e-9);
   });
 
   // 10. 真实 NavMath.cashAt 分红与扣税不重复计入现金收益

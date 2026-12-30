@@ -17,6 +17,7 @@
     "test:business:strict": "node server/test/run-business-suites.js --strict",
     "test:perf": "node server/scripts/perfBenchmark.js --dry-run",
     "test:perf:compare": "node server/scripts/perfBenchmark.js --dry-run --compare",
+    "test:mutation": "node server/scripts/mutationCheck.js",
     "check:post-deploy": "node server/scripts/postDeployAcceptance.js",
     "check:date": "node scripts/check-date-boundary.js",
     "audit:selection-g0": "node server/scripts/stockSelectionG0Audit.js",

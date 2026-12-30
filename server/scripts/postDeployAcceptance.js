@@ -26,6 +26,10 @@ function parseArgs(argv) {
     allowUnverified: false,
     url: null,
     expectedVersion: null,
+    expectedCommit: null,
+    expectedDeployId: null,
+    expectedBusinessDate: null,
+    maxAgeMinutes: null,
     evidence: null,
     json: false,
   };
@@ -38,10 +42,40 @@ function parseArgs(argv) {
     else if (arg.startsWith('--checkpoint=')) opts.checkpoint = arg.slice('--checkpoint='.length);
     else if (arg.startsWith('--url=')) opts.url = arg.slice('--url='.length).replace(/\/+$/, '');
     else if (arg.startsWith('--expected-version=')) opts.expectedVersion = arg.slice('--expected-version='.length);
+    else if (arg.startsWith('--expected-commit=')) opts.expectedCommit = arg.slice('--expected-commit='.length);
+    else if (arg.startsWith('--deploy-id=')) opts.expectedDeployId = arg.slice('--deploy-id='.length);
+    else if (arg.startsWith('--business-date=')) opts.expectedBusinessDate = arg.slice('--business-date='.length);
+    else if (arg.startsWith('--max-age-minutes=')) opts.maxAgeMinutes = Number(arg.slice('--max-age-minutes='.length));
     else if (arg.startsWith('--evidence=')) opts.evidence = arg.slice('--evidence='.length);
     else throw new Error(`未知参数: ${arg}`);
   }
   return opts;
+}
+
+function extractLocalStaticAssetUrls(html, baseUrl) {
+  const baseOrigin = new URL(baseUrl).origin;
+  const found = new Set();
+  const patterns = [
+    /<script\b[^>]*\bsrc=["']([^"']+)["']/gi,
+    /<link\b[^>]*\brel=["'][^"']*stylesheet[^"']*["'][^>]*\bhref=["']([^"']+)["']/gi,
+    /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\brel=["'][^"']*stylesheet[^"']*["']/gi,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(String(html || ''))) !== null) {
+      const raw = m[1].trim();
+      if (!raw || raw.startsWith('data:') || raw.startsWith('#')) continue;
+      try {
+        const resolved = new URL(raw, `${baseUrl}/`);
+        if (resolved.origin === baseOrigin) {
+          found.add(resolved.href);
+        }
+      } catch (_) {
+        // 忽略非法 URL
+      }
+    }
+  }
+  return [...found];
 }
 
 async function probeImmediate(url, expectedVersion) {
@@ -55,7 +89,27 @@ async function probeImmediate(url, expectedVersion) {
   evidence.process_active = { ok: healthRes.ok && Boolean(healthJson.pid), detail: `pid=${healthJson.pid || 'unknown'}` };
 
   const homeRes = await fetch(`${url}/`);
-  evidence.static_assets_ok = { ok: homeRes.ok, detail: `GET / -> HTTP ${homeRes.status}` };
+  const homeHtml = homeRes.ok ? await homeRes.text().catch(() => '') : '';
+  const assetUrls = homeRes.ok ? extractLocalStaticAssetUrls(homeHtml, url) : [];
+  if (!homeRes.ok) {
+    evidence.static_assets_ok = { ok: false, detail: `GET / -> HTTP ${homeRes.status}` };
+  } else {
+    const failedAssets = [];
+    for (const assetUrl of assetUrls) {
+      try {
+        const res = await fetch(assetUrl);
+        if (!res.ok) failedAssets.push(`${new URL(assetUrl).pathname}:${res.status}`);
+      } catch (err) {
+        failedAssets.push(`${new URL(assetUrl).pathname}:ERR`);
+      }
+    }
+    evidence.static_assets_ok = {
+      ok: failedAssets.length === 0,
+      detail: failedAssets.length === 0
+        ? `GET / HTTP ${homeRes.status}; assets=${assetUrls.length}/${assetUrls.length} ok`
+        : `静态资源加载失败 (${failedAssets.length}/${assetUrls.length}): ${failedAssets.slice(0, 5).join(', ')}`,
+    };
+  }
 
   // 严禁用 /health 的 HTTP 200 冒充缓存连接成功：必须有明确的 redis/cache 字段才判通过
   if (typeof healthJson.redis === 'boolean') {
@@ -140,6 +194,29 @@ async function main() {
       marketStates: evidence.marketStates,
       previousMarketStates: evidence.previousMarketStates || null,
     });
+    // 从实际槽位检测结果自动推导两项结论，不再要求人工重复填写布尔值；若文件显式填 false 则仍判失败
+    const derivedSlotsComplete = {
+      ok: missedSummary.missed.length === 0 && missedSummary.timeMismatches.length === 0,
+      detail: missedSummary.missed.length === 0 && missedSummary.timeMismatches.length === 0
+        ? `基于 ${evidence.existingSlots.length} 条实际槽位核验通过（无漏排/无错时）`
+        : `漏排 ${missedSummary.missed.length} 项、错时 ${missedSummary.timeMismatches.length} 项`,
+    };
+    const derivedNoCollision = {
+      ok: missedSummary.modeCollisions.length === 0,
+      detail: missedSummary.modeCollisions.length === 0
+        ? `基于 ${evidence.existingSlots.length} 条实际槽位核验无模式碰撞`
+        : `发现模式碰撞 ${missedSummary.modeCollisions.length} 处`,
+    };
+    if (evidence.expected_slots_complete === undefined) {
+      evidence.expected_slots_complete = derivedSlotsComplete;
+    } else if (checkOutcome(evidence.expected_slots_complete) === 'pass' && !derivedSlotsComplete.ok) {
+      evidence.expected_slots_complete = { ok: false, detail: `人工声明通过但实际槽位检出异常：${derivedSlotsComplete.detail}` };
+    }
+    if (evidence.no_mode_collisions === undefined) {
+      evidence.no_mode_collisions = derivedNoCollision;
+    } else if (checkOutcome(evidence.no_mode_collisions) === 'pass' && !derivedNoCollision.ok) {
+      evidence.no_mode_collisions = { ok: false, detail: `人工声明无碰撞但实际槽位检出异常：${derivedNoCollision.detail}` };
+    }
   } else if (opts.checkpoint === 'pre_close') {
     // 收盘前检查必须提供真实任务槽位与业务日期，否则禁止跳过漏排检查
     evidence.expected_slots_complete = { ok: false, detail: '缺少 businessDate 或 existingSlots 实际槽位证据，无法核验漏排' };
@@ -148,6 +225,11 @@ async function main() {
 
   const evaluation = evaluateAcceptanceCheckpoint(opts.checkpoint, evidence, {
     allowUnverified: opts.allowUnverified,
+    expectedVersion: opts.expectedVersion,
+    expectedCommit: opts.expectedCommit,
+    expectedDeployId: opts.expectedDeployId,
+    expectedBusinessDate: opts.expectedBusinessDate,
+    maxAgeMinutes: opts.maxAgeMinutes,
   });
   const missedFailed = Boolean(missedSummary && !missedSummary.ok);
   const output = {
@@ -167,4 +249,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, probeImmediate, mergeEvidence };
+module.exports = { parseArgs, extractLocalStaticAssetUrls, probeImmediate, mergeEvidence };

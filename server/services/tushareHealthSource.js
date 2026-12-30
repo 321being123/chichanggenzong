@@ -34,6 +34,14 @@ function readTushareHealth(token, probeName, probe) {
       response.setEncoding('utf8');
       response.on('data', chunk => { responseBody += chunk; });
       response.on('end', () => {
+        // F-08：优先根据 HTTP 状态码识别限频/鉴权/权限，兼容纯文本、HTML 或空正文 HTTP 429。
+        if (response.statusCode === 429 || response.statusCode === 401 || response.statusCode === 403) {
+          const snippet = String(responseBody || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          const statusErr = new Error(snippet || `HTTP ${response.statusCode}`);
+          statusErr.code = response.statusCode === 429 ? 'RATE_LIMIT' : (response.statusCode === 401 ? 'AUTH_ERROR' : 'PERMISSION_DENIED');
+          statusErr.apiName = probeName;
+          return reject(statusErr);
+        }
         let payload;
         try { payload = JSON.parse(responseBody); } catch (error) {
           return reject(new Error(`Tushare 返回了无法解析的响应（HTTP ${response.statusCode || '未知'}）`));

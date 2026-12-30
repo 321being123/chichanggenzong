@@ -206,8 +206,13 @@ function pickMatchedQuote(quotes, rawCode, tsCode) {
   return fallback;
 }
 
+function hasValidPositivePrice(value) {
+  return value != null && typeof value !== 'boolean' && !Array.isArray(value) && value !== ''
+    && Number.isFinite(Number(value)) && Number(value) > 0;
+}
+
 function hasValidQuotePrice(quote) {
-  return Boolean(quote && quote.price != null && Number.isFinite(Number(quote.price)) && Number(quote.price) > 0);
+  return Boolean(quote && hasValidPositivePrice(quote.price));
 }
 
 // 可复用的行情查询函数（单只：A股优先腾讯实时，缺价统一回退Tushare日线，港股/转债/基金走实时/缓存）
@@ -221,7 +226,16 @@ async function fetchQuoteByCode(code, options = {}) {
     try {
       const quotes = await (isConvertibleBondCode(c) ? readCachedBondQuotes([c]) : fetchQuotes([c]));
       const quote = pickMatchedQuote(quotes, c, tsCode);
-      return quote ? { price: quote.price, name: quote.name || normalizeCode(c), code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source } : null;
+      if (!quote) return null;
+      const validPrice = hasValidQuotePrice(quote);
+      return {
+        price: validPrice ? Number(quote.price) : null,
+        name: quote.name || normalizeCode(c),
+        code: normalizeCode(c),
+        change: validPrice ? todayChangeOf(quote) : null,
+        quote_time: validPrice ? quote.quote_time : null,
+        source: validPrice ? quote.source : null,
+      };
     } catch (_) {
       return null;
     }
@@ -252,7 +266,7 @@ async function fetchQuoteByCode(code, options = {}) {
   ]);
   const d = daily.get(tsCode);
   const name = (liveQuote && liveQuote.name) || names.get(tsCode) || '';
-  if (d && d.close != null && Number.isFinite(Number(d.close))) {
+  if (d && hasValidPositivePrice(d.close)) {
     const dailyChange = d.pct_chg != null && !isNaN(d.pct_chg) ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }) : null;
     return { price: Number(d.close), name, code: c, change: dailyChange,
       quote_time: d.quote_time || null, source: 'tushare_daily' };
@@ -262,16 +276,16 @@ async function fetchQuoteByCode(code, options = {}) {
     try {
       const quotes = await fetchQuotes([c]);
       const quote = pickMatchedQuote(quotes, c, tsCode);
-      if (quote) return { price: quote.price, name: name || quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
+      if (hasValidQuotePrice(quote)) return { price: Number(quote.price), name: name || quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
     } catch (_) {}
-    // fallback 也拿不到价格：仅返回名称（供前端自动填充）
-    return { price: null, name, code: c, change: null };
+    // fallback 也拿不到有效正价格：仅返回名称（供前端自动填充）
+    return { price: null, name, code: c, change: null, quote_time: null, source: null };
   }
   // 无数据（如新股）：fallback 腾讯实时
   try {
     const quotes = await fetchQuotes([c]);
     const quote = quotes.get(normalizeCode(c));
-    if (quote) return { price: quote.price, name: quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
+    if (hasValidQuotePrice(quote)) return { price: Number(quote.price), name: quote.name || c, code: normalizeCode(c), change: todayChangeOf(quote), quote_time: quote.quote_time, source: quote.source };
   } catch (_) {}
   return null;
 }
@@ -325,7 +339,7 @@ async function fetchQuotesByCodes(codes, options = {}) {
     const d = daily.get(ts);
     const quote = pickMatchedQuote(tencent, c, ts);
     const useLivePrice = hasValidQuotePrice(quote);
-    const useDailyFallback = !useLivePrice && Boolean(d && d.close != null && Number.isFinite(Number(d.close)));
+    const useDailyFallback = !useLivePrice && Boolean(d && hasValidPositivePrice(d.close));
     const price = useLivePrice ? Number(quote.price) : (useDailyFallback ? Number(d.close) : null);
     // 今日涨跌与时间来源必须跟随实际采用的价格来源，严禁混用实时空值对象与日线备用价（F-05）。
     const quoteChange = useLivePrice ? todayChangeOf(quote, today) : null;
@@ -335,7 +349,7 @@ async function fetchQuotesByCodes(codes, options = {}) {
     const changeSource = useLivePrice && quoteChange != null
       ? (quote.source || null)
       : (useDailyFallback && dailyChange != null ? 'tushare_daily' : null);
-    const finalSource = useLivePrice ? (quote.source || 'tencent') : (useDailyFallback ? 'tushare_daily' : (quote && quote.source || null));
+    const finalSource = useLivePrice ? (quote.source || 'tencent') : (useDailyFallback ? 'tushare_daily' : null);
     const finalQuoteTime = useLivePrice ? quote.quote_time : (useDailyFallback ? (d.quote_time || null) : null);
     result[c] = {
       price: price != null && !isNaN(price) ? price : null,
@@ -351,10 +365,11 @@ async function fetchQuotesByCodes(codes, options = {}) {
   fundCodes.concat(bondCodes, hkCodes).forEach(c => {
     const ts = toTsCode(c);
     const quote = pickMatchedQuote(tencent, c, ts) || cachedBonds.get(ts);
-    const quoteChange = quote ? todayChangeOf(quote, today) : null;
+    const validPrice = hasValidQuotePrice(quote);
+    const quoteChange = validPrice ? todayChangeOf(quote, today) : null;
     result[c] = quote ? {
-      price: quote.price, name: quote.name || c, code: normalizeCode(c), change: quoteChange,
-      quote_time: quote.quote_time, source: quote.source,
+      price: validPrice ? Number(quote.price) : null, name: quote.name || c, code: normalizeCode(c), change: quoteChange,
+      quote_time: validPrice ? quote.quote_time : null, source: validPrice ? quote.source : null,
       changeSource: quoteChange != null ? (quote.source || null) : null,
       market: quote.market || (ts.endsWith('.HK') ? 'hk' : 'cn'),
       symbol: quote.symbol || ts,

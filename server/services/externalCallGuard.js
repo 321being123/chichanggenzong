@@ -280,8 +280,9 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
     const budget = budgetRows[0] || {};
     if (!budget.allowed) {
       const reason = String(budget.reason || 'policy_missing');
+      // 任何未取得调用许可的分支都必须回滚事务，避免把刚置上的 probe_in_flight=true 误提交自锁 5 分钟（F-02）。
+      await client.query('ROLLBACK');
       if (reason === 'policy_missing' || reason === 'policy_disabled') {
-        await client.query('COMMIT');
         throw new ExternalCallGuardError(reason === 'policy_disabled' ? 'POLICY_DISABLED' : 'POLICY_NOT_CONFIGURED',
           `${guardOptions.budgetSource} ${guardOptions.apiName} 未配置可用接口策略`, key, dataset, {
             apiName: guardOptions.apiName, credentialProfile: guardOptions.credentialProfile,
@@ -289,7 +290,6 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
           });
       }
       if (reason === 'permission_denied') {
-        await client.query('COMMIT');
         throw new ExternalCallGuardError('PERMISSION_DENIED', `${guardOptions.budgetSource} ${guardOptions.apiName} 权限策略禁止调用`, key, dataset, {
           apiName: guardOptions.apiName, credentialProfile: guardOptions.credentialProfile,
           tokenFingerprint: guardOptions.tokenFingerprint,
@@ -297,8 +297,6 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
       }
       const dayWait = reason === 'day' || reason === 'credential_day';
       const recoverAt = budget.wait_until || recoverAtFor('BUDGET_WAIT', dayWait ? 'day' : 'minute');
-      // 未真正取得调用许可时必须回滚事务，防止把刚置上的 probe_in_flight=true 误提交导致后续重试自锁 5 分钟（F-02 实测根因）。
-      await client.query('ROLLBACK');
       throw new ExternalCallGuardError('BUDGET_WAIT',
         `${guardOptions.budgetSource} ${guardOptions.apiName} 已达到${dayWait ? '日' : reason === 'concurrency' ? '并发或间隔' : '分钟'}保护线，等待恢复`,
         key, dataset, {

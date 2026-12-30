@@ -28,6 +28,76 @@ function recentWeekdayDate(now = new Date()) {
   return dt.toISOString().slice(0, 10);
 }
 
+function isStrictPositiveNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || Array.isArray(value)) return false;
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0;
+}
+
+function isStrictFiniteNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || Array.isArray(value)) return false;
+  const num = Number(value);
+  return Number.isFinite(num);
+}
+
+function isNonEmptyText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function rowToObject(fields, row) {
+  const obj = {};
+  for (let i = 0; i < fields.length; i += 1) obj[fields[i]] = row[i];
+  return obj;
+}
+
+function matchesTushareDateRange(obj, params) {
+  if (!params || typeof params !== 'object') return true;
+  const dateField = ['trade_date', 'cal_date', 'end_date', 'ann_date', 'ipo_date', 'change_date', 'publish_date']
+    .find(k => Object.prototype.hasOwnProperty.call(obj, k));
+  if (!dateField) return true;
+  const val = String(obj[dateField] || '').replace(/-/g, '').slice(0, 8);
+  if (!/^\d{8}$/.test(val)) return false;
+  if (params.trade_date && val !== String(params.trade_date).replace(/-/g, '').slice(0, 8)) return false;
+  if (params.start_date && val < String(params.start_date).replace(/-/g, '').slice(0, 8)) return false;
+  if (params.end_date && val > String(params.end_date).replace(/-/g, '').slice(0, 8)) return false;
+  return true;
+}
+
+function isValidTushareRow(probeApi, obj, params, expectedFields) {
+  if (params && params.ts_code && Object.prototype.hasOwnProperty.call(obj, 'ts_code')) {
+    if (String(obj.ts_code || '').trim().toUpperCase() !== String(params.ts_code).trim().toUpperCase()) return false;
+  }
+  if (!matchesTushareDateRange(obj, params)) return false;
+  const nonEmptyCount = expectedFields.filter(f => obj[f] !== null && obj[f] !== undefined && String(obj[f]).trim() !== '').length;
+  if (expectedFields.length && nonEmptyCount === 0) return false;
+  switch (probeApi) {
+    case 'daily':
+    case 'index_daily':
+    case 'cb_daily':
+    case 'rt_min':
+      return isStrictPositiveNumber(obj.close);
+    case 'adj_factor':
+      return isStrictPositiveNumber(obj.adj_factor);
+    case 'daily_basic':
+      return isStrictPositiveNumber(obj.total_mv) || isStrictFiniteNumber(obj.pb);
+    case 'cb_issue':
+      return isStrictPositiveNumber(obj.issue_size);
+    case 'cb_price_chg':
+      return isStrictPositiveNumber(obj.convert_price_initial) || isStrictPositiveNumber(obj.convertprice_aft);
+    case 'trade_cal':
+      return obj.is_open !== null && obj.is_open !== undefined && (String(obj.is_open) === '0' || String(obj.is_open) === '1');
+    case 'stock_basic':
+      return isNonEmptyText(obj.name);
+    case 'cb_basic':
+      return isNonEmptyText(obj.bond_short_name);
+    default: {
+      if (Object.prototype.hasOwnProperty.call(obj, 'close') && !isStrictPositiveNumber(obj.close)) return false;
+      if (Object.prototype.hasOwnProperty.call(obj, 'adj_factor') && !isStrictPositiveNumber(obj.adj_factor)) return false;
+      return expectedFields.length === 0 || nonEmptyCount >= Math.min(2, expectedFields.length);
+    }
+  }
+}
+
 function validateTushareProbeResult(probeApi, health) {
   if (!health || typeof health !== 'object') {
     const err = new Error(`Tushare ${probeApi} 探测未返回有效对象`);
@@ -53,6 +123,13 @@ function validateTushareProbeResult(probeApi, health) {
   }
   if (items.some(row => !Array.isArray(row) || row.length !== fields.length)) {
     const err = new Error(`Tushare ${probeApi} 探测响应列数不一致`);
+    err.code = 'INVALID_RESPONSE';
+    throw err;
+  }
+  const params = probeSpec && probeSpec.params ? probeSpec.params : null;
+  const hasValidRow = items.some(row => isValidTushareRow(probeApi, rowToObject(fields, row), params, expectedFields));
+  if (!hasValidRow) {
+    const err = new Error(`Tushare ${probeApi} 探测未返回匹配请求且数值有效的业务数据`);
     err.code = 'INVALID_RESPONSE';
     throw err;
   }
@@ -153,6 +230,48 @@ const LIXINGER_RECOVERY_PROBES = Object.freeze({
   'hk/company': () => ({ stockCodes: ['00700'] }),
 });
 
+function normalizeBareCode(code) {
+  return String(code || '').trim().toUpperCase().replace(/\.(SH|SZ|BJ|HK)$/, '');
+}
+
+function validateLixingerProbeResult(endpointKey, params, parsed) {
+  const rows = parsed && Array.isArray(parsed.rows) ? parsed.rows : [];
+  if (!rows.length) {
+    const err = new Error(`理杏仁 ${endpointKey} 探测返回空数据，不能作为恢复证据`);
+    err.code = 'EMPTY_DATA';
+    throw err;
+  }
+  const targetCodes = Array.isArray(params && params.stockCodes)
+    ? new Set(params.stockCodes.map(normalizeBareCode).filter(Boolean))
+    : null;
+  const metricsList = Array.isArray(params && params.metricsList) ? params.metricsList : [];
+  const valid = rows.some(row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+    if (targetCodes && targetCodes.size) {
+      const rowCode = normalizeBareCode(row.stockCode || row.code || '');
+      if (!rowCode || !targetCodes.has(rowCode)) return false;
+    }
+    if (endpointKey === 'cn/company/fundamental/non_financial') {
+      if (metricsList.length) {
+        return metricsList.every(m => isStrictFiniteNumber(row[m]));
+      }
+      return isStrictFiniteNumber(row.pe_ttm);
+    }
+    if (endpointKey === 'cn/company/profile') {
+      return isNonEmptyText(row.companyName) || isNonEmptyText(row.name) || isNonEmptyText(row.actualControllerName);
+    }
+    if (endpointKey === 'cn/company' || endpointKey === 'hk/company') {
+      return isNonEmptyText(row.name) || isNonEmptyText(row.shortName) || isNonEmptyText(row.market);
+    }
+    return Object.values(row).some(v => v !== null && v !== undefined && String(v).trim() !== '');
+  });
+  if (!valid) {
+    const err = new Error(`理杏仁 ${endpointKey} 探测返回无效数据或股票/指标不匹配`);
+    err.code = 'INVALID_RESPONSE';
+    throw err;
+  }
+}
+
 async function probeLixingerCircuit(row, deps = {}) {
   const token = String((deps.lixingerToken != null ? deps.lixingerToken : process.env.LIXINGER_TOKEN) || '').trim();
   if (!token) return { status: 'skipped', reason: 'token_not_configured' };
@@ -167,18 +286,13 @@ async function probeLixingerCircuit(row, deps = {}) {
   if (!buildParams) return { status: 'skipped', reason: 'no_registered_probe', source: row.source, apiName: row.api_name || '*' };
   const guardApiName = row.api_name || '*';
   const callEndpoint = deps.callLixingerEndpoint || require('./lixingerOfficial').callEndpoint;
+  const probeParams = buildParams(deps.now);
   try {
-    await callEndpoint(endpointKey, buildParams(deps.now), {
+    await callEndpoint(endpointKey, probeParams, {
       dataset: `recovery_probe:${endpointKey}`,
       persist: false,
       timeoutMs: 10000,
-      validateResponse: (parsed) => {
-        if (!parsed || !Array.isArray(parsed.rows) || parsed.rows.length === 0) {
-          const err = new Error(`理杏仁 ${endpointKey} 探测返回空数据，不能作为恢复证据`);
-          err.code = 'EMPTY_DATA';
-          throw err;
-        }
-      },
+      validateResponse: (parsed) => validateLixingerProbeResult(endpointKey, probeParams, parsed),
     });
     const dbCheck = await confirmClosedInDb(row.source, guardApiName, fp, deps);
     if (!dbCheck.confirmed) {
@@ -252,6 +366,7 @@ module.exports = {
   probeExpiredCircuits,
   probeSingleCircuit,
   validateTushareProbeResult,
+  validateLixingerProbeResult,
   recentWeekdayDate,
   LIXINGER_RECOVERY_PROBES,
 };

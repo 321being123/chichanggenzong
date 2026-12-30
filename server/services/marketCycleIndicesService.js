@@ -26,6 +26,7 @@ publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.COMMON_INDICES_HIS
 publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.COMMON_INDICES_CN10Y, [INDICES_HISTORY_NS, INDICES_SINGLE_NS]);
 
 let _lastManualRefreshAt = 0;
+let _lastKnownHkCalendarSig = null;
 
 function getIndexRealtimeTtlMs() {
   return Math.max(60 * 1000, Number(process.env.INDEX_REALTIME_TTL_MS) || DEFAULT_INDEX_REALTIME_TTL_MS);
@@ -329,6 +330,13 @@ async function getCalendarVersion(options = {}) {
     hkSig = row
       ? `${row.cnt || 0}:${row.open_cnt || 0}:${row.half_cnt || 0}:${row.latest_ingested || 'none'}`
       : 'empty';
+    // F-04：日历水位变化时同步失效进程内 marketState 缓存，确保 ETag 与实际响应数据来自同一份日历。
+    if (_lastKnownHkCalendarSig !== null && _lastKnownHkCalendarSig !== hkSig) {
+      if (typeof marketState.invalidateMarketStateCache === 'function') {
+        marketState.invalidateMarketStateCache({ market: 'HK' });
+      }
+    }
+    _lastKnownHkCalendarSig = hkSig;
   } catch (_) {
     hkSig = 'unverified';
   }
@@ -384,6 +392,8 @@ async function getWatermarkVersion(options = {}) {
 
 async function getIndicesOverview(options = {}) {
   const forceRefresh = options.forceRefresh === true;
+  // 先核对一次日历水位：即便未先经过 getWatermarkVersion()，也能同步失效进程内旧港股日历缓存（F-04）。
+  await getCalendarVersion().catch(() => null);
   const [{ value: histBase }, states] = await Promise.all([
     loadHistoricalOverviewBase(),
     getSafeMarketStates(),
@@ -555,6 +565,7 @@ async function refreshIndicesRealtime() {
 
 function resetRefreshCooldownForTest() {
   _lastManualRefreshAt = 0;
+  _lastKnownHkCalendarSig = null;
   publicReadCache.invalidateNamespace(INDICES_HISTORY_NS);
   publicReadCache.invalidateNamespace(INDICES_SINGLE_NS);
 }

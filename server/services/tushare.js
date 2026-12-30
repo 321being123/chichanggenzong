@@ -115,11 +115,17 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
       response.setEncoding('utf8');
       response.on('data', chunk => { responseBody += chunk; });
       response.on('end', async () => {
-        let payload;
+        let payload = null;
+        let parseFailed = false;
         try { payload = JSON.parse(responseBody); }
-        catch (_) { return reject(new TushareRequestError('INVALID_RESPONSE', 'Tushare 返回了无法解析的 JSON', { apiName, statusCode: response.statusCode })); }
+        catch (_) { parseFailed = true; }
+        // F-08：HTTP 429/401/403 优先按状态码分类，即使上游返回纯文本、HTML 或空正文也能准确触发限频退避。
+        if (parseFailed && ![429, 401, 403].includes(response.statusCode)) {
+          return reject(new TushareRequestError('INVALID_RESPONSE', 'Tushare 返回了无法解析的 JSON', { apiName, statusCode: response.statusCode }));
+        }
         if (response.statusCode !== 200 || !payload || payload.code !== 0) {
-          const error = classifyUpstreamError(payload, response.statusCode, apiName);
+          const effectivePayload = payload || { msg: String(responseBody || '').replace(/\s+/g, ' ').trim().slice(0, 120) || `Tushare HTTP ${response.statusCode}` };
+          const error = classifyUpstreamError(effectivePayload, response.statusCode, apiName);
           if (error.errorType === 'rate_limit') {
             const circuit = await openExternalCircuit(guardSource, error.message, {
               // 上游日额度属于当前接口；本系统总预算由 externalCallGuard 单独写入 Token 级 '*'.

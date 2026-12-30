@@ -50,17 +50,25 @@ async function readSlotRequestPayload(slotId) {
 }
 
 async function insert_ops_job_schedule_slots(params, client = pool) {
+  // 禁止不同执行模式（例如 nav_snapshot 的 core 与 reconcile）在同一计划时刻静默互相覆盖。
   return client.query(`INSERT INTO ops.job_schedule_slots(job_code, scheduled_for, business_date, trigger_type, next_attempt_at,request_payload)
      VALUES ($1,$2,$3,$4,$2,$5::jsonb)
      ON CONFLICT(job_code, scheduled_for) DO UPDATE SET
        request_payload=CASE
+         WHEN COALESCE(ops.job_schedule_slots.request_payload->>'mode','core') <> COALESCE(EXCLUDED.request_payload->>'mode','core')
+           THEN ops.job_schedule_slots.request_payload
          WHEN ops.job_schedule_slots.trigger_type IN ('manual_retry','auto_retry')
               AND ops.job_schedule_slots.status IN ('pending','running','failed','waiting_external')
            THEN ops.job_schedule_slots.request_payload
          ELSE EXCLUDED.request_payload
        END,
-       updated_at=now()
-     RETURNING *, updated_at::text AS updated_at_exact`, params);
+       updated_at=CASE
+         WHEN COALESCE(ops.job_schedule_slots.request_payload->>'mode','core') <> COALESCE(EXCLUDED.request_payload->>'mode','core')
+           THEN ops.job_schedule_slots.updated_at
+         ELSE now()
+       END
+     RETURNING *, updated_at::text AS updated_at_exact,
+       (COALESCE(request_payload->>'mode','core') <> COALESCE($5::jsonb->>'mode','core')) AS mode_conflict`, params);
 }
 
 // 定时任务改点只撤销未结束的同日自动旧槽；运行中及手动补跑保留。

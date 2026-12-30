@@ -209,6 +209,67 @@
     });
   };
 
+  function formatShortHolidayDate(isoDate) {
+    var parts = String(isoDate || '').split('-');
+    if (parts.length !== 3) return String(isoDate || '');
+    return Number(parts[1]) + '月' + Number(parts[2]) + '日';
+  }
+
+  function renderUpcomingHolidays(holidays) {
+    var host = document.getElementById('home-mvi-holidays');
+    if (!host) return;
+    if (!holidays || !holidays.hasNotice) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    var summaries = [];
+    if (holidays.cn && holidays.cn.summary) summaries.push(holidays.cn.summary);
+    if (holidays.hk && holidays.hk.summary) summaries.push(holidays.hk.summary);
+    if (!summaries.length) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    var details = [];
+    (holidays.schedule || []).forEach(function (ev) {
+      if (ev.kind === 'closed_range') {
+        var span = ev.startDate === ev.endDate
+          ? formatShortHolidayDate(ev.startDate)
+          : (formatShortHolidayDate(ev.startDate) + '至' + formatShortHolidayDate(ev.endDate));
+        details.push('<li><strong>' + esc(ev.label) + '</strong>：' + esc(span) + '休市' + (ev.reopenDate ? ('，' + esc(formatShortHolidayDate(ev.reopenDate)) + '恢复开市') : '') + '</li>');
+      } else if (ev.kind === 'half_day') {
+        details.push('<li><strong>' + esc(ev.label) + '</strong>：' + esc(formatShortHolidayDate(ev.date)) + '半日市' + (ev.closeTime ? ('（' + esc(ev.closeTime) + '收市）') : '') + '</li>');
+      }
+    });
+    if ((holidays.cn && holidays.cn.calendarMissing) || (holidays.hk && holidays.hk.calendarMissing)) {
+      var missingLabels = [];
+      if (holidays.cn && holidays.cn.calendarMissing) missingLabels.push('A 股');
+      if (holidays.hk && holidays.hk.calendarMissing) missingLabels.push('港股');
+      details.push('<li><strong>' + esc(missingLabels.join('、')) + '</strong>：部分交易日历待更新，请以交易所公告为准</li>');
+    }
+    var summaryHtml = summaries.map(function (s) { return '<span class="mvi-holidays-text">' + esc(s) + '</span>'; }).join('<span class="mvi-holidays-sep" aria-hidden="true">｜</span>');
+    var detailId = 'home-mvi-holidays-detail';
+    host.hidden = false;
+    host.innerHTML =
+      '<div class="mvi-holidays-row">' +
+        '<span class="mvi-holidays-label">近期休市</span>' +
+        summaryHtml +
+        (details.length ? '<button type="button" class="mvi-holidays-toggle" id="home-mvi-holidays-toggle" aria-expanded="false" aria-controls="' + detailId + '">查看日历</button>' : '') +
+      '</div>' +
+      (details.length ? '<div class="mvi-holidays-detail" id="' + detailId + '" hidden><ul class="mvi-holidays-detail-list">' + details.join('') + '</ul></div>' : '');
+    var toggle = document.getElementById('home-mvi-holidays-toggle');
+    var panel = document.getElementById(detailId);
+    if (toggle && panel) {
+      toggle.onclick = function () {
+        var expanded = toggle.getAttribute('aria-expanded') === 'true';
+        toggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+        toggle.textContent = expanded ? '查看日历' : '收起日历';
+        panel.hidden = expanded;
+      };
+    }
+  }
+
   function formatCompactQuoteTime(displayTime) {
     if (!displayTime) return '';
     var s = String(displayTime);
@@ -232,6 +293,7 @@
       var lastTimeEl = document.getElementById(id);
       if (lastTimeEl) lastTimeEl.textContent = timeLabel;
     });
+    renderUpcomingHolidays(overview.upcomingHolidays || null);
     if (!asOfDate) {
       window.mviSetStatus('常见指数尚未完成首次数据回填，请先运行同步或回填脚本。');
     } else {

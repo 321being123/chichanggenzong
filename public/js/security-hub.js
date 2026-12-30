@@ -261,7 +261,7 @@
         // conversion_premium_pct 已是百分数：直显，不得再乘 100
         + '<td>' + fmtPctPoints(b.conversion_premium_pct) + '</td>'
         + '<td>' + fmtNum(b.double_low, 2) + '</td>'
-        + '<td>' + fmtNum(b.remain_size, 2) + '亿</td>'
+        + '<td>' + (b.remain_size == null || !Number.isFinite(Number(b.remain_size)) ? '—' : fmtNum(b.remain_size, 2) + '亿') + '</td>'
         + '<td>' + esc(b.safety || '未评级') + '</td>'
         + '<td>' + esc(callTxt) + '</td>'
         + '<td>' + esc(revTxt) + '</td>'

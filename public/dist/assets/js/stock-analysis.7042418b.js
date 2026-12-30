@@ -255,6 +255,9 @@ function stockAnalysisRender(d) {
   var returnTags = [];
   if (isHk && v.return_start_mode === 'range') returnTags.push({ text: '区间年化', kind: 'note', help: returnNote });
   var controllerTags = (controller.name && controller.type) ? [{ text: controller.type, kind: 'note' }] : [];
+  var controllerNote = controller.name
+    ? [controller.type || '类型待核实', controller.source ? '来源：' + controller.source : '', (controller.updated_at || d.refreshed_at) ? '更新：' + stockAnalysisDate(controller.updated_at || d.refreshed_at) : ''].filter(Boolean).join(' · ')
+    : '暂无可靠实际控制人数据（待核实或上游未披露）';
   var reportText = (stockAnalysisDate(report.end_date) + ' ' + (report.type || '')).trim();
   var forecastTags = (forecast && forecast.end_date) ? [{ text: stockAnalysisDate(forecast.end_date), kind: 'note', help: forecastNote }] : [];
   var marketCapTags = [];
@@ -263,7 +266,7 @@ function stockAnalysisRender(d) {
     infoGroup('公司资料',[
       infoItem('所属行业', industryLabel, '行业体系与级别以数据源为准'),
       infoItem('上市日期', stockAnalysisDate(d.list_date), '年-月-日'),
-      infoItem('实际控制人', controller.name || '待核实', controller.name ? (controller.type || '类型待核实') : '暂无可靠数据', { tags: controllerTags })
+      infoItem('实际控制人', controller.name || '待核实', controllerNote, { tags: controllerTags })
     ].concat(isHk ? [
       infoItem('交易币种', display.currency_label || stockAnalysisCurrencyLabel(display.currency) || '--', '金额卡片与图表按交易币种展示'),
       infoItem('财报币种', display.report_currency_label || stockAnalysisCurrencyLabel(display.report_currency) || '--', '利润/净资产原币；跨币种比值按已落库汇率折算')

@@ -675,6 +675,28 @@ function getExternalCallStats() {
   return { total, sources, endpoints };
 }
 
+async function loadExpiredOpenCircuits(limit = 10, providedClient = null) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
+  const queryable = providedClient || getPool();
+  const { rows } = await queryable.query(
+    `SELECT source, api_name, token_fingerprint, state, recover_at,
+            probe_in_flight, probe_lease_until, error_code, error_type,
+            consecutive_rate_limit_count, last_success_at, updated_at
+       FROM ops.external_circuits
+      WHERE state='open'
+        AND recover_at IS NOT NULL
+        AND recover_at <= now()
+        AND (
+          NOT probe_in_flight
+          OR COALESCE(probe_lease_until, COALESCE(updated_at, opened_at) + interval '5 minutes') < now()
+        )
+      ORDER BY recover_at ASC
+      LIMIT $1`,
+    [safeLimit]
+  );
+  return rows;
+}
+
 module.exports = {
   ExternalCallGuardError,
   tokenFingerprint,
@@ -689,6 +711,7 @@ module.exports = {
   releaseExternalCallSlot,
   invalidateExternalCircuits,
   getExternalCircuitStatuses,
+  loadExpiredOpenCircuits,
   resetExternalCallGuard,
   resetExternalCallGuardPersistence,
   getExternalCallStats,

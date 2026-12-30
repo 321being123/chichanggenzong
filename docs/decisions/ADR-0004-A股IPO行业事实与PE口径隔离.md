@@ -307,3 +307,5 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 > 2026-12-29 路由核对（分支 `docs/perf-once-20261228`，未部署）：`jobDefinitions.js` 仅在 `nav_snapshot` 新增夜间只读对账模式 `mode: 'reconcile'`，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。
 
 > 2026-12-30 路由核对（第一轮验收整改 `integrate/0.9.7.4-all`）：`jobOrchestrator.js` 仅在 `runDueSlots` 隔离 `syncScheduleSlots` 异常避免阻断到期派发，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。
+
+> 2026-12-30 路由核对（线上反馈与告警审核整改 `fix/prod-review-20261230`）：`jobOrchestrator.js` 仅在 `runDueSlots` 接入过期临时熔断主动恢复探测 `circuitRecoveryProbe.probeExpiredCircuits`，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。

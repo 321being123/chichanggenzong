@@ -428,6 +428,7 @@ async function listAlertPage(params, client = pool) {
   return client.query(
     `WITH candidate AS (
        SELECT a.*, s.business_date::text AS business_date,
+              s.status AS slot_status, s.next_attempt_at AS slot_next_attempt_at,
               CASE
                 WHEN a.scope_type IN ('source_endpoint','dataset') THEN concat_ws('|', a.scope_type, a.scope_key,
                   COALESCE(s.business_date::text, ''), CASE WHEN a.alert_type='failure_warning' THEN 'failure' ELSE a.alert_type END)
@@ -435,7 +436,7 @@ async function listAlertPage(params, client = pool) {
                   COALESCE(s.business_date::text, ''), CASE WHEN a.alert_type='failure_warning' THEN 'failure' ELSE a.alert_type END)
               END AS root_cause_group_key
          FROM ops.alert_notifications a
-         LEFT JOIN (SELECT slot_id, business_date FROM ops.job_schedule_slots) s ON s.slot_id=a.slot_id
+         LEFT JOIN (SELECT slot_id, business_date, status, next_attempt_at FROM ops.job_schedule_slots) s ON s.slot_id=a.slot_id
         WHERE ($1::boolean = false OR (${activeWhere}))
           AND ($2::text IS NULL OR a.status=$2)
           AND ($3::boolean = false OR a.status IN ('resolved','acknowledged'))
@@ -447,7 +448,8 @@ async function listAlertPage(params, client = pool) {
               JSONB_AGG(JSONB_BUILD_OBJECT(
                 'alertId', alert_id, 'alertKey', alert_key, 'alertType', alert_type,
                 'severity', severity, 'status', status, 'jobCode', job_code,
-                'slotId', slot_id, 'scopeType', scope_type, 'scopeKey', scope_key,
+                'slotId', slot_id, 'slotStatus', slot_status, 'slotNextAttemptAt', slot_next_attempt_at,
+                'scopeType', scope_type, 'scopeKey', scope_key,
                 'businessDate', business_date, 'subject', subject, 'summary', summary,
                 'lastSeenAt', last_seen_at
               ) ORDER BY last_seen_at DESC, alert_id DESC) AS group_items

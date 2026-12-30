@@ -182,21 +182,23 @@ function renderHomeBondCycle(payload) {
   }
   svg.push('<path class="home-cycle-path" stroke="'+th.chart1+'" d="'+homeCyclePath(rows,'composite_value',xAt,yComposite)+'"/>');
   svg.push('<path class="home-cycle-path" stroke="'+th.chart5+'" d="'+homeCyclePath(rows,'rolling_percentile',xAt,yPercentile)+'"/>');
-  if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
-    var compExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+  if (window.ChartInteraction && ChartInteraction.renderSvgExtremaLabels) {
+    var compPts = rows.map(function(row, index) {
       var raw = row.composite_value;
       if (raw === null || raw === undefined || raw === '') return null;
       var v = Number(raw);
       return Number.isFinite(v) ? { x: xAt(index), y: yComposite(v), value: v, index: index } : null;
-    }));
-    if (compExt) svg.push(ChartInteraction.renderSvgExtremaLabels(compExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart1, colorMin: th.chart1, digits: 2 }));
-    var pctExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+    });
+    var pctPts = rows.map(function(row, index) {
       var raw = row.rolling_percentile;
       if (raw === null || raw === undefined || raw === '') return null;
       var v = Number(raw);
       return Number.isFinite(v) ? { x: xAt(index), y: yPercentile(v), value: v, index: index } : null;
-    }));
-    if (pctExt) svg.push(ChartInteraction.renderSvgExtremaLabels(pctExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart5, colorMin: th.chart5, digits: 1, suffix: '%' }));
+    });
+    svg.push(ChartInteraction.renderSvgExtremaLabels([
+      { pts: compPts, color: th.chart1, options: { digits: 2 } },
+      { pts: pctPts, color: th.chart5, options: { digits: 1, suffix: '%' } }
+    ], { left: L, right: W - R, top: T, bottom: T + plotH }, {}));
   }
   svg.push(homeCycleAxisLabels(rows,xAt,H));
   svg.push('<rect class="home-cycle-hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+plotH+'"/>');
@@ -282,7 +284,7 @@ function renderHomeMarketCycle(payload) {
   homeBindCycleTooltip(root, rows, L, R, W, function(row) {
     var detail = '<strong>'+escapeHtml(String(row.date).slice(0,10))+'</strong><br>'+escapeHtml(meta.title)+'：'+homeCycleNumber(row.value,2)+meta.suffix;
     if (metric === 'graham') detail += '<br>指数 PE：'+homeCycleNumber(row.pe,2)+'倍';
-    else if (metric === 'm2_market_cap') detail += '<br>M2：'+homeCycleNumber(row.m2_100m_yuan,2)+'亿元<br>A股总市值：'+homeCycleNumber(row.total_market_cap_100m_yuan,2)+'亿元';
+    else if (metric === 'm2_market_cap') detail += '<br>M2：'+(row.m2_100m_yuan==null||!Number.isFinite(Number(row.m2_100m_yuan))?'—':homeCycleNumber(row.m2_100m_yuan,2)+'亿元')+'<br>A股总市值：'+(row.total_market_cap_100m_yuan==null||!Number.isFinite(Number(row.total_market_cap_100m_yuan))?'—':homeCycleNumber(row.total_market_cap_100m_yuan,2)+'亿元');
     else detail += '<br>指数点位：'+homeCycleNumber(row.close,2);
     return detail;
   });

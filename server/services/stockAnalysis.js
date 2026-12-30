@@ -9,7 +9,7 @@ const {
 const { persistCollectedData, saveCollectedEvents, saveAnalysisResults } = require('./financialDataArchitecture');
 const { statementApiFields } = require('./stockStatements');
 const { evaluateStockFreshness, isoDateSafe, STOCK_FORMULA_VERSION } = require('./analysisFreshness');
-const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess } = require('./datasetCursors');
+const { datasetScope, getDatasetCursors, isDatasetFresh, markDatasetSuccess, markDatasetFailure } = require('./datasetCursors');
 const { resolveProviderCode } = require('./securityIdentity');
 const { readActualControllers } = require('../dataAccess/marketDatasets');
 const CoreDate = require('../../public/shared/core-date.js');
@@ -376,9 +376,14 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
     // 个股联网刷新：批次记录要能追到发起者（INC-0054 第一阶段第 3 条）。
     collection_context: { caller: 'stock_analysis_refresh', callerMode: 'stock_analysis' },
   },{income,balance,cashflow,indicators,dividends,forecasts,daily,basics,factors,valuationIssues:repairedBasics.issues});
-  // 本轮真正拉过的低频数据组推进游标，下一轮才能按 TTL 跳过
+  // 本轮真正拉过的低频数据组推进游标，下一轮才能按 TTL 跳过；
+  // actual_controller 为空时不能伪造“资料完整”水位，否则会连续 7 天跳过补齐。
   const fetchedDatasets = GATED_STOCK_DATASETS.filter(code => !skippedDatasets.includes(code));
   for (const dataset of fetchedDatasets) {
+    if (dataset === 'stock_controller' && !(actualController && String(actualController.name || '').trim())) {
+      await markDatasetFailure(stockScope, dataset, 'actual_controller_empty_or_unavailable');
+      continue;
+    }
     await markDatasetSuccess(stockScope, dataset, { lastSuccessDate: isoDate(new Date()) });
   }
   await refreshEvents(tsCode, today);

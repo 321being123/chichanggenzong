@@ -279,13 +279,37 @@ async function fetchQuotesByCodes(codes, options = {}) {
     else stockCodes.push(c);
   });
   const liveBondCodes = options.force === true ? bondCodes : [];
-  const [names, daily, tencent, cachedBonds] = await Promise.all([
-    stockCodes.length ? ensureTsNames().catch(() => new Map()) : Promise.resolve(new Map()),
-    stockCodes.length ? ensureTsDaily().catch(() => new Map()) : Promise.resolve(new Map()),
+  const caller = String(options.caller || 'market.fetchQuotesByCodes').slice(0, 64);
+  const [tencent, cachedBonds] = await Promise.all([
     fetchQuotes(stockCodes.concat(fundCodes, liveBondCodes, hkCodes), options).catch(() => new Map()),
     readCachedBondQuotes(bondCodes).catch(() => new Map()),
   ]);
+  // 优先复用实时接口返回的名称与价格；仅在存在缺失时才经统一 single-flight 补充 Tushare 主档/日线，
+  // 避免正常行情刷新无谓触发额外外部调用。
+  const missingNameStocks = stockCodes.filter(c => {
+    const q = pickMatchedQuote(tencent, c, toTsCode(c));
+    return !q || !String(q.name || '').trim();
+  });
+  const missingPriceStocks = stockCodes.filter(c => {
+    const q = pickMatchedQuote(tencent, c, toTsCode(c));
+    return !q || q.price == null || !Number.isFinite(Number(q.price));
+  });
   const today = todayCN();
+  if (missingNameStocks.length || missingPriceStocks.length) {
+    console.info(JSON.stringify({
+      event: 'quote_fallback',
+      caller,
+      market: 'CN',
+      tradeDate: today,
+      missingNameCount: missingNameStocks.length,
+      missingPriceCount: missingPriceStocks.length,
+      reason: missingPriceStocks.length ? 'realtime_price_missing' : 'realtime_name_missing',
+    }));
+  }
+  const [names, daily] = await Promise.all([
+    missingNameStocks.length ? ensureTsNames().catch(() => new Map()) : Promise.resolve(new Map()),
+    missingPriceStocks.length ? ensureTsDaily().catch(() => new Map()) : Promise.resolve(new Map()),
+  ]);
   stockCodes.forEach(c => {
     const ts = toTsCode(c);
     const d = daily.get(ts);

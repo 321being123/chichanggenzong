@@ -48,6 +48,9 @@ const JOB_LABELS = {
   manual_backfill: '手动补漏收盘数据',
   manual_holiday_sync: '手动核对休市日历',
   worker_health: '后台任务进程健康监控',
+  'external_api:tushare': 'Tushare 外部数据源',
+  'external_api:tushare_backup': 'Tushare 备用数据源',
+  'external_api:lixinger_official': '理杏仁外部数据源',
 };
 const JOB_FIELD_LABELS = {
   reason: '执行原因', executable: '执行程序', retryOf: '关联重试', ok: '执行结果', source: '数据来源', bootstrap: '是否首次初始化',
@@ -118,6 +121,10 @@ const JOB_REASON_CODE_LABELS = {
   not_registered: '数据集未登记', partition_key_required: '缺少分区键', dynamic_signal_degraded: '动态信号降级',
   empty_or_no_date: '数据为空或缺少日期', slot_not_running: '任务槽位未运行', batch_not_running: '批次未运行',
   stale: '数据已过期', exhausted: '已达最大尝试次数', validated: '校验通过', permission_denied: '权限不足',
+  bond_redemption_events: '可转债强赎事件', bond_announcements: '可转债公告分发',
+  DOCUMENT_CACHE_MISS: '公告附件缓存缺失', DATASET_INCOMPLETE: '数据集未完整发布',
+  daily: 'A股日线行情', stock_basic: 'A股股票主档',
+  external_api_interface_failover: '外部数据源主备切换', external_api_switch: '外部数据源模式切换',
 };
 const JOB_VALUE_LABELS = {
   scheduled: '定时执行', startup_catchup: '启动补跑', manual_retry: '人工补跑', auto_retry: '自动重试', locked: '已有同类任务运行', already_running: '已有同类任务运行',
@@ -209,6 +216,13 @@ function jobLabel(job) {
   if (!job) return '—';
   if (JOB_LABELS[job]) return JOB_LABELS[job];
   if (job.indexOf('market_close:') === 0) return job.slice('market_close:'.length) + '收盘数据';
+  if (job.indexOf('external_api:') === 0) {
+    const provider = job.slice('external_api:'.length);
+    if (provider === 'tushare') return 'Tushare 外部数据源';
+    if (provider === 'tushare_backup') return 'Tushare 备用数据源';
+    if (provider.indexOf('lixinger') === 0) return '理杏仁外部数据源';
+    return '外部数据源（' + provider + '）';
+  }
   // 未登记中文名时显示原始任务代码，避免用「其他后台任务」掩盖真实身份
   return job;
 }
@@ -278,6 +292,9 @@ const JOB_TEXT_CODE_LABELS = {
   stage_completed_kind: '阶段结果',
   publish_dataset_codes: '本次更新的数据',
   stock_selection_daily_cn: 'A股每日选股结果', stock_selection_daily_hk: '港股每日选股结果',
+  bond_redemption_events: '可转债强赎事件', bond_announcements: '可转债公告分发',
+  DOCUMENT_CACHE_MISS: '公告附件缓存缺失', DATASET_INCOMPLETE: '数据集未完整发布',
+  'external_api:tushare': 'Tushare 外部数据源', 'external_api:lixinger_official': '理杏仁外部数据源',
   stock_selection_weekly_cn: 'A股每周选股结果', stock_selection_weekly_hk: '港股每周选股结果',
   repoDailyRates: '逆回购日利率', analysis_inputs: '可转债资料输入',
   prediction_ready: '上市前预测准备',
@@ -747,14 +764,24 @@ function jobSlotStatusTag(status, late, waiting) {
 function renderGroupedAlertSummary(alert) {
   const items = Array.isArray(alert.group_items) ? alert.group_items : [];
   const count = Number(alert.group_count || items.length || 1);
-  if (count <= 1 && items.length <= 1) return escapeHtml(jobDisplayText(alert.summary || alert.subject || '', 300));
+  const slotStatus = String(alert.slot_status || '').trim();
+  const statusHint = slotStatus === 'blocked'
+    ? '<span class="tag tag-over">当前已阻塞</span> '
+    : (slotStatus === 'succeeded' ? '<span class="tag tag-ok">原任务已成功</span> ' : '');
+  const rawSummary = alert.raw_summary && alert.raw_summary !== alert.summary ? String(alert.raw_summary) : '';
+  const rawFold = rawSummary
+    ? '<details class="job-result-raw job-error-raw"><summary>查看技术详情</summary><pre>' + escapeHtml(rawSummary) + '</pre></details>'
+    : '';
+  if (count <= 1 && items.length <= 1) {
+    return statusHint + escapeHtml(jobDisplayText(alert.summary || alert.subject || '', 300)) + rawFold;
+  }
   const detailItems = (items.length ? items : [alert]).map(function (item) {
     const scope = [item.scopeType || item.scope_type, item.businessDate || item.business_date].filter(Boolean).join(' / ');
     const text = jobDisplayText(item.summary || item.subject || '', 500);
     return '<li>' + escapeHtml((scope ? scope + '：' : '') + text) + '</li>';
   }).join('');
-  return '<div>' + escapeHtml(jobDisplayText(alert.summary || alert.subject || '', 300)) +
-    '</div><details class="job-alert-group"><summary>归并 ' + count + ' 条告警，展开明细</summary><ul>' + detailItems + '</ul></details>';
+  return '<div>' + statusHint + escapeHtml(jobDisplayText(alert.summary || alert.subject || '', 300)) +
+    '</div>' + rawFold + '<details class="job-alert-group"><summary>归并 ' + count + ' 条告警，展开明细</summary><ul>' + detailItems + '</ul></details>';
 }
 
 function switchJobsTab(tab) {

@@ -2440,5 +2440,34 @@ input[type="search"] {
 .data-status-details summary { cursor: pointer; color: var(--primary); min-height: 24px; }
 .data-status-meta { margin-top: 6px; padding: 8px; border-radius: var(--r-md); background: var(--bg-surface); border: 1px solid var(--border-default); line-height: 1.5; }
 
+/* 全局悬浮「提交反馈」入口：随主样式常驻加载，避免懒加载 feedback.css 前刷新页面按钮消失（#336） */
+.fb-fab {
+  position: fixed; left: 0; top: 50%; transform: translateY(-50%);
+  z-index: 990; writing-mode: vertical-rl;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 10px 4px;
+  border: 1px solid var(--border-strong); border-left: none;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--bg-surface); color: var(--primary-text);
+  font-family: var(--font-sans); font-size: var(--fs-xs); font-weight: 600;
+  line-height: 1.15; letter-spacing: 0.1em; cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.fb-fab:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary-soft-border);
+  color: var(--primary-hover);
+  box-shadow: var(--shadow-md);
+}
+.fb-fab:focus-visible {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
+@media (max-width: 760px) {
+  .fb-fab { display: none !important; }
+}
+
 /* 置于共享样式末尾：兼顾真实浏览器 !important 与 JSDOM cssstyle 源码顺序覆盖规则 */
 :root [hidden], [hidden] { display: none !important; }

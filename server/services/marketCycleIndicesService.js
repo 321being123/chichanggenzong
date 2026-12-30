@@ -71,6 +71,121 @@ function pickQuoteForIndex(quoteMap, meta) {
 // marketState.getCurrentMarketStates() 返回 { businessDate, time, markets: { CN, HK } }；
 // 这里统一拆成按市场取值的 { CN, HK }。直接读 states.CN 会永远拿到 undefined，
 // 使「当日已开盘」判定恒为 false、实时行情链路完全不触发（INC：0.9.6.22 常见指数不实时）。
+function addDaysIso(isoDate, offset) {
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offset));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatShortCnDate(isoDate) {
+  const [, m, d] = String(isoDate).split('-').map(Number);
+  return `${m}月${d}日`;
+}
+
+function isWeekendIso(isoDate) {
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return day === 0 || day === 6;
+}
+
+function formatHolidayMarketSummary(label, marketData) {
+  if (!marketData) return null;
+  if (marketData.calendarMissing && !marketData.events.length) {
+    return `${label} 日历待更新`;
+  }
+  if (!marketData.events.length) return null;
+  const parts = [];
+  for (const ev of marketData.events.slice(0, 2)) {
+    if (ev.kind === 'closed_range') {
+      const dateText = ev.startDate === ev.endDate
+        ? formatShortCnDate(ev.startDate)
+        : `${formatShortCnDate(ev.startDate)}至${formatShortCnDate(ev.endDate)}`;
+      parts.push(`${dateText}休市${ev.reopenDate ? `，${formatShortCnDate(ev.reopenDate)}开市` : ''}`);
+    } else if (ev.kind === 'half_day') {
+      parts.push(`${formatShortCnDate(ev.date)}半日市`);
+    }
+  }
+  if (marketData.calendarMissing) parts.push('部分日历待更新');
+  return parts.length ? `${label} ${parts.join('，')}` : null;
+}
+
+async function buildUpcomingHolidayNotice({
+  today = CoreDate.todayInZone('Asia/Shanghai'),
+  days = 14,
+  getMarketStateFn = marketState.getMarketState,
+} = {}) {
+  const safeDays = Math.min(Math.max(Number(days) || 14, 1), 45);
+  const dates = [];
+  for (let i = 0; i < safeDays; i += 1) dates.push(addDaysIso(today, i));
+  const checkMarket = async (market) => {
+    const rawDays = [];
+    let calendarMissing = false;
+    for (const date of dates) {
+      let state = null;
+      try {
+        state = await getMarketStateFn({ market, businessDate: date, time: '10:00' });
+      } catch (_) {
+        state = null;
+      }
+      const status = state && state.status ? state.status : 'unknown';
+      const sessionType = state && state.sessionType ? state.sessionType : null;
+      const weekend = isWeekendIso(date);
+      if (status === 'unknown' && !weekend) calendarMissing = true;
+      rawDays.push({ date, status, sessionType, weekend, closeTime: (state && state.closeTime) || null });
+    }
+    const events = [];
+    let i = 0;
+    while (i < rawDays.length) {
+      const cur = rawDays[i];
+      if (cur.status === 'closed' && !cur.weekend) {
+        let endIdx = i;
+        // 连续假期跨周末合并为同一段
+        while (endIdx + 1 < rawDays.length && rawDays[endIdx + 1].status === 'closed') {
+          endIdx += 1;
+        }
+        const reopenIdx = rawDays.findIndex((item, idx) => idx > endIdx && item.status === 'open');
+        const reopenDate = reopenIdx >= 0 ? rawDays[reopenIdx].date : null;
+        events.push({
+          kind: 'closed_range',
+          startDate: cur.date,
+          endDate: rawDays[endIdx].date,
+          reopenDate,
+        });
+        i = endIdx + 1;
+        continue;
+      }
+      if (cur.status === 'open' && cur.sessionType === 'half_day') {
+        events.push({
+          kind: 'half_day',
+          date: cur.date,
+          closeTime: cur.closeTime || (market === 'HK' ? '12:10' : null),
+        });
+      }
+      i += 1;
+    }
+    const label = market === 'HK' ? '港股' : 'A 股';
+    const data = { market, label, calendarMissing, events };
+    data.summary = formatHolidayMarketSummary(label, data);
+    return data;
+  };
+  const [cn, hk] = await Promise.all([checkMarket('CN'), checkMarket('HK')]);
+  const hasNotice = Boolean(cn.summary || hk.summary);
+  const schedule = [];
+  for (const m of [cn, hk]) {
+    for (const ev of m.events) {
+      schedule.push({ market: m.market, label: m.label, ...ev });
+    }
+  }
+  return {
+    today,
+    windowDays: safeDays,
+    hasNotice,
+    cn,
+    hk,
+    schedule,
+  };
+}
+
 function normalizeMarketStates(raw) {
   const markets = raw && raw.markets && typeof raw.markets === 'object' ? raw.markets : (raw || {});
   return {
@@ -337,6 +452,7 @@ async function getIndicesOverview(options = {}) {
   const latestDates = indices.map(i => i.latestDate).filter(Boolean).sort();
   const asOfDate = latestDates.at(-1) || null;
   const cooldownMs = Math.max(0, MANUAL_REFRESH_COOLDOWN_MS - (Date.now() - _lastManualRefreshAt));
+  const upcomingHolidays = await buildUpcomingHolidayNotice().catch(() => null);
   return {
     asOfDate,
     hasRealtime,
@@ -344,6 +460,7 @@ async function getIndicesOverview(options = {}) {
     realtimeTtlMinutes: Math.round(getIndexRealtimeTtlMs() / 60000),
     marketOpen: isMarketOpenedToday(states.CN) || isMarketOpenedToday(states.HK),
     refreshCooldownRemainingSec: Math.ceil(cooldownMs / 1000),
+    upcomingHolidays,
     indices,
   };
 }
@@ -432,6 +549,7 @@ module.exports = {
   getIndicesOverview,
   refreshIndicesRealtime,
   getIndexHistory,
+  buildUpcomingHolidayNotice,
   isMarketOpenedToday,
   normalizeMarketStates,
   formatDateTimeCN,

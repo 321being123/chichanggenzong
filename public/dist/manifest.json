@@ -1,5 +1,5 @@
 {
-  "version": "0.9.7.2",
+  "version": "0.9.7.3",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/admin-shell.css": "/dist/assets/css/admin-shell.94879a98.css",
@@ -38,7 +38,7 @@
     "/js/api/earnings-history-api.js": "/dist/assets/js/api/earnings-history-api.3616eda5.js",
     "/js/api/holdings-quote-api.js": "/dist/assets/js/api/holdings-quote-api.27fd93f3.js",
     "/js/api/stock-analysis-api.js": "/dist/assets/js/api/stock-analysis-api.45d9e136.js",
-    "/js/api/stock-selection-api.js": "/dist/assets/js/api/stock-selection-api.17198d5a.js",
+    "/js/api/stock-selection-api.js": "/dist/assets/js/api/stock-selection-api.89311daa.js",
     "/js/api/trade-ledger-api.js": "/dist/assets/js/api/trade-ledger-api.9217c508.js",
     "/js/arbitrage.js": "/dist/assets/js/arbitrage.4154ac08.js",
     "/js/bond-analysis.js": "/dist/assets/js/bond-analysis.4d9517d8.js",
@@ -103,7 +103,7 @@
     "/js/stock-analysis-statements.js": "/dist/assets/js/stock-analysis-statements.d2a3b186.js",
     "/js/stock-analysis-valuation-chart.js": "/dist/assets/js/stock-analysis-valuation-chart.2a37778a.js",
     "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.68d84a63.js",
-    "/js/stock-selection.js": "/dist/assets/js/stock-selection.297b1736.js",
+    "/js/stock-selection.js": "/dist/assets/js/stock-selection.0ba4eba2.js",
     "/js/utils.js": "/dist/assets/js/utils.a1f7de7b.js",
     "/js/views/account-bootstrap.js": "/dist/assets/js/views/account-bootstrap.2b6a7b4a.js",
     "/js/views/admin-courses-view.js": "/dist/assets/js/views/admin-courses-view.ba92a8d0.js",

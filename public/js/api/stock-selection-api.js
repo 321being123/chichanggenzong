@@ -17,6 +17,9 @@
     return result.payload || {};
   }
 
+  // 实时筛选前端超时对齐后端默认 SCREEN_WAIT_MS(25s) + SCREEN_STATEMENT_TIMEOUT_MS(15s) + 余量(5s)
+  var SCREEN_TIMEOUT_MS = 45000;
+
   global.StockSelectionApi = {
     getMarkets: function (query) {
       var qs = new URLSearchParams();
@@ -34,13 +37,24 @@
     },
     getRun: function (runId) { return global.siteApi.get(base('/runs/' + runId)).then(jsonOf); },
     // 实时按日筛选（方案 4.6）：必须登录，服务端叠加当前用户个人排除，不落归档。
-    screen: function (body) { return global.siteApi.post(base('/screen'), body || {}).then(jsonOf); },
+    // 提取 signal/timeoutMs 到请求选项，避免把 AbortSignal 序列化进 JSON 正文或沿用 30s 默认超时提前中断。
+    screen: function (body) {
+      var payload = Object.assign({}, body || {});
+      var opts = { timeoutMs: payload.timeoutMs === undefined ? SCREEN_TIMEOUT_MS : payload.timeoutMs };
+      if (payload.signal) opts.signal = payload.signal;
+      delete payload.signal;
+      delete payload.timeoutMs;
+      return global.siteApi.post(base('/screen'), payload, opts).then(jsonOf);
+    },
     getScreenStock: function (code, query) {
       var qs = new URLSearchParams();
+      var opts = { timeoutMs: SCREEN_TIMEOUT_MS };
       Object.keys(query || {}).forEach(function (key) {
+        if (key === 'signal') { if (query[key]) opts.signal = query[key]; return; }
+        if (key === 'timeoutMs') { if (query[key] !== undefined) opts.timeoutMs = query[key]; return; }
         if (query[key] !== undefined && query[key] !== null && query[key] !== '') qs.set(key, query[key]);
       });
-      return global.siteApi.get(base('/screen/stocks/' + encodeURIComponent(code)) + (qs.toString() ? '?' + qs.toString() : '')).then(jsonOf);
+      return global.siteApi.get(base('/screen/stocks/' + encodeURIComponent(code)) + (qs.toString() ? '?' + qs.toString() : ''), opts).then(jsonOf);
     },
     getCandidates: function (runId, query) {
       var qs = new URLSearchParams();

@@ -74,7 +74,7 @@ async function resolveQuarterTarget({ market, quarter }, tx) {
 const {
   SCREEN_PARTITION_DATASETS, realtimeSelectionEnabled, legacySelectionSlotsEnabled,
   screenStatementTimeoutMs, screenMaxConcurrent, screenWaitMs, screenQueryConcurrency,
-  screenLocalWorkMem, screenFunnelEnabled, screenFunnelMinUniverse, screenCacheTtlMs,
+  screenLocalWorkMem, screenFunnelEnabled, screenFunnelMinUniverse, screenIncrementalEnabled, screenCacheTtlMs,
   screenCacheMaxKeys, screenPrewarmEnabled, screenPrewarmIntervalMs,
   screenComputeState, screenDisabledError, acquireScreenComputeSlot, releaseScreenComputeSlot,
   screenCache, screenInflight, pruneScreenCache, readScreenCache, writeScreenCache,
@@ -2705,13 +2705,16 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
     market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
   }));
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
-  const cached = readScreenCache(cacheKey);
-  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null };
+  const cached = readScreenCache(cacheKey, normalizedMarket);
+  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
   if (screenInflight.has(cacheKey)) {
-    const entry = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
+    const shared = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
+    const entry = shared && shared.entry ? shared.entry : shared;
+    const cacheWrite = shared && Object.prototype.hasOwnProperty.call(shared, 'cacheWrite') ? shared.cacheWrite : null;
     return {
       entry, cacheKey, cacheHit: false, singleFlight: true,
       cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,
+      cacheWrite,
     };
   }
   const promise = (async () => {
@@ -2721,16 +2724,20 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
       // 请求级硬中止 + 受控并行只读：每条 SQL 独立套用 READ ONLY 与 statement_timeout，
       // 既不拖垮 Web 进程与连接池，又避免 7 段全市场查询在单连接上串行叠加到 70 秒。
       const readExecutor = createReadOnlyTimeoutExecutor(timeoutMs, { workMem: screenLocalWorkMem() });
-      // 2026-12-29 F-06：若同市场/策略/估值日已有有效基座且仅小范围证券数据变动（全局分区未变），
-      // 走受控增量重算 computeIncrementalSelectionUpdate，范围无法确定时自动回退完整 computeSelection。
+      // 2026-12-29 F-06 + 2026-12-30 P0-02：默认关闭全表 COUNT/SUM 输入签名扫描（SCREEN_INCREMENTAL_ENABLED=0），
+      // 仅在显式开启时查询输入签名并尝试受控增量重算，范围无法确定时自动回退完整 computeSelection。
       let computed = null;
       let usedIncremental = false;
       let incrementalChangedCount = 0;
-      const prevBase = readSelectionBaseCache(normalizedMarket, resolvedStrategy, date);
+      const incrementalEnabled = screenIncrementalEnabled();
+      const prevBase = incrementalEnabled ? readSelectionBaseCache(normalizedMarket, resolvedStrategy, date) : null;
       let inputSignatureBefore = null;
-      if (typeof repo.loadSelectionInputSignature === 'function') {
+      if (incrementalEnabled && typeof repo.loadSelectionInputSignature === 'function') {
         try {
-          inputSignatureBefore = await repo.loadSelectionInputSignature({ market: normalizedMarket, asOfDate: date }, readExecutor);
+          inputSignatureBefore = await requestTiming.measure(
+            'screen_input_signature',
+            () => repo.loadSelectionInputSignature({ market: normalizedMarket, asOfDate: date }, readExecutor),
+          );
         } catch (_) {
           inputSignatureBefore = null;
         }
@@ -2825,29 +2832,37 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         incremental: usedIncremental,
         changedCount: incrementalChangedCount,
       };
+      let cacheWrite = null;
       if (cacheable) {
-        writeScreenCache(cacheKey, entry);
-        // 只有取得完整 MVCC+回看窗口输入签名时才允许写入增量基座（fail-closed：缺签名绝不当作可增量基座）
-        if (hasCompleteSig(inputSignatureBefore)) {
-          writeSelectionBaseCache(normalizedMarket, resolvedStrategy, date, {
+        cacheWrite = await requestTiming.measure('screen_cache_write', () => writeScreenCache(cacheKey, entry, normalizedMarket));
+        if (cacheWrite && !cacheWrite.stored) {
+          const activeCtx = requestTiming.current();
+          if (activeCtx) {
+            activeCtx.cacheWrite = { stored: false, reason: cacheWrite.reason, bytes: cacheWrite.bytes };
+          }
+        }
+        // 只有开启增量且取得完整 MVCC+回看窗口输入签名时才允许写入增量基座（fail-closed）
+        if (incrementalEnabled && hasCompleteSig(inputSignatureBefore)) {
+          await requestTiming.measure('screen_base_cache_write', () => writeSelectionBaseCache(normalizedMarket, resolvedStrategy, date, {
             watermark,
             computed,
             computedAt: computedAtIso,
             dbTimestamp: inputSignatureBefore.dbNow,
             inputSignature: inputSignatureBefore,
-          });
+          }));
         }
       }
-      return entry;
+      return { entry, cacheWrite };
     } finally {
       release();
     }
   })().finally(() => { screenInflight.delete(cacheKey); });
   screenInflight.set(cacheKey, promise);
-  const entry = await promise;
+  const { entry, cacheWrite } = await promise;
   return {
     entry, cacheKey, cacheHit: false, singleFlight: false,
     cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,
+    cacheWrite,
   };
 }
 
@@ -2986,6 +3001,9 @@ async function screenStocksRealtime(input = {}, options = {}) {
       cacheHit: Boolean(load.cacheHit),
       singleFlight: Boolean(load.singleFlight),
       cacheable: load.cacheable !== false,
+      cacheStored: load.cacheWrite ? Boolean(load.cacheWrite.stored) : (load.cacheHit ? true : null),
+      cacheWriteReason: load.cacheWrite && !load.cacheWrite.stored ? (load.cacheWrite.reason || null) : null,
+      cacheWriteBytes: load.cacheWrite ? (load.cacheWrite.bytes || 0) : null,
       extrasMissCount,
       memberCount: Array.isArray(portfolio.members) ? portfolio.members.length : 0,
       candidateCount: candidateEnvelopes.length,
@@ -3498,15 +3516,18 @@ async function prewarmRealtimeScreenOnce(options = {}) {
             strategyCode,
             waitMs: 1000,
           });
+          let writeRes = load && load.cacheWrite ? load.cacheWrite : null;
           if (load && load.cacheHit && load.cacheKey && load.entry) {
             // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
-            writeScreenCache(load.cacheKey, load.entry);
+            writeRes = writeScreenCache(load.cacheKey, load.entry, market);
           }
+          const rejected = Boolean(writeRes && !writeRes.stored);
           results.push({
             market,
             asOfDate,
             strategyCode,
-            status: load && load.cacheHit ? 'refreshed_ttl' : 'warmed',
+            status: rejected ? 'cache_rejected' : (load && load.cacheHit ? 'refreshed_ttl' : 'warmed'),
+            ...(rejected ? { cacheWriteReason: writeRes.reason || 'unknown', cacheWriteBytes: writeRes.bytes || 0 } : {}),
             elapsedMs: Date.now() - startedAt,
           });
         } catch (error) {
@@ -3661,6 +3682,7 @@ module.exports = {
   screenLocalWorkMem,
   screenFunnelEnabled,
   screenFunnelMinUniverse,
+  screenIncrementalEnabled,
   screenPrewarmEnabled,
   prewarmRealtimeScreenOnce,
   startRealtimeScreenPrewarm,

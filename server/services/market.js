@@ -31,7 +31,7 @@ const { loadInstrumentCache, saveInstrumentCache } = require('../repositories/ma
 // 响应格式化与日期归一放在 services/tushareFormat（零 I/O 的底层工具），这里只转出，
 // 避免数据层为了拿这几个纯函数而反向依赖行情服务（曾因此挡住行情门面的收口）。
 const tushareFormat = require('./tushareFormat');
-const { tsRows, tsDateStr, normDate } = tushareFormat;
+const { tsRows, tsDateStr, normDate, parseStrictFiniteNumber, parseStrictPositiveNumber } = tushareFormat;
 
 // 行情时间统一换算为北京时间日期，供收盘价落库前做事实日期校验。
 function quoteDateCN(value) {
@@ -67,14 +67,19 @@ async function validateDailyPriceBatch(dateStr, prices) {
 }
 
 function normalizeDailyQuoteRow(row) {
-  const close = row && row.close != null ? Number(row.close) : (row && row.price != null ? Number(row.price) : null);
-  const pctChg = row && row.pct_chg != null ? Number(row.pct_chg) : (row && row.change_pct != null ? Number(row.change_pct) : null);
-  let preClose = row && row.pre_close != null ? Number(row.pre_close) : null;
-  if (preClose == null && close != null && pctChg != null && pctChg !== -100) preClose = close / (1 + pctChg / 100);
+  const rawClose = row && row.close != null ? row.close : (row && row.price != null ? row.price : null);
+  const close = parseStrictPositiveNumber(rawClose);
+  const rawPct = row && row.pct_chg != null ? row.pct_chg : (row && row.change_pct != null ? row.change_pct : null);
+  const pctChg = close !== null ? parseStrictFiniteNumber(rawPct) : null;
+  let preClose = close !== null && row && row.pre_close != null ? parseStrictPositiveNumber(row.pre_close) : null;
+  if (preClose === null && close !== null && pctChg !== null && pctChg !== -100) {
+    const derived = close / (1 + pctChg / 100);
+    preClose = Number.isFinite(derived) && derived > 0 ? derived : null;
+  }
   return {
-    close: Number.isFinite(close) ? close : null,
-    pre_close: Number.isFinite(preClose) ? preClose : null,
-    pct_chg: Number.isFinite(pctChg) ? pctChg : null,
+    close,
+    pre_close: preClose,
+    pct_chg: pctChg,
     quote_time: row && row.quote_time ? row.quote_time : tushareTradeTime(row && row.trade_date),
   };
 }
@@ -102,7 +107,16 @@ function tushareTradeTime(tradeDate) {
 
 async function saveDailyCache(rows) {
   try {
-    await repository.saveDailyQuoteCache(rows.map(row => ({ ...row, quote_time: tushareTradeTime(row.trade_date) })));
+    const validRows = (rows || []).reduce((acc, row) => {
+      if (!row || !row.ts_code) return acc;
+      const close = parseStrictPositiveNumber(row.close);
+      if (close === null) return acc;
+      const pctChg = parseStrictFiniteNumber(row.pct_chg);
+      acc.push({ ...row, close, pct_chg: pctChg, quote_time: tushareTradeTime(row.trade_date) });
+      return acc;
+    }, []);
+    if (!validRows.length) return;
+    await repository.saveDailyQuoteCache(validRows);
   } catch (_) {}
 }
 
@@ -172,7 +186,11 @@ function ensureTsDaily() {
       .readStockDailyByDate({ tradeDate: td, fields: 'ts_code,trade_date,close,pre_close,pct_chg' });
     if (!rows.length) return cached.map;
     const map = new Map();
-    rows.forEach(r => { if (r.ts_code) map.set(r.ts_code, normalizeDailyQuoteRow(r)); });
+    rows.forEach(r => {
+      if (!r || !r.ts_code) return;
+      const normalized = normalizeDailyQuoteRow(r);
+      if (normalized.close !== null) map.set(r.ts_code, normalized);
+    });
     await saveDailyCache(rows);
     return map;
   });
@@ -207,8 +225,7 @@ function pickMatchedQuote(quotes, rawCode, tsCode) {
 }
 
 function hasValidPositivePrice(value) {
-  return value != null && typeof value !== 'boolean' && !Array.isArray(value) && value !== ''
-    && Number.isFinite(Number(value)) && Number(value) > 0;
+  return parseStrictPositiveNumber(value) !== null;
 }
 
 function hasValidQuotePrice(quote) {

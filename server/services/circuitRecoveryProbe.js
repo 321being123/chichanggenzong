@@ -15,6 +15,7 @@ const {
   tokenFingerprint,
 } = require('./externalCallGuard');
 const { getProviderRuntime, TUSHARE_TEST_PROBES, readTushareHealth } = require('./externalApiConfig');
+const { parseStrictFiniteNumber, parseStrictPositiveNumber, strictYmd } = require('./tushareFormat');
 const CoreDate = require('../../public/shared/core-date.js');
 
 function recentWeekdayDate(now = new Date()) {
@@ -29,15 +30,11 @@ function recentWeekdayDate(now = new Date()) {
 }
 
 function isStrictPositiveNumber(value) {
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || Array.isArray(value)) return false;
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0;
+  return parseStrictPositiveNumber(value) !== null;
 }
 
 function isStrictFiniteNumber(value) {
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || Array.isArray(value)) return false;
-  const num = Number(value);
-  return Number.isFinite(num);
+  return parseStrictFiniteNumber(value) !== null;
 }
 
 function isNonEmptyText(value) {
@@ -52,49 +49,103 @@ function rowToObject(fields, row) {
 
 function matchesTushareDateRange(obj, params) {
   if (!params || typeof params !== 'object') return true;
-  const dateField = ['trade_date', 'cal_date', 'end_date', 'ann_date', 'ipo_date', 'change_date', 'publish_date']
-    .find(k => Object.prototype.hasOwnProperty.call(obj, k));
-  if (!dateField) return true;
-  const val = String(obj[dateField] || '').replace(/-/g, '').slice(0, 8);
-  if (!/^\d{8}$/.test(val)) return false;
-  if (params.trade_date && val !== String(params.trade_date).replace(/-/g, '').slice(0, 8)) return false;
-  if (params.start_date && val < String(params.start_date).replace(/-/g, '').slice(0, 8)) return false;
-  if (params.end_date && val > String(params.end_date).replace(/-/g, '').slice(0, 8)) return false;
+  // 若请求携带 period（财报接口），end_date 必须存在且严格等于请求期间（防 2019 年报返回 2025 三季报）。
+  if (params.period) {
+    const reqPeriod = strictYmd(params.period);
+    const gotEnd = strictYmd(obj.end_date);
+    if (!reqPeriod || !gotEnd || gotEnd !== reqPeriod) return false;
+  }
+  const dateFields = ['trade_date', 'cal_date', 'end_date', 'ann_date', 'ipo_date', 'change_date', 'publish_date'];
+  // 任一已返回且非空的日期字段都必须合法（禁止 '20200102wrong' 通过）。
+  for (const df of dateFields) {
+    if (Object.prototype.hasOwnProperty.call(obj, df) && obj[df] !== null && obj[df] !== undefined && String(obj[df]).trim() !== '') {
+      if (!strictYmd(obj[df])) return false;
+    }
+  }
+  if (params.trade_date) {
+    const reqTd = strictYmd(params.trade_date);
+    const gotTd = strictYmd(obj.trade_date);
+    if (!reqTd || !gotTd || gotTd !== reqTd) return false;
+  }
+  if (params.end_date && !params.start_date) {
+    const reqEnd = strictYmd(params.end_date);
+    const gotEnd = strictYmd(obj.end_date);
+    if (!reqEnd || !gotEnd || gotEnd !== reqEnd) return false;
+  }
+  if (params.start_date || params.end_date) {
+    const rangeField = ['trade_date', 'cal_date', 'ipo_date', 'end_date'].find(k => Object.prototype.hasOwnProperty.call(obj, k));
+    if (rangeField) {
+      const got = strictYmd(obj[rangeField]);
+      if (!got) return false;
+      if (params.start_date && got < strictYmd(params.start_date)) return false;
+      if (params.end_date && got > strictYmd(params.end_date)) return false;
+    }
+  }
   return true;
 }
 
-function isValidTushareRow(probeApi, obj, params, expectedFields) {
-  if (params && params.ts_code && Object.prototype.hasOwnProperty.call(obj, 'ts_code')) {
+// 全部 25 个已登记 Tushare 探测接口的严格业务证据校验（无宽松 default 放行，F-01）。
+function isValidTushareRow(probeApi, obj, params) {
+  if (params && params.ts_code) {
+    if (!Object.prototype.hasOwnProperty.call(obj, 'ts_code')) return false;
     if (String(obj.ts_code || '').trim().toUpperCase() !== String(params.ts_code).trim().toUpperCase()) return false;
   }
   if (!matchesTushareDateRange(obj, params)) return false;
-  const nonEmptyCount = expectedFields.filter(f => obj[f] !== null && obj[f] !== undefined && String(obj[f]).trim() !== '').length;
-  if (expectedFields.length && nonEmptyCount === 0) return false;
   switch (probeApi) {
+    case 'trade_cal':
+      return strictYmd(obj.cal_date) !== null
+        && obj.is_open !== null && obj.is_open !== undefined
+        && !Array.isArray(obj.is_open) && typeof obj.is_open !== 'boolean'
+        && (String(obj.is_open).trim() === '0' || String(obj.is_open).trim() === '1');
+    case 'stock_basic':
+      return isNonEmptyText(obj.name) && isNonEmptyText(obj.list_status);
     case 'daily':
     case 'index_daily':
     case 'cb_daily':
-    case 'rt_min':
       return isStrictPositiveNumber(obj.close);
+    case 'rt_min':
+      return isNonEmptyText(obj.time) && isStrictPositiveNumber(obj.close);
     case 'adj_factor':
       return isStrictPositiveNumber(obj.adj_factor);
     case 'daily_basic':
-      return isStrictPositiveNumber(obj.total_mv) || isStrictFiniteNumber(obj.pb);
+      return isStrictPositiveNumber(obj.total_mv) && (obj.pb === null || obj.pb === undefined || isStrictFiniteNumber(obj.pb));
+    case 'income':
+    case 'income_vip':
+      return isNonEmptyText(obj.ts_code) && isStrictFiniteNumber(obj.total_revenue) && isStrictFiniteNumber(obj.n_income_attr_p);
+    case 'balancesheet':
+    case 'balancesheet_vip':
+      return isNonEmptyText(obj.ts_code) && isStrictPositiveNumber(obj.total_assets) && isStrictFiniteNumber(obj.total_liab);
+    case 'cashflow':
+    case 'cashflow_vip':
+      return isNonEmptyText(obj.ts_code) && isStrictFiniteNumber(obj.n_cashflow_act);
+    case 'fina_indicator':
+    case 'fina_indicator_vip':
+      return isNonEmptyText(obj.ts_code) && (isStrictFiniteNumber(obj.roe) || isStrictFiniteNumber(obj.roa));
+    case 'forecast':
+      return isNonEmptyText(obj.type);
+    case 'dividend':
+      return isNonEmptyText(obj.div_proc) && (strictYmd(obj.ann_date) !== null || strictYmd(obj.end_date) !== null);
+    case 'new_share':
+      return isNonEmptyText(obj.ts_code) && isNonEmptyText(obj.name) && strictYmd(obj.ipo_date) !== null;
+    case 'cb_basic':
+      return isNonEmptyText(obj.bond_short_name) && isNonEmptyText(obj.stk_code);
     case 'cb_issue':
       return isStrictPositiveNumber(obj.issue_size);
     case 'cb_price_chg':
       return isStrictPositiveNumber(obj.convert_price_initial) || isStrictPositiveNumber(obj.convertprice_aft);
-    case 'trade_cal':
-      return obj.is_open !== null && obj.is_open !== undefined && (String(obj.is_open) === '0' || String(obj.is_open) === '1');
-    case 'stock_basic':
-      return isNonEmptyText(obj.name);
-    case 'cb_basic':
-      return isNonEmptyText(obj.bond_short_name);
-    default: {
-      if (Object.prototype.hasOwnProperty.call(obj, 'close') && !isStrictPositiveNumber(obj.close)) return false;
-      if (Object.prototype.hasOwnProperty.call(obj, 'adj_factor') && !isStrictPositiveNumber(obj.adj_factor)) return false;
-      return expectedFields.length === 0 || nonEmptyCount >= Math.min(2, expectedFields.length);
+    case 'index_member_all':
+      return isNonEmptyText(obj.l1_code) && isNonEmptyText(obj.l1_name)
+        && (!params || !params.is_new || String(obj.is_new || '').trim().toUpperCase() === String(params.is_new).trim().toUpperCase());
+    case 'top10_cb_holders':
+      return isStrictPositiveNumber(obj.holder_rank) && isNonEmptyText(obj.holder_name)
+        && (isStrictPositiveNumber(obj.hold_amount) || isStrictPositiveNumber(obj.hold_ratio));
+    case 'pledge_stat': {
+      const cnt = parseStrictFiniteNumber(obj.pledge_count);
+      return cnt !== null && cnt >= 0
+        && (isStrictPositiveNumber(obj.total_share) || isStrictFiniteNumber(obj.pledge_ratio));
     }
+    default:
+      return false;
   }
 }
 
@@ -230,8 +281,29 @@ const LIXINGER_RECOVERY_PROBES = Object.freeze({
   'hk/company': () => ({ stockCodes: ['00700'] }),
 });
 
-function normalizeBareCode(code) {
-  return String(code || '').trim().toUpperCase().replace(/\.(SH|SZ|BJ|HK)$/, '');
+function matchesLixingerCodeWithMarket(endpointKey, rowCodeRaw, targetCodes) {
+  const raw = String(rowCodeRaw || '').trim().toUpperCase();
+  if (!raw) return false;
+  const isHk = endpointKey.startsWith('hk/');
+  const suffixMatch = raw.match(/\.([A-Z]+)$/);
+  if (suffixMatch) {
+    const suffix = suffixMatch[1];
+    if (isHk && suffix !== 'HK') return false;
+    if (!isHk && !['SH', 'SZ', 'BJ'].includes(suffix)) return false;
+  }
+  const bare = raw.replace(/\.(SH|SZ|BJ|HK)$/, '');
+  return targetCodes.has(bare);
+}
+
+function isLixingerDateAcceptable(rowDate, reqDate) {
+  const req = strictYmd(reqDate, { allowIsoTimestamp: true });
+  if (!req) return true;
+  const got = strictYmd(rowDate, { allowIsoTimestamp: true });
+  if (!got) return false;
+  const toUtcMs = (ymd) => Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)));
+  const diffDays = (toUtcMs(req) - toUtcMs(got)) / (24 * 3600 * 1000);
+  // 允许周末及春节/国庆长假（最多回退 14 天），拒绝陈旧历史年份（如 2018）或未来超 1 天数据。
+  return diffDays >= -1 && diffDays <= 14;
 }
 
 function validateLixingerProbeResult(endpointKey, params, parsed) {
@@ -242,16 +314,16 @@ function validateLixingerProbeResult(endpointKey, params, parsed) {
     throw err;
   }
   const targetCodes = Array.isArray(params && params.stockCodes)
-    ? new Set(params.stockCodes.map(normalizeBareCode).filter(Boolean))
+    ? new Set(params.stockCodes.map(c => String(c || '').trim().toUpperCase().replace(/\.(SH|SZ|BJ|HK)$/, '')).filter(Boolean))
     : null;
   const metricsList = Array.isArray(params && params.metricsList) ? params.metricsList : [];
   const valid = rows.some(row => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
     if (targetCodes && targetCodes.size) {
-      const rowCode = normalizeBareCode(row.stockCode || row.code || '');
-      if (!rowCode || !targetCodes.has(rowCode)) return false;
+      if (!matchesLixingerCodeWithMarket(endpointKey, row.stockCode || row.code || '', targetCodes)) return false;
     }
     if (endpointKey === 'cn/company/fundamental/non_financial') {
+      if (params && params.date && !isLixingerDateAcceptable(row.date, params.date)) return false;
       if (metricsList.length) {
         return metricsList.every(m => isStrictFiniteNumber(row[m]));
       }
@@ -263,10 +335,10 @@ function validateLixingerProbeResult(endpointKey, params, parsed) {
     if (endpointKey === 'cn/company' || endpointKey === 'hk/company') {
       return isNonEmptyText(row.name) || isNonEmptyText(row.shortName) || isNonEmptyText(row.market);
     }
-    return Object.values(row).some(v => v !== null && v !== undefined && String(v).trim() !== '');
+    return false;
   });
   if (!valid) {
-    const err = new Error(`理杏仁 ${endpointKey} 探测返回无效数据或股票/指标不匹配`);
+    const err = new Error(`理杏仁 ${endpointKey} 探测返回无效数据或股票/市场/日期/指标不匹配`);
     err.code = 'INVALID_RESPONSE';
     throw err;
   }

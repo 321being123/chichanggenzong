@@ -1,4 +1,5 @@
 const https = require('https');
+const { classifyTushareUpstreamError } = require('./tushareFormat');
 
 function normalizeReturnedData(data) {
   if (!data || typeof data !== 'object') return null;
@@ -8,7 +9,9 @@ function normalizeReturnedData(data) {
     const values = Array.isArray(row) ? row : [];
     return fields.map((field, index) => {
       const value = values[index];
-      if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value == null ? null : value;
+      // F-01：非标量（数组/对象）严禁 String() 压平成看似合法的字符串（如 [1] -> '1'）；统一保留为 null。
+      if (value === null || value === undefined || typeof value === 'object') return null;
+      if (typeof value === 'number' || typeof value === 'boolean') return value;
       return String(value).slice(0, 120);
     });
   });
@@ -34,11 +37,15 @@ function readTushareHealth(token, probeName, probe) {
       response.setEncoding('utf8');
       response.on('data', chunk => { responseBody += chunk; });
       response.on('end', () => {
-        // F-08：优先根据 HTTP 状态码识别限频/鉴权/权限，兼容纯文本、HTML 或空正文 HTTP 429。
+        // F-08：优先按 HTTP 429/401/403 与共享分类规则处理，杜绝正文关键词覆盖 HTTP 429。
         if (response.statusCode === 429 || response.statusCode === 401 || response.statusCode === 403) {
           const snippet = String(responseBody || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-          const statusErr = new Error(snippet || `HTTP ${response.statusCode}`);
-          statusErr.code = response.statusCode === 429 ? 'RATE_LIMIT' : (response.statusCode === 401 ? 'AUTH_ERROR' : 'PERMISSION_DENIED');
+          let parsedBody = null;
+          try { parsedBody = JSON.parse(responseBody); } catch (_) { /* 纯文本/HTML/空正文 */ }
+          const classified = classifyTushareUpstreamError(parsedBody || { msg: snippet }, response.statusCode, probeName);
+          const statusErr = new Error(classified.message || `HTTP ${response.statusCode}`);
+          statusErr.code = classified.code;
+          statusErr.errorType = classified.errorType;
           statusErr.apiName = probeName;
           return reject(statusErr);
         }
@@ -48,12 +55,10 @@ function readTushareHealth(token, probeName, probe) {
         }
         if (response.statusCode !== 200 || !payload || payload.code !== 0) {
           const upstreamCode = payload && payload.code != null ? `（代码 ${payload.code}）` : '';
-          const error = new Error(`${payload && (payload.msg || payload.message) || `HTTP ${response.statusCode || '未知'}`}${upstreamCode}`);
-          error.code = response.statusCode === 401 || payload?.code === 401 || payload?.code === 40101 || /token\s*(无效|错误|不对)|invalid token|无效 token/i.test(error.message)
-            ? 'AUTH_ERROR' : response.statusCode === 403 || payload?.code === 2002 || /权限|permission|积分不足|没有接口|无权限/i.test(error.message)
-              ? 'PERMISSION_DENIED' : /当日|每日|次数.*耗尽|额度.*耗尽|配额.*耗尽/i.test(error.message)
-                ? 'QUOTA_EXHAUSTED' : response.statusCode === 429 || payload?.code === 40203 || /429|每分钟最多访问|频率|频次|限速|配额|rate.?limit|quota/i.test(error.message)
-                  ? 'RATE_LIMIT' : 'UPSTREAM_ERROR';
+          const classified = classifyTushareUpstreamError(payload, response.statusCode, probeName);
+          const error = new Error(`${classified.message || `HTTP ${response.statusCode || '未知'}`}${upstreamCode}`);
+          error.code = classified.code;
+          error.errorType = classified.errorType;
           error.apiName = probeName;
           return reject(error);
         }

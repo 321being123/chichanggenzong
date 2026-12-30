@@ -1,4 +1,4 @@
-const https = require('https');
+const { classifyTushareUpstreamError, parseStrictPositiveNumber } = require('./tushareFormat');
 const {
   withExternalCallGuard,
   openExternalCircuit,
@@ -67,29 +67,35 @@ class TushareRequestError extends Error {
   }
 }
 
+const https = require('https');
+
 function classifyUpstreamError(payload, statusCode, apiName) {
-  const code = payload && payload.code;
-  const message = String(payload && (payload.msg || payload.message) || `Tushare HTTP ${statusCode || 'error'}`);
-  if (statusCode === 401 || code === 401 || code === 40101 || /token\s*(无效|错误|不对)|无效 token|invalid token|token is invalid/i.test(message)) {
-    return new TushareRequestError('AUTH_ERROR', message,
-      { errorType: 'permission', statusCode, apiName, upstreamCode: code });
+  const c = classifyTushareUpstreamError(payload, statusCode, apiName);
+  return new TushareRequestError(c.code, c.message, {
+    errorType: c.errorType,
+    statusCode,
+    apiName,
+    upstreamCode: c.upstreamCode,
+  });
+}
+
+function hasValidBusinessRecoveryPayload(apiName, data) {
+  const fields = Array.isArray(data && data.fields) ? data.fields : [];
+  const items = Array.isArray(data && data.items) ? data.items : [];
+  if (!items.length) return true;
+  if (['daily', 'index_daily', 'cb_daily', 'rt_min'].includes(apiName)) {
+    const closeIdx = fields.indexOf('close');
+    if (closeIdx >= 0) {
+      return items.some(row => Array.isArray(row) && parseStrictPositiveNumber(row[closeIdx]) !== null);
+    }
   }
-  if (statusCode === 403 || code === 2002 || /权限|permission|积分不足|没有接口|无权限/i.test(message)) {
-    return new TushareRequestError('PERMISSION_DENIED', message,
-      { errorType: 'permission', statusCode, apiName, upstreamCode: code });
+  if (apiName === 'adj_factor') {
+    const afIdx = fields.indexOf('adj_factor');
+    if (afIdx >= 0) {
+      return items.some(row => Array.isArray(row) && parseStrictPositiveNumber(row[afIdx]) !== null);
+    }
   }
-  if (/当日|每日|当天|日频|今日.*次数|次数.*耗尽|额度.*耗尽|配额.*耗尽|daily.*quota|daily.*limit/i.test(message)) {
-    return new TushareRequestError('QUOTA_EXHAUSTED', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
-  }
-  if (statusCode === 429 || code === 40203 || /429|每分钟最多访问|频率|频次|限速|配额|rate.?limit|quota/i.test(message)) {
-    return new TushareRequestError('RATE_LIMIT', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
-  }
-  if (/参数|parameter|invalid/i.test(message)) {
-    return new TushareRequestError('INVALID_PARAMETER', message,
-      { errorType: 'non_retryable', statusCode, apiName, upstreamCode: code });
-  }
-  return new TushareRequestError(statusCode >= 500 ? 'UPSTREAM_5XX' : 'UPSTREAM_ERROR', message,
-    { errorType: statusCode >= 500 ? 'network' : 'upstream', statusCode, apiName, upstreamCode: code });
+  return true;
 }
 
 function failoverEligible(error, options = {}) {
@@ -153,13 +159,16 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
         if (data.items.some(row => !Array.isArray(row) || row.length !== data.fields.length)) {
           return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 数据列数不一致`, { apiName, statusCode: response.statusCode }));
         }
-        // code=0 且结构完整已证明认证成功；空结果仍不代表该数据集完整。
+        // code=0 且结构完整已证明认证成功；空结果或全无效价格不得关闭熔断（F-01）。
         const profile = guardSource === BACKUP_SOURCE ? 'backup' : 'primary';
         await recoverCredentialAuthentication(PRIMARY_SOURCE, profile, fingerprint,
           guardResult && guardResult.requestStartedAt, guardClient)
           .catch(() => console.warn('[Tushare] 凭据恢复检查失败，本次业务结果不受影响'));
         if (data.items.length === 0 && !options.allowEmpty) {
           return reject(new TushareRequestError('EMPTY_DATA', `Tushare ${apiName} 返回空数据`, { errorType: 'empty_data', apiName, statusCode: response.statusCode }));
+        }
+        if (data.items.length > 0 && !hasValidBusinessRecoveryPayload(apiName, data)) {
+          return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 返回的数据无有效业务数值，不能关闭熔断`, { apiName, statusCode: response.statusCode }));
         }
         try {
           await closeExternalCircuit(guardSource, apiName, fingerprint, guardClient, probeToken);

@@ -330,8 +330,9 @@ async function getCalendarVersion(options = {}) {
     hkSig = row
       ? `${row.cnt || 0}:${row.open_cnt || 0}:${row.half_cnt || 0}:${row.latest_ingested || 'none'}`
       : 'empty';
-    // F-04：日历水位变化时同步失效进程内 marketState 缓存，确保 ETag 与实际响应数据来自同一份日历。
-    if (_lastKnownHkCalendarSig !== null && _lastKnownHkCalendarSig !== hkSig) {
+    // F-04：日历水位变化（含首次取得水位时，防止其他业务先预热了旧市场状态缓存）立即失效进程内缓存，
+    // 确保 ETag 与实际响应数据来自同一份日历。
+    if (_lastKnownHkCalendarSig !== hkSig) {
       if (typeof marketState.invalidateMarketStateCache === 'function') {
         marketState.invalidateMarketStateCache({ market: 'HK' });
       }

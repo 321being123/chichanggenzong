@@ -313,3 +313,5 @@ Tushare 官方文档只把 `stock_basic.industry` 定义为“所属行业”，
 > 2026-12-30 路由核对（三轮聚焦整改 F-08）：`tushare.js` 仅补齐 `40203 / 每分钟最多访问` 的 `RATE_LIMIT` 分类，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。
 
 > 2026-12-30 路由核对（四轮整改 F-08）：`tushare.js` 仅将 HTTP `429/401/403` 状态码判定提前到 JSON 解析前，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。
+
+> 2026-12-31 路由核对（五轮全矩阵根治 F-01/F-08）：`tushare.js` 复用 `tushareFormat.classifyTushareUpstreamError` 并在关闭熔断前校验价格/复权因子正数，未改动任何 A 股 IPO 行业事实、行业 PE 或产业链口径。

@@ -357,21 +357,34 @@ function segHitsRect(x1, y1, x2, y2, r) {
       assert.strictEqual(single.price, 123, '单只行情缺价也须回退到日线价格 123');
       assert.strictEqual(single.source, 'tushare_daily');
 
-      // F-05 三轮反例：零价格和负价格日线缓存均不得进入行情结果
-      for (const badClose of [0, -123]) {
-        delete require.cache[require.resolve('../services/market')];
-        marketDatasets.readStockDailyByDate = async () => [
-          { ts_code: '600520.SH', trade_date: '20261230', close: badClose, pre_close: 120, pct_chg: -5 },
-        ];
-        const freshMarket = require('../services/market');
-        const badBatch = await freshMarket.fetchQuotesByCodes(['600520.SH'], { caller: 'route:/api/quotes' });
-        assert.strictEqual(badBatch['600520.SH'].price, null, `批量日线价格 ${badClose} 不得放行`);
-        assert.strictEqual(badBatch['600520.SH'].change, null, `异常日线价格 ${badClose} 不得携带涨跌幅`);
-        assert.strictEqual(badBatch['600520.SH'].source, null, `异常日线价格 ${badClose} 不得携带来源`);
+      // F-05 三/四轮反例：零/负价格、布尔、数组、纯空格均不得转换成有效行情或写入缓存
+      const marketRepo = require('../repositories/marketRepository');
+      const origSaveCache = marketRepo.saveDailyQuoteCache;
+      const savedCacheBatches = [];
+      marketRepo.saveDailyQuoteCache = async (rows) => { savedCacheBatches.push(rows); };
+      try {
+        for (const badClose of [0, -123, true, false, [12], '   ']) {
+          delete require.cache[require.resolve('../services/market')];
+          marketDatasets.readStockDailyByDate = async () => [
+            { ts_code: '600520.SH', trade_date: '20261230', close: badClose, pre_close: 120, pct_chg: -5 },
+          ];
+          const freshMarket = require('../services/market');
+          const norm = freshMarket.normalizeDailyQuoteRow({ ts_code: '600520.SH', trade_date: '20261230', close: badClose, pct_chg: -5 });
+          assert.strictEqual(norm.close, null, `normalizeDailyQuoteRow 不得转换异常值 ${JSON.stringify(badClose)}`);
+          assert.strictEqual(norm.pct_chg, null, `异常 close ${JSON.stringify(badClose)} 不得保留 pct_chg`);
 
-        const badSingle = await freshMarket.fetchQuoteByCode('600520.SH', { caller: 'route:/api/quote' });
-        assert.strictEqual(badSingle.price, null, `单只日线价格 ${badClose} 不得放行`);
-        assert.strictEqual(badSingle.source || null, null, `异常单只日线价格 ${badClose} 不得携带来源`);
+          const badBatch = await freshMarket.fetchQuotesByCodes(['600520.SH'], { caller: 'route:/api/quotes' });
+          assert.strictEqual(badBatch['600520.SH'].price, null, `批量日线价格 ${JSON.stringify(badClose)} 不得放行`);
+          assert.strictEqual(badBatch['600520.SH'].change, null, `异常日线价格 ${JSON.stringify(badClose)} 不得携带涨跌幅`);
+          assert.strictEqual(badBatch['600520.SH'].source, null, `异常日线价格 ${JSON.stringify(badClose)} 不得携带来源`);
+
+          const badSingle = await freshMarket.fetchQuoteByCode('600520.SH', { caller: 'route:/api/quote' });
+          assert.strictEqual(badSingle.price, null, `单只日线价格 ${JSON.stringify(badClose)} 不得放行`);
+          assert.strictEqual(badSingle.source || null, null, `异常单只日线价格 ${JSON.stringify(badClose)} 不得携带来源`);
+        }
+        assert.strictEqual(savedCacheBatches.length, 0, '全为异常价格时不得写入日线缓存表');
+      } finally {
+        marketRepo.saveDailyQuoteCache = origSaveCache;
       }
     } finally {
       console.info = origInfo;

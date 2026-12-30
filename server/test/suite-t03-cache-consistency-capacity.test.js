@@ -173,77 +173,88 @@ async function main() {
     assert.strictEqual(cache.get('bond_list', 'k1', 'rev:1'), null);
   });
 
-  // 7. 同日等量数据更正：真实写入 -> 推进数据集版本 -> 发布失效 -> 缓存 miss 并重读 -> 再次读取命中新版本
+  // 7. F-04：直接调用真实生产写入服务 convertibleBondListService.buildDailyMetrics()，
+  //    验证事务内真实调用 datasetRevisionRepository.bumpRevision 且提交后真实调用 publishDatasetInvalidation 清理缓存！
   await tracker.runScenario('same_day_equal_row_correction_detected_by_version', async () => {
-    // 模拟数据库权威仓储：写入数据会原子推进 revision（不是测试手工改局部变量 version）
-    const store = {
-      revision: 10,
-      rows: [{ code: '110081.SH', price: 100.0 }],
-      writeRowPrice(code, newPrice) {
-        const target = this.rows.find((r) => r.code === code);
-        if (!target) throw new Error(`row_not_found:${code}`);
-        target.price = newPrice;
-        this.revision += 1;
-        return this.currentVersion();
-      },
-      currentVersion() {
-        return `rev:${this.revision}:rows=${this.rows.length}`;
-      },
-      readRows() {
-        return this.rows.map((r) => ({ ...r }));
-      },
+    const bondListService = require('../services/convertibleBondListService');
+    const bondListRepo = require('../repositories/convertibleBondListServiceRepository');
+    const revisionRepo = require('../repositories/datasetRevisionRepository');
+    const redemptionService = require('../services/convertibleBondRedemptionService');
+    const { pool } = require('../db');
+    const { DATASET_REVISION_KEYS } = require('../domain/datasetRevisionKeys');
+
+    const origConnect = pool.connect;
+    const origQuery = pool.query;
+    const origBump = revisionRepo.bumpRevision;
+    const origCallStates = redemptionService.getLatestCallStateMap;
+
+    const events = [];
+    const sampleUniverseRow = {
+      instrument_id: 9001,
+      stock_instrument_id: 8001,
+      trade_date: '2026-12-28',
+      bond_code: '110081.SH',
+      bond_name: '闻泰转债',
+      close: 112.5,
+      conversion_value: 105,
+      bond_value: 98,
+      conversion_premium_pct: 7.14,
+      maturity_date: '2027-07-28',
+      stock_close: 30,
+      stock_dividend_yield: 0.01,
+      current_conv_price: 28,
+      remain_size: 390640334.6,
+      issue_size: 8600000000,
+      profile_payload: {},
     };
-    let buildCount = 0;
-    publicReadCache.bindDatasetToNamespaces('bond_list_daily_t03', ['bond_list']);
+    const stubQuery = async (sql) => {
+      const s = String(sql);
+      const upper = s.trim().toUpperCase();
+      if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
+        events.push(`TX:${upper}`);
+        return { rows: [] };
+      }
+      if (/INSERT INTO analytics\.convertible_bond_list_metrics_daily/i.test(s)) {
+        events.push('REPO:INSERT_METRIC');
+        return { rows: [] };
+      }
+      if (/SELECT[\s\S]*FROM\s+market\.convertible_bond_daily_metrics/i.test(s) || /core\.instruments/i.test(s)) {
+        if (/stock_instrument_id|bond_code|conversion_value/i.test(s)) return { rows: [sampleUniverseRow] };
+      }
+      return { rows: [] };
+    };
+    const client = { query: stubQuery, release: () => { events.push('TX:RELEASE'); } };
+
+    publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.BOND_LIST_DAILY, ['bond_list']);
+    publicReadCache.set('bond_list', 't03:prod:2026-12-28', { price: 100.0 }, { versionTag: 'rev:10' });
+    assert.ok(publicReadCache.get('bond_list', 't03:prod:2026-12-28', 'rev:10'), '写入前缓存必须存在');
+
     try {
-      const r1 = await publicReadCache.getOrBuild({
-        namespace: 'bond_list',
-        key: 't03:daily:2026-12-28',
-        readVersion: async () => store.currentVersion(),
-        build: async () => {
-          buildCount += 1;
-          return { count: store.rows.length, price: store.readRows()[0].price };
-        },
-      });
-      assert.strictEqual(r1.cacheHit, false);
-      assert.strictEqual(r1.value.price, 100.0);
-      assert.strictEqual(buildCount, 1);
+      pool.connect = async () => client;
+      pool.query = stubQuery;
+      redemptionService.getLatestCallStateMap = async () => new Map();
+      revisionRepo.bumpRevision = async (key, meta) => {
+        events.push(`REV:BUMP:${key}:${meta && meta.dataAsOf}`);
+        return { revision: 11 };
+      };
 
-      // 真实写入同日等量更正，推进版本并通过真实 publishDatasetInvalidation 广播失效
-      const newRev = store.writeRowPrice('110081.SH', 105.5);
-      await publishDatasetInvalidation(['bond_list_daily_t03'], { revision: newRev });
-      assert.strictEqual(publicReadCache.get('bond_list', 't03:daily:2026-12-28', 'rev:10:rows=1'), null, '发布失效后旧缓存必须被清除');
-
-      // 再次读取必须 miss 并重建为最新 105.5
-      const r2 = await publicReadCache.getOrBuild({
-        namespace: 'bond_list',
-        key: 't03:daily:2026-12-28',
-        readVersion: async () => store.currentVersion(),
-        build: async () => {
-          buildCount += 1;
-          return { count: store.rows.length, price: store.readRows()[0].price };
-        },
-      });
-      assert.strictEqual(r2.cacheHit, false, '同日等量更正并发布失效后必须 miss 重建');
-      assert.strictEqual(r2.value.price, 105.5);
-      assert.strictEqual(r2.versionTag, 'rev:11:rows=1');
-      assert.strictEqual(buildCount, 2);
-
-      // 第三次同版本读取必须命中新版本，不重复 build
-      const r3 = await publicReadCache.getOrBuild({
-        namespace: 'bond_list',
-        key: 't03:daily:2026-12-28',
-        readVersion: async () => store.currentVersion(),
-        build: async () => {
-          buildCount += 1;
-          return { count: store.rows.length, price: -1 };
-        },
-      });
-      assert.strictEqual(r3.cacheHit, true, '重建后再次读取必须命中新版本缓存');
-      assert.strictEqual(r3.value.price, 105.5);
-      assert.strictEqual(buildCount, 2);
+      const res = await bondListService.buildDailyMetrics({ tradeDate: '2026-12-28', reason: 't03_verify' });
+      assert.strictEqual(res.count, 1, '真实 buildDailyMetrics 必须处理 1 条样本');
+      const bumpIdx = events.indexOf(`REV:BUMP:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}:2026-12-28`);
+      const commitIdx = events.indexOf('TX:COMMIT');
+      assert.ok(bumpIdx > 0, `buildDailyMetrics 必须真实调用 datasetRevisionRepository.bumpRevision，实得事件: ${events.join(' -> ')}`);
+      assert.ok(commitIdx > bumpIdx, 'bumpRevision 必须在 COMMIT 之前同一事务内完成');
+      assert.strictEqual(
+        publicReadCache.get('bond_list', 't03:prod:2026-12-28', 'rev:10'),
+        null,
+        'buildDailyMetrics 提交后必须真实调用 publishDatasetInvalidation 清除旧缓存'
+      );
     } finally {
-      publicReadCache.handleLocalInvalidation(['bond_list_daily_t03']);
+      pool.connect = origConnect;
+      pool.query = origQuery;
+      revisionRepo.bumpRevision = origBump;
+      redemptionService.getLatestCallStateMap = origCallStates;
+      publicReadCache.handleLocalInvalidation([DATASET_REVISION_KEYS.BOND_LIST_DAILY]);
     }
   });
 

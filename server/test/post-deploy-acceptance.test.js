@@ -259,7 +259,7 @@ async function main() {
     assert.strictEqual(m.matched, false, `缺字段的已知缺陷定义必须拒绝匹配: ${JSON.stringify(def)}`);
   }
 
-  // 19. P1-04：业务覆盖报告明细为空或统计不自洽时必须判定 complete=false
+  // 19. P1-04 + F-06：业务覆盖报告明细为空、空场景名、重复场景名或未登记缺陷均必须 complete=false
   const fakeFullCov = buildBusinessCoverageReport({
     suiteSummaries: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map((suiteId) => ({
       suiteId, total: 10, passed: 0, failed: 0, knownOpenDefects: [], fixedReadyToClose: [], scenarios: [],
@@ -268,7 +268,64 @@ async function main() {
   assert.strictEqual(fakeFullCov.complete, false, '声明执行 10 个但通过 0 且明细为空必须 complete=false');
   assert.ok(fakeFullCov.consistencyErrors.length >= 8);
 
-  // 20. 清理临时目录检查
+  const dupScenarioCov = buildBusinessCoverageReport({
+    suiteSummaries: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map((suiteId) => ({
+      suiteId, total: 2, passed: 2, failed: 0, knownOpenDefects: [], fixedReadyToClose: [],
+      scenarios: [{ name: 'same', status: 'pass' }, { name: 'same', status: 'pass' }],
+    })),
+  });
+  assert.strictEqual(dupScenarioCov.complete, false, '重复场景名必须判 complete=false');
+  const blankScenarioCov = buildBusinessCoverageReport({
+    suiteSummaries: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map((suiteId) => ({
+      suiteId, total: 1, passed: 1, failed: 0, knownOpenDefects: [], fixedReadyToClose: [],
+      scenarios: [{ name: '  ', status: 'pass' }],
+    })),
+  });
+  assert.strictEqual(blankScenarioCov.complete, false, '空场景名必须判 complete=false');
+  const unknownDefectCov = buildBusinessCoverageReport({
+    suiteSummaries: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08'].map((suiteId) => ({
+      suiteId, total: 1, passed: 0, failed: 0, knownOpenDefects: [{ id: 'UNREGISTERED-999' }], fixedReadyToClose: [],
+      scenarios: [{ name: 'a', status: 'known_open_defect' }],
+    })),
+  });
+  assert.strictEqual(unknownDefectCov.complete, false, '未登记已知缺陷 ID 必须判 complete=false');
+
+  // 20. F-05：严格验收元数据绑定反例（缺采集时间、未来时间、1位SHA、立即离线缺version、异常间隔槽位）
+  const baseEv = { version: '0.9.7.4', commit: 'e03ac80d', slow_request_rate: true, error_rate: true, cache_prewarm_verified: true };
+  assert.strictEqual(evaluateAcceptanceCheckpoint('post_5m', baseEv, { expectedVersion: '0.9.7.4', maxAgeMinutes: 5 }).ok, false, '指定有效期但缺 collectedAt 必须拒绝');
+  assert.strictEqual(evaluateAcceptanceCheckpoint('post_5m', { ...baseEv, collectedAt: '2099-01-01T00:00:00.000Z' }, { expectedVersion: '0.9.7.4', maxAgeMinutes: 5 }).ok, false, '未来 collectedAt 必须拒绝');
+  assert.strictEqual(evaluateAcceptanceCheckpoint('post_5m', { ...baseEv, commit: 'e' }, { expectedVersion: '0.9.7.4', expectedCommit: 'e03ac80d' }).ok, false, '1 位短 SHA 必须拒绝');
+  assert.strictEqual(evaluateAcceptanceCheckpoint('immediate', { version_match: true, process_active: true, health_ok: true, static_assets_ok: true, cache_connected: true }, { expectedVersion: '0.9.7.4' }).ok, false, '立即离线缺 version 必须拒绝');
+
+  const wrongIntervalDate = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: shanghaiScheduledIso('2026-12-27', 10, 15) },
+    ],
+  });
+  assert.ok(wrongIntervalDate.missed.some((m) => m.jobCode === 'site_analytics_rollup'), '间隔任务计划时间在前一天必须拒收');
+  const wrongIntervalMode = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'wrong' }, scheduled_for: shanghaiScheduledIso('2026-12-28', 10, 15) },
+    ],
+  });
+  assert.ok(wrongIntervalMode.missed.some((m) => m.jobCode === 'site_analytics_rollup'), '间隔任务模式错误必须拒收');
+  const offSecondSlot = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: '2026-12-28T02:15:45.000Z' },
+    ],
+  });
+  assert.ok(offSecondSlot.missed.some((m) => m.jobCode === 'site_analytics_rollup'), '间隔任务秒数非零 (10:15:45) 必须拒收');
+
+  // 21. 清理临时目录检查
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 

@@ -187,9 +187,9 @@ async function main() {
     });
   });
 
-  // 9. 在线课程：按生产真实管理路由 POST /api/admin/courses 挂载校验（严禁 404 放行！）
+  // 9. 在线课程：校验真实路由注册 + 未登录拦截 + 已授权调用真实 POST / 返回 201（防止路由存在但内部恒返回 500 漏检）
   await tracker.runScenario('online_course_real_route_auth_guard', async () => {
-    assertRouterExposesRoute(adminCoursesRouter, 'POST', '/', 'adminCoursesRouter');
+    const matchedPost = assertRouterExposesRoute(adminCoursesRouter, 'POST', '/', 'adminCoursesRouter');
     await withExpressBridge((app) => {
       app.use('/api/admin/courses', adminCoursesRouter);
     }, async (bridge) => {
@@ -201,6 +201,74 @@ async function main() {
         env.close();
       }
     });
+
+    // F-03：执行真实 POST / 处理器链（含真实权限中间件 + asyncHandler + 响应序列化），仅替身 service 层
+    const adminCourseService = require('../application/adminCourseService');
+    const origCreateCourse = adminCourseService.createCourse;
+    const origGetDetail = adminCourseService.getAdminCourseDetail;
+    const createdCalls = [];
+    try {
+      adminCourseService.createCourse = async (user, body) => {
+        createdCalls.push({ user: user && user.username, body });
+        return { id: 'course-t04-001', title: body.title, status: 'draft' };
+      };
+      adminCourseService.getAdminCourseDetail = async (_user, courseId) => (
+        { id: courseId, title: 'T04 验证课程', status: 'draft' }
+      );
+      const runRouteHandlers = (routeLayer, reqInit) => new Promise((resolve, reject) => {
+        const req = {
+          method: reqInit.method,
+          params: reqInit.params || {},
+          body: reqInit.body || {},
+          query: {},
+          headers: {},
+          requestId: 't04-req-1',
+          authUser: {
+            username: 't04_admin',
+            role: 'admin',
+            permissions: ['course.admin_all'],
+            grantedPermissions: new Set(['course.admin_all']),
+            effectivePermissions: new Set(['course.admin_all']),
+            access: { permissions: ['course.admin_all'], scopes: ['*'] },
+          },
+        };
+        const resp = { statusCode: 200, jsonBody: null };
+        const res = {
+          status(code) { resp.statusCode = code; return res; },
+          json(body) { resp.jsonBody = body; resolve(resp); return res; },
+          setHeader() { return res; },
+          getHeader() { return undefined; },
+        };
+        const handlers = routeLayer.route.stack.map((s) => s.handle);
+        let idx = 0;
+        const next = (err) => {
+          if (err) return reject(err);
+          const fn = handlers[idx++];
+          if (!fn) return resolve(resp);
+          try {
+            const out = fn(req, res, next);
+            if (out && typeof out.catch === 'function') out.catch(reject);
+          } catch (syncErr) {
+            reject(syncErr);
+          }
+        };
+        next();
+      });
+
+      const createResp = await runRouteHandlers(matchedPost, { method: 'POST', body: { title: 'T04 验证课程' } });
+      assert.strictEqual(createResp.statusCode, 201, `真实 POST / 创建课程必须返回 HTTP 201，实得 ${createResp.statusCode}`);
+      assert.strictEqual(createResp.jsonBody && createResp.jsonBody.id, 'course-t04-001');
+      assert.strictEqual(createdCalls.length, 1, '真实 POST / 必须调用 adminCourseService.createCourse');
+      assert.strictEqual(createdCalls[0].body.title, 'T04 验证课程');
+
+      const matchedGet = assertRouterExposesRoute(adminCoursesRouter, 'GET', '/:courseId', 'adminCoursesRouter');
+      const getResp = await runRouteHandlers(matchedGet, { method: 'GET', params: { courseId: 'course-t04-001' } });
+      assert.strictEqual(getResp.statusCode, 200, `真实 GET /:courseId 必须返回 HTTP 200，实得 ${getResp.statusCode}`);
+      assert.strictEqual(getResp.jsonBody && getResp.jsonBody.id, 'course-t04-001');
+    } finally {
+      adminCourseService.createCourse = origCreateCourse;
+      adminCourseService.getAdminCourseDetail = origGetDetail;
+    }
   });
 
   // 10. 反馈系统：真实挂载 server/routes/feedback.js 并验证未登录写入拦截

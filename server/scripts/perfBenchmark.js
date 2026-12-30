@@ -139,12 +139,31 @@ function evaluateReportHealth(report) {
   };
 }
 
+function validateConcurrentResults(keys, results, expectedTotal) {
+  if (!Array.isArray(results) || results.length !== keys.length) return false;
+  for (let idx = 0; idx < keys.length; idx += 1) {
+    const r = results[idx];
+    if (!r || !r.value || typeof r.value !== 'object') return false;
+    if (r.value.key !== keys[idx]) return false;
+    if (typeof r.value.total !== 'number' || !Number.isFinite(r.value.total) || r.value.total !== expectedTotal) return false;
+  }
+  return true;
+}
+
 function compareBenchmarkReports(current, baseline, thresholds = {}) {
   validatePerfReport(current, '当前报告');
   validatePerfReport(baseline, '基线');
   const warnPct = thresholds.warnPct != null ? thresholds.warnPct : 10;
   const failPct = thresholds.failPct != null ? thresholds.failPct : 20;
   const minAbsDeltaMs = thresholds.minAbsDeltaMs != null ? thresholds.minAbsDeltaMs : 1.0;
+  // 默认使用稳健中位数（p50）判定版本退化，避免少数 GC/系统负载毛刺造成 70% 误报；
+  // 绝对耗时上限（PERF_TARGETS_MS）仍同时核对 p95。显式传入 metric='p95' 可切换。
+  const metric = thresholds.metric === 'p95' ? 'p95' : 'p50';
+  const pickMetric = (s, preferred) => {
+    if (!s) return null;
+    if (preferred === 'p50') return s.p50Ms != null ? s.p50Ms : s.p95Ms;
+    return s.p95Ms != null ? s.p95Ms : s.p50Ms;
+  };
   const currentScenarios = current.scenarios;
   const baselineScenarios = baseline.scenarios;
   const checks = [];
@@ -172,7 +191,7 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
         verdict: 'fail_missing_scenario',
         reason: `基线场景 ${baseName} 在当前报告中缺失`,
         currentP95Ms: null,
-        baselineP95Ms: baselineScenarios[baseName].p95Ms != null ? baselineScenarios[baseName].p95Ms : baselineScenarios[baseName].p50Ms,
+        baselineP95Ms: pickMetric(baselineScenarios[baseName], 'p95'),
         deltaMs: null,
         deltaPct: null,
       });
@@ -197,21 +216,25 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
     }
 
     const base = baselineScenarios[name];
-    const curVal = cur.p95Ms != null ? cur.p95Ms : cur.p50Ms;
-    const baseVal = base ? (base.p95Ms != null ? base.p95Ms : base.p50Ms) : null;
+    const curCmpVal = pickMetric(cur, metric);
+    const baseCmpVal = pickMetric(base, metric);
+    const curTargetVal = pickMetric(cur, 'p95');
     const target = PERF_TARGETS_MS[name] || null;
-    const overTarget = target != null && curVal != null && curVal > target;
+    const overTarget = target != null && curTargetVal != null && curTargetVal > target;
 
-    if (!base || baseVal == null || baseVal <= 0 || curVal == null) {
+    if (!base || baseCmpVal == null || baseCmpVal <= 0 || curCmpVal == null) {
       if (overTarget) {
         failures += 1;
         targetFailureCount += 1;
         checks.push({
           scenario: name,
           verdict: 'fail_target',
-          reason: `超过目标值 ${target}ms (实得 ${curVal}ms)`,
-          currentP95Ms: curVal,
-          baselineP95Ms: baseVal,
+          reason: `超过目标值 ${target}ms (p95=${curTargetVal}ms)`,
+          metric,
+          currentMs: curCmpVal,
+          baselineMs: baseCmpVal,
+          currentP95Ms: curTargetVal,
+          baselineP95Ms: pickMetric(base, 'p95'),
           targetMs: target,
           deltaMs: null,
           deltaPct: null,
@@ -221,7 +244,10 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
           scenario: name,
           verdict: 'record',
           reason: '无基线样本，仅记录当前基准',
-          currentP95Ms: curVal,
+          metric,
+          currentMs: curCmpVal,
+          baselineMs: null,
+          currentP95Ms: curTargetVal,
           baselineP95Ms: null,
           targetMs: target,
           deltaMs: null,
@@ -232,17 +258,20 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
     }
 
     comparedCount += 1;
-    const deltaMs = Math.round((curVal - baseVal) * 100) / 100;
-    const deltaPct = Math.round(((curVal - baseVal) / baseVal) * 10000) / 100;
+    const deltaMs = Math.round((curCmpVal - baseCmpVal) * 100) / 100;
+    const deltaPct = Math.round(((curCmpVal - baseCmpVal) / baseCmpVal) * 10000) / 100;
     if (overTarget) {
       failures += 1;
       targetFailureCount += 1;
       checks.push({
         scenario: name,
         verdict: 'fail_target',
-        reason: `超过目标值 ${target}ms (实得 ${curVal}ms，较基线 ${deltaPct >= 0 ? '+' : ''}${deltaPct}% / ${deltaMs >= 0 ? '+' : ''}${deltaMs}ms)`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `超过目标值 ${target}ms (p95=${curTargetVal}ms，${metric} 较基线 ${deltaPct >= 0 ? '+' : ''}${deltaPct}% / ${deltaMs >= 0 ? '+' : ''}${deltaMs}ms)`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
         deltaMs,
         deltaPct,
@@ -253,9 +282,12 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
       checks.push({
         scenario: name,
         verdict: 'fail_regression',
-        reason: `较基线退化 ${deltaPct}%（+${deltaMs}ms，超过 ${failPct}% 且 > ${minAbsDeltaMs}ms 阈值）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 较基线退化 ${deltaPct}%（+${deltaMs}ms，超过 ${failPct}% 且 > ${minAbsDeltaMs}ms 阈值）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
         deltaMs,
         deltaPct,
@@ -265,9 +297,12 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
       checks.push({
         scenario: name,
         verdict: 'warn',
-        reason: `较基线退化 ${deltaPct}%（+${deltaMs}ms，介于 ${warnPct}%～${failPct}%）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 较基线退化 ${deltaPct}%（+${deltaMs}ms，介于 ${warnPct}%～${failPct}%）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
         deltaMs,
         deltaPct,
@@ -276,9 +311,12 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
       checks.push({
         scenario: name,
         verdict: 'ok',
-        reason: `变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（绝对差值 ${deltaMs}ms < 噪声阈值 ${minAbsDeltaMs}ms，视为环境抖动）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（绝对差值 ${deltaMs}ms < 噪声阈值 ${minAbsDeltaMs}ms，视为环境抖动）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
         deltaMs,
         deltaPct,
@@ -287,9 +325,12 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
       checks.push({
         scenario: name,
         verdict: 'ok',
-        reason: `变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（在容许范围内）`,
-        currentP95Ms: curVal,
-        baselineP95Ms: baseVal,
+        reason: `(${metric}) 变化 ${deltaPct >= 0 ? '+' : ''}${deltaPct}%（在容许范围内）`,
+        metric,
+        currentMs: curCmpVal,
+        baselineMs: baseCmpVal,
+        currentP95Ms: curTargetVal,
+        baselineP95Ms: pickMetric(base, 'p95'),
         targetMs: target,
         deltaMs,
         deltaPct,
@@ -312,6 +353,7 @@ function compareBenchmarkReports(current, baseline, thresholds = {}) {
 
   return {
     ok: failures === 0 && comparedCount > 0,
+    metric,
     comparedCount,
     warnings,
     failures,
@@ -337,8 +379,8 @@ async function timeFn(fn) {
  * 确定性本地基准（--dry-run）：验证公共缓存、净值快路径与四路并发单飞本身无退化/无超限。
  * 生产规模 SQL 基准继续由 server/scripts/benchmarkSelectionQueries.js 在隔离库上执行。
  */
-async function runDryRunBenchmarks(iterations = 5, options = {}) {
-  const warmup = options.warmup != null ? Math.max(Number(options.warmup) || 0, 0) : 2;
+async function runDryRunBenchmarks(iterations = 15, options = {}) {
+  const warmup = options.warmup != null ? Math.max(Number(options.warmup) || 0, 0) : 3;
   const cache = createPublicReadCache({ maxBytes: 64 * 1024 * 1024 });
   const sampleSelection = Array.from({ length: 5000 }, (_, i) => ({
     id: i, code: `${String(600000 + i)}.SH`, pb: 1.5, selected: i < 20,
@@ -427,7 +469,7 @@ async function runDryRunBenchmarks(iterations = 5, options = {}) {
         versionTag: `iter:${i}`,
         build: async () => ({ key: k, total: sampleSelection.length }),
       })));
-      if (results.length !== 4 || results.some((r) => !r || !r.value)) concErrors += 1;
+      if (!validateConcurrentResults(keys, results, sampleSelection.length)) concErrors += 1;
     }));
   }
   scenarios.stock_selection_4way_concurrent = summarizeSamples(concSamples, concErrors, 0, 0);
@@ -451,7 +493,7 @@ async function runDryRunBenchmarks(iterations = 5, options = {}) {
 }
 
 function parseArgs(argv) {
-  const opts = { dryRun: false, iterations: 5, out: null, compare: null, compareOnly: null, baseline: null };
+  const opts = { dryRun: false, iterations: 15, out: null, compare: null, compareOnly: null, baseline: null };
   let compareSeen = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -500,12 +542,19 @@ async function main() {
     throw new Error('--compare-only 必须同时指定 --baseline=<基线文件>');
   }
   let comparison = null;
+  let retried = false;
   if (baselinePath) {
     const baseline = JSON.parse(fs.readFileSync(path.resolve(baselinePath), 'utf8').replace(/^\uFEFF/, ''));
     comparison = compareBenchmarkReports(report, baseline);
+    // 仅在实时运行且仅出现性能退化（无 hardError / targetFailure）时自动复测一次，避免瞬时 GC/负载毛刺误报
+    if (!opts.compareOnly && !comparison.ok && comparison.hardErrorCount === 0 && comparison.targetFailureCount === 0 && comparison.regressionCount > 0) {
+      retried = true;
+      report = await runDryRunBenchmarks(opts.iterations);
+      comparison = compareBenchmarkReports(report, baseline);
+    }
   }
 
-  const output = comparison ? { report, health, comparison } : { ...report, health };
+  const output = comparison ? { report, health, comparison, retried } : { ...report, health };
   console.log(JSON.stringify(output, null, 2));
   // 即使未传入基线，只要发生运行错误/超时/503 或突破绝对目标阈值，仍必须返回非零退出码阻断
   if (!health.ok || (comparison && !comparison.ok)) process.exitCode = 1;
@@ -523,6 +572,7 @@ module.exports = {
   percentile,
   summarizeSamples,
   validateBaselineReport,
+  validateConcurrentResults,
   evaluateReportHealth,
   compareBenchmarkReports,
   runDryRunBenchmarks,

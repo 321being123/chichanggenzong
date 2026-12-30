@@ -78,7 +78,7 @@ function extractLocalStaticAssetUrls(html, baseUrl) {
   return [...found];
 }
 
-async function probeImmediate(url, expectedVersion) {
+async function probeImmediate(url, expectedVersion, expectedCommit = null) {
   const evidence = {};
   const healthRes = await fetch(`${url}/health`);
   const healthJson = await healthRes.json().catch(() => ({}));
@@ -88,19 +88,44 @@ async function probeImmediate(url, expectedVersion) {
     : { ok: Boolean(healthJson.version), detail: `version=${healthJson.version || 'unknown'}` };
   evidence.process_active = { ok: healthRes.ok && Boolean(healthJson.pid), detail: `pid=${healthJson.pid || 'unknown'}` };
 
+  const liveCommit = healthJson.commit || healthJson.gitSha || healthJson.sha || null;
+  if (liveCommit) {
+    evidence.commit = String(liveCommit);
+    if (expectedCommit) {
+      const a = String(liveCommit).toLowerCase();
+      const b = String(expectedCommit).toLowerCase();
+      evidence.commit_match = { ok: a.length >= 7 && (a.startsWith(b) || b.startsWith(a)), detail: `actual=${liveCommit} expected=${expectedCommit}` };
+    }
+  }
+
   const homeRes = await fetch(`${url}/`);
   const homeHtml = homeRes.ok ? await homeRes.text().catch(() => '') : '';
   const assetUrls = homeRes.ok ? extractLocalStaticAssetUrls(homeHtml, url) : [];
   if (!homeRes.ok) {
     evidence.static_assets_ok = { ok: false, detail: `GET / -> HTTP ${homeRes.status}` };
+  } else if (assetUrls.length === 0) {
+    evidence.static_assets_ok = { ok: false, detail: 'GET / 首页未发现任何同源 JS/CSS 资源，拒绝空页面假通过' };
   } else {
     const failedAssets = [];
     for (const assetUrl of assetUrls) {
+      const pathname = new URL(assetUrl).pathname;
       try {
         const res = await fetch(assetUrl);
-        if (!res.ok) failedAssets.push(`${new URL(assetUrl).pathname}:${res.status}`);
-      } catch (err) {
-        failedAssets.push(`${new URL(assetUrl).pathname}:ERR`);
+        if (!res.ok) {
+          failedAssets.push(`${pathname}:${res.status}`);
+          continue;
+        }
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (/\.(m?js)(\?|$)/i.test(pathname) && ct.includes('text/html')) {
+          failedAssets.push(`${pathname}:unexpected_html_for_js`);
+          continue;
+        }
+        if (/\.css(\?|$)/i.test(pathname) && ct.includes('text/html')) {
+          failedAssets.push(`${pathname}:unexpected_html_for_css`);
+          continue;
+        }
+      } catch (_) {
+        failedAssets.push(`${pathname}:ERR`);
       }
     }
     evidence.static_assets_ok = {
@@ -163,6 +188,14 @@ function mergeEvidence(httpEvidence = {}, fileEvidence = {}, expectedVersion = n
   if (expectedVersion && fileEvidence && fileEvidence.expectedVersion && String(fileEvidence.expectedVersion) !== String(expectedVersion)) {
     merged.version_match = { ok: false, detail: `外部证据目标版本 ${fileEvidence.expectedVersion} 与预期 ${expectedVersion} 不符` };
   }
+  // 禁止外部文件覆盖实时 HTTP 返回的 commit（若两者不一致直接判失败）
+  if (httpEvidence && httpEvidence.commit && fileEvidence) {
+    const fileCommit = fileEvidence.commit || fileEvidence.gitSha || fileEvidence.sha;
+    merged.commit = httpEvidence.commit;
+    if (fileCommit && String(fileCommit).toLowerCase() !== String(httpEvidence.commit).toLowerCase()) {
+      merged.commit_conflict = { ok: false, detail: `实时提交 ${httpEvidence.commit} 与外部证据提交 ${fileCommit} 不一致` };
+    }
+  }
   return merged;
 }
 
@@ -178,8 +211,9 @@ async function main() {
     fileEvidence = JSON.parse(fs.readFileSync(path.resolve(opts.evidence), 'utf8').replace(/^\uFEFF/, ''));
   }
   let httpEvidence = {};
-  if (opts.url && !opts.offline && opts.checkpoint === 'immediate') {
-    httpEvidence = await probeImmediate(opts.url, opts.expectedVersion);
+  const fromHttpProbe = Boolean(opts.url && !opts.offline && opts.checkpoint === 'immediate');
+  if (fromHttpProbe) {
+    httpEvidence = await probeImmediate(opts.url, opts.expectedVersion, opts.expectedCommit);
   } else if (opts.url && !opts.offline && opts.checkpoint !== 'immediate' && !opts.evidence) {
     // 其余 7 个时点尚未接入无鉴权 HTTP 探针，严禁假绿
     console.error(`[postDeployAcceptance] 时点 ${opts.checkpoint} 暂未接入远程主动采集，请配合 --evidence=<证据JSON> 运行`);
@@ -225,17 +259,19 @@ async function main() {
 
   const evaluation = evaluateAcceptanceCheckpoint(opts.checkpoint, evidence, {
     allowUnverified: opts.allowUnverified,
+    fromHttpProbe,
     expectedVersion: opts.expectedVersion,
     expectedCommit: opts.expectedCommit,
     expectedDeployId: opts.expectedDeployId,
     expectedBusinessDate: opts.expectedBusinessDate,
     maxAgeMinutes: opts.maxAgeMinutes,
   });
+  const liveCommitFailed = Boolean((evidence.commit_match && evidence.commit_match.ok === false) || (evidence.commit_conflict && evidence.commit_conflict.ok === false));
   const missedFailed = Boolean(missedSummary && !missedSummary.ok);
   const output = {
     ...evaluation,
-    ok: evaluation.ok && !missedFailed,
-    complete: evaluation.complete && !missedFailed,
+    ok: evaluation.ok && !missedFailed && !liveCommitFailed,
+    complete: evaluation.complete && !missedFailed && !liveCommitFailed,
     missedSummary,
   };
   console.log(JSON.stringify(output, null, 2));

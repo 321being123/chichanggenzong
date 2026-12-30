@@ -198,6 +198,7 @@ function buildBusinessCoverageReport({
   const missingSuites = REQUIRED_BUSINESS_SUITES.filter((id) => !byId.has(id));
   const emptySuites = REQUIRED_BUSINESS_SUITES.filter((id) => byId.has(id) && Number(byId.get(id).total || 0) <= 0);
   const consistencyErrors = [];
+  const registeredDefects = loadKnownOpenDefects();
 
   const knownOpenAll = [];
   const fixedReadyAll = [];
@@ -207,28 +208,55 @@ function buildBusinessCoverageReport({
 
   for (const s of suiteSummaries) {
     const sid = s && s.suiteId ? String(s.suiteId) : '(空)';
-    const declaredTotal = Number(s && s.total);
-    const declaredPassed = Number(s && s.passed);
-    const declaredFailed = Number(s && s.failed);
-    const declaredKnownOpen = Array.isArray(s && s.knownOpenDefects) ? s.knownOpenDefects.length : 0;
+    const declaredTotal = s && s.total;
+    const declaredPassed = s && s.passed;
+    const declaredFailed = s && s.failed;
+    const declaredKnownList = Array.isArray(s && s.knownOpenDefects) ? s.knownOpenDefects : null;
+    const declaredKnownOpen = declaredKnownList ? declaredKnownList.length : 0;
     const scenarioList = Array.isArray(s && s.scenarios) ? s.scenarios : null;
 
     if (!Number.isInteger(declaredTotal) || declaredTotal < 0) {
-      consistencyErrors.push(`${sid}: total 非法 (${JSON.stringify(s && s.total)})`);
+      consistencyErrors.push(`${sid}: total 非法 (${JSON.stringify(declaredTotal)})`);
     }
     if (!Number.isInteger(declaredPassed) || declaredPassed < 0) {
-      consistencyErrors.push(`${sid}: passed 非法 (${JSON.stringify(s && s.passed)})`);
+      consistencyErrors.push(`${sid}: passed 非法 (${JSON.stringify(declaredPassed)})`);
     }
     if (!Number.isInteger(declaredFailed) || declaredFailed < 0) {
-      consistencyErrors.push(`${sid}: failed 非法 (${JSON.stringify(s && s.failed)})`);
+      consistencyErrors.push(`${sid}: failed 非法 (${JSON.stringify(declaredFailed)})`);
+    }
+    if (!declaredKnownList) {
+      consistencyErrors.push(`${sid}: 缺少 knownOpenDefects 数组`);
+    } else {
+      for (const d of declaredKnownList) {
+        const dId = d && d.id ? String(d.id).trim() : '';
+        if (!dId || !registeredDefects.has(dId)) {
+          consistencyErrors.push(`${sid}: 未登记的已知缺陷 ID (${dId || '空'})`);
+        }
+      }
     }
     if (!scenarioList || scenarioList.length === 0) {
       consistencyErrors.push(`${sid}: 缺少 scenarios 执行明细`);
     } else {
+      const seenScenarioNames = new Set();
+      let detailPassed = 0;
+      let detailFailed = 0;
+      let detailKnownOpen = 0;
+      for (const item of scenarioList) {
+        const scName = item && typeof item.name === 'string' ? item.name.trim() : '';
+        if (!scName) {
+          consistencyErrors.push(`${sid}: scenarios 明细存在空场景名`);
+        } else if (seenScenarioNames.has(scName)) {
+          consistencyErrors.push(`${sid}: scenarios 明细存在重复场景名 ${scName}`);
+        } else {
+          seenScenarioNames.add(scName);
+        }
+        const status = item && item.status;
+        if (status === 'pass' || status === 'fixed_ready_to_close') detailPassed += 1;
+        else if (status === 'fail') detailFailed += 1;
+        else if (status === 'known_open_defect') detailKnownOpen += 1;
+        else consistencyErrors.push(`${sid}: scenarios 明细存在未知状态 ${JSON.stringify(status)}`);
+      }
       const detailTotal = scenarioList.length;
-      const detailPassed = scenarioList.filter((item) => item && (item.status === 'pass' || item.status === 'fixed_ready_to_close')).length;
-      const detailFailed = scenarioList.filter((item) => item && item.status === 'fail').length;
-      const detailKnownOpen = scenarioList.filter((item) => item && item.status === 'known_open_defect').length;
       if (detailTotal !== declaredTotal) {
         consistencyErrors.push(`${sid}: 声明 total=${declaredTotal} 与明细条数 ${detailTotal} 不一致`);
       }
@@ -241,18 +269,16 @@ function buildBusinessCoverageReport({
       if (detailKnownOpen !== declaredKnownOpen) {
         consistencyErrors.push(`${sid}: 声明 knownOpen=${declaredKnownOpen} 与明细已知缺陷数 ${detailKnownOpen} 不一致`);
       }
-      if (detailPassed + detailFailed + detailKnownOpen !== detailTotal) {
-        consistencyErrors.push(`${sid}: 明细状态汇总 (${detailPassed}+${detailFailed}+${detailKnownOpen}) != 明细总数 ${detailTotal}`);
-      }
     }
-    if (declaredPassed + declaredFailed + declaredKnownOpen !== declaredTotal) {
+    if (Number.isInteger(declaredTotal) && Number.isInteger(declaredPassed) && Number.isInteger(declaredFailed)
+      && declaredPassed + declaredFailed + declaredKnownOpen !== declaredTotal) {
       consistencyErrors.push(`${sid}: 计数不自洽 (passed=${declaredPassed} + failed=${declaredFailed} + knownOpen=${declaredKnownOpen} != total=${declaredTotal})`);
     }
 
-    totalScenarios += Number.isFinite(declaredTotal) ? declaredTotal : 0;
-    passedScenarios += Number.isFinite(declaredPassed) ? declaredPassed : 0;
-    failedScenarios += Number.isFinite(declaredFailed) ? declaredFailed : 0;
-    for (const d of (s && s.knownOpenDefects) || []) knownOpenAll.push({ suiteId: s.suiteId, ...d });
+    totalScenarios += Number.isInteger(declaredTotal) ? declaredTotal : 0;
+    passedScenarios += Number.isInteger(declaredPassed) ? declaredPassed : 0;
+    failedScenarios += Number.isInteger(declaredFailed) ? declaredFailed : 0;
+    for (const d of declaredKnownList || []) knownOpenAll.push({ suiteId: s.suiteId, ...d });
     for (const f of (s && s.fixedReadyToClose) || []) fixedReadyAll.push({ suiteId: s.suiteId, ...f });
   }
 

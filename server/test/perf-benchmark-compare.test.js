@@ -92,14 +92,28 @@ async function main() {
   });
   assert.strictEqual(healthy.ok, true);
 
-  // 7. dry-run 本地基准真实跑通且零错误，且包含预热与环境信息
-  const dry = await runDryRunBenchmarks(3);
+  // 7. F-02：并发返回内容正确性校验（拒绝错市场键、负数总量与 null）
+  const { validateConcurrentResults } = require('../scripts/perfBenchmark');
+  const expectedKeys = ['CN:v2', 'CN:graham', 'HK:v2', 'HK:graham'];
+  assert.strictEqual(validateConcurrentResults(expectedKeys, expectedKeys.map((key) => ({ value: { key, total: 5000 } })), 5000), true);
+  assert.strictEqual(validateConcurrentResults(expectedKeys, expectedKeys.map((key) => ({ value: { key: 'WRONG', total: 5000 } })), 5000), false, '错市场键必须判失败');
+  assert.strictEqual(validateConcurrentResults(expectedKeys, expectedKeys.map((key) => ({ value: { key, total: -1 } })), 5000), false, '负数总量必须判失败');
+  assert.strictEqual(validateConcurrentResults(expectedKeys, [null, null, null, null], 5000), false, 'null 结果必须判失败');
+
+  // 8. dry-run 本地基准真实跑通且零错误，且包含预热、稳健 p50 默认比较与环境信息
+  const dry = await runDryRunBenchmarks(5);
   assert.ok(dry.scenarios.stock_selection_cache_hit.p95Ms < 500);
   assert.strictEqual(dry.scenarios.stock_selection_4way_concurrent.errors, 0);
   assert.ok(dry.warmup >= 1, 'dry-run 应启用预热');
   assert.ok(dry.env && dry.env.cpuCount >= 1, 'dry-run 应记录环境元数据');
+  const cmpMode = compareBenchmarkReports(
+    { scenarios: { cache_write_5k_payload: { p50Ms: 3, p95Ms: 12, count: 15 } } },
+    { scenarios: { cache_write_5k_payload: { p50Ms: 3, p95Ms: 3, count: 15 } } }
+  );
+  assert.strictEqual(cmpMode.metric, 'p50', '默认版本对比应使用稳健中位数 p50');
+  assert.strictEqual(cmpMode.ok, true, '单次 p95 毛刺（p50 未变且未超目标）不得误报退化');
 
-  console.log('PASS perf-benchmark-compare.test.js: 7/7');
+  console.log('PASS perf-benchmark-compare.test.js: 8/8');
 }
 
 main().catch((err) => {

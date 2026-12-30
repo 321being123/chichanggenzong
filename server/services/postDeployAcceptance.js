@@ -155,20 +155,27 @@ function findMissedExpectedSlots({
     if (def.intervalMinutes && def.intervalMinutes > 0) {
       if (!isSlotDayAllowed(businessDate, def)) continue;
       const interval = Math.max(1, Number(def.intervalMinutes));
+      const expectedMode = def.mode || 'core';
       const matchingIntervalSlots = existingSlots.filter((slot) => {
         if (!slot || slot.job_code !== def.jobCode) return false;
         if (slotBusinessDateOf(slot) !== businessDate) return false;
+        if (slotModeOf(slot) !== expectedMode) return false;
         const triggerType = slot.trigger_type != null ? String(slot.trigger_type).trim() : '';
         if (triggerType !== 'scheduled') return false;
         const sf = slot.scheduled_for ? new Date(slot.scheduled_for) : null;
         if (!sf || Number.isNaN(sf.getTime())) return false;
+        // 计划时间必须在业务日期当日（上海时区），禁止前一天旧槽伪装当日
+        const sfDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(sf);
+        if (sfDate !== businessDate) return false;
+        // 精确对齐间隔桶：秒与毫秒必须为 0，分钟必须整除 interval
+        if (sf.getUTCSeconds() !== 0 || sf.getUTCMilliseconds() !== 0) return false;
         const sh = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', minute: '2-digit' }).format(sf);
         return Number(sh) % interval === 0;
       });
       if (matchingIntervalSlots.length === 0) {
         missed.push({
           jobCode: def.jobCode,
-          mode: def.mode || 'core',
+          mode: expectedMode,
           expectedClock: `every_${interval}m`,
           expectedScheduledFor: null,
           businessDate,
@@ -252,25 +259,33 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
   const results = [];
   const metadataErrors = [];
 
-  // 所有 8 个验收时点统一校验版本/提交/部署批次/业务日/采集时间元数据绑定，严禁旧版本证据冒充通过
+  // 所有 8 个验收时点统一校验版本/提交/部署批次/业务日/采集时间元数据绑定，严禁旧版本或异常证据冒充通过
   if (options.expectedVersion) {
     const evVersion = evidence.version || evidence.expectedVersion || null;
-    if (checkpointId === 'immediate') {
-      if (evidence.version && String(evidence.version) !== String(options.expectedVersion)) {
-        metadataErrors.push(`证据版本 ${evidence.version} 与预期版本 ${options.expectedVersion} 不符`);
+    if (!evVersion) {
+      // 仅当实时 HTTP 探测已明确给出 version_match.detail 且包含 actual=<expected> 时允许省略文件 version
+      const liveVerified = checkpointId === 'immediate'
+        && options.fromHttpProbe === true
+        && evidence.version_match
+        && typeof evidence.version_match === 'object'
+        && evidence.version_match.ok === true
+        && String(evidence.version_match.detail || '').includes(`actual=${options.expectedVersion}`);
+      if (!liveVerified) {
+        metadataErrors.push(`缺少证据版本字段 version（预期 ${options.expectedVersion}）`);
       }
-    } else if (!evVersion) {
-      metadataErrors.push(`缺少证据版本字段 version（预期 ${options.expectedVersion}）`);
     } else if (String(evVersion) !== String(options.expectedVersion)) {
       metadataErrors.push(`证据版本 ${evVersion} 与预期版本 ${options.expectedVersion} 不符`);
     }
   }
   if (options.expectedCommit) {
     const evCommit = evidence.commit || evidence.gitSha || evidence.sha || null;
-    if (!evCommit) {
+    const expectedNorm = String(options.expectedCommit).trim().toLowerCase();
+    const actualNorm = evCommit ? String(evCommit).trim().toLowerCase() : '';
+    if (!actualNorm) {
       metadataErrors.push(`缺少证据提交字段 commit/gitSha（预期 ${options.expectedCommit}）`);
-    } else if (!String(evCommit).toLowerCase().startsWith(String(options.expectedCommit).toLowerCase())
-      && !String(options.expectedCommit).toLowerCase().startsWith(String(evCommit).toLowerCase())) {
+    } else if (!/^[0-9a-f]{7,40}$/.test(actualNorm)) {
+      metadataErrors.push(`证据提交 SHA 格式非法或过短（至少 7 位十六进制）：${evCommit}`);
+    } else if (!actualNorm.startsWith(expectedNorm) && !expectedNorm.startsWith(actualNorm)) {
       metadataErrors.push(`证据提交 ${evCommit} 与预期提交 ${options.expectedCommit} 不符`);
     }
   }
@@ -290,18 +305,21 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
       metadataErrors.push(`证据业务日期 ${evDate} 与预期 ${options.expectedBusinessDate} 不符`);
     }
   }
+  const hasMaxAge = options.maxAgeMinutes != null && Number.isFinite(Number(options.maxAgeMinutes));
   if (evidence.collectedAt != null) {
     const ts = Date.parse(String(evidence.collectedAt));
     if (Number.isNaN(ts)) {
       metadataErrors.push(`证据采集时间 collectedAt 非法: ${evidence.collectedAt}`);
-    } else if (options.maxAgeMinutes != null && Number.isFinite(Number(options.maxAgeMinutes))) {
+    } else {
       const refNow = options.now ? new Date(options.now).getTime() : Date.now();
       const ageMinutes = (refNow - ts) / 60000;
-      if (ageMinutes > Number(options.maxAgeMinutes)) {
+      if (ageMinutes < -5) {
+        metadataErrors.push(`证据采集时间位于未来（领先 ${Math.round(-ageMinutes)} 分钟）: ${evidence.collectedAt}`);
+      } else if (hasMaxAge && ageMinutes > Number(options.maxAgeMinutes)) {
         metadataErrors.push(`证据已过期（采集距今 ${Math.round(ageMinutes)} 分钟 > 上限 ${options.maxAgeMinutes} 分钟）`);
       }
     }
-  } else if (options.requireCollectedAt) {
+  } else if (options.requireCollectedAt || hasMaxAge) {
     metadataErrors.push('缺少证据采集时间字段 collectedAt');
   }
 

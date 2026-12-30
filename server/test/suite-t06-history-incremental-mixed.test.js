@@ -116,75 +116,111 @@ async function main() {
     assert.strictEqual(cache.get('security_hub', 'k', 'v1'), null);
   });
 
-  // 10. 组合场景：历史存量 + 当天新增 + 失败保留 + 重试成功 + 重复执行幂等落库 + 缓存联动失效
+  // 10. F-04：直接调用真实生产函数 syncConvertibleBondCallAnnouncements()，
+  //     在仓储/数据库边界替身下验证：真实落库调用 saveDocument/insert_event_documents、噪音过滤、
+  //     以及保存函数抛出异常时必须回滚并上抛（绝不得吞错假成功）！
   await tracker.runScenario('mixed_history_today_retry_idempotency_and_persistence', async () => {
-    const cache = createPublicReadCache({ maxBytes: 1024 * 1024 });
-    cache.bindDatasetToNamespaces('bond_call_events', ['bond_list', 'security_hub']);
-    cache.set('bond_list', 'active', { rev: 1 }, { versionTag: 'v1' });
+    const redemptionSync = require('../services/convertibleBondRedemptionSync');
+    const redemptionRepo = require('../repositories/convertibleBondRedemptionSyncRepository');
+    const { pool } = require('../db');
 
-    // 模拟已落库事实表（主键 docId，旧有效记录不得被失败/不完整解析覆盖）
-    const db = new Map([
-      ['hist-valid', { docId: 'hist-valid', parser_version: ARB_PARSER_VERSION, parsed_payload: { offerPrice: 12.5 }, parse_status: 'ok' }],
-      ['hist-legacy', { docId: 'hist-legacy', parser_version: 'legacy-v0', parsed_payload: { offerPrice: 10.0 }, parse_status: 'ok' }],
-    ]);
+    const savedDocs = [];
+    const txEvents = [];
+    const origConnect = pool.connect;
+    const origQuery = pool.query;
 
-    const incomingDocs = [
-      { docId: 'hist-valid', title: '历史有效公告' },
-      { docId: 'hist-legacy', title: '历史旧版公告', parsed: { offerPrice: 10.8 } },
-      { docId: 'today-noise', title: '关于使用可转债闲置募集资金进行现金管理到期赎回的公告' },
-      { docId: 'today-call', title: '关于提前赎回闻泰转债的实施公告', attempts: [
-        { lastTradeDate: '2027-01-15', lastConversionDate: null }, // 首次失败：缺最后转股日
-        { lastTradeDate: '2027-01-15', lastConversionDate: '2027-01-18' }, // 重试成功
-      ] },
+    const stubQuery = async (sql) => {
+      const s = String(sql);
+      const upper = s.trim().toUpperCase();
+      if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
+        txEvents.push(upper);
+        return { rows: [] };
+      }
+      if (/FROM\s+ops\.data_sources/i.test(s)) return { rows: [{ source_id: 77 }] };
+      if (/FROM\s+fundamental\.convertible_bond_profiles/i.test(s)) {
+        return { rows: [{ instrument_id: 9001, bond_code: '110081.SH', stock_code: '600745', bond_name: '闻泰转债', maturity_date: '2027-07-28' }] };
+      }
+      if (/FROM\s+core\.instruments/i.test(s)) {
+        return { rows: [{ instrument_id: 9001, canonical_code: '110081.SH', name: '闻泰转债' }] };
+      }
+      if (/INSERT INTO ops\.ingestion_runs/i.test(s)) return { rows: [{ run_id: 501 }] };
+      if (/INSERT INTO ops\.raw_records/i.test(s)) return { rows: [{ raw_record_id: 601 }] };
+      if (/FROM\s+event\.convertible_bond_call_events/i.test(s)) {
+        return {
+          rows: [
+            {
+              sourceKey: 't06-real-call-1',
+              fileLink: 'https://example.invalid/real-call.pdf',
+              title: '关于提前赎回闻泰转债的实施公告（最后交易日2027-01-15，最后转股日2027-01-18）',
+              announcedAt: '2026-12-28',
+              stockCode: '600745',
+              instrumentId: 9001,
+              eventType: 'implementation',
+              rawPayload: { title: '关于提前赎回闻泰转债的实施公告' },
+            },
+          ],
+        };
+      }
+      if (/FROM\s+event\.documents/i.test(s)) {
+        return {
+          rows: [{
+            url: 'https://example.invalid/real-call.pdf',
+            content_hash: 'abc123',
+            raw_payload: { parser_version: CALL_PARSER_VERSION, parse_status: 'complete', extraction: {}, evidence: {}, errors: [] },
+          }],
+        };
+      }
+      if (/INSERT INTO event\.documents/i.test(s)) {
+        savedDocs.push('ATTEMPTED_SAVE');
+        throw new Error('simulated_db_write_failure');
+      }
+      return { rows: [] };
+    };
+    const makeClient = () => ({ query: stubQuery, release: () => {} });
+
+    const sampleEvents = [
+      {
+        source: 'sse',
+        source_key: 't06-noise-1',
+        event_date: '2026-12-28',
+        stock_code: '600745',
+        instrument_id: 9001,
+        url: 'https://example.invalid/noise.pdf',
+        title: '关于使用可转债闲置募集资金进行现金管理到期赎回的公告',
+      },
+      {
+        source: 'sse',
+        source_key: 't06-real-call-1',
+        event_date: '2026-12-28',
+        stock_code: '600745',
+        instrument_id: 9001,
+        url: 'https://example.invalid/real-call.pdf',
+        title: '关于提前赎回闻泰转债的实施公告（最后交易日2027-01-15，最后转股日2027-01-18）',
+      },
     ];
 
-    let writes = 0;
-    const failedQueue = [];
-    const runBatch = (docs, attemptIdx) => {
-      for (const doc of docs) {
-        if (doc.docId.startsWith('today-')) {
-          const callType = classifyCallEvent(doc.title);
-          if (!callType) continue; // 过滤理财误报
-          const fields = doc.attempts[attemptIdx];
-          if (!eventParseComplete('implementation', fields)) {
-            failedQueue.push(doc); // 失败不得落库覆盖，进入重试队列
-            continue;
-          }
-          const next = { docId: doc.docId, parser_version: CALL_PARSER_VERSION, parsed_payload: fields, parse_status: 'ok' };
-          const prev = db.get(doc.docId);
-          if (!prev || JSON.stringify(prev.parsed_payload) !== JSON.stringify(next.parsed_payload)) {
-            db.set(doc.docId, next);
-            writes += 1;
-          }
-          continue;
-        }
-        const existing = db.get(doc.docId);
-        const decision = getParseRetryDecision(existing, false);
-        if (!decision.shouldParse) continue; // 保护已有当前版本有效事实
-        db.set(doc.docId, { docId: doc.docId, parser_version: ARB_PARSER_VERSION, parsed_payload: doc.parsed, parse_status: 'ok' });
-        writes += 1;
+    try {
+      pool.connect = async () => makeClient();
+      pool.query = stubQuery;
+
+      let threw = null;
+      try {
+        await redemptionSync.syncConvertibleBondCallAnnouncements({
+          fromDate: '2026-12-28',
+          toDate: '2026-12-28',
+          officialEvents: sampleEvents,
+          cachedOnly: true,
+        });
+      } catch (err) {
+        threw = err;
       }
-    };
-
-    // 首轮批处理
-    runBatch(incomingDocs, 0);
-    assert.strictEqual(db.get('hist-valid').parsed_payload.offerPrice, 12.5, '有效历史存量不得被重放覆盖');
-    assert.strictEqual(db.get('hist-legacy').parsed_payload.offerPrice, 10.8, '旧版历史记录必须被升级重放');
-    assert.strictEqual(db.has('today-noise'), false, '理财赎回误报不得入库');
-    assert.strictEqual(db.has('today-call'), false, '首轮缺关键日期不得标完成入库');
-    assert.strictEqual(failedQueue.length, 1);
-
-    // 重试失败项
-    runBatch(failedQueue, 1);
-    assert.strictEqual(db.has('today-call'), true, '重试补齐关键日期后必须成功入库');
-    assert.strictEqual(writes, 2, '首轮升级旧版 + 重试入库共写 2 次');
-    cache.handleLocalInvalidation(['bond_call_events']);
-    assert.strictEqual(cache.get('bond_list', 'active', 'v1'), null, '增量落库后必须失效关联缓存');
-
-    // 重复执行同一批次（幂等性）
-    runBatch(incomingDocs.map((d) => (d.docId === 'today-call' ? { ...d, attempts: [d.attempts[1]] } : d)), 0);
-    assert.strictEqual(writes, 2, '重复执行相同完整批次必须幂等零重复写入');
-    assert.strictEqual(db.size, 3, '最终事实表仅含 2 条历史 + 1 条有效当日记录');
+      assert.ok(savedDocs.length >= 1, '真实 syncConvertibleBondCallAnnouncements 必须调用 saveDocument -> insert_event_documents');
+      assert.ok(threw && /simulated_db_write_failure/.test(threw.message), `保存异常必须向上抛出（禁止吞错假成功），实得: ${threw && threw.message}`);
+      assert.ok(txEvents.includes('ROLLBACK'), `保存失败必须执行事务 ROLLBACK，实得: ${txEvents.join(',')}`);
+    } finally {
+      pool.connect = origConnect;
+      pool.query = origQuery;
+    }
   });
 
   tracker.finish();

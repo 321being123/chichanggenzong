@@ -326,7 +326,27 @@ def verify_local_test_evidence(commit):
     if actual != expected:
         problems.append(f'测试证据绑定的代码树 {actual[:12] or "空"} 与本次发布 {expected[:12]} 不一致')
 
-    # F07：交叉验证八大业务专项覆盖报告（绑定同一 runId 与 codeTreeHash，禁止缺专项/零场景/重复专项/失败）
+    # F07：交叉验证八大业务专项覆盖报告（绑定同一 runId 与 codeTreeHash，禁止缺专项/零场景/重复专项/失败/未知缺陷/字段缺失）
+    def _is_strict_int(val):
+        return isinstance(val, int) and not isinstance(val, bool)
+
+    ev_run_id = evidence.get('runId')
+    if not isinstance(ev_run_id, str) or not ev_run_id.strip():
+        problems.append('主测试证据 last-run.json 缺少有效的 runId 字段')
+    if evidence.get('businessCoverageComplete') is False:
+        problems.append('主测试证据 last-run.json 明确声明 businessCoverageComplete=false')
+
+    defects_path = ROOT / 'server' / 'test' / 'fixtures' / 'known-open-defects.json'
+    registered_defect_ids = set()
+    if defects_path.exists():
+        try:
+            defects_data = json.loads(defects_path.read_text(encoding='utf-8'))
+            for d in (defects_data.get('defects') or []):
+                if isinstance(d, dict) and isinstance(d.get('id'), str) and d['id'].strip():
+                    registered_defect_ids.add(d['id'].strip())
+        except Exception as exc:
+            problems.append(f'known-open-defects.json 解析失败（{exc}）')
+
     cov_path = ROOT / 'data' / 'test-evidence' / 'business-coverage.json'
     if not cov_path.exists():
         problems.append('缺少业务覆盖报告 data/test-evidence/business-coverage.json，请重新运行 npm.cmd run test:all')
@@ -339,7 +359,10 @@ def verify_local_test_evidence(commit):
         if isinstance(cov, dict):
             if str(cov.get('codeTreeHash') or '') != expected:
                 problems.append('业务覆盖报告代码树指纹与当前发布不一致')
-            if evidence.get('runId') and cov.get('runId') != evidence.get('runId'):
+            cov_run_id = cov.get('runId')
+            if not isinstance(cov_run_id, str) or not cov_run_id.strip():
+                problems.append('业务覆盖报告缺少有效的 runId 字段')
+            elif isinstance(ev_run_id, str) and ev_run_id.strip() and cov_run_id != ev_run_id:
                 problems.append('业务覆盖报告 runId 与 last-run.json 不一致')
             if cov.get('complete') is not True:
                 problems.append('业务覆盖报告 complete != true')
@@ -365,19 +388,23 @@ def verify_local_test_evidence(commit):
                 if not sid or sid in seen_ids:
                     problems.append(f'业务覆盖报告存在重复或空专项：{sid or "(空)"}')
                 seen_ids.add(sid)
-                try:
-                    total = int(item.get('total'))
-                    passed_cnt = int(item.get('passed'))
-                    failed_cnt = int(item.get('failed'))
-                except (TypeError, ValueError):
-                    problems.append(f'业务专项 {sid or "(空)"} 的 total/passed/failed 不是有效整数')
+                raw_total = item.get('total')
+                raw_passed = item.get('passed')
+                raw_failed = item.get('failed')
+                if not (_is_strict_int(raw_total) and _is_strict_int(raw_passed) and _is_strict_int(raw_failed)):
+                    problems.append(f'业务专项 {sid or "(空)"} 的 total/passed/failed 必须是严格整数')
                     continue
+                total, passed_cnt, failed_cnt = raw_total, raw_passed, raw_failed
                 known_open_list = item.get('knownOpenDefects')
                 if not isinstance(known_open_list, list):
                     problems.append(f'业务专项 {sid} 缺少 knownOpenDefects 数组')
                     known_open_cnt = 0
                 else:
                     known_open_cnt = len(known_open_list)
+                    for d in known_open_list:
+                        d_id = str((d or {}).get('id') or '').strip() if isinstance(d, dict) else ''
+                        if not d_id or d_id not in registered_defect_ids:
+                            problems.append(f'业务专项 {sid} 包含未登记的已知缺陷 ID：{d_id or "(空)"}')
                 if total <= 0:
                     problems.append(f'业务专项 {sid} 场景数为 0')
                 if failed_cnt > 0:
@@ -388,14 +415,33 @@ def verify_local_test_evidence(commit):
                 if not isinstance(scenarios, list) or len(scenarios) == 0:
                     problems.append(f'业务专项 {sid} 缺少 scenarios 明细')
                 else:
+                    seen_sc_names = set()
+                    d_passed = 0
+                    d_failed = 0
+                    d_known = 0
+                    for sc in scenarios:
+                        if not isinstance(sc, dict):
+                            problems.append(f'业务专项 {sid} scenarios 明细存在非对象项')
+                            continue
+                        sc_name = sc.get('name')
+                        if not isinstance(sc_name, str) or not sc_name.strip():
+                            problems.append(f'业务专项 {sid} scenarios 明细存在空场景名')
+                        elif sc_name.strip() in seen_sc_names:
+                            problems.append(f'业务专项 {sid} scenarios 明细存在重复场景名：{sc_name.strip()}')
+                        else:
+                            seen_sc_names.add(sc_name.strip())
+                        st = sc.get('status')
+                        if st in ('pass', 'fixed_ready_to_close'):
+                            d_passed += 1
+                        elif st == 'fail':
+                            d_failed += 1
+                        elif st == 'known_open_defect':
+                            d_known += 1
+                        else:
+                            problems.append(f'业务专项 {sid} scenarios 明细存在未知状态：{st}')
                     d_total = len(scenarios)
-                    d_passed = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') in ('pass', 'fixed_ready_to_close'))
-                    d_failed = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') == 'fail')
-                    d_known = sum(1 for sc in scenarios if isinstance(sc, dict) and sc.get('status') == 'known_open_defect')
                     if d_total != total or d_passed != passed_cnt or d_failed != failed_cnt or d_known != known_open_cnt:
                         problems.append(f'业务专项 {sid} 汇总与 scenarios 明细不一致')
-                    if d_passed + d_failed + d_known != d_total:
-                        problems.append(f'业务专项 {sid} scenarios 明细存在未知状态')
                 sum_total += total
                 sum_passed += passed_cnt
                 sum_failed += failed_cnt
@@ -404,7 +450,9 @@ def verify_local_test_evidence(commit):
             if actually_missing:
                 problems.append(f'业务覆盖报告独立核算缺少专项：{", ".join(actually_missing)}')
             totals = cov.get('totals')
-            if isinstance(totals, dict):
+            if not isinstance(totals, dict):
+                problems.append('业务覆盖报告缺少 totals 汇总对象')
+            else:
                 expected_totals = {
                     'suites': len(suites),
                     'scenarios': sum_total,
@@ -413,8 +461,11 @@ def verify_local_test_evidence(commit):
                     'knownOpenDefects': sum_known_open,
                 }
                 for key, expected_val in expected_totals.items():
-                    if totals.get(key) is not None and int(totals.get(key)) != expected_val:
-                        problems.append(f'业务覆盖报告 totals.{key}={totals.get(key)} 与独立核算 {expected_val} 不一致')
+                    t_val = totals.get(key)
+                    if not _is_strict_int(t_val):
+                        problems.append(f'业务覆盖报告缺少或非法 totals.{key}={t_val}')
+                    elif t_val != expected_val:
+                        problems.append(f'业务覆盖报告 totals.{key}={t_val} 与独立核算 {expected_val} 不一致')
             consistency_errs = cov.get('consistencyErrors') or []
             if consistency_errs:
                 problems.append(f'业务覆盖报告存在 {len(consistency_errs)} 项一致性错误')

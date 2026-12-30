@@ -574,7 +574,38 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
       (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   }
   // 净值保存独立一步：结果只影响净值与业绩，不撤销已绘制的确认估值。
-  if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) await recordNav();
+  var navSaved = false;
+  var navError = null;
+  if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) {
+    try {
+      var navRes = await recordNav();
+      navSaved = !(navRes && navRes.ok === false);
+      if (!navSaved) navError = (navRes && navRes.error) || '净值保存未完成';
+    } catch (navErr) {
+      navSaved = false;
+      navError = (navErr && navErr.message) || String(navErr || '净值保存失败');
+    }
+  }
+  var refreshStatus = 'ok';
+  if (!refreshed) refreshStatus = 'error';
+  else if (fxBlocked || valuationBlocked) refreshStatus = 'valuation_incomplete';
+  else if (codes.length > 0 && ok === 0 && fail > 0 && reused === 0) refreshStatus = 'error';
+  else if (failedCodes.length > 0 || reused > 0) refreshStatus = 'partial';
+  return {
+    ok: refreshStatus === 'ok' || refreshStatus === 'partial',
+    status: refreshStatus,
+    refreshed: refreshed,
+    stale: false,
+    fxBlocked: Boolean(fxBlocked),
+    valuationBlocked: Boolean(valuationBlocked),
+    partial: refreshStatus === 'partial',
+    okCount: ok,
+    reusedCount: reused,
+    failCount: fail,
+    failedCodes: failedCodes,
+    navSaved: navSaved,
+    navError: navError,
+  };
 }
 
 /**
@@ -610,11 +641,11 @@ async function doRefresh(marketsToRefresh) {
     const res = await run;
     const doneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     const elapsed = Math.max(0, doneAt - refreshStart);
-    if (res && res.ok && !res.stale && !res.valuationBlocked) {
+    if (res && res.ok && !res.stale && !res.valuationBlocked && !res.fxBlocked && !res.partial) {
       emitRefreshPerf({ intent_to_fresh: elapsed }, 'ok');
     } else if (res && res.stale) {
       emitRefreshPerf({ request_to_response: elapsed }, 'aborted');
-    } else if (res && res.valuationBlocked) {
+    } else if (res && (res.valuationBlocked || res.fxBlocked || res.partial)) {
       emitRefreshPerf({ request_to_response: elapsed }, 'stale');
     } else {
       emitRefreshPerf({ request_to_response: elapsed }, 'error');
@@ -711,7 +742,9 @@ async function doAutoRefresh() {
   // doRefresh 成功后 loadData 会整体替换 data 对象，这里不能再要求同一个 data 引用，
   // 否则每次成功刷新都被判成过期，“今日已刷新”永远记不上、定时器反复触发。
   if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
-  if (afterClose) markAutoQuoteRefreshDoneToday(refreshMarkets);
+  if (afterClose && result && result.ok === true && !result.stale && !result.valuationBlocked && !result.fxBlocked) {
+    markAutoQuoteRefreshDoneToday(refreshMarkets);
+  }
   return result;
 }
 

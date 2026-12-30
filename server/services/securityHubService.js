@@ -277,7 +277,10 @@ async function getSecurityHubContext(rawCode, userContext, options) {
     conversion_premium_pct: finiteNum(b.conversion_premium_pct),
     double_low: finiteNum(b.double_low),
     ytm_pre_tax: finiteNum(b.ytm_pre_tax),
-    remain_size: finiteNum(b.remain_size),
+    remain_size: (() => {
+      const n = finiteNum(b.remain_size);
+      return n == null ? null : n / 100000000;
+    })(),
     remaining_years: computeRemainingYears(b.maturity_date),
     maturity_date: b.maturity_date || null,
     rating: b.rating || '',

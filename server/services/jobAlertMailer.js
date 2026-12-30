@@ -257,20 +257,28 @@ async function verifyAlertScopeCore(alert, query = (sql, params) => repository.r
     return { recovered, evidence: rows, ...(recovered ? {} : { reason: 'insufficient_later_successes' }) };
   }
   if (scope.type === 'dataset') {
-    const parts = scope.key.split(':');
-    const datasetCode = parts.shift();
-    const partitionKey = parts.pop();
-    const datasetScope = parts.join(':');
-    if (!datasetCode || !partitionKey || !/^\d{4}-\d{2}-\d{2}$/.test(partitionKey)) {
+    const parsedScope = parseDatasetScope(scope.key);
+    if (!parsedScope) {
       return { recovered: false, evidence: null, reason: 'invalid_dataset_scope' };
     }
+    const { datasetCode, scopeKey: datasetScope, partitionKey } = parsedScope;
     const { rows } = await layerSql.verifyAlertScopeLayerQuery3(query, [], [datasetCode, datasetScope, partitionKey]);
     const row = rows[0];
     // F08：与发布门禁/槽位恢复共用同一个判据。修复前这里只看 published + 非 stale + quality 缺省，
     // 连 query_status='failed' 都能判成恢复——"没有字段"被当成了"通过"。
     const { isPublishedDatasetEvidence } = require('./datasetPartitionRegistry');
-    const recovered = isPublishedDatasetEvidence(row, datasetCode);
-    return { recovered, evidence: row || null, ...(recovered ? {} : { reason: 'dataset_not_published_or_quality_failed' }) };
+    if (!isPublishedDatasetEvidence(row, datasetCode)) {
+      return { recovered: false, evidence: row || null, reason: 'dataset_not_published_or_quality_failed' };
+    }
+    // P0-04：数据集恢复必须有晚于故障告警的新成功发布证据，严禁拿故障前的旧分区关新告警。
+    const lastSeen = alert.last_seen_at ? new Date(alert.last_seen_at).getTime() : NaN;
+    const publishedAt = row && row.published_at ? new Date(row.published_at).getTime() : NaN;
+    const newerThanAlert = Number.isFinite(publishedAt)
+      && (!Number.isFinite(lastSeen) || publishedAt > lastSeen);
+    if (!newerThanAlert) {
+      return { recovered: false, evidence: row || null, reason: 'dataset_publish_not_newer_than_alert' };
+    }
+    return { recovered: true, evidence: { ...row, datasetCode, scopeKey: datasetScope, partitionKey } };
   }
   if (scope.type === 'source_endpoint') {
     const separator = scope.key.indexOf(':');
@@ -573,11 +581,28 @@ async function sendRecoveryAlert(input) {
   );
 }
 
+function parseDatasetScope(rawKey) {
+  const parts = String(rawKey || '').split(':');
+  if (parts.length < 2) return null;
+  const datasetCode = parts.shift();
+  const partitionKey = parts.pop();
+  const scopeKey = parts.join(':');
+  if (!datasetCode || !partitionKey || !/^\d{4}-\d{2}-\d{2}$/.test(partitionKey)) return null;
+  return { datasetCode, scopeKey, partitionKey };
+}
+
 // 关闭时要把"判定消费的那条合同验证记录"带进原子语句：只有它仍是最新且有效才允许关闭（RR-03-A）。
 function consumedVerificationId(verification) {
   const latest = verification && verification.evidence && verification.evidence.latest;
   const id = latest && (latest.verification_id !== undefined ? latest.verification_id : latest.verificationId);
   return id === undefined || id === null ? null : String(id);
+}
+
+function consumedDatasetParams(alert) {
+  const scope = parseAlertScope(alert);
+  if (scope.type !== 'dataset') return [null, null, null];
+  const parsed = parseDatasetScope(scope.key);
+  return parsed ? [parsed.datasetCode, parsed.scopeKey, parsed.partitionKey] : [null, null, null];
 }
 
 async function resolveAlertsByCandidates(candidates, caller) {
@@ -589,6 +614,7 @@ async function resolveAlertsByCandidates(candidates, caller) {
     const { rows } = await repository.resolve_alert_with_evidence([
       alert.alert_id, alert.last_seen_at_version || alert.last_seen_at || null,
       consumedVerificationId(verification), false,
+      ...consumedDatasetParams(alert),
     ]);
     if (rows[0]) resolvedRows.push({ ...rows[0], verification });
   }
@@ -721,6 +747,7 @@ async function reconcileHistoricalAlerts(limit = 100) {
       const { rows } = await repository.resolve_alert_with_evidence([
         alert.alert_id, alert.last_seen_at_version || alert.last_seen_at || null,
         consumedVerificationId(verification), true,
+        ...consumedDatasetParams(alert),
       ]);
       resolved += rows.length;
     } else {

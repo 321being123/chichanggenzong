@@ -118,10 +118,12 @@ async function resolveScheduleForDate(definition, schedule, businessDate) {
     return null;
   }
   if (policy === 'nav-snapshot') {
-    // 净值快照依赖当日回购利率（Tushare repo_daily 收盘清算后傍晚才发布，实测 16:40 为空、18:00 后可得），
-    // 因此不再跟着收盘就绪时间走，统一安排到 18:30；休市日（两市都不开）仍不生成槽位。
-    if (hk.status === 'open' || cn.status === 'open') return { ...schedule, hour: 18, minute: 30 };
-    return null;
+    // 净值快照（core）依赖当日回购利率（Tushare repo_daily 收盘清算后傍晚才发布，实测 16:40 为空、18:00 后可得），
+    // 因此不再跟着收盘就绪时间走，统一安排到 18:30；夜间只读对账（reconcile）保留自身排程时间（23:30）。
+    // 休市日（两市都不开）仍不生成槽位。
+    if (hk.status !== 'open' && cn.status !== 'open') return null;
+    if (String(schedule.mode || 'core') === 'reconcile') return schedule;
+    return { ...schedule, hour: 18, minute: 30 };
   }
   throw new Error(`未知市场日历调度策略：${policy}`);
 }
@@ -186,8 +188,18 @@ async function ensureSlot(jobCode, scheduledFor, businessDate, triggerType = 'sc
   if (!getRegisteredJobDefinition(jobCode)) {
     throw new Error(`未知任务 jobCode，禁止创建执行槽位：${jobCode}`);
   }
-  const { rows } = await repository.insert_ops_job_schedule_slots([jobCode, scheduledFor, businessDate, triggerType, JSON.stringify(requestPayload || {})]);
-  return rows[0] || null;
+  const normalizedPayload = requestPayload && typeof requestPayload === 'object' ? requestPayload : {};
+  const { rows } = await repository.insert_ops_job_schedule_slots([jobCode, scheduledFor, businessDate, triggerType, JSON.stringify(normalizedPayload)]);
+  const slot = rows[0] || null;
+  if (slot && slot.mode_conflict === true) {
+    const existingMode = slot.request_payload && typeof slot.request_payload === 'object' ? (slot.request_payload.mode || 'core') : 'core';
+    const requestedMode = normalizedPayload.mode || 'core';
+    const err = new Error(`调度槽位模式冲突：${jobCode} @ ${new Date(scheduledFor).toISOString()} 已存在模式 ${existingMode}，拒绝覆盖为 ${requestedMode}`);
+    err.code = 'SLOT_MODE_CONFLICT';
+    err.slotId = slot.slot_id;
+    throw err;
+  }
+  return slot;
 }
 
 /* taskDependencyStates 已迁入 server/repositories/jobScheduleSlotsRepository.js */

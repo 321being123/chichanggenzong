@@ -434,8 +434,13 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
     stats.parse_partial = Math.max(stats.parse_partial - stats.supporting_partial_covered, pendingOld.rows[0].partial_count);
     await reconcileCallQuality(client);
     const openQuality = await repository.select_ops_data_quality_issues([DATASET_CODE], client);
-    stats.unmatched = Math.max(stats.unmatched, openQuality.rows[0].unmatched);
-    if (openQuality.rows[0].document_failures) stats.extract_failed = Math.max(stats.extract_failed, openQuality.rows[0].document_failures);
+    const qualityRow = (openQuality && openQuality.rows && openQuality.rows[0]) || {};
+    stats.unmatched = Math.max(stats.unmatched, Number(qualityRow.unmatched || 0));
+    stats.covered_document_failures = Number(qualityRow.covered_document_failures || 0);
+    stats.historical_document_failures = Number(qualityRow.historical_document_failures || 0);
+    if (Number(qualityRow.document_failures || 0)) {
+      stats.extract_failed = Math.max(stats.extract_failed, Number(qualityRow.document_failures));
+    }
     const limited = configuredLimit !== null;
     stats.limited = limited;
     const qualityStatus = stats.download_failed || stats.extract_failed ? 'failed'
@@ -455,6 +460,8 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
         parser_compatible_versions: PARSER_COMPATIBLE_VERSIONS,
         replay_pending: Number(stats.pending_old_parser || 0),
         compatible_parser_events: Number(stats.compatible_parser_events || 0),
+        covered_document_failures: Number(stats.covered_document_failures || 0),
+        historical_document_failures: Number(stats.historical_document_failures || 0),
         projection_advanced: projectionComplete, projection_last_success_date: projectionComplete ? end : null } };
   } catch (error) {
     await txControl.rollback(client);

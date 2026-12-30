@@ -1,5 +1,5 @@
 {
-  "version": "0.9.7.2",
+  "version": "0.9.7.3",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/admin-shell.css": "/dist/assets/css/admin-shell.94879a98.css",
@@ -124,7 +124,7 @@
     "/shared/core-date.js": "/dist/assets/shared/core-date.e28a3e24.js",
     "/shared/core-earnings.js": "/dist/assets/shared/core-earnings.21e45b4f.js",
     "/shared/core-fees.js": "/dist/assets/shared/core-fees.91cb1135.js",
-    "/shared/core-quote.js": "/dist/assets/shared/core-quote.8cbbc524.js",
+    "/shared/core-quote.js": "/dist/assets/shared/core-quote.5f34b031.js",
     "/shared/core-returns.js": "/dist/assets/shared/core-returns.cd555231.js",
     "/shared/core-tables.js": "/dist/assets/shared/core-tables.ce2d4000.js",
     "/shared/core-trade.js": "/dist/assets/shared/core-trade.50210035.js",

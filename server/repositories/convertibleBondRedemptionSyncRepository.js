@@ -205,10 +205,23 @@ async function select_event_convertible_bond_call_events_1(params, client = pool
 }
 
 async function select_ops_data_quality_issues(params, client = pool) {
-  return client.query(`SELECT COUNT(*) FILTER (WHERE issue_type='unmatched_security')::int AS unmatched,
-              COUNT(*) FILTER (WHERE issue_type='document_cache_miss')::int AS document_failures
-         FROM ops.data_quality_issues
-        WHERE dataset_code=$1 AND status='open'`, params);
+  return client.query(`WITH issues AS (
+           SELECT q.issue_type, q.detected_at, q.instrument_id, q.details->>'source_key' AS source_key,
+                  (q.issue_type='document_cache_miss' AND EXISTS (
+                    SELECT 1 FROM event.convertible_bond_call_events e
+                     WHERE (q.instrument_id IS NULL OR e.instrument_id = q.instrument_id)
+                       AND (e.source_key = q.details->>'source_key' OR e.source_url = q.details->>'source_key')
+                       AND ${hasCompleteIssuerCallNotice('e')}
+                  )) AS covered_by_issuer
+             FROM ops.data_quality_issues q
+            WHERE q.dataset_code=$1 AND q.status='open'
+         )
+         SELECT COUNT(*) FILTER (WHERE issue_type='unmatched_security')::int AS unmatched,
+                COUNT(*) FILTER (WHERE issue_type='document_cache_miss' AND NOT covered_by_issuer)::int AS document_failures,
+                COUNT(*) FILTER (WHERE issue_type='document_cache_miss' AND covered_by_issuer)::int AS covered_document_failures,
+                COUNT(*) FILTER (WHERE issue_type='document_cache_miss'
+                  AND (detected_at AT TIME ZONE 'Asia/Shanghai')::date < (now() AT TIME ZONE 'Asia/Shanghai')::date)::int AS historical_document_failures
+           FROM issues`, params);
 }
 
 async function insert_ops_sync_cursors(params, client = pool) {

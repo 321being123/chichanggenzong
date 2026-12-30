@@ -246,7 +246,10 @@ function createPublicReadCache(options = {}) {
       ? Math.ceil(Number(meta.bytes))
       : estimatePayloadBytes(value, serializedCopy, heapFactor);
 
-    if (bytes > maxItemBytes) {
+    const effectiveMaxItemBytes = Number.isFinite(Number(meta.maxItemBytes)) && Number(meta.maxItemBytes) > 0
+      ? Math.min(Math.floor(Number(meta.maxItemBytes)), maxBytes)
+      : maxItemBytes;
+    if (bytes > effectiveMaxItemBytes) {
       oversizedBypass += 1;
       return { stored: false, reason: 'oversized', bytes };
     }

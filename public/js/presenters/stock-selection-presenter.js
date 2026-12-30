@@ -58,11 +58,16 @@ var ssCandidateLoadSeq = 0;
 var ssRunLoadSeq = 0;
 var ssCandidateScope = null;
 var ssDetailScope = null;
+var ssScreenScope = null;
 function ssGetRequestScope(kind) {
   if (typeof window === 'undefined' || !window.siteApi || typeof window.siteApi.createRequestScope !== 'function') return null;
   if (kind === 'detail') {
     if (!ssDetailScope) ssDetailScope = window.siteApi.createRequestScope({ viewId: 'stock-selection-detail' });
     return ssDetailScope;
+  }
+  if (kind === 'screen') {
+    if (!ssScreenScope) ssScreenScope = window.siteApi.createRequestScope({ viewId: 'stock-selection-screen' });
+    return ssScreenScope;
   }
   if (!ssCandidateScope) ssCandidateScope = window.siteApi.createRequestScope({ viewId: 'stock-selection-candidates' });
   return ssCandidateScope;
@@ -388,6 +393,10 @@ async function loadStockSelection() {
 // ===== 实时按日筛选（方案 4.6 / 8）=====
 // 只调用 POST /screen 与 GET /screen/stocks/:code，复用既有策略引擎与个人排除；
 // 不落归档、不复制计算公式。历史归档切换仍走原 /runs 读路径。
+function ssAbortPendingScreenRequest() {
+  if (ssScreenScope && typeof ssScreenScope.abort === 'function') ssScreenScope.abort();
+}
+
 async function ssLoadRealtimeSelection() {
   var api = window.StockSelectionApi;
   if (!api || typeof api.screen !== 'function') { ssState.viewMode = 'archive'; return loadStockSelection(); }
@@ -395,6 +404,9 @@ async function ssLoadRealtimeSelection() {
   var screenStartedAt = Date.now();
   var guard = ssBeginLoad('realtime:' + ssState.market + ':' + ssState.scheme + ':' + String(ssState.asOfDate || ''));
   if (!guard) return;
+  // 必须在 ssBeginLoad 放行之后再中止前序请求，避免同键重复点击被去重后误杀在途筛选。
+  ssAbortPendingScreenRequest();
+  var screenScope = ssGetRequestScope('screen');
   var requestOwner = { ownerUser: ssState.ownerUser, ownerIdentity: ssState.ownerIdentity || '' };
   ssState.loading = true; ssResetDisplayedRun();
   if (typeof ssRenderViewMode === 'function') ssRenderViewMode(ssState);
@@ -449,10 +461,25 @@ async function ssLoadRealtimeSelection() {
         });
       }
     };
-    var screen = await api.screen({
+    var screenPayload = {
       market: ssState.market, asOfDate: asOfDate, strategyCode: ssRealtimeStrategyCode(),
       limit: SS_PAGE_SIZE, offset: 0, personalFlags: true,
-    });
+    };
+    var screen;
+    if (screenScope && typeof screenScope.run === 'function') {
+      var scopedRes = await screenScope.run(function (reqCtx) {
+        var reqBody = Object.assign({}, screenPayload);
+        if (reqCtx && reqCtx.signal) reqBody.signal = reqCtx.signal;
+        return api.screen(reqBody);
+      });
+      if (!scopedRes || scopedRes.stale || scopedRes.aborted) {
+        reportScreenPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfReqAt) }, 'aborted');
+        return;
+      }
+      screen = scopedRes.result;
+    } else {
+      screen = await api.screen(screenPayload);
+    }
     if (!guard.current()) {
       reportScreenPerf({ request_to_response: Math.max(0, ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - perfReqAt) }, 'aborted');
       return;
@@ -500,7 +527,9 @@ async function ssLoadRealtimeSelection() {
       return loadStockSelection();
     }
     if (guard.current() && typeof ssSetError === 'function') ssSetError(error);
-  } finally { if (guard.current()) ssState.loading = false; }
+  } finally {
+    if (guard.current()) ssState.loading = false;
+  }
 }
 
 function ssApplyRealtimeScreen(screen, append) {

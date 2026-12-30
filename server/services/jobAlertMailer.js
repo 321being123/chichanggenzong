@@ -253,8 +253,21 @@ async function verifyAlertScopeCore(alert, query = (sql, params) => repository.r
       return { recovered: false, evidence: null, reason: 'data_bound_alert_requires_dataset_evidence' };
     }
     const { rows } = await layerSql.verifyAlertScopeLayerQuery2(query, [], [scope.key]);
-    const recovered = rows.length === 3 && rows.every(row => row.status === 'succeeded');
-    return { recovered, evidence: rows, ...(recovered ? {} : { reason: 'insufficient_later_successes' }) };
+    if (rows.length !== 3 || !rows.every(row => row.status === 'succeeded')) {
+      return { recovered: false, evidence: rows, reason: 'insufficient_later_successes' };
+    }
+    // F-03：横向补齐 job 作用域时间下界——故障前已完成的 3 次历史成功不得关闭新告警。
+    const lastSeen = alert.last_seen_at ? new Date(alert.last_seen_at).getTime() : NaN;
+    if (Number.isFinite(lastSeen)) {
+      const allNewer = rows.every(row => {
+        const ts = row && row.scheduled_for ? new Date(row.scheduled_for).getTime() : NaN;
+        return Number.isFinite(ts) && ts > lastSeen;
+      });
+      if (!allNewer) {
+        return { recovered: false, evidence: rows, reason: 'job_success_not_newer_than_alert' };
+      }
+    }
+    return { recovered: true, evidence: rows };
   }
   if (scope.type === 'dataset') {
     const parsedScope = parseDatasetScope(scope.key);
@@ -600,9 +613,11 @@ function consumedVerificationId(verification) {
 
 function consumedDatasetParams(alert) {
   const scope = parseAlertScope(alert);
-  if (scope.type !== 'dataset') return [null, null, null];
+  if (scope.type !== 'dataset') return [null, null, null, null];
   const parsed = parseDatasetScope(scope.key);
-  return parsed ? [parsed.datasetCode, parsed.scopeKey, parsed.partitionKey] : [null, null, null];
+  if (!parsed) return [null, null, null, null];
+  const { STRICT_QUALITY_DATASETS } = require('./datasetPartitionRegistry');
+  return [parsed.datasetCode, parsed.scopeKey, parsed.partitionKey, STRICT_QUALITY_DATASETS.has(parsed.datasetCode)];
 }
 
 async function resolveAlertsByCandidates(candidates, caller) {

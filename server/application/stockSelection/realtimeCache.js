@@ -104,6 +104,14 @@ function screenCacheTtlMs() {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 5 * 60 * 1000;
 }
 
+/** 选股实时快照单条字节上限（默认 32 MiB，限 [1 MiB, 48 MiB]，受 publicReadCache 总预算 64 MiB 约束）。 */
+function screenMaxItemBytes() {
+  const fallback = 32 * 1024 * 1024;
+  const value = Number(process.env.SCREEN_CACHE_MAX_ITEM_BYTES || fallback);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return Math.max(1024 * 1024, Math.min(Math.floor(value), 48 * 1024 * 1024));
+}
+
 function screenCacheMaxKeys() {
   const value = Number(process.env.SCREEN_CACHE_MAX_KEYS || 20);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 20;
@@ -207,6 +215,7 @@ function writeUnifiedScreenCache(key, entry, market) {
   const res = publicReadCache.set(ns, key, entry, {
     versionTag: key,
     ttlMs: screenCacheTtlMs(),
+    maxItemBytes: screenMaxItemBytes(),
   });
   return normalizeCacheWriteResult(ns, key, res);
 }
@@ -330,6 +339,7 @@ module.exports = {
   screenFunnelMinUniverse,
   screenIncrementalEnabled,
   screenCacheTtlMs,
+  screenMaxItemBytes,
   screenCacheMaxKeys,
   screenPrewarmEnabled,
   screenPrewarmIntervalMs,

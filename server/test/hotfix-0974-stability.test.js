@@ -202,8 +202,8 @@ async function testP004DatasetAlertFreshnessGuard() {
       return { rows: [] };
     };
     await alertRepo.resolve_alert_with_evidence([1, faultTime.toISOString(), null, false]);
-    assert.strictEqual(seenParams.length, 7, '4 参数旧调用应安全补齐为 7 参数且默认 null（dataset 失败关闭）');
-    assert.deepStrictEqual(seenParams.slice(4), [null, null, null]);
+    assert.strictEqual(seenParams.length, 8, '4 参数旧调用应安全补齐为 8 参数且默认 null（dataset 失败关闭）');
+    assert.deepStrictEqual(seenParams.slice(4), [null, null, null, null]);
     assert.ok(seenSql.includes('dp.published_at > a.last_seen_at'), '原子关闭 SQL 必须复核 published_at > last_seen_at');
   } finally {
     pool.query = origPoolQuery;

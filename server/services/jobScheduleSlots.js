@@ -721,6 +721,7 @@ async function syncScheduleSlots(now = new Date()) {
   }
   await prefetchMarketFacts('HK', allDates);
   const created = [];
+  const conflicts = [];
   // 阶段 2/3 波次收敛（方案 5.2 / 5.3）：默认只排波次一 + 7 个凌晨收敛任务；
   // 带 supersededBy 的旧任务保留定义、手工补跑与旧槽查询，但不再自动生成计划槽。
   // JOB_CONVERGENCE_ENABLED=0 时恢复旧排程并跳过新收敛任务，一键回退。
@@ -769,7 +770,25 @@ async function syncScheduleSlots(now = new Date()) {
         if (resolvedSchedule.market) requestPayload.market = String(resolvedSchedule.market).toUpperCase();
         if (targetTradeDate) requestPayload.targetTradeDate = targetTradeDate;
         if (Object.prototype.hasOwnProperty.call(resolvedSchedule, 'freshnessGate')) requestPayload.freshnessGate = Boolean(resolvedSchedule.freshnessGate);
-        const slot = await ensureSlot(definition.jobCode, scheduledFor, businessDate, 'scheduled', requestPayload);
+        let slot;
+        try {
+          slot = await ensureSlot(definition.jobCode, scheduledFor, businessDate, 'scheduled', requestPayload);
+        } catch (error) {
+          // F-01：单槽模式冲突绝不得抛穿 syncScheduleSlots 拖垮全站 Worker 调度；保留原槽并继续其余排程。
+          if (error && error.code === 'SLOT_MODE_CONFLICT') {
+            console.error('[job-slot] ' + error.message);
+            conflicts.push({
+              jobCode: definition.jobCode,
+              scheduledFor: scheduledFor.toISOString(),
+              businessDate,
+              requestedMode: requestPayload.mode || 'core',
+              slotId: error.slotId || null,
+              error: error.message,
+            });
+            continue;
+          }
+          throw error;
+        }
         if (slot && businessDate === today && Number.isInteger(definition.previousScheduledMinute)) {
           const previousScheduledFor = scheduledDate(businessDate, resolvedSchedule.hour, definition.previousScheduledMinute);
           await repository.skipReplacedScheduledSlot(definition.jobCode, previousScheduledFor, slot.slot_id);
@@ -794,7 +813,7 @@ async function syncScheduleSlots(now = new Date()) {
       }
     }
   }
-  return { ok: true, count: created.length, slots: created };
+  return { ok: true, count: created.length, slots: created, conflicts };
 }
 
 async function claimSlot(slotId, workerId = WORKER_ID, triggerType = 'scheduled') {

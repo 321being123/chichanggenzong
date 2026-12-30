@@ -562,3 +562,5 @@ v10 修复代码前后格式、代码标签、大类与子类拼接和标准号�
 > 2026-12-23 路由核对（反馈 `#299/#312/#313/#314`）：仅新增可转债盘中共享行情刷新任务及修复 `ipoIntraday.js`、`jobOrchestrator.js` 锁等待状态；A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
 
 > 2026-12-29 路由核对（分支 `docs/perf-once-20261228`，未部署）：`jobDefinitions.js` 仅在 `nav_snapshot` 新增夜间只读对账模式 `mode: 'reconcile'`，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-30 路由核对（第一轮验收整改 `integrate/0.9.7.4-all`）：`jobOrchestrator.js` 仅在 `runDueSlots` 隔离 `syncScheduleSlots` 异常避免阻断到期派发，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。

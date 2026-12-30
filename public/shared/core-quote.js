@@ -336,7 +336,25 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     return !allowedMarkets || allowedMarkets.has(marketForPosition(position));
   });
   const codes = [...new Set(requestedPositions.map(p => p.code).filter(Boolean))];
-  if (codes.length === 0) { showToast('没有持仓需要刷新'); return; }
+  if (codes.length === 0) {
+    showToast('没有持仓需要刷新');
+    return {
+      ok: true,
+      skipped: true,
+      status: 'ok',
+      refreshed: false,
+      stale: false,
+      fxBlocked: false,
+      valuationBlocked: false,
+      partial: false,
+      okCount: 0,
+      reusedCount: 0,
+      failCount: 0,
+      failedCodes: [],
+      navSaved: false,
+      navError: null,
+    };
+  }
   if (typeof refreshMarketStateSnapshot === 'function') await refreshMarketStateSnapshot();
   if (!current()) return { ok: false, stale: true };
   var today = todayCN();
@@ -574,13 +592,19 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
       (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   }
   // 净值保存独立一步：结果只影响净值与业绩，不撤销已绘制的确认估值。
+  // recordNav() 返回 undefined 时表示未返回显式结果，不得乐观记为已保存（用 null 区分）。
   var navSaved = false;
   var navError = null;
   if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) {
     try {
       var navRes = await recordNav();
-      navSaved = !(navRes && navRes.ok === false);
-      if (!navSaved) navError = (navRes && navRes.error) || '净值保存未完成';
+      if (navRes && navRes.ok === true) navSaved = true;
+      else if (navRes && navRes.ok === false) {
+        navSaved = false;
+        navError = navRes.error || '净值保存未完成';
+      } else {
+        navSaved = null;
+      }
     } catch (navErr) {
       navSaved = false;
       navError = (navErr && navErr.message) || String(navErr || '净值保存失败');

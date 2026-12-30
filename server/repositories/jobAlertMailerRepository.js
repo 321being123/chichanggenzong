@@ -253,8 +253,8 @@ async function update_ops_alert_notifications_9(params, client = pool) {
 //        判定时读到的在线心跳若发生在故障之前，就不是这条故障的恢复证据（复验 RR-03-C）。
 // touchReconcile=true 时保留历史扫描的 last_checked_at/next_check_at 语义。
 async function resolve_alert_with_evidence(params, client = pool) {
-  const normalized = Array.isArray(params) ? params.slice(0, 7) : [];
-  while (normalized.length < 7) normalized.push(null);
+  const normalized = Array.isArray(params) ? params.slice(0, 8) : [];
+  while (normalized.length < 8) normalized.push(null);
   return client.query(`UPDATE ops.alert_notifications a
           SET status='resolved', resolved_at=now(), sending_started_at=NULL, updated_at=now(),
               last_checked_at = CASE WHEN $4::boolean THEN now() ELSE last_checked_at END,
@@ -300,7 +300,10 @@ async function resolve_alert_with_evidence(params, client = pool) {
                    AND dp.published_at IS NOT NULL
                    AND (a.last_seen_at IS NULL OR dp.published_at > a.last_seen_at)
                    AND (dp.diagnostics->>'query_status' IS NULL OR btrim(dp.diagnostics->>'query_status') = '' OR dp.diagnostics->>'query_status' IN ('success','passed','verified'))
-                   AND (dp.diagnostics->>'quality_status' IS NULL OR dp.diagnostics->>'quality_status' = 'passed')
+                   AND (
+                     (COALESCE($8::boolean, true) AND dp.diagnostics->>'quality_status' = 'passed')
+                     OR (NOT COALESCE($8::boolean, true) AND (dp.diagnostics->>'quality_status' IS NULL OR dp.diagnostics->>'quality_status' = 'passed'))
+                   )
               )
             )
           )

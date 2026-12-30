@@ -77,8 +77,9 @@ function mvRenderChart() {
   var min = Math.min.apply(null, values), max = Math.max.apply(null, values), pad = Math.max((max - min) * .12, .1); min -= pad; max += pad;
   if(window.ChartInteraction)ChartInteraction.watch(root,mvRenderChart);
   var W=window.ChartInteraction?ChartInteraction.width(root,1000):1000,H=320,L=55,R=20,T=18,B=36,ph=H-T-B; function x(i){return L+i*(W-L-R)/Math.max(data.length-1,1)} function y(v){return T+(max-v)*ph/(max-min)};
-  var valid = data.map(function(item,i){ return Number.isFinite(Number(item.value)) ? {x:x(i),y:y(Number(item.value))}:null; }).filter(Boolean);
+  var valid = data.map(function(item,i){ return Number.isFinite(Number(item.value)) ? {x:x(i),y:y(Number(item.value)),value:Number(item.value)}:null; }).filter(Boolean);
   var path = valid.map(function(point,i){return (i?'L':'M')+point.x.toFixed(1)+' '+point.y.toFixed(1)}).join(' '), svg=['<path class="mv-line" d="'+path+'"/>'];
+  if(window.ChartInteraction&&ChartInteraction.findExtrema&&ChartInteraction.renderSvgExtremaLabels){var mvExtrema=ChartInteraction.findExtrema(valid);if(mvExtrema)svg.push(ChartInteraction.renderSvgExtremaLabels(mvExtrema,{left:L,right:W-R,top:T,bottom:H-B},{digits:2,suffix:'%'}));}
   for(var g=0;g<5;g++){var gy=T+g*ph/4; svg.push('<line class="mv-grid" x1="'+L+'" y1="'+gy+'" x2="'+(W-R)+'" y2="'+gy+'"/><text x="4" y="'+(gy+4)+'" class="mv-axis">'+mvNum(max-g*(max-min)/4,2)+'%</text>');}
   (setting.ladder || mvLadder(setting.lower,setting.upper)).forEach(function(row, i){ var yy=y(row.value), edge=i===0?'lower':i===6?'upper':''; svg.push('<line class="mv-boundary '+edge+'" data-ladder="'+i+'" x1="'+L+'" y1="'+yy+'" x2="'+(W-R)+'" y2="'+yy+'"/><text data-ladder-label="'+i+'" x="'+(W-R-4)+'" y="'+(yy-5)+'" text-anchor="end" class="mv-label">'+row.position+'%</text>'); if(edge) svg.push('<line class="mv-boundary-hit" data-boundary="'+edge+'" x1="'+L+'" y1="'+yy+'" x2="'+(W-R)+'" y2="'+yy+'"/>'); });
   if(data.length){[0,Math.floor((data.length-1)/2),data.length-1].forEach(function(i){svg.push('<text x="'+x(i)+'" y="'+(H-10)+'" text-anchor="middle" class="mv-axis">'+mvEsc(String(data[i].date).slice(0,7))+'</text>');});}

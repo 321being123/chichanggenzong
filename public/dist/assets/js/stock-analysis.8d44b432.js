@@ -217,7 +217,7 @@ function stockAnalysisRender(d) {
   function infoGroup(title,items){
     var filtered = (items || []).filter(Boolean);
     if (!filtered.length) return '';
-    return '<div class="stock-analysis-info-group"><h4>'+escapeHtml(title)+'</h4><dl class="stock-analysis-info-list">'+filtered.join('')+'</dl></div>';
+    return '<div class="stock-analysis-info-group"><h4>'+escapeHtml(title)+'</h4><dl class="stock-analysis-info-list" data-count="'+filtered.length+'">'+filtered.join('')+'</dl></div>';
   }
   function infoItem(label, value, note, opts){
     opts = opts || {};

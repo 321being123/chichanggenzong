@@ -419,11 +419,59 @@ async function main() {
     'ETIMEDOUT 必须归为 infra_error 而非 killed'
   );
 
-  // 25. 清理临时目录检查
+  // 25. F-05 五轮：正式 pre_close 验收必须拒绝跨业务日期（12-28 或 12-30 验收业务日 12-29）
+  for (const crossDayNow of [shanghaiScheduledIso('2026-12-28', 14, 45), shanghaiScheduledIso('2026-12-30', 14, 45)]) {
+    const crossDayRes = findMissedExpectedSlots({
+      businessDate: '2026-12-29',
+      marketStates: { CN: 'open', HK: 'open' },
+      convergence: true,
+      now: crossDayNow,
+      requireIntervalContinuity: true,
+      existingSlots: [
+        { job_code: 'site_analytics_rollup', business_date: '2026-12-29', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: shanghaiScheduledIso('2026-12-29', 0, 0) },
+      ],
+    });
+    assert.ok(
+      crossDayRes.missed.some((m) => m.jobCode === 'site_analytics_rollup' && m.reason === 'evaluation_date_business_date_mismatch'),
+      `跨日验收时刻 ${crossDayNow} 验收业务日 2026-12-29 必须被拒绝`
+    );
+  }
+
+  // 26. F-01 五轮：反向交叉匹配自检，确保同场景不同变异的 expectedErrorPattern 不会相互顶替
+  const { MUTANTS } = require('../scripts/mutationCheck');
+  const findMutant = (id) => MUTANTS.find((m) => m.id === id);
+  const tradeDateErrOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T03',
+    failedScenarios: [{ name: 'same_day_equal_row_correction_detected_by_version', errorType: 'AssertionError', error: '写入字段 trade_date 不符: 实得 2026-12-27' }],
+  });
+  const instMut = findMutant('T03_bond_list_insert_wrong_instrument');
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: tradeDateErrOut, expectedScenario: instMut.expectedScenario, expectedErrorPattern: instMut.expectedErrorPattern }),
+    'unexpected_failure',
+    'trade_date 错误绝不能被 instrument_id 变异误认检出'
+  );
+  const doubleLowMut = findMutant('T03_bond_list_wrong_double_low');
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: tradeDateErrOut, expectedScenario: doubleLowMut.expectedScenario, expectedErrorPattern: doubleLowMut.expectedErrorPattern }),
+    'unexpected_failure',
+    'trade_date 错误绝不能被 double_low 变异误认检出'
+  );
+  const eventTypeErrOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T06',
+    failedScenarios: [{ name: 'mixed_history_today_retry_idempotency_and_persistence', errorType: 'AssertionError', error: '强赎事件 event_type 不符: 实得 invalid_type' }],
+  });
+  const annMut = findMutant('T06_redemption_wrong_announced_at');
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: eventTypeErrOut, expectedScenario: annMut.expectedScenario, expectedErrorPattern: annMut.expectedErrorPattern }),
+    'unexpected_failure',
+    'event_type 错误绝不能被 announced_at 变异误认检出'
+  );
+
+  // 27. 清理临时目录检查
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 
-  console.log('PASS post-deploy-acceptance.test.js: 15/15');
+  console.log('PASS post-deploy-acceptance.test.js: 26/26');
 }
 
 main().catch((err) => {

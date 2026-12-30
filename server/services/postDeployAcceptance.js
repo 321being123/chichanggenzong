@@ -195,38 +195,50 @@ function findMissedExpectedSlots({
           reason: 'expected_interval_slot_never_generated',
         });
       } else if (evalNowDate) {
-        // 持续性检查：仅承认不晚于验收时刻 evalNowDate 的最近窗口内槽位，
-        // 防止未来槽位（如 14:45 验收时存在 22:00 槽位）或凌晨跑一次后中途停排被误判通过！
+        // 持续性检查：正式验收要求上海时区下的验收日期与业务日期一致，
+        // 防止跨日验收（如 12-28 或 12-30 验收业务日 12-29）跳过当日持续性检查！
         const nowShDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(evalNowDate);
-        if (nowShDate === businessDate) {
-          const nowMs = evalNowDate.getTime();
-          const lagMs = Math.max(Number(intervalMaxLagMinutes) || 30, interval) * 60000;
-          const dueSlots = matchingIntervalSlots
-            .map((s) => new Date(s.scheduled_for).getTime())
-            .filter((ms) => ms <= nowMs);
-          if (dueSlots.length === 0) {
+        if (nowShDate !== businessDate) {
+          if (requireIntervalContinuity) {
             missed.push({
               jobCode: def.jobCode,
               mode: expectedMode,
-              expectedClock: `due_within_${Math.round(lagMs / 60000)}m_before_now`,
-              expectedScheduledFor: null,
+              expectedClock: `business_date_${businessDate}`,
+              expectedScheduledFor: evalNowDate.toISOString(),
               businessDate,
               severity: def.importance === 'high' ? 'critical' : 'warning',
-              reason: 'expected_interval_slot_no_past_slot',
+              reason: 'evaluation_date_business_date_mismatch',
             });
-          } else {
-            const latestMs = Math.max(...dueSlots);
-            if (nowMs - latestMs > lagMs) {
-              missed.push({
-                jobCode: def.jobCode,
-                mode: expectedMode,
-                expectedClock: `latest_within_${Math.round(lagMs / 60000)}m`,
-                expectedScheduledFor: new Date(latestMs).toISOString(),
-                businessDate,
-                severity: def.importance === 'high' ? 'critical' : 'warning',
-                reason: 'expected_interval_slot_stale',
-              });
-            }
+          }
+          continue;
+        }
+        const nowMs = evalNowDate.getTime();
+        const lagMs = Math.max(Number(intervalMaxLagMinutes) || 30, interval) * 60000;
+        const dueSlots = matchingIntervalSlots
+          .map((s) => new Date(s.scheduled_for).getTime())
+          .filter((ms) => ms <= nowMs);
+        if (dueSlots.length === 0) {
+          missed.push({
+            jobCode: def.jobCode,
+            mode: expectedMode,
+            expectedClock: `due_within_${Math.round(lagMs / 60000)}m_before_now`,
+            expectedScheduledFor: null,
+            businessDate,
+            severity: def.importance === 'high' ? 'critical' : 'warning',
+            reason: 'expected_interval_slot_no_past_slot',
+          });
+        } else {
+          const latestMs = Math.max(...dueSlots);
+          if (nowMs - latestMs > lagMs) {
+            missed.push({
+              jobCode: def.jobCode,
+              mode: expectedMode,
+              expectedClock: `latest_within_${Math.round(lagMs / 60000)}m`,
+              expectedScheduledFor: new Date(latestMs).toISOString(),
+              businessDate,
+              severity: def.importance === 'high' ? 'critical' : 'warning',
+              reason: 'expected_interval_slot_stale',
+            });
           }
         }
       }

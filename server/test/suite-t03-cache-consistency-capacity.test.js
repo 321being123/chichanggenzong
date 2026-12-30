@@ -263,10 +263,16 @@ async function main() {
       assert.strictEqual(res.count, 1, '真实 buildDailyMetrics 必须处理 1 条样本');
       assert.strictEqual(insertUsedTxClient, true, '每日指标 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
       assert.strictEqual(writtenMetrics.size, 1, 'buildDailyMetrics 必须实际写入 1 条每日指标');
-      const written = writtenMetrics.get('2026-12-28:9001');
-      assert.ok(written, `实际写入记录必须匹配 trade_date=2026-12-28 且 instrument_id=9001，实得键: ${[...writtenMetrics.keys()].join(',')}`);
-      assert.strictEqual(written.instrumentId, 9001, '写入记录 instrument_id 必须为 9001');
-      assert.strictEqual(written.tradeDate, '2026-12-28', '写入记录 trade_date 必须为 2026-12-28');
+      // 独立检查各项写入字段，确保每个错误产生互不重叠的精确断言消息
+      const written = [...writtenMetrics.values()][0];
+      assert.strictEqual(written.instrumentId, 9001, `写入字段 instrument_id 不符: 实得 ${written.instrumentId}`);
+      assert.strictEqual(written.tradeDate, '2026-12-28', `写入字段 trade_date 不符: 实得 ${written.tradeDate}`);
+      assert.strictEqual(written.formulaVersion, bondListService.FORMULA_VERSION, `写入字段 formula_version 不符: 实得 ${written.formulaVersion}`);
+      const expectedDoubleLow = 112.5 + (112.5 / 105 - 1) * 100;
+      assert.ok(
+        Number.isFinite(written.doubleLow) && Math.abs(written.doubleLow - expectedDoubleLow) < 0.05,
+        `写入字段 double_low 不符: 实得 ${written.doubleLow} 预期约 ${expectedDoubleLow.toFixed(2)}`
+      );
       assert.strictEqual(bumpUsedSameTxClient, true, 'bumpRevision 必须复用同一事务 client 连接（严禁脱离事务单独推进版本）');
 
       const beginIdx = events.indexOf('TX:BEGIN');
@@ -284,16 +290,18 @@ async function main() {
         null,
         'buildDailyMetrics 提交后必须真实调用 publishDatasetInvalidation 清除旧缓存'
       );
-      // 重读直接读取上面实际落库的 writtenMetrics（禁止硬编码假价格！）
+      // 重读直接读取上面实际落库的 written（禁止硬编码假数值！）
       const reread = await publicReadCache.getOrBuild({
         namespace: 'bond_list',
         key: 't03:prod:2026-12-28',
         versionTag: 'rev:11',
-        build: async () => writtenMetrics.get('2026-12-28:9001') || null,
+        build: async () => written,
       });
       assert.strictEqual(reread.cacheHit, false);
-      assert.strictEqual(reread.value && reread.value.instrumentId, 9001, '失效后重读必须从实际写入记录取得 instrument_id=9001');
-      assert.strictEqual(reread.value && reread.value.tradeDate, '2026-12-28', '失效后重读必须从实际写入记录取得 trade_date=2026-12-28');
+      assert.strictEqual(reread.value && reread.value.instrumentId, 9001, '失效后重读 instrument_id 不符');
+      assert.strictEqual(reread.value && reread.value.tradeDate, '2026-12-28', '失效后重读 trade_date 不符');
+      assert.strictEqual(reread.value && reread.value.formulaVersion, bondListService.FORMULA_VERSION, '失效后重读 formula_version 不符');
+      assert.strictEqual(reread.value && reread.value.doubleLow, written.doubleLow, '失效后重读 double_low 不符');
     } finally {
       pool.connect = origConnect;
       pool.query = origQuery;

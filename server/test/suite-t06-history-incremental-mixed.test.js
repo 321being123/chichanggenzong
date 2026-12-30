@@ -183,6 +183,7 @@ async function main() {
             viaTx,
             instrumentId: params[0],
             eventType: params[1],
+            announcedAt: String(params[2]).slice(0, 10),
             documentId: params[12],
             sourceKey: params[13],
             parserVersion: params[17],
@@ -213,11 +214,12 @@ async function main() {
       const cIdx = okEvents.indexOf('TX:COMMIT');
       assert.strictEqual(writtenCallEvents.length, 1, `真实 syncConvertibleBondCallAnnouncements 必须实际写入强赎事件事实表（严禁跳过事实表写入），实得: ${okEvents.join(' -> ')}`);
       assert.strictEqual(writtenCallEvents[0].viaTx, true, '强赎事件事实表 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
-      assert.strictEqual(writtenCallEvents[0].instrumentId, 9001);
-      assert.strictEqual(writtenCallEvents[0].eventType, 'implementation', `强赎事件类型 event_type 必须为 implementation，实得: ${writtenCallEvents[0].eventType}`);
-      assert.strictEqual(writtenCallEvents[0].documentId, 701);
-      assert.strictEqual(writtenCallEvents[0].sourceKey, 't06-real-call-1');
-      assert.strictEqual(writtenCallEvents[0].parserVersion, CALL_PARSER_VERSION);
+      assert.strictEqual(writtenCallEvents[0].instrumentId, 9001, `强赎事件 instrument_id 不符: 实得 ${writtenCallEvents[0].instrumentId}`);
+      assert.strictEqual(writtenCallEvents[0].eventType, 'implementation', `强赎事件 event_type 不符: 实得 ${writtenCallEvents[0].eventType}`);
+      assert.strictEqual(writtenCallEvents[0].announcedAt, '2026-12-28', `强赎公告日期 announced_at 不符: 实得 ${writtenCallEvents[0].announcedAt}`);
+      assert.strictEqual(writtenCallEvents[0].documentId, 701, `强赎事件 document_id 不符: 实得 ${writtenCallEvents[0].documentId}`);
+      assert.strictEqual(writtenCallEvents[0].sourceKey, 't06-real-call-1', `强赎事件 source_key 不符: 实得 ${writtenCallEvents[0].sourceKey}`);
+      assert.strictEqual(writtenCallEvents[0].parserVersion, CALL_PARSER_VERSION, `强赎事件 parser_version 不符: 实得 ${writtenCallEvents[0].parserVersion}`);
       assert.ok(bIdx >= 0 && dIdx > bIdx && eIdx > dIdx && cIdx > eIdx,
         `事务顺序必须为 TX:BEGIN -> TX:INSERT_DOC -> TX:INSERT_CALL_EVENT -> TX:COMMIT，实得: ${okEvents.join(' -> ')}`);
       assert.ok(okRes && okRes.matched === 1, `成功写入应报告 matched=1，实得: ${JSON.stringify(okRes)}`);

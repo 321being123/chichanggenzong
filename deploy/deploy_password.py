@@ -325,9 +325,44 @@ def verify_local_test_evidence(commit):
     actual = str(evidence.get('codeTreeHash') or '')
     if actual != expected:
         problems.append(f'测试证据绑定的代码树 {actual[:12] or "空"} 与本次发布 {expected[:12]} 不一致')
+
+    # F07：交叉验证八大业务专项覆盖报告（绑定同一 runId 与 codeTreeHash，禁止缺专项/零场景/重复专项/失败）
+    cov_path = ROOT / 'data' / 'test-evidence' / 'business-coverage.json'
+    if not cov_path.exists():
+        problems.append('缺少业务覆盖报告 data/test-evidence/business-coverage.json，请重新运行 npm.cmd run test:all')
+    else:
+        try:
+            cov = json.loads(cov_path.read_text(encoding='utf-8'))
+        except Exception as exc:
+            problems.append(f'业务覆盖报告不是合法 JSON（{exc}）')
+            cov = None
+        if isinstance(cov, dict):
+            if str(cov.get('codeTreeHash') or '') != expected:
+                problems.append('业务覆盖报告代码树指纹与当前发布不一致')
+            if evidence.get('runId') and cov.get('runId') != evidence.get('runId'):
+                problems.append('业务覆盖报告 runId 与 last-run.json 不一致')
+            if cov.get('complete') is not True:
+                problems.append('业务覆盖报告 complete != true')
+            for field, label in [('missingSuites', '缺少专项'), ('emptySuites', '零场景专项'), ('duplicateSuites', '重复专项')]:
+                items = cov.get(field) or []
+                if items:
+                    problems.append(f'业务覆盖报告存在{label}：{", ".join(str(x) for x in items)}')
+            suites = cov.get('suites') or []
+            seen_ids = set()
+            for item in suites:
+                sid = str((item or {}).get('suiteId') or '')
+                if not sid or sid in seen_ids:
+                    problems.append(f'业务覆盖报告存在重复或空专项：{sid or "(空)"}')
+                seen_ids.add(sid)
+                if int((item or {}).get('total') or 0) <= 0:
+                    problems.append(f'业务专项 {sid} 场景数为 0')
+                if int((item or {}).get('failed') or 0) > 0:
+                    problems.append(f'业务专项 {sid} 存在失败场景')
+        else:
+            problems.append('业务覆盖报告根节点必须是 JSON 对象')
     if problems:
         raise SystemExit('发布前置校验失败：本地全量测试证据不满足发布条件：\n- ' + '\n- '.join(problems))
-    print(f"本地全量测试证据已核对：代码树 {expected[:12]}…，通过 {passed} 项、失败 0、跳过 0。")
+    print(f"本地全量测试证据已核对：代码树 {expected[:12]}…，通过 {passed} 项、失败 0、跳过 0，业务覆盖报告完整。")
 
 
 def _github_api(path):

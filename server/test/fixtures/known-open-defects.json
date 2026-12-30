@@ -1,0 +1,29 @@
+{
+  "_comment": "已知待修复线上缺陷基线（只减不增）。每条缺陷必须同时匹配 suite、scenario、expectedErrorType 与 expectedErrorPattern，任何无关新异常（如 TypeError/ReferenceError）一律硬失败，严禁吞掉新 Bug。设置 STRICT_KNOWN_DEFECTS=1 可将已知缺陷也转为硬失败用于验收修复分支。",
+  "updatedAt": "2026-12-30",
+  "baseCommit": "255bebb1",
+  "defects": [
+    {
+      "id": "BUG-20261229-NAV-RECONCILE-SLOT",
+      "suite": "T01",
+      "scenario": "nav_snapshot_reconcile_schedule_preserved",
+      "issueRef": "0.9.7.3-nav-reconcile",
+      "expectedErrorType": "AssertionError",
+      "expectedErrorPattern": "nav_snapshot reconcile 被覆写为 18:30",
+      "reason": "jobScheduleSlots.resolveScheduleForDate 的 nav-snapshot 策略无条件覆写为 18:30，导致 additionalSchedules 中 23:30 的 reconcile 模式被覆写并与 core 冲突",
+      "ownerBranch": "fix/0.9.7.4-stability",
+      "discoveredAt": "2026-12-30"
+    },
+    {
+      "id": "BUG-20261229-SECURITY-HUB-REMAIN-SIZE",
+      "suite": "T05",
+      "scenario": "security_hub_remain_size_yuan_to_yi",
+      "issueRef": "#332",
+      "expectedErrorType": "AssertionError",
+      "expectedErrorPattern": "securityHubService\\.relatedBonds\\[0\\]\\.remain_size 必须由元转换为亿元",
+      "reason": "securityHubService 直接透传原始元口径 remain_size（390640334.60），未转换为亿元导致页面渲染成 390640334.60亿",
+      "ownerBranch": "fix/0.9.7.4-stability",
+      "discoveredAt": "2026-12-30"
+    }
+  ]
+}

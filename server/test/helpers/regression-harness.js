@@ -48,6 +48,14 @@ const TOXIC_FIXTURES = Object.freeze({
     expectedDividendPctText: '3.25%',
     conversionPremiumPctPoints: 40.82,  // 标准层存百分数点 40.82 → 展示应为 40.82%（严防二次 *100 变成 4082%）
     expectedPremiumPctText: '40.82%',
+    conversionPremiumSmallPct: 1.64,
+    expectedSmallPremiumPctText: '1.64%',
+    remainSizeYuan: 390640334.6,        // 原始元口径（#332 根因夹具，禁止测试预除以 1e8）
+    expectedRemainSizeYiText: '3.91亿',
+    marketCapYuan: 7197000000,          // 原始元口径公司市值
+    expectedMarketCapYiText: '71.97亿',
+    hkRateSample: 0.912345,
+    negativePe: -2630.91,
   }),
 });
 
@@ -427,6 +435,42 @@ function assertProducerConsumerShape(realSample, stubSample, label = 'producer-c
   );
 }
 
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function assertFinancialUnitConversion(actual, expected, tolerance = 1e-6, label = 'financial unit conversion') {
+  assert.ok(Number.isFinite(actual), `${label}: 实际值非有限数值 (${actual})`);
+  assert.ok(Number.isFinite(expected), `${label}: 预期值非有限数值 (${expected})`);
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `${label}: 实际=${actual} 预期=${expected} 偏差=${Math.abs(actual - expected)} 超过容差 ${tolerance}`
+  );
+}
+
+async function withEnvVars(overrides, fn) {
+  const previous = {};
+  for (const [k, v] of Object.entries(overrides || {})) {
+    previous[k] = Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined;
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = String(v);
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
 module.exports = {
   TOXIC_FIXTURES,
   createExpressBridge,
@@ -436,4 +480,7 @@ module.exports = {
   userEvents,
   assertSettledUI,
   assertProducerConsumerShape,
+  createDeferred,
+  assertFinancialUnitConversion,
+  withEnvVars,
 };

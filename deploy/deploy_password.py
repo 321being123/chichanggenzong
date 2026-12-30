@@ -314,18 +314,18 @@ def verify_local_test_evidence(commit):
     raw_pass = evidence.get('pass')
     raw_fail = evidence.get('fail')
     raw_skip = evidence.get('skip')
-    if not _is_strict_int(raw_pass):
-        problems.append(f'主测试报告缺少或非法 pass 字段：{raw_pass!r}')
+    if not _is_strict_int(raw_pass) or raw_pass < 0:
+        problems.append(f'主测试报告缺少或非法 pass 字段（须为非负整数）：{raw_pass!r}')
         passed = 0
     else:
         passed = raw_pass
-    if not _is_strict_int(raw_fail):
-        problems.append(f'主测试报告缺少或非法 fail 字段：{raw_fail!r}')
+    if not _is_strict_int(raw_fail) or raw_fail < 0:
+        problems.append(f'主测试报告缺少或非法 fail 字段（须为非负整数）：{raw_fail!r}')
         failed = 0
     else:
         failed = raw_fail
-    if not _is_strict_int(raw_skip):
-        problems.append(f'主测试报告缺少或非法 skip 字段：{raw_skip!r}')
+    if not _is_strict_int(raw_skip) or raw_skip < 0:
+        problems.append(f'主测试报告缺少或非法 skip 字段（须为非负整数）：{raw_skip!r}')
         skipped = 0
     else:
         skipped = raw_skip
@@ -344,8 +344,8 @@ def verify_local_test_evidence(commit):
             problems.append(f'主测试报告矛盾：failedFiles 非空 ({len(raw_failed_files)} 项) 但 fail=0')
     raw_partial_skip = evidence.get('partialSkip')
     if raw_partial_skip is not None:
-        if not _is_strict_int(raw_partial_skip):
-            problems.append(f'主测试报告 partialSkip 非法：{raw_partial_skip!r}')
+        if not _is_strict_int(raw_partial_skip) or raw_partial_skip < 0:
+            problems.append(f'主测试报告 partialSkip 非法（须为非负整数）：{raw_partial_skip!r}')
         elif raw_partial_skip > 0 and skipped == 0:
             problems.append(f'主测试报告矛盾：partialSkip={raw_partial_skip} 但 skip=0')
     expected = worktree_code_tree_hash()
@@ -490,6 +490,17 @@ def verify_local_test_evidence(commit):
                         problems.append(f'业务覆盖报告缺少或非法 totals.{key}={t_val}')
                     elif t_val != expected_val:
                         problems.append(f'业务覆盖报告 totals.{key}={t_val} 与独立核算 {expected_val} 不一致')
+            root_known_open = cov.get('knownOpenDefects')
+            if root_known_open is not None:
+                if not isinstance(root_known_open, list):
+                    problems.append('业务覆盖报告根级 knownOpenDefects 必须是数组')
+                else:
+                    for rd in root_known_open:
+                        rd_id = str((rd or {}).get('id') or '').strip() if isinstance(rd, dict) else ''
+                        if not rd_id or rd_id not in registered_defect_ids:
+                            problems.append(f'业务覆盖报告根级包含未登记的已知缺陷 ID：{rd_id or "(空)"}')
+                    if len(root_known_open) != sum_known_open:
+                        problems.append(f'业务覆盖报告根级 knownOpenDefects 条数 ({len(root_known_open)}) 与专项合计 ({sum_known_open}) 不一致')
             consistency_errs = cov.get('consistencyErrors') or []
             if consistency_errs:
                 problems.append(f'业务覆盖报告存在 {len(consistency_errs)} 项一致性错误')

@@ -113,7 +113,17 @@ function findMissedExpectedSlots({
   convergence = jobConvergenceEnabled(),
   now = null,
   intervalMaxLagMinutes = 30,
+  requireIntervalContinuity = false,
 } = {}) {
+  let evalNowDate = null;
+  if (now != null && String(now).trim() !== '') {
+    evalNowDate = new Date(now);
+    if (Number.isNaN(evalNowDate.getTime())) {
+      throw new Error(`无效验收时刻 now: ${now}`);
+    }
+  } else if (requireIntervalContinuity) {
+    throw new Error('正式漏排与持续性验收必须提供合法验收时刻 now 或 evidence.collectedAt');
+  }
   const existingExact = new Map();
   const existingByJobTime = new Map();
   const timeMismatches = [];
@@ -184,16 +194,29 @@ function findMissedExpectedSlots({
           severity: def.importance === 'high' ? 'critical' : 'warning',
           reason: 'expected_interval_slot_never_generated',
         });
-      } else if (now) {
-        // 持续性检查：若传入验收时刻 now 且属于当日，验证最近应运行的间隔窗口内存在槽位，
-        // 防止凌晨跑一次后中途停排直至下午仍被误判正常！
-        const nowDate = new Date(now);
-        if (!Number.isNaN(nowDate.getTime())) {
-          const nowShDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(nowDate);
-          if (nowShDate === businessDate) {
-            const lagMs = Math.max(Number(intervalMaxLagMinutes) || 30, interval) * 60000;
-            const latestMs = Math.max(...matchingIntervalSlots.map((s) => new Date(s.scheduled_for).getTime()));
-            if (nowDate.getTime() - latestMs > lagMs) {
+      } else if (evalNowDate) {
+        // 持续性检查：仅承认不晚于验收时刻 evalNowDate 的最近窗口内槽位，
+        // 防止未来槽位（如 14:45 验收时存在 22:00 槽位）或凌晨跑一次后中途停排被误判通过！
+        const nowShDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(evalNowDate);
+        if (nowShDate === businessDate) {
+          const nowMs = evalNowDate.getTime();
+          const lagMs = Math.max(Number(intervalMaxLagMinutes) || 30, interval) * 60000;
+          const dueSlots = matchingIntervalSlots
+            .map((s) => new Date(s.scheduled_for).getTime())
+            .filter((ms) => ms <= nowMs);
+          if (dueSlots.length === 0) {
+            missed.push({
+              jobCode: def.jobCode,
+              mode: expectedMode,
+              expectedClock: `due_within_${Math.round(lagMs / 60000)}m_before_now`,
+              expectedScheduledFor: null,
+              businessDate,
+              severity: def.importance === 'high' ? 'critical' : 'warning',
+              reason: 'expected_interval_slot_no_past_slot',
+            });
+          } else {
+            const latestMs = Math.max(...dueSlots);
+            if (nowMs - latestMs > lagMs) {
               missed.push({
                 jobCode: def.jobCode,
                 mode: expectedMode,
@@ -333,13 +356,22 @@ function evaluateAcceptanceCheckpoint(checkpointId, evidence = {}, options = {})
     }
   }
   const hasMaxAge = options.maxAgeMinutes != null && Number.isFinite(Number(options.maxAgeMinutes));
+  let refNowMs = Date.now();
+  if (options.now != null && String(options.now).trim() !== '') {
+    const parsedNow = Date.parse(String(options.now));
+    if (Number.isNaN(parsedNow)) {
+      metadataErrors.push(`验收时刻 now 非法: ${options.now}`);
+      refNowMs = null;
+    } else {
+      refNowMs = parsedNow;
+    }
+  }
   if (evidence.collectedAt != null) {
     const ts = Date.parse(String(evidence.collectedAt));
     if (Number.isNaN(ts)) {
       metadataErrors.push(`证据采集时间 collectedAt 非法: ${evidence.collectedAt}`);
-    } else {
-      const refNow = options.now ? new Date(options.now).getTime() : Date.now();
-      const ageMinutes = (refNow - ts) / 60000;
+    } else if (refNowMs != null) {
+      const ageMinutes = (refNowMs - ts) / 60000;
       if (ageMinutes < -5) {
         metadataErrors.push(`证据采集时间位于未来（领先 ${Math.round(-ageMinutes)} 分钟）: ${evidence.collectedAt}`);
       } else if (hasMaxAge && ageMinutes > Number(options.maxAgeMinutes)) {

@@ -210,6 +210,30 @@ const MUTANTS = Object.freeze([
     replace: 'const documentId = null; // mutated: skipped saveDocument',
   },
   {
+    id: 'T03_bond_list_insert_wrong_instrument',
+    suite: 'T03',
+    expectedScenario: 'same_day_equal_row_correction_detected_by_version',
+    expectedErrorPattern: 'instrument_id',
+    testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
+    targetFile: 'server/services/convertibleBondListService.js',
+    description: '每日指标 INSERT 写入错误的 instrument_id',
+    mode: 'replace',
+    find: 'await repository.insert_analytics_convertible_bond_list_metrics_daily([metric.trade_date, metric.instrument_id,',
+    replace: 'await repository.insert_analytics_convertible_bond_list_metrics_daily([metric.trade_date, 999999,',
+  },
+  {
+    id: 'T03_bond_list_insert_without_tx',
+    suite: 'T03',
+    expectedScenario: 'same_day_equal_row_correction_detected_by_version',
+    expectedErrorPattern: '事务 client',
+    testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
+    targetFile: 'server/services/convertibleBondListService.js',
+    description: '每日指标 INSERT 脱离事务连接直接走 pool.query',
+    mode: 'replace',
+    find: 'metric.data_status, JSON.stringify(metric.diagnostics)], client);',
+    replace: 'metric.data_status, JSON.stringify(metric.diagnostics)]);',
+  },
+  {
     id: 'T06_redemption_skip_call_event_insert',
     suite: 'T06',
     expectedScenario: 'mixed_history_today_retry_idempotency_and_persistence',
@@ -219,6 +243,30 @@ const MUTANTS = Object.freeze([
     mode: 'replace',
     find: 'await repository.insert_event_convertible_bond_call_events([',
     replace: 'if (false) await repository.insert_event_convertible_bond_call_events([',
+  },
+  {
+    id: 'T06_redemption_insert_without_tx',
+    suite: 'T06',
+    expectedScenario: 'mixed_history_today_retry_idempotency_and_persistence',
+    expectedErrorPattern: '事务 client',
+    testFile: 'server/test/suite-t06-history-incremental-mixed.test.js',
+    targetFile: 'server/services/convertibleBondRedemptionSync.js',
+    description: '强赎事件事实表 INSERT 脱离事务连接',
+    mode: 'replace',
+    find: 'PARSER_VERSION, JSON.stringify(details), raw], client);',
+    replace: 'PARSER_VERSION, JSON.stringify(details), raw]);',
+  },
+  {
+    id: 'T06_redemption_invalid_event_type',
+    suite: 'T06',
+    expectedScenario: 'mixed_history_today_retry_idempotency_and_persistence',
+    expectedErrorPattern: 'event_type|implementation',
+    testFile: 'server/test/suite-t06-history-incremental-mixed.test.js',
+    targetFile: 'server/services/convertibleBondRedemptionSync.js',
+    description: '强赎事件写入无效的 event_type',
+    mode: 'replace',
+    find: 'await repository.insert_event_convertible_bond_call_events([instrumentId, eventType,',
+    replace: "await repository.insert_event_convertible_bond_call_events([instrumentId, 'invalid_type',",
   },
 ]);
 
@@ -263,9 +311,9 @@ function parseCoverageFromOutput(output) {
 }
 
 /**
- * 严格判定测试执行结果类别（严禁把 exit=2 入口拒绝、超时、ENOENT 或非预期场景失败误算为 killed）
+ * 严格判定测试执行结果类别（严禁把 exit=2、超时、ReferenceError、ENOENT 或非预期场景失败误算为 killed）
  */
-function classifyRunOutcome({ status, timedOut, output, expectedScenario = null }) {
+function classifyRunOutcome({ status, timedOut, output, expectedScenario = null, expectedErrorPattern = null }) {
   const text = String(output || '');
   if (timedOut) return 'timeout';
   if (status === 2 || /必须经受控入口运行|绕过隔离测试库/.test(text)) return 'entry_rejected';
@@ -275,18 +323,22 @@ function classifyRunOutcome({ status, timedOut, output, expectedScenario = null 
   const cov = parseCoverageFromOutput(text);
   if (cov && Array.isArray(cov.failedScenarios)) {
     const failed = cov.failedScenarios;
-    const isInfraErr = failed.some((f) => f && /ENOENT|EACCES|ECONNREFUSED|SyntaxError/.test(`${f.errorType || ''} ${f.error || ''}`));
+    const isInfraErr = failed.some((f) => f && /ENOENT|EACCES|ECONNREFUSED|ETIMEDOUT|SyntaxError|ReferenceError|RangeError/.test(`${f.errorType || ''} ${f.error || ''}`));
     if (isInfraErr) return 'infra_error';
     if (expectedScenario) {
-      const hitExpected = failed.some((f) => f && f.name === expectedScenario && f.errorType === 'AssertionError');
-      if (hitExpected) return 'killed';
-      // 兼容空文件变异导致脚本缺失预期导出或抛 TypeError 断言的明确业务失败
-      const hitExpectedAnyAssertion = failed.some((f) => f && f.name === expectedScenario && /AssertionError|ERR_ASSERTION|Error/.test(f.errorType || ''));
-      if (hitExpectedAnyAssertion && !isInfraErr) return 'killed';
-      return 'unexpected_failure';
+      const targetFail = failed.find((f) => f && f.name === expectedScenario);
+      if (!targetFail) return 'unexpected_failure';
+      // 仅接受真正的断言失败（AssertionError），拒绝泛化 Error / TypeError 掩盖运行期意外故障
+      if (targetFail.errorType !== 'AssertionError') return 'unexpected_failure';
+      if (expectedErrorPattern) {
+        let re;
+        try { re = new RegExp(expectedErrorPattern); } catch (_) { return 'unexpected_failure'; }
+        if (!re.test(String(targetFail.error || ''))) return 'unexpected_failure';
+      }
+      return 'killed';
     }
   }
-  if (/ENOENT|EACCES|ECONNREFUSED/.test(text)) return 'infra_error';
+  if (/ENOENT|EACCES|ECONNREFUSED|ETIMEDOUT|ReferenceError|SyntaxError/.test(text)) return 'infra_error';
   if (/AssertionError|ERR_ASSERTION/.test(text) && !expectedScenario) return 'killed';
   return 'unexpected_failure';
 }
@@ -309,6 +361,12 @@ function parseArgs(argv) {
   return opts;
 }
 
+function normalizeBytesForFingerprint(buf) {
+  // 对文本文件统一 LF 换行，避免 Windows CRLF/LF 差异导致同一提交无法执行变异自检；二进制原样参与哈希
+  if (buf.includes(0)) return buf;
+  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+}
+
 function computeSourceFingerprint(dir) {
   const listRes = spawnSync('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', ...FINGERPRINT_PATHS], {
     cwd: dir,
@@ -317,23 +375,24 @@ function computeSourceFingerprint(dir) {
   if (listRes.status !== 0) {
     throw new Error(`计算源码指纹失败 (${dir}): ${(listRes.stderr || '').toString('utf8')}`);
   }
-  const files = listRes.stdout.toString('utf8').split('\0').filter(Boolean).sort();
+  // 仅哈希实际存在于磁盘的文件，消除 staged deletion 在源/隔离工作树 git index 差异带来的假不一致
+  const files = listRes.stdout.toString('utf8').split('\0').filter(Boolean)
+    .filter((rel) => {
+      const abs = path.join(dir, rel);
+      return fs.existsSync(abs) && fs.statSync(abs).isFile();
+    })
+    .sort();
   const h = crypto.createHash('sha256');
   for (const rel of files) {
     h.update(rel);
     h.update('\0');
-    const abs = path.join(dir, rel);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      h.update(fs.readFileSync(abs));
-    } else {
-      h.update('__DELETED__');
-    }
+    h.update(normalizeBytesForFingerprint(fs.readFileSync(path.join(dir, rel))));
     h.update('\0');
   }
   return h.digest('hex');
 }
 
-function runViaControlledRunner(worktreeDir, testFile, timeoutMs, expectedScenario = null) {
+function runViaControlledRunner(worktreeDir, testFile, timeoutMs, expectedScenario = null, expectedErrorPattern = null) {
   const runnerPath = path.join(worktreeDir, 'server', 'test', 'run-one.js');
   const res = spawnSync(process.execPath, [runnerPath, testFile], {
     cwd: worktreeDir,
@@ -343,7 +402,7 @@ function runViaControlledRunner(worktreeDir, testFile, timeoutMs, expectedScenar
   });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT');
-  const verdict = classifyRunOutcome({ status: res.status, timedOut, output: combined, expectedScenario });
+  const verdict = classifyRunOutcome({ status: res.status, timedOut, output: combined, expectedScenario, expectedErrorPattern });
   const summaryLine = combined
     .split(/\r?\n/)
     .filter((l) => /Error:|AssertionError|✗|PASS |必须经受控入口/.test(l))
@@ -516,7 +575,7 @@ function main() {
       let outcome;
       try {
         fs.writeFileSync(targetAbs, mutatedText, 'utf8');
-        outcome = runViaControlledRunner(wtDir, mutant.testFile, opts.timeoutMs, mutant.expectedScenario);
+        outcome = runViaControlledRunner(wtDir, mutant.testFile, opts.timeoutMs, mutant.expectedScenario, mutant.expectedErrorPattern || null);
       } finally {
         fs.writeFileSync(targetAbs, originalBuf);
         if (sha256(fs.readFileSync(targetAbs)) !== originalHash) {

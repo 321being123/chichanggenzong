@@ -371,7 +371,55 @@ async function main() {
     '非预期场景失败必须归为 unexpected_failure 而非 killed'
   );
 
-  // 23. 清理临时目录检查
+  // 23. F-05 四轮：未来间隔槽位（22:00）不得满足 14:45 验收；非法 --now 拒收；正式持续性验收缺 now 拒收
+  const futureIntervalSlot = findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    now: shanghaiScheduledIso('2026-12-28', 14, 45),
+    existingSlots: [
+      { job_code: 'site_analytics_rollup', business_date: '2026-12-28', trigger_type: 'scheduled', request_payload: { mode: 'core' }, scheduled_for: shanghaiScheduledIso('2026-12-28', 22, 0) },
+    ],
+  });
+  assert.ok(
+    futureIntervalSlot.missed.some((m) => m.jobCode === 'site_analytics_rollup' && m.reason === 'expected_interval_slot_no_past_slot'),
+    '14:45 验收时仅存在未来 22:00 间隔槽位必须拒收'
+  );
+  assert.throws(() => parseArgs(['--checkpoint=pre_close', '--now=invalid']), /合法 ISO/);
+  assert.throws(() => findMissedExpectedSlots({
+    businessDate: '2026-12-28',
+    marketStates: { CN: 'open', HK: 'open' },
+    convergence: true,
+    requireIntervalContinuity: true,
+    existingSlots: [],
+  }), /必须提供合法验收时刻/);
+  assert.strictEqual(
+    evaluateAcceptanceCheckpoint('post_5m', { version: '0.9.7.4', collectedAt: '2026-01-01T00:00:00.000Z', slow_request_rate: true, error_rate: true, cache_prewarm_verified: true }, { expectedVersion: '0.9.7.4', maxAgeMinutes: 5, now: 'invalid' }).ok,
+    false,
+    '非法 now 参数必须导致验收失败而不是跳过过期检查'
+  );
+
+  // 24. F-01 四轮：ReferenceError / ETIMEDOUT / 泛化 Error 不得误判为 killed
+  const refErrOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T01',
+    failedScenarios: [{ name: 'all_jobs_normal_trading_day_no_unregistered_collisions', errorType: 'ReferenceError', error: 'foo is not defined' }],
+  });
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: refErrOut, expectedScenario: 'all_jobs_normal_trading_day_no_unregistered_collisions' }),
+    'infra_error',
+    'ReferenceError 必须归为 infra_error 而非 killed'
+  );
+  const timeoutErrOut = '[COVERAGE] ' + JSON.stringify({
+    suiteId: 'T01',
+    failedScenarios: [{ name: 'all_jobs_normal_trading_day_no_unregistered_collisions', errorType: 'Error', error: 'ETIMEDOUT' }],
+  });
+  assert.strictEqual(
+    classifyRunOutcome({ status: 1, timedOut: false, output: timeoutErrOut, expectedScenario: 'all_jobs_normal_trading_day_no_unregistered_collisions' }),
+    'infra_error',
+    'ETIMEDOUT 必须归为 infra_error 而非 killed'
+  );
+
+  // 25. 清理临时目录检查
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 

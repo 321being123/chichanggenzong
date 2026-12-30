@@ -51,7 +51,13 @@ function parseArgs(argv) {
     }
     else if (arg.startsWith('--deploy-id=')) opts.expectedDeployId = arg.slice('--deploy-id='.length);
     else if (arg.startsWith('--business-date=')) opts.expectedBusinessDate = arg.slice('--business-date='.length);
-    else if (arg.startsWith('--now=')) opts.now = arg.slice('--now='.length);
+    else if (arg.startsWith('--now=')) {
+      const rawNow = arg.slice('--now='.length).trim();
+      if (!rawNow || Number.isNaN(Date.parse(rawNow))) {
+        throw new Error(`--now 必须为合法 ISO 时间戳，实得: ${rawNow}`);
+      }
+      opts.now = rawNow;
+    }
     else if (arg.startsWith('--max-age-minutes=')) {
       const raw = arg.slice('--max-age-minutes='.length).trim();
       const num = Number(raw);
@@ -255,6 +261,7 @@ async function main() {
       marketStates: evidence.marketStates,
       previousMarketStates: evidence.previousMarketStates || null,
       now: opts.now || evidence.collectedAt || evidence.now || null,
+      requireIntervalContinuity: !opts.allowUnverified && opts.checkpoint === 'pre_close',
     });
     // 从实际槽位检测结果自动推导两项结论，不再要求人工重复填写布尔值；若文件显式填 false 则仍判失败
     const derivedSlotsComplete = {

@@ -190,7 +190,8 @@ async function main() {
     const origLocalInvalidate = publicReadCache.handleLocalInvalidation.bind(publicReadCache);
 
     const events = [];
-    let insertedMetrics = 0;
+    const writtenMetrics = new Map();
+    let insertUsedTxClient = false;
     let bumpUsedSameTxClient = false;
     const sampleUniverseRow = {
       instrument_id: 9001,
@@ -210,16 +211,25 @@ async function main() {
       issue_size: 8600000000,
       profile_payload: {},
     };
-    const stubQuery = async (sql) => {
+    // 严格分离 pool.query 与事务 client.query：任何写入误走连接池都会被立即检出！
+    const handleSql = (viaTx) => async (sql, params = []) => {
       const s = String(sql);
       const upper = s.trim().toUpperCase();
       if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
-        events.push(`TX:${upper}`);
+        events.push(`${viaTx ? 'TX' : 'POOL'}:${upper}`);
         return { rows: [] };
       }
       if (/INSERT INTO analytics\.convertible_bond_list_metrics_daily/i.test(s)) {
-        insertedMetrics += 1;
-        events.push('REPO:INSERT_METRIC');
+        if (viaTx) insertUsedTxClient = true;
+        events.push(`${viaTx ? 'TX' : 'POOL'}:INSERT_METRIC`);
+        const rec = {
+          tradeDate: String(params[0]).slice(0, 10),
+          instrumentId: params[1],
+          formulaVersion: params[2],
+          doubleLow: params[18],
+          dataStatus: params[22],
+        };
+        writtenMetrics.set(`${rec.tradeDate}:${rec.instrumentId}`, rec);
         return { rows: [] };
       }
       if (/SELECT[\s\S]*FROM\s+market\.convertible_bond_daily_metrics/i.test(s) || /core\.instruments/i.test(s)) {
@@ -227,7 +237,9 @@ async function main() {
       }
       return { rows: [] };
     };
-    const client = { query: stubQuery, release: () => { events.push('TX:RELEASE'); } };
+    const txQuery = handleSql(true);
+    const poolQueryStub = handleSql(false);
+    const client = { query: txQuery, release: () => { events.push('TX:RELEASE'); } };
 
     publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.BOND_LIST_DAILY, ['bond_list']);
     publicReadCache.set('bond_list', 't03:prod:2026-12-28', { price: 100.0 }, { versionTag: 'rev:10' });
@@ -235,7 +247,7 @@ async function main() {
 
     try {
       pool.connect = async () => client;
-      pool.query = stubQuery;
+      pool.query = poolQueryStub;
       redemptionService.getLatestCallStateMap = async () => new Map();
       publicReadCache.handleLocalInvalidation = (keys, meta) => {
         events.push(`CACHE:INVALIDATE:${(Array.isArray(keys) ? keys : [keys]).join(',')}`);
@@ -249,32 +261,39 @@ async function main() {
 
       const res = await bondListService.buildDailyMetrics({ tradeDate: '2026-12-28', reason: 't03_verify' });
       assert.strictEqual(res.count, 1, '真实 buildDailyMetrics 必须处理 1 条样本');
-      assert.strictEqual(insertedMetrics, 1, 'buildDailyMetrics 必须实际执行 INSERT 每日指标 SQL（严禁跳过写入却推进版本）');
+      assert.strictEqual(insertUsedTxClient, true, '每日指标 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
+      assert.strictEqual(writtenMetrics.size, 1, 'buildDailyMetrics 必须实际写入 1 条每日指标');
+      const written = writtenMetrics.get('2026-12-28:9001');
+      assert.ok(written, `实际写入记录必须匹配 trade_date=2026-12-28 且 instrument_id=9001，实得键: ${[...writtenMetrics.keys()].join(',')}`);
+      assert.strictEqual(written.instrumentId, 9001, '写入记录 instrument_id 必须为 9001');
+      assert.strictEqual(written.tradeDate, '2026-12-28', '写入记录 trade_date 必须为 2026-12-28');
       assert.strictEqual(bumpUsedSameTxClient, true, 'bumpRevision 必须复用同一事务 client 连接（严禁脱离事务单独推进版本）');
 
       const beginIdx = events.indexOf('TX:BEGIN');
-      const insertIdx = events.indexOf('REPO:INSERT_METRIC');
+      const insertIdx = events.indexOf('TX:INSERT_METRIC');
       const bumpIdx = events.indexOf(`REV:BUMP:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}:2026-12-28`);
       const commitIdx = events.indexOf('TX:COMMIT');
       const invIdx = events.indexOf(`CACHE:INVALIDATE:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}`);
-      assert.ok(beginIdx >= 0 && insertIdx > beginIdx, `指标写入必须发生在 BEGIN 之后: ${events.join(' -> ')}`);
+      assert.ok(beginIdx >= 0 && insertIdx > beginIdx, `指标写入必须发生在 TX:BEGIN 之后: ${events.join(' -> ')}`);
       assert.ok(bumpIdx > insertIdx, `版本推进必须发生在指标写入之后: ${events.join(' -> ')}`);
-      assert.ok(commitIdx > bumpIdx, `bumpRevision 必须在 COMMIT 之前同一事务内完成: ${events.join(' -> ')}`);
-      assert.ok(invIdx > commitIdx, `缓存失效必须严格发生在 COMMIT 之后（严禁提交前提前清缓存）: ${events.join(' -> ')}`);
+      assert.ok(commitIdx > bumpIdx, `bumpRevision 必须在 TX:COMMIT 之前同一事务内完成: ${events.join(' -> ')}`);
+      assert.ok(invIdx > commitIdx, `缓存失效必须严格发生在 TX:COMMIT 之后（严禁提交前提前清缓存）: ${events.join(' -> ')}`);
 
       assert.strictEqual(
         publicReadCache.get('bond_list', 't03:prod:2026-12-28', 'rev:10'),
         null,
         'buildDailyMetrics 提交后必须真实调用 publishDatasetInvalidation 清除旧缓存'
       );
+      // 重读直接读取上面实际落库的 writtenMetrics（禁止硬编码假价格！）
       const reread = await publicReadCache.getOrBuild({
         namespace: 'bond_list',
         key: 't03:prod:2026-12-28',
         versionTag: 'rev:11',
-        build: async () => ({ price: 112.5 }),
+        build: async () => writtenMetrics.get('2026-12-28:9001') || null,
       });
       assert.strictEqual(reread.cacheHit, false);
-      assert.strictEqual(reread.value.price, 112.5, '失效后重建必须读取到新价格 112.5');
+      assert.strictEqual(reread.value && reread.value.instrumentId, 9001, '失效后重读必须从实际写入记录取得 instrument_id=9001');
+      assert.strictEqual(reread.value && reread.value.tradeDate, '2026-12-28', '失效后重读必须从实际写入记录取得 trade_date=2026-12-28');
     } finally {
       pool.connect = origConnect;
       pool.query = origQuery;

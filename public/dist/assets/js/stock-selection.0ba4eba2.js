@@ -107,6 +107,36 @@ function ssRenderViewMode(state) {
   if (title) title.textContent = mode === 'realtime' ? '实时筛选结果（候选）' : '结果批次（候选）';
 }
 
+// 实时筛选计算时间按上海时区展示（避免直接截取 ISO UTC 字符串产生 -8 小时偏差）。
+function ssFormatComputedAt(value) {
+  if (!value) return '';
+  var date = value instanceof Date ? value : new Date(value);
+  if (isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 19);
+  try {
+    var parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    var map = Object.create(null);
+    for (var i = 0; i < parts.length; i += 1) {
+      map[parts[i].type] = parts[i].value;
+    }
+    var hour = map.hour === '24' ? '00' : map.hour;
+    if (map.year && map.month && map.day && hour && map.minute && map.second) {
+      return map.year + '-' + map.month + '-' + map.day + ' ' + hour + ':' + map.minute + ':' + map.second;
+    }
+  } catch (error) {
+    // fallback below
+  }
+  return new Date(date.getTime() + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+}
+
 // 实时筛选结果头部：目标日、策略、质量/门槛和计算时刻；没有归档批次号。
 function ssRenderRealtimeHeader(state) {
   var root = ssEl('ss-run-header'); if (!root) return; ssCloseMetricTooltip(false);
@@ -114,7 +144,7 @@ function ssRenderRealtimeHeader(state) {
   if (!meta) { root.innerHTML = ''; return; }
   var strategy = state.scheme === 'graham_net_net' ? '格雷厄姆净流动资产' : (ssIsV2(state) ? '投资要义 V2' : '投资要义 V1');
   var gate = meta.gate && meta.gate.status ? (SS_GATE_TEXT[meta.gate.status] || meta.gate.status) : '';
-  var computedAt = meta.computedAt ? String(meta.computedAt).replace('T', ' ').slice(0, 19) : '';
+  var computedAt = ssFormatComputedAt(meta.computedAt);
   var durationMs = meta.durationMs != null ? Number(meta.durationMs) : NaN;
   var durationText = isFinite(durationMs) && durationMs >= 0 ? '本次用时 ' + (durationMs / 1000).toFixed(1) + ' 秒。' : '';
   var summary = meta.summary || {};
@@ -344,6 +374,9 @@ var ssDataGapKey = '';
 // 但必须在页面上如实列出"今天有几只缺数据"，避免把 686 只的结果误当成 690 只。
 function ssRenderDataGap(payload) {
   var node = ssEl('ss-data-gap'); if (!node) return;
+  if (payload && payload.market && String(payload.market).toUpperCase() !== 'HK') {
+    node.hidden = true; node.textContent = ''; return;
+  }
   var unpriced = (payload && payload.unpricedCodes) || [];
   var missingPb = (payload && payload.missingPbCodes) || [];
   if (!unpriced.length && !missingPb.length) { node.hidden = true; node.textContent = ''; return; }
@@ -360,9 +393,15 @@ function ssRenderDataGap(payload) {
 
 function ssRefreshDataGap(state) {
   var node = ssEl('ss-data-gap'); if (!node) return;
-  if (!state || state.market !== 'HK') { node.hidden = true; node.textContent = ''; ssDataGapKey = ''; return; }
+  if (!state || state.market !== 'HK') {
+    ssDataGapSeq += 1;
+    node.hidden = true; node.textContent = ''; ssDataGapKey = ''; return;
+  }
   var asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(state.asOfDate || '')) ? String(state.asOfDate) : '';
-  if (!asOf) { node.hidden = true; node.textContent = ''; return; }
+  if (!asOf) {
+    ssDataGapSeq += 1;
+    node.hidden = true; node.textContent = ''; ssDataGapKey = ''; return;
+  }
   var key = 'HK:' + asOf;
   if (key === ssDataGapKey) return;
   ssDataGapKey = key;
@@ -370,7 +409,9 @@ function ssRefreshDataGap(state) {
   if (!api || typeof api.getReadiness !== 'function') return;
   var seq = ++ssDataGapSeq;
   api.getReadiness('HK', asOf, 'day').then(function (payload) {
-    if (seq !== ssDataGapSeq) return;
+    var activeMarket = window.StockSelectionPresenter && window.StockSelectionPresenter.state
+      ? window.StockSelectionPresenter.state.market : state.market;
+    if (seq !== ssDataGapSeq || state.market !== 'HK' || activeMarket !== 'HK') return;
     ssRenderDataGap(payload);
   }).catch(function () {
     if (seq !== ssDataGapSeq) return;

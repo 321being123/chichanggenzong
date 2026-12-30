@@ -25,7 +25,13 @@ function bondListSafety(value) {
   return '<span class="bond-rating bond-rating-' + cls + '">' + escapeHtml(rating) + '</span>';
 }
 function bondListCell(row, key) {
-  if (key === 'bond_code' || key === 'bond_name') return '<span class="bond-list-link" data-act="bondListJump" data-arg1="' + escapeHtml(row.ts_code || row.bond_code) + '">' + escapeHtml(bondListText(row[key])) + '</span>' + (key === 'bond_name' ? bondLifecycleMark(row) : '');
+  if (key === 'bond_code' || key === 'bond_name') return '<span class="bond-list-link" data-act="bondListJump" data-arg1="' + escapeHtml(row.ts_code || row.bond_code) + '">' + escapeHtml(bondListText(row[key])) + '</span>' + (key === 'bond_name' ? bondLifecycleMark({
+    call_status: row.call_status,
+    maturity_date: row.maturity_date,
+    official_status: row.call_official_status,
+    last_trade_date: row.call_last_trade_date,
+    last_conversion_date: row.call_last_conversion_date,
+  }) : '');
   if (key === 'stock_name' && row.stock_code) return '<span class="bond-list-link" data-act="bondListJump" data-arg1="' + escapeHtml(row.stock_code) + '" title="查看正股证券分析">' + escapeHtml(bondListText(row[key])) + '</span>';
   if (key === 'rating') return escapeHtml(bondListText(row[key]));
   if (key === 'safety') return bondListSafety(row[key]);

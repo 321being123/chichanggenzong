@@ -182,6 +182,22 @@ function renderHomeBondCycle(payload) {
   }
   svg.push('<path class="home-cycle-path" stroke="'+th.chart1+'" d="'+homeCyclePath(rows,'composite_value',xAt,yComposite)+'"/>');
   svg.push('<path class="home-cycle-path" stroke="'+th.chart5+'" d="'+homeCyclePath(rows,'rolling_percentile',xAt,yPercentile)+'"/>');
+  if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
+    var compExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+      var raw = row.composite_value;
+      if (raw === null || raw === undefined || raw === '') return null;
+      var v = Number(raw);
+      return Number.isFinite(v) ? { x: xAt(index), y: yComposite(v), value: v, index: index } : null;
+    }));
+    if (compExt) svg.push(ChartInteraction.renderSvgExtremaLabels(compExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart1, colorMin: th.chart1, digits: 2 }));
+    var pctExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+      var raw = row.rolling_percentile;
+      if (raw === null || raw === undefined || raw === '') return null;
+      var v = Number(raw);
+      return Number.isFinite(v) ? { x: xAt(index), y: yPercentile(v), value: v, index: index } : null;
+    }));
+    if (pctExt) svg.push(ChartInteraction.renderSvgExtremaLabels(pctExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart5, colorMin: th.chart5, digits: 1, suffix: '%' }));
+  }
   svg.push(homeCycleAxisLabels(rows,xAt,H));
   svg.push('<rect class="home-cycle-hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+plotH+'"/>');
   root.innerHTML = '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="可转债周期历史图">'+svg.join('')+'</svg><div class="home-cycle-tooltip" hidden></div>';
@@ -251,6 +267,15 @@ function renderHomeMarketCycle(payload) {
     svg.push('<text class="home-cycle-axis" x="'+(W-R-4)+'" y="'+(y-5)+'" text-anchor="end">'+row.position+'%</text>');
   });
   svg.push('<path class="home-cycle-path" stroke="'+th.chart1+'" d="'+homeCyclePath(rows,'value',xAt,yAt)+'"/>');
+  if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
+    var mktExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+      var raw = row.value;
+      if (raw === null || raw === undefined || raw === '') return null;
+      var v = Number(raw);
+      return Number.isFinite(v) ? { x: xAt(index), y: yAt(v), value: v, index: index } : null;
+    }));
+    if (mktExt) svg.push(ChartInteraction.renderSvgExtremaLabels(mktExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { digits: 2, suffix: meta.suffix }));
+  }
   svg.push(homeCycleAxisLabels(rows,xAt,H));
   svg.push('<rect class="home-cycle-hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+plotH+'"/>');
   root.innerHTML = '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+escapeHtml(meta.title)+'历史图">'+svg.join('')+'</svg><div class="home-cycle-tooltip" hidden></div>';

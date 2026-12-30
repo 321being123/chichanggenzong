@@ -277,12 +277,18 @@ async function getSecurityHubContext(rawCode, userContext, options) {
     conversion_premium_pct: finiteNum(b.conversion_premium_pct),
     double_low: finiteNum(b.double_low),
     ytm_pre_tax: finiteNum(b.ytm_pre_tax),
-    remain_size: finiteNum(b.remain_size),
+    remain_size: (() => {
+      const n = finiteNum(b.remain_size);
+      return n == null ? null : n / 100000000;
+    })(),
     remaining_years: computeRemainingYears(b.maturity_date),
     maturity_date: b.maturity_date || null,
     rating: b.rating || '',
     safety: safetyByCode.get(String(b.security_code || '').toUpperCase()) || '',
     call_status: b.call_status || null,
+    official_status: b.call_official_status || null,
+    last_trade_date: b.call_last_trade_date || null,
+    last_conversion_date: b.call_last_conversion_date || null,
     call_matched_days: b.call_matched_days != null ? Number(b.call_matched_days) : null,
     call_required_days: b.call_required_days != null ? Number(b.call_required_days) : null,
     no_call_until: b.no_call_until || null,

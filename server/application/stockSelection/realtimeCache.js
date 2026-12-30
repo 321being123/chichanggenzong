@@ -1,13 +1,38 @@
 'use strict';
 
-// 选股实时筛选缓存（纳入 64 MiB 公共读预算）、并发信号量与增量证券重算辅助（2026-12-28 Items 10 & 11）
+// 选股实时筛选缓存（纳入 64 MiB 公共读预算，按市场 CN/HK 独立命名空间隔离）、并发信号量与增量证券重算辅助（2026-12-28 Items 10 & 11）
 const { normalizeQueryConcurrency, normalizeReadOnlyWorkMem } = require('../../db/transaction');
 const { publicReadCache } = require('../../db/publicReadCache');
 const { DATASET_REVISION_KEYS } = require('../../domain/datasetRevisionKeys');
 
-const SCREEN_PUBLIC_CACHE_NS = 'stock_selection:realtime';
-publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_CN, [SCREEN_PUBLIC_CACHE_NS]);
-publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, [SCREEN_PUBLIC_CACHE_NS]);
+const SCREEN_PUBLIC_CACHE_NS_CN = 'stock_selection:realtime:CN';
+const SCREEN_PUBLIC_CACHE_NS_HK = 'stock_selection:realtime:HK';
+const SCREEN_BASE_CACHE_NS_CN = 'stock_selection:base:CN';
+const SCREEN_BASE_CACHE_NS_HK = 'stock_selection:base:HK';
+// 保留旧导出别名（默认 CN 命名空间）以兼容既有单测与调用方
+const SCREEN_PUBLIC_CACHE_NS = SCREEN_PUBLIC_CACHE_NS_CN;
+const SCREEN_BASE_CACHE_NS = SCREEN_BASE_CACHE_NS_CN;
+
+function screenPublicCacheNamespace(market) {
+  return String(market || '').trim().toUpperCase() === 'HK'
+    ? SCREEN_PUBLIC_CACHE_NS_HK
+    : SCREEN_PUBLIC_CACHE_NS_CN;
+}
+
+function screenBaseCacheNamespace(market) {
+  return String(market || '').trim().toUpperCase() === 'HK'
+    ? SCREEN_BASE_CACHE_NS_HK
+    : SCREEN_BASE_CACHE_NS_CN;
+}
+
+function marketFromScreenCacheKey(key) {
+  const prefix = String(key || '').split(':', 1)[0].trim().toUpperCase();
+  return prefix === 'HK' ? 'HK' : 'CN';
+}
+
+// 严格按市场隔离绑定修订号：HK 更新绝不清空 CN 实时/基座缓存，反之亦然。
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_CN, [SCREEN_PUBLIC_CACHE_NS_CN, SCREEN_BASE_CACHE_NS_CN]);
+publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, [SCREEN_PUBLIC_CACHE_NS_HK, SCREEN_BASE_CACHE_NS_HK]);
 
 // ===== 实时筛选：开关、并发、SQL 超时与分区水位 LRU 缓存（方案 4.6） =====
 const SCREEN_PARTITION_DATASETS = Object.freeze({
@@ -63,9 +88,28 @@ function screenFunnelMinUniverse() {
   return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 50;
 }
 
+/**
+ * 增量重算输入签名开关（默认关闭 '0'）。
+ * 原因：当前 loadSelectionInputSignature 对 financial_facts、statement_balance_cas、
+ * daily_bars、daily_valuations 等表执行全表 COUNT/SUM 扫描，在冷未命中或无基座时开销高昂；
+ * 在替换为基于 ops.dataset_revisions / 轻量水位的签名之前保持默认关闭，
+ * 快照一致性仍由 loadSelectionPartitionWatermark 读前/读后复核保证。
+ */
+function screenIncrementalEnabled() {
+  return String(process.env.SCREEN_INCREMENTAL_ENABLED || '0').trim() === '1';
+}
+
 function screenCacheTtlMs() {
   const value = Number(process.env.SCREEN_CACHE_TTL_MS || 5 * 60 * 1000);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 5 * 60 * 1000;
+}
+
+/** 选股实时快照单条字节上限（默认 32 MiB，限 [1 MiB, 48 MiB]，受 publicReadCache 总预算 64 MiB 约束）。 */
+function screenMaxItemBytes() {
+  const fallback = 32 * 1024 * 1024;
+  const value = Number(process.env.SCREEN_CACHE_MAX_ITEM_BYTES || fallback);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return Math.max(1024 * 1024, Math.min(Math.floor(value), 48 * 1024 * 1024));
 }
 
 function screenCacheMaxKeys() {
@@ -140,43 +184,65 @@ function acquireScreenComputeSlot({ maxConcurrent = screenMaxConcurrent(), waitM
 }
 
 // 2026-12-29 F-04：彻底删除第二份本地 Map，所有选股实时缓存与基座缓存统一收归 publicReadCache
-// 单一存储、单一 64 MiB 字节估算、单一 LRU 淘汰与单一命名空间失效通道，杜绝绕过失效或绕过预算。
-const SCREEN_BASE_CACHE_NS = 'stock_selection:base';
-publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_CN, [SCREEN_PUBLIC_CACHE_NS, SCREEN_BASE_CACHE_NS]);
-publicReadCache.bindDatasetToNamespaces(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, [SCREEN_PUBLIC_CACHE_NS, SCREEN_BASE_CACHE_NS]);
-
+// 单一存储、单一 64 MiB 字节估算、单一 LRU 淘汰与按市场隔离命名空间失效通道，杜绝绕过失效或绕过预算。
 const screenInflight = new Map();
 
-function readUnifiedScreenCache(key) {
-  const fromPublic = publicReadCache.get(SCREEN_PUBLIC_CACHE_NS, key, key);
+function normalizeCacheWriteResult(namespace, key, res) {
+  const stored = Boolean(res && res.stored);
+  const reason = res && res.reason ? String(res.reason) : null;
+  const bytes = res && Number.isFinite(Number(res.bytes)) ? Number(res.bytes) : 0;
+  if (!stored) {
+    console.warn('[stockSelection] cache_write_rejected ' + JSON.stringify({
+      namespace,
+      key: String(key || ''),
+      reason: reason || 'unknown',
+      bytes,
+    }));
+  }
+  return stored && res && res.entry
+    ? { stored: true, reason: null, bytes, entry: res.entry }
+    : { stored, reason, bytes };
+}
+
+function readUnifiedScreenCache(key, market) {
+  const ns = screenPublicCacheNamespace(market || marketFromScreenCacheKey(key));
+  const fromPublic = publicReadCache.get(ns, key, key);
   return fromPublic && fromPublic.value ? fromPublic.value : null;
 }
 
-function writeUnifiedScreenCache(key, entry) {
-  return publicReadCache.set(SCREEN_PUBLIC_CACHE_NS, key, entry, {
+function writeUnifiedScreenCache(key, entry, market) {
+  const ns = screenPublicCacheNamespace(market || (entry && entry.market) || marketFromScreenCacheKey(key));
+  const res = publicReadCache.set(ns, key, entry, {
     versionTag: key,
     ttlMs: screenCacheTtlMs(),
+    maxItemBytes: screenMaxItemBytes(),
   });
+  return normalizeCacheWriteResult(ns, key, res);
 }
 
 function readSelectionBaseCache(market, strategyCode, asOfDate) {
+  const ns = screenBaseCacheNamespace(market);
   const baseKey = `${market}:${strategyCode}:${asOfDate}`;
-  const hit = publicReadCache.get(SCREEN_BASE_CACHE_NS, baseKey);
+  const hit = publicReadCache.get(ns, baseKey);
   return hit && hit.value ? hit.value : null;
 }
 
 function writeSelectionBaseCache(market, strategyCode, asOfDate, payload) {
+  const ns = screenBaseCacheNamespace(market);
   const baseKey = `${market}:${strategyCode}:${asOfDate}`;
-  return publicReadCache.set(SCREEN_BASE_CACHE_NS, baseKey, payload, {
+  const res = publicReadCache.set(ns, baseKey, payload, {
     versionTag: String((payload && payload.watermark) || baseKey),
     ttlMs: screenCacheTtlMs(),
   });
+  return normalizeCacheWriteResult(ns, baseKey, res);
 }
 
 function clearUnifiedScreenCache() {
   screenInflight.clear();
-  publicReadCache.invalidateNamespace(SCREEN_PUBLIC_CACHE_NS);
-  publicReadCache.invalidateNamespace(SCREEN_BASE_CACHE_NS);
+  publicReadCache.invalidateNamespace(SCREEN_PUBLIC_CACHE_NS_CN);
+  publicReadCache.invalidateNamespace(SCREEN_PUBLIC_CACHE_NS_HK);
+  publicReadCache.invalidateNamespace(SCREEN_BASE_CACHE_NS_CN);
+  publicReadCache.invalidateNamespace(SCREEN_BASE_CACHE_NS_HK);
 }
 
 // 兼容既有单测对 screenCache.clear() / get() / has() / delete() 的访问，全部代理到唯一公共读缓存，不持有任何副本地图
@@ -185,14 +251,18 @@ const screenCache = {
   has(key) { return readUnifiedScreenCache(key) != null; },
   set(key, entry) { writeUnifiedScreenCache(key, entry); return screenCache; },
   delete(key) {
-    // 清除指定键所在的命名空间（保持强一致性）
-    publicReadCache.invalidateNamespace(SCREEN_PUBLIC_CACHE_NS);
+    // 仅清除对应市场的命名空间，避免跨市场误伤
+    const ns = screenPublicCacheNamespace(marketFromScreenCacheKey(key));
+    publicReadCache.invalidateNamespace(ns);
     return Boolean(key);
   },
   clear() { clearUnifiedScreenCache(); },
   get size() {
     const stats = publicReadCache.getStats();
-    return Number(stats && stats.entryCount) || 0;
+    const byNs = (stats && stats.byNamespace) || {};
+    const cn = (byNs[SCREEN_PUBLIC_CACHE_NS_CN] && byNs[SCREEN_PUBLIC_CACHE_NS_CN].entries) || 0;
+    const hk = (byNs[SCREEN_PUBLIC_CACHE_NS_HK] && byNs[SCREEN_PUBLIC_CACHE_NS_HK].entries) || 0;
+    return cn + hk;
   },
 };
 
@@ -250,7 +320,13 @@ function mergeIncrementalEvaluated(baseEvaluated = [], changedEvaluated = [], { 
 
 module.exports = {
   SCREEN_PUBLIC_CACHE_NS,
+  SCREEN_PUBLIC_CACHE_NS_CN,
+  SCREEN_PUBLIC_CACHE_NS_HK,
   SCREEN_BASE_CACHE_NS,
+  SCREEN_BASE_CACHE_NS_CN,
+  SCREEN_BASE_CACHE_NS_HK,
+  screenPublicCacheNamespace,
+  screenBaseCacheNamespace,
   SCREEN_PARTITION_DATASETS,
   realtimeSelectionEnabled,
   legacySelectionSlotsEnabled,
@@ -261,7 +337,9 @@ module.exports = {
   screenLocalWorkMem,
   screenFunnelEnabled,
   screenFunnelMinUniverse,
+  screenIncrementalEnabled,
   screenCacheTtlMs,
+  screenMaxItemBytes,
   screenCacheMaxKeys,
   screenPrewarmEnabled,
   screenPrewarmIntervalMs,

@@ -403,7 +403,11 @@ check('页面提供实时/归档切换、日期选择器和归档提示', () => 
   assert.ok(view.includes('实时按日筛选当前已停用'), '实时停用时必须有独立提示，不误导用户切换');
 });
 check('Presenter 接入 /screen 并支持日期切换与停用回退', () => {
-  assert.ok(presenter.includes('api.screen({'), 'Presenter 必须调用实时筛选接口');
+  assert.ok(/api\.screen\s*\(/.test(presenter)
+    && presenter.includes('market: ssState.market')
+    && presenter.includes('asOfDate: asOfDate')
+    && presenter.includes('strategyCode: ssRealtimeStrategyCode()')
+    && presenter.includes('personalFlags: true'), 'Presenter 必须以完整参数调用实时筛选接口');
   assert.ok(presenter.includes('screen/stocks'), 'Presenter 单股详情必须走实时详情接口');
   assert.ok(presenter.includes('STOCK_SELECTION_REALTIME_DISABLED'), '必须识别服务端停用码');
   assert.ok(presenter.includes("ssState.viewMode = 'archive'"), '停用后必须回退归档模式');

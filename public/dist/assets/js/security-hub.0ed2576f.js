@@ -243,7 +243,13 @@
     }
     el.hidden = false;
     var rowsHtml = bonds.map(function (b) {
-      var callTxt = CALL_STATUS_LABELS[b.call_status] || '—';
+      var decidedPendingDates = b.call_status === 'announced'
+        && b.official_status === 'exercise'
+        && !b.last_trade_date
+        && !b.last_conversion_date;
+      var callTxt = decidedPendingDates
+        ? '已决定强赎（待实施公告披露）'
+        : (CALL_STATUS_LABELS[b.call_status] || '—');
       if (b.call_matched_days != null && b.call_required_days) callTxt += '（' + b.call_matched_days + '/' + b.call_required_days + '）';
       else if (b.no_call_until) callTxt += '（至 ' + b.no_call_until + '）';
       var revTxt = REV_STATUS_LABELS[b.revision_status] || '—';

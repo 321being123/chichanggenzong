@@ -138,10 +138,16 @@ function renderEarningsChart(sorted) {
         { label: '投入本金', data: inv, borderColor: th.chart5, backgroundColor: 'transparent', borderDash: [5, 3], tension: 0.3, pointRadius: 0, borderWidth: 1.5 }
       ]
     },
+    plugins: (window.ChartInteraction && window.ChartInteraction.chartJsExtremaPlugin) ? [window.ChartInteraction.chartJsExtremaPlugin] : [],
     options: {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: {
+        chartJsExtrema: {
+          enabled: true,
+          datasetIndex: 0,
+          format: function (v) { return '¥' + (v / 10000).toFixed(2) + '万'; }
+        },
         legend: { position: 'top', labels: { padding: 16, font: { size: 12, weight: '500' }, usePointStyle: true } },
         tooltip: appChartTooltip({
           callbacks: { label: function (c) { return ' ' + c.dataset.label + ': ' + fmt(c.raw); } }

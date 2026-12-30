@@ -139,6 +139,8 @@ async function testF06RealLoadScreenIncrementalPath() {
     findUniverseArtifact: repo.findUniverseArtifact,
     loadUniverse: repo.loadUniverse,
   };
+  const origIncrementalEnv = process.env.SCREEN_INCREMENTAL_ENABLED;
+  process.env.SCREEN_INCREMENTAL_ENABLED = '1';
   realtimeCache.clearUnifiedScreenCache();
   let watermarkVal = 'wm-v2';
   const restrictCalls = [];
@@ -232,6 +234,8 @@ async function testF06RealLoadScreenIncrementalPath() {
     repo.loadMarketValuation = orig.loadMarketValuation;
     repo.findUniverseArtifact = orig.findUniverseArtifact;
     repo.loadUniverse = orig.loadUniverse;
+    if (origIncrementalEnv === undefined) delete process.env.SCREEN_INCREMENTAL_ENABLED;
+    else process.env.SCREEN_INCREMENTAL_ENABLED = origIncrementalEnv;
     realtimeCache.clearUnifiedScreenCache();
   }
 }

@@ -27,14 +27,24 @@ function bondRedemptionDate(value) {
   parts.forEach(function (part) { values[part.type] = part.value; });
   return values.year + '年' + values.month + '月' + values.day + '日';
 }
+function bondRedemptionIsDecidedPendingDates(row) {
+  return Boolean(
+    row
+    && row.business_status === 'announced'
+    && row.official_status === 'exercise'
+    && !row.last_trade_date
+    && !row.last_conversion_date
+  );
+}
 function bondRedemptionStatus(value, row) {
   var labels = { announced: '已公告强赎', maturity_redeem: '已公告到期兑付', redemption_unconfirmed: '赎回方式待确认', met_pending: '已满足待确认', near: '接近触发', maturity_near: '临近到期', tracking: '跟踪中', waived: '不提前赎回', completed: '已完成', inactive: '已失效', not_active: '暂不适用', incomplete: '数据不完整' };
   var cls = String(value || 'incomplete').replace(/[^a-z_]/g, '');
+  var label = value === 'announced' && bondRedemptionIsDecidedPendingDates(row) ? '已决定强赎' : (labels[value] || '数据不完整');
   var missing = row && row.diagnostics && Array.isArray(row.diagnostics.missing_dates) ? row.diagnostics.missing_dates : [];
   var warning = missing.length
     ? '<span class="bond-redemption-data-warning" title="' + escapeHtml('行情/停牌证据缺失：' + missing.join('、')) + '">行情/停牌证据缺失：' + escapeHtml(missing.join('、')) + '</span>'
     : '';
-  return '<span class="bond-redemption-status bond-redemption-status-' + cls + '">' + escapeHtml(labels[value] || '数据不完整') + '</span>' + warning;
+  return '<span class="bond-redemption-status bond-redemption-status-' + cls + '">' + escapeHtml(label) + '</span>' + warning;
 }
 function bondRedemptionApplyFilters() {
   var search = String((document.getElementById('bond-redemption-search') || {}).value || '').trim().toLowerCase();
@@ -48,7 +58,13 @@ function bondRedemptionApplyFilters() {
 function bondRedemptionCell(row, key) {
   if (key === 'security_code' || key === 'bond_name') {
     // 强赎监控的 business_status 就是强赎业务状态，与上市列表同源；名称旁用它出同一个红叹号，便于扫视。
-    var lifecycle = key === 'bond_name' ? bondLifecycleMark({ call_status: row.business_status, maturity_date: row.maturity_date }) : '';
+    var lifecycle = key === 'bond_name' ? bondLifecycleMark({
+      call_status: row.business_status,
+      maturity_date: row.maturity_date,
+      official_status: row.official_status,
+      last_trade_date: row.last_trade_date,
+      last_conversion_date: row.last_conversion_date
+    }) : '';
     return '<span class="bond-redemption-link" data-act="bondRedemptionJump" data-arg1="' + escapeHtml(row.ts_code || row.security_code) + '">' + escapeHtml(bondRedemptionText(row[key])) + '</span>' + lifecycle;
   }
   if (key === 'stock_name' && row.stock_code) {
@@ -63,6 +79,9 @@ function bondRedemptionCell(row, key) {
   }
   if (key === 'bond_close' || key === 'stock_close' || key === 'current_conv_price' || key === 'trigger_price') return escapeHtml(bondRedemptionNum(row[key], 2));
   if (key === 'remain_size') return escapeHtml(bondRedemptionNum(row[key], 3));
+  if ((key === 'last_trade_date' || key === 'last_conversion_date') && !row[key] && row.business_status === 'announced' && row.official_status === 'exercise') {
+    return '<span class="bond-redemption-date-pending">待实施公告披露</span>';
+  }
   if (key.indexOf('date') >= 0 || key === 'trade_date') return escapeHtml(bondRedemptionDate(row[key]));
   if (key === 'matched_days') {
     if (row.business_status === 'waived' || row.calculated_status === 'not_active') return '不适用';

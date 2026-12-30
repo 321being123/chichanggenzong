@@ -1139,7 +1139,9 @@ async function runDueSlots() {
     const { sendDueAlerts } = require('./jobAlertMailer');
     await sendDueAlerts(20).catch(error => console.warn('[job-alert] 到期告警投递失败:', error.message));
     await recoverExpiredSlots();
-    await syncScheduleSlots();
+    await syncScheduleSlots().catch(error => {
+      console.error('[job-slot] 同步计划槽位失败（继续派发已到期槽位）:', error && error.message ? error.message : String(error));
+    });
     // 存量旧槽核对必须在领取之前：它只做证据收敛，不会领取或重跑任务。
     await sweepStaleSlots(20).catch(error => console.warn('[job-slot] 存量旧槽核对失败:', error.message));
     // 分类取候选：核心/普通与历史分开取，避免历史补全占满前 20 条把核心挡在 LIMIT 之外。

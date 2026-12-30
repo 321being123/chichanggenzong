@@ -336,7 +336,25 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
     return !allowedMarkets || allowedMarkets.has(marketForPosition(position));
   });
   const codes = [...new Set(requestedPositions.map(p => p.code).filter(Boolean))];
-  if (codes.length === 0) { showToast('没有持仓需要刷新'); return; }
+  if (codes.length === 0) {
+    showToast('没有持仓需要刷新');
+    return {
+      ok: true,
+      skipped: true,
+      status: 'ok',
+      refreshed: false,
+      stale: false,
+      fxBlocked: false,
+      valuationBlocked: false,
+      partial: false,
+      okCount: 0,
+      reusedCount: 0,
+      failCount: 0,
+      failedCodes: [],
+      navSaved: false,
+      navError: null,
+    };
+  }
   if (typeof refreshMarketStateSnapshot === 'function') await refreshMarketStateSnapshot();
   if (!current()) return { ok: false, stale: true };
   var today = todayCN();
@@ -574,7 +592,58 @@ async function refreshAllPrices(marketsToRefresh, operationScope) {
       (hasHK && data && data.hkRateUpdating ? '；汇率更新中，暂用最近确认值' : ''));
   }
   // 净值保存独立一步：结果只影响净值与业绩，不撤销已绘制的确认估值。
-  if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) await recordNav();
+  // recordNav() 返回 undefined 时表示未返回显式结果，不得乐观记为已保存（用 null 区分）。
+  var navSaved = false;
+  var navError = null;
+  if (refreshed && typeof recordNav === 'function' && !fxBlocked && !valuationBlocked) {
+    try {
+      var navRes = await recordNav();
+      if (navRes && navRes.ok === true) navSaved = true;
+      else if (navRes && navRes.ok === false) {
+        navSaved = false;
+        navError = navRes.error || '净值保存未完成';
+      } else {
+        navSaved = null;
+      }
+    } catch (navErr) {
+      navSaved = false;
+      navError = (navErr && navErr.message) || String(navErr || '净值保存失败');
+    }
+  }
+  var refreshStatus = 'ok';
+  if (!refreshed) refreshStatus = 'error';
+  else if (fxBlocked || valuationBlocked) refreshStatus = 'valuation_incomplete';
+  else if (codes.length > 0 && ok === 0 && fail > 0 && reused === 0) refreshStatus = 'error';
+  else if (failedCodes.length > 0 || reused > 0) refreshStatus = 'partial';
+  var incompleteMarkets = [];
+  if (failedCodes.length > 0 || reused > 0) {
+    var seenIncomplete = {};
+    failedCodes.forEach(function (code) {
+      var posMatch = requestedPositions.find(function (p) { return p.code === code; });
+      if (posMatch) seenIncomplete[marketForPosition(posMatch)] = true;
+    });
+    reusedCodes.forEach(function (code) {
+      var posMatch = requestedPositions.find(function (p) { return p.code === code; });
+      if (posMatch) seenIncomplete[marketForPosition(posMatch)] = true;
+    });
+    incompleteMarkets = Object.keys(seenIncomplete);
+  }
+  return {
+    ok: refreshStatus === 'ok' || refreshStatus === 'partial',
+    status: refreshStatus,
+    refreshed: refreshed,
+    stale: false,
+    fxBlocked: Boolean(fxBlocked),
+    valuationBlocked: Boolean(valuationBlocked),
+    partial: refreshStatus === 'partial',
+    okCount: ok,
+    reusedCount: reused,
+    failCount: fail,
+    failedCodes: failedCodes,
+    incompleteMarkets: incompleteMarkets,
+    navSaved: navSaved,
+    navError: navError,
+  };
 }
 
 /**
@@ -610,11 +679,11 @@ async function doRefresh(marketsToRefresh) {
     const res = await run;
     const doneAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     const elapsed = Math.max(0, doneAt - refreshStart);
-    if (res && res.ok && !res.stale && !res.valuationBlocked) {
+    if (res && res.ok && !res.stale && !res.valuationBlocked && !res.fxBlocked && !res.partial) {
       emitRefreshPerf({ intent_to_fresh: elapsed }, 'ok');
     } else if (res && res.stale) {
       emitRefreshPerf({ request_to_response: elapsed }, 'aborted');
-    } else if (res && res.valuationBlocked) {
+    } else if (res && (res.valuationBlocked || res.fxBlocked || res.partial)) {
       emitRefreshPerf({ request_to_response: elapsed }, 'stale');
     } else {
       emitRefreshPerf({ request_to_response: elapsed }, 'error');
@@ -694,7 +763,15 @@ async function doAutoRefresh() {
   var tradingMarkets = openMarkets.filter(function (market) { return states[market].isTradingNow === true; });
   var marketOpen = tradingMarkets.length > 0;
   var afterClose = isAfterHoldingMarketClose();
+  var heldMarkets = new Set();
+  data.positions.forEach(function (pos) {
+    if (pos && typeof marketForPosition === 'function') {
+      var pm = marketForPosition(pos);
+      if (pm) heldMarkets.add(pm);
+    }
+  });
   var afterCloseMarkets = afterClose ? openMarkets.filter(function (market) {
+    if (heldMarkets.size > 0 && !heldMarkets.has(market)) return false;
     return !autoQuoteRefreshDoneToday(market);
   }) : [];
   if (!marketOpen && afterCloseMarkets.length === 0) {
@@ -711,7 +788,28 @@ async function doAutoRefresh() {
   // doRefresh 成功后 loadData 会整体替换 data 对象，这里不能再要求同一个 data 引用，
   // 否则每次成功刷新都被判成过期，“今日已刷新”永远记不上、定时器反复触发。
   if (!isHoldingsRefreshScopeSameAccount(scope)) return { ok: false, stale: true };
-  if (afterClose) markAutoQuoteRefreshDoneToday(refreshMarkets);
+  if (afterClose && result && result.ok === true && !result.skipped && !result.stale && !result.valuationBlocked && !result.fxBlocked) {
+    var incompleteSet = {};
+    var hasUnattributedPartial = false;
+    if (Array.isArray(result.incompleteMarkets) && result.incompleteMarkets.length) {
+      result.incompleteMarkets.forEach(function (m) { incompleteSet[m] = true; });
+    } else if (Array.isArray(result.failedCodes) && result.failedCodes.length) {
+      result.failedCodes.forEach(function (code) {
+        var posMatch = data && Array.isArray(data.positions) ? data.positions.find(function (p) { return p.code === code; }) : null;
+        if (posMatch && typeof marketForPosition === 'function') incompleteSet[marketForPosition(posMatch)] = true;
+        else hasUnattributedPartial = true;
+      });
+    } else if (result.partial === true || result.failCount > 0 || result.reusedCount > 0) {
+      hasUnattributedPartial = true;
+    }
+    var completedMarkets = hasUnattributedPartial
+      ? []
+      : refreshMarkets.filter(function (m) {
+          if (heldMarkets.size > 0 && !heldMarkets.has(m)) return false;
+          return !incompleteSet[m];
+        });
+    if (completedMarkets.length) markAutoQuoteRefreshDoneToday(completedMarkets);
+  }
   return result;
 }
 

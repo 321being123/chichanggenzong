@@ -257,10 +257,23 @@ function renderHistoryChart(history) {
       var r = history[i];
       var v = r[s.field];
       if (v === null || v === undefined || !Number.isFinite(Number(v))) continue;
-      pts.push({ x: xAt(i), y: yOf(Number(v), s) });
+      pts.push({ x: xAt(i), y: yOf(Number(v), s), value: Number(v), index: i });
     }
     var d = bcSmoothPath(pts);
     svg.push('<path class="bc-line" data-style="stroke:' + col + '" d="' + d + '"/>');
+    if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
+      var bcExt = ChartInteraction.findExtrema(pts);
+      if (bcExt) {
+        var bcSuffix = s.cfg.key === 'percentile' ? '%' : (s.cfg.key === 'median_conversion_premium_pct' ? '%' : '');
+        var bcDigits = s.cfg.key === 'percentile' ? 1 : 2;
+        svg.push(ChartInteraction.renderSvgExtremaLabels(bcExt, { left: L, right: W - R, top: T, bottom: T + plotH }, {
+          colorMax: col,
+          colorMin: col,
+          digits: bcDigits,
+          suffix: bcSuffix
+        }));
+      }
+    }
   }
 
   // 横轴时间标签

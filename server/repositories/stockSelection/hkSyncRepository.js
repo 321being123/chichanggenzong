@@ -283,7 +283,7 @@ async function upsertDailyValuationRows({ rows = [], sourceId }, tx) {
   }));
   if (!list.length) return 0;
   const exec = executorOf(tx);
-  await exec(`
+  const result = await exec(`
     INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_static,pe_ttm,pb,dividend_yield_ttm,
       total_market_cap,circulating_market_cap,currency_code)
     SELECT x.instrument_id,x.trade_date,$2,x.pe_static,x.pe_ttm,x.pb,x.dividend_yield_ttm,
@@ -311,6 +311,15 @@ async function upsertDailyValuationRows({ rows = [], sourceId }, tx) {
            COALESCE(EXCLUDED.total_market_cap,market.daily_valuations.total_market_cap),
            COALESCE(EXCLUDED.circulating_market_cap,market.daily_valuations.circulating_market_cap),
            COALESCE(EXCLUDED.currency_code,market.daily_valuations.currency_code))`, [JSON.stringify(list), sourceId]);
+  const changedCount = result && Number.isFinite(Number(result.rowCount)) ? Number(result.rowCount) : 0;
+  if (changedCount > 0) {
+    try {
+      await bumpRevision(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, {}, tx || undefined);
+    } catch (err) {
+      console.warn('[hkSyncRepository] bumpRevision failed for STOCK_SELECTION_INPUTS_HK (daily_valuations):', err && err.message ? err.message : String(err));
+      if (tx) throw err;
+    }
+  }
   return list.length;
 }
 
@@ -328,7 +337,7 @@ async function upsertDailyBarRows({ rows = [], sourceId }, tx) {
   }));
   if (!list.length) return 0;
   const exec = executorOf(tx);
-  await exec(`
+  const result = await exec(`
     INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,open,high,low,close,volume,amount)
     SELECT x.instrument_id,x.trade_date,$2,x.open,x.high,x.low,x.close,x.volume,x.amount
       FROM jsonb_to_recordset($1::jsonb) AS x(instrument_id bigint,trade_date date,open numeric,high numeric,
@@ -341,8 +350,14 @@ async function upsertDailyBarRows({ rows = [], sourceId }, tx) {
            market.daily_bars.volume,market.daily_bars.amount)
       IS DISTINCT FROM
           (EXCLUDED.open,EXCLUDED.high,EXCLUDED.low,EXCLUDED.close,EXCLUDED.volume,EXCLUDED.amount)`, [JSON.stringify(list), sourceId]);
-  if (list.length > 0) {
-    await bumpRevision(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, {}, tx || undefined).catch(() => {});
+  const changedCount = result && Number.isFinite(Number(result.rowCount)) ? Number(result.rowCount) : 0;
+  if (changedCount > 0) {
+    try {
+      await bumpRevision(DATASET_REVISION_KEYS.STOCK_SELECTION_INPUTS_HK, {}, tx || undefined);
+    } catch (err) {
+      console.warn('[hkSyncRepository] bumpRevision failed for STOCK_SELECTION_INPUTS_HK (daily_bars):', err && err.message ? err.message : String(err));
+      if (tx) throw err;
+    }
   }
   return list.length;
 }

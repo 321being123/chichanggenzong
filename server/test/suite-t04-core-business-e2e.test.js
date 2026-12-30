@@ -255,7 +255,8 @@ async function main() {
         const env = bootFrontendEnv({ scripts: ['public/js/api/client.js'], fetch: bridge.fetch });
         try {
           const createRes = await env.window.siteApi.post('/api/admin/courses', { title: 'T04 验证课程' });
-          assert.strictEqual(createRes.status, 201, `已授权完整路由链 POST /api/admin/courses 必须返回 HTTP 201，实得 ${createRes.status}`);
+          const errDetail = createRes.payload && createRes.payload.error ? ` (${createRes.payload.error})` : '';
+          assert.strictEqual(createRes.status, 201, `已授权完整路由链 POST /api/admin/courses 必须返回 HTTP 201，实得 ${createRes.status}${errDetail}`);
           assert.strictEqual(createRes.payload && createRes.payload.id, 'course-t04-001');
           assert.strictEqual(createdCalls.length, 1, '真实 POST / 必须调用 adminCourseService.createCourse');
           assert.strictEqual(createdCalls[0].body.title, 'T04 验证课程');

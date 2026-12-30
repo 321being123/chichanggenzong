@@ -65,7 +65,7 @@ const MUTANTS = Object.freeze([
     id: 'T04_admin_courses_force_500',
     suite: 'T04',
     expectedScenario: 'online_course_real_route_auth_guard',
-    expectedErrorPattern: 'POST /api/admin/courses 必须返回 HTTP 201，实得 500',
+    expectedErrorPattern: 'POST /api/admin/courses 必须返回 HTTP 201，实得 500 \\(mutated_500\\)',
     testFile: 'server/test/suite-t04-core-business-e2e.test.js',
     targetFile: 'server/routes/adminCourses.js',
     description: '保留建课接口但执行后直接返回 HTTP 500',
@@ -77,7 +77,7 @@ const MUTANTS = Object.freeze([
     id: 'T04_admin_courses_mw_500',
     suite: 'T04',
     expectedScenario: 'online_course_real_route_auth_guard',
-    expectedErrorPattern: 'POST /api/admin/courses 必须返回 HTTP 201，实得 500',
+    expectedErrorPattern: 'POST /api/admin/courses 必须返回 HTTP 201，实得 500 \\(mw_500\\)',
     testFile: 'server/test/suite-t04-core-business-e2e.test.js',
     targetFile: 'server/routes/adminCourses.js',
     description: '在建课路由前置 router.use 中间件中让已授权请求返回 HTTP 500',
@@ -157,7 +157,7 @@ const MUTANTS = Object.freeze([
     id: 'T03_bond_list_skip_insert',
     suite: 'T03',
     expectedScenario: 'same_day_equal_row_correction_detected_by_version',
-    expectedErrorPattern: '每日指标 INSERT 必须使用当前事务 client 连接',
+    expectedErrorPattern: '必须实际写入 1 条每日指标',
     testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
     targetFile: 'server/services/convertibleBondListService.js',
     description: '跳过可转债每日指标实际 INSERT 但保留版本推进与缓存失效',
@@ -169,7 +169,7 @@ const MUTANTS = Object.freeze([
     id: 'T03_bond_list_skip_bump_revision',
     suite: 'T03',
     expectedScenario: 'same_day_equal_row_correction_detected_by_version',
-    expectedErrorPattern: 'bumpRevision 必须复用同一事务 client 连接',
+    expectedErrorPattern: '必须实际执行 bumpRevision 版本推进',
     testFile: 'server/test/suite-t03-cache-consistency-capacity.test.js',
     targetFile: 'server/services/convertibleBondListService.js',
     description: '删除可转债列表写入后的版本推进调用 bumpRevision',
@@ -461,7 +461,7 @@ function runViaControlledRunner(worktreeDir, testFile, timeoutMs, expectedScenar
     .filter((l) => /Error:|AssertionError|✗|PASS |必须经受控入口/.test(l))
     .slice(0, 2)
     .join(' | ');
-  return { status: res.status, timedOut, verdict, summaryLine };
+  return { status: res.status, timedOut, verdict, summaryLine, output: combined };
 }
 
 function linkDir(target, linkPath) {
@@ -640,6 +640,7 @@ function main() {
         suite: mutant.suite,
         isControl: Boolean(mutant.isControl),
         expectedScenario: mutant.expectedScenario,
+        expectedErrorPattern: mutant.expectedErrorPattern || null,
         targetFile: mutant.targetFile,
         description: mutant.description,
         verdict: outcome.verdict,
@@ -647,11 +648,34 @@ function main() {
         exitCode: outcome.status,
         timedOut: outcome.timedOut,
         detail: outcome.summaryLine,
+        rawOutput: outcome.output,
       });
     }
 
+    // 规则独立性交叉检查：仅在运行完整变异集时，将每份真实失败输出喂给所有变异规则，
+    // 确保没有任何一条规则误命中其他变异的失败报告（零交叉误判）！
     const controlResults = results.filter((r) => r.isControl);
     const mutantResults = results.filter((r) => !r.isControl);
+    const crossMatches = [];
+    if (!opts.only) {
+      for (const actual of mutantResults) {
+        for (const rule of mutantResults) {
+          if (actual.id === rule.id) continue;
+          const v = classifyRunOutcome({
+            status: actual.exitCode,
+            timedOut: actual.timedOut,
+            output: actual.rawOutput,
+            expectedScenario: rule.expectedScenario,
+            expectedErrorPattern: rule.expectedErrorPattern,
+          });
+          if (v === 'killed') {
+            crossMatches.push({ actualMutant: actual.id, alsoMatchedRule: rule.id });
+          }
+        }
+      }
+    }
+    const cleanResults = results.map(({ rawOutput, ...rest }) => rest);
+
     const controlFalsePositives = controlResults.filter((r) => r.verdict !== 'survived');
     const killedCount = mutantResults.filter((r) => r.verdict === 'killed').length;
     const survivedCount = mutantResults.filter((r) => r.verdict === 'survived').length;
@@ -661,7 +685,8 @@ function main() {
       ok: controlFalsePositives.length === 0
         && killedCount === mutantResults.length
         && entryRejectedCount === 0
-        && infraErrorCount === 0,
+        && infraErrorCount === 0
+        && crossMatches.length === 0,
       runner: 'server/test/run-one.js',
       isolatedWorktree: true,
       sourceFingerprint: fingerprint,
@@ -670,21 +695,25 @@ function main() {
       survived: survivedCount,
       entryRejected: entryRejectedCount,
       infraErrors: infraErrorCount,
+      crossMatches,
       controlChecked: controlResults.length,
       controlFalsePositives: controlFalsePositives.length,
       killRatePct: mutantResults.length ? Math.round((killedCount / mutantResults.length) * 10000) / 100 : 0,
-      results,
+      results: cleanResults,
     };
 
     if (opts.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`\n【变异测试自检报告（隔离工作树 + 指纹校验 ${fingerprint.slice(0, 12)} + run-one.js）】真实检出 ${killedCount}/${mutantResults.length} (${report.killRatePct}%) · 对照误报 ${controlFalsePositives.length} · 入口拒绝 ${entryRejectedCount} · 异常/非预期 ${infraErrorCount}`);
-      for (const r of results) {
+      console.log(`\n【变异测试自检报告（隔离工作树 + 指纹校验 ${fingerprint.slice(0, 12)} + run-one.js）】真实检出 ${killedCount}/${mutantResults.length} (${report.killRatePct}%) · 对照误报 ${controlFalsePositives.length} · 交叉误判 ${crossMatches.length} · 入口拒绝 ${entryRejectedCount} · 异常/非预期 ${infraErrorCount}`);
+      for (const r of cleanResults) {
         const icon = r.isControl
           ? (r.verdict === 'survived' ? '✅ CONTROL_OK' : '🔴 CONTROL_FALSE_POS')
           : (r.verdict === 'killed' ? '✅ KILLED' : `🔴 ${r.verdict.toUpperCase()}`);
         console.log(`  ${icon} [${r.suite}] ${r.id} (exit=${r.exitCode}): ${r.description}`);
+      }
+      for (const cm of crossMatches) {
+        console.log(`  🔴 CROSS_MATCH: ${cm.actualMutant} 失败报告额外命中规则 ${cm.alsoMatchedRule}`);
       }
     }
     if (!report.ok) process.exitCode = 1;

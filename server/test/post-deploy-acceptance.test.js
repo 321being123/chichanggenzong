@@ -5,7 +5,17 @@
  * 部署后自动验收、预期任务漏排与已知缺陷精确匹配单元测试（B/C/P1 强化）
  */
 
-const assert = require('assert');
+const rawAssert = require('assert');
+let executedAssertions = 0;
+const assert = new Proxy(rawAssert, {
+  get(target, prop) {
+    const val = target[prop];
+    if (typeof val === 'function' && prop !== 'AssertionError') {
+      return (...args) => { executedAssertions += 1; return val.apply(target, args); };
+    }
+    return val;
+  },
+});
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -471,7 +481,7 @@ async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pda-'));
   fs.rmSync(tmp, { recursive: true, force: true });
 
-  console.log('PASS post-deploy-acceptance.test.js: 26/26');
+  console.log(`PASS post-deploy-acceptance.test.js: ${executedAssertions}/${executedAssertions} assertions`);
 }
 
 main().catch((err) => {

@@ -261,8 +261,9 @@ async function main() {
 
       const res = await bondListService.buildDailyMetrics({ tradeDate: '2026-12-28', reason: 't03_verify' });
       assert.strictEqual(res.count, 1, '真实 buildDailyMetrics 必须处理 1 条样本');
-      assert.strictEqual(insertUsedTxClient, true, '每日指标 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
+      // 先断言实际写入发生，再断言事务连接归属，确保“跳过写入”与“脱离事务”产生互不重叠的精确错误
       assert.strictEqual(writtenMetrics.size, 1, 'buildDailyMetrics 必须实际写入 1 条每日指标');
+      assert.strictEqual(insertUsedTxClient, true, '每日指标 INSERT 必须使用当前事务 client 连接（严禁脱离事务走 pool.query）');
       // 独立检查各项写入字段，确保每个错误产生互不重叠的精确断言消息
       const written = [...writtenMetrics.values()][0];
       assert.strictEqual(written.instrumentId, 9001, `写入字段 instrument_id 不符: 实得 ${written.instrumentId}`);
@@ -273,13 +274,14 @@ async function main() {
         Number.isFinite(written.doubleLow) && Math.abs(written.doubleLow - expectedDoubleLow) < 0.05,
         `写入字段 double_low 不符: 实得 ${written.doubleLow} 预期约 ${expectedDoubleLow.toFixed(2)}`
       );
-      assert.strictEqual(bumpUsedSameTxClient, true, 'bumpRevision 必须复用同一事务 client 连接（严禁脱离事务单独推进版本）');
-
+      // 先断言版本推进实际执行，再断言是否复用同一事务连接
       const beginIdx = events.indexOf('TX:BEGIN');
       const insertIdx = events.indexOf('TX:INSERT_METRIC');
       const bumpIdx = events.indexOf(`REV:BUMP:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}:2026-12-28`);
       const commitIdx = events.indexOf('TX:COMMIT');
       const invIdx = events.indexOf(`CACHE:INVALIDATE:${DATASET_REVISION_KEYS.BOND_LIST_DAILY}`);
+      assert.ok(bumpIdx >= 0, 'buildDailyMetrics 必须实际执行 bumpRevision 版本推进');
+      assert.strictEqual(bumpUsedSameTxClient, true, 'bumpRevision 必须复用同一事务 client 连接（严禁脱离事务单独推进版本）');
       assert.ok(beginIdx >= 0 && insertIdx > beginIdx, `指标写入必须发生在 TX:BEGIN 之后: ${events.join(' -> ')}`);
       assert.ok(bumpIdx > insertIdx, `版本推进必须发生在指标写入之后: ${events.join(' -> ')}`);
       assert.ok(commitIdx > bumpIdx, `bumpRevision 必须在 TX:COMMIT 之前同一事务内完成: ${events.join(' -> ')}`);

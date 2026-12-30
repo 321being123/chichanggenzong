@@ -268,6 +268,9 @@ async function runWithRetry(ctx) {
           throw sourceError('DEADLINE_EXCEEDED', `理杏仁 ${endpoint.key} 在父任务截止后才返回，结果不落库、留待续跑`);
         }
         const parsed = unwrapPayload(payload, endpoint);
+        if (typeof options.validateResponse === 'function') {
+          options.validateResponse(parsed, endpoint);
+        }
         const payloadJson = JSON.stringify(payload);
         const payloadHash = sha256(payloadJson);
         // 只读探针（persist:false）：仍走统一 Guard 与接口准入，但不写 ops.raw_records、

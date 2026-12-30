@@ -271,7 +271,7 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
   const client = providedClient || await getPool().connect();
   try {
     await client.query('BEGIN');
-    const probe = await assertCircuitAvailable(client, key, guardOptions.apiName, guardOptions.tokenFingerprint, dataset);
+    const probe = await assertCircuitAvailable(client, guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint, dataset);
     // 旧 ops.consume_external_call_budget 仅保留迁移兼容；实际限额由 reserve_external_call 读取策略。
     const { rows: budgetRows } = await client.query(
       'SELECT r.*,clock_timestamp()::text AS request_started_at FROM ops.reserve_external_call($1,$2,$3,$4) r',
@@ -297,7 +297,8 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
       }
       const dayWait = reason === 'day' || reason === 'credential_day';
       const recoverAt = budget.wait_until || recoverAtFor('BUDGET_WAIT', dayWait ? 'day' : 'minute');
-      await client.query('COMMIT');
+      // 未真正取得调用许可时必须回滚事务，防止把刚置上的 probe_in_flight=true 误提交导致后续重试自锁 5 分钟（F-02 实测根因）。
+      await client.query('ROLLBACK');
       throw new ExternalCallGuardError('BUDGET_WAIT',
         `${guardOptions.budgetSource} ${guardOptions.apiName} 已达到${dayWait ? '日' : reason === 'concurrency' ? '并发或间隔' : '分钟'}保护线，等待恢复`,
         key, dataset, {
@@ -697,6 +698,18 @@ async function loadExpiredOpenCircuits(limit = 10, providedClient = null) {
   return rows;
 }
 
+async function readCircuitState(source, apiName, fingerprint = 'none', providedClient = null) {
+  const queryable = providedClient || getPool();
+  const { rows } = await queryable.query(
+    `SELECT source, api_name, token_fingerprint, state, recover_at,
+            probe_in_flight, error_code, last_success_at, updated_at
+       FROM ops.external_circuits
+      WHERE source=$1 AND api_name=$2 AND token_fingerprint=$3`,
+    [sourceKey(source), String(apiName || '*').slice(0, 64), String(fingerprint || 'none')]
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
   ExternalCallGuardError,
   tokenFingerprint,
@@ -712,6 +725,7 @@ module.exports = {
   invalidateExternalCircuits,
   getExternalCircuitStatuses,
   loadExpiredOpenCircuits,
+  readCircuitState,
   resetExternalCallGuard,
   resetExternalCallGuardPersistence,
   getExternalCallStats,

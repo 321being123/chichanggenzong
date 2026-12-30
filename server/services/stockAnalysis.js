@@ -16,25 +16,57 @@ const CoreDate = require('../../public/shared/core-date.js');
 
 /**
  * 实际控制人首选官方资料源，缺失/异常时回退东方财富 F10；
- * 两者均未取到有效名称时保留上一轮已有记录，禁止空值覆盖已有正确数据。
+ * 显式区分四类状态：fetched / no_controller / preserved_previous / failed（F-06）。
+ * 禁止将上游失败或沿用旧值伪装成已完整更新。
  */
-async function fetchPreferredActualController(tsCode, prevController = null) {
+async function resolveActualControllerOutcome(tsCode, prevController = null) {
+  const isNoController = (item) => {
+    if (!item) return false;
+    const text = `${String(item.name || '')} ${String(item.type || '')}`;
+    return /无实际控制人|no_actual_controller/i.test(text);
+  };
+  let hadError = false;
+  let lastError = null;
   try {
     const rows = await readActualControllers({ codes: [tsCode] });
     const hit = Array.isArray(rows) ? rows.find(item => item && String(item.name || '').trim()) : null;
-    if (hit) return hit;
+    if (hit) {
+      const status = isNoController(hit) ? 'no_controller' : 'fetched';
+      return { status, controller: { ...hit, status, updated_at: hit.updated_at || new Date().toISOString() }, error: null };
+    }
   } catch (error) {
-    console.warn(`[stock-analysis] 首选实际控制人查询失败（${tsCode}），回退东方财富 F10:`, error && error.message ? error.message : String(error));
+    hadError = true;
+    lastError = error && error.message ? error.message : String(error);
+    console.warn(`[stock-analysis] 首选实际控制人查询失败（${tsCode}），回退东方财富 F10:`, lastError);
   }
   try {
     const em = await fetchActualController(tsCode);
     if (em && String(em.name || '').trim()) {
-      return { ...em, source_code: em.source_code || 'eastmoney' };
+      const status = isNoController(em) ? 'no_controller' : 'fetched';
+      return { status, controller: { ...em, source_code: em.source_code || 'eastmoney', status, updated_at: em.updated_at || new Date().toISOString() }, error: null };
     }
   } catch (error) {
-    console.warn(`[stock-analysis] 东方财富实际控制人查询失败（${tsCode}）:`, error && error.message ? error.message : String(error));
+    hadError = true;
+    lastError = error && error.message ? error.message : String(error);
+    console.warn(`[stock-analysis] 东方财富实际控制人查询失败（${tsCode}）:`, lastError);
   }
-  return prevController && prevController.name ? prevController : null;
+  if (prevController && prevController.name) {
+    return {
+      status: 'preserved_previous',
+      controller: { ...prevController, status: 'preserved_previous' },
+      error: lastError || (hadError ? 'upstream_failed' : 'upstream_empty'),
+    };
+  }
+  return {
+    status: 'failed',
+    controller: null,
+    error: lastError || (hadError ? 'upstream_failed' : 'upstream_empty'),
+  };
+}
+
+async function fetchPreferredActualController(tsCode, prevController = null) {
+  const outcome = await resolveActualControllerOutcome(tsCode, prevController);
+  return outcome.controller;
 }
 
 // 允许按 TTL 跳过上游的低频数据组。行情、三表、财务指标不在此列：
@@ -318,11 +350,15 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
     ? { industry_system: prevRaw.industry_system, industry_level: prevRaw.industry_level, industry_path: prevRaw.industry_path || [] }
     : null;
   const prevController = prevRaw.actual_controller && prevRaw.actual_controller.name ? prevRaw.actual_controller : null;
+  let controllerOutcome = null;
   const [industryInfo, actualController] = await Promise.all([
     gate('stock_industry', () => fetchIndustry(tsCode), prevIndustry),
-    gate('stock_controller', () => fetchPreferredActualController(tsCode, prevController), prevController),
+    gate('stock_controller', async () => {
+      controllerOutcome = await resolveActualControllerOutcome(tsCode, prevController);
+      return controllerOutcome.controller;
+    }, prevController),
   ]);
-  meta = Object.assign({}, meta, { tushare_industry: meta.industry }, industryInfo || { industry_system: 'Tushare基础行业', industry_level: '未标注级别', industry_path: [meta.industry].filter(Boolean) }, { actual_controller: actualController || { name: '', type: '', source: '' } });
+  meta = Object.assign({}, meta, { tushare_industry: meta.industry }, industryInfo || { industry_system: 'Tushare基础行业', industry_level: '未标注级别', industry_path: [meta.industry].filter(Boolean) }, { actual_controller: actualController || { name: '', type: '', source: '', status: (controllerOutcome && controllerOutcome.status) || 'failed' } });
   const financialFields = {
     income: statementApiFields('income'),
     balancesheet: statementApiFields('balance'),
@@ -377,12 +413,15 @@ async function refreshStockAnalysis(rawCode, reason = 'manual', options = {}) {
     collection_context: { caller: 'stock_analysis_refresh', callerMode: 'stock_analysis' },
   },{income,balance,cashflow,indicators,dividends,forecasts,daily,basics,factors,valuationIssues:repairedBasics.issues});
   // 本轮真正拉过的低频数据组推进游标，下一轮才能按 TTL 跳过；
-  // actual_controller 为空时不能伪造“资料完整”水位，否则会连续 7 天跳过补齐。
+  // 只有实际取得或确认无实际控制人才推进 stock_controller 成功水位，沿用旧值或失败均记失败待续补（F-06）。
   const fetchedDatasets = GATED_STOCK_DATASETS.filter(code => !skippedDatasets.includes(code));
   for (const dataset of fetchedDatasets) {
-    if (dataset === 'stock_controller' && !(actualController && String(actualController.name || '').trim())) {
-      await markDatasetFailure(stockScope, dataset, 'actual_controller_empty_or_unavailable');
-      continue;
+    if (dataset === 'stock_controller') {
+      const outcomeStatus = controllerOutcome && controllerOutcome.status;
+      if (outcomeStatus !== 'fetched' && outcomeStatus !== 'no_controller') {
+        await markDatasetFailure(stockScope, dataset, `actual_controller_${outcomeStatus || 'failed'}`);
+        continue;
+      }
     }
     await markDatasetSuccess(stockScope, dataset, { lastSuccessDate: isoDate(new Date()) });
   }
@@ -447,6 +486,6 @@ async function listUserStocks(username) {
 }
 
 module.exports = { finite, normalizeStockCode, isOrdinaryAStock, stockExchange, growthMetric, threeYearAverageGrowth, percentile, quantile, selectDividendPlans, selectLatestByPeriod, eventRefreshStart, mergeOfficialEventSources, refreshEvents, refreshDividends, ranges,
-  refreshStockAnalysis, buildAnalysis, getSnapshot, listUserStocks, fetchPreferredActualController, fetchCninfoEvents, fetchSseLatestReport, fetchSseEvents,
+  refreshStockAnalysis, buildAnalysis, getSnapshot, listUserStocks, resolveActualControllerOutcome, fetchPreferredActualController, fetchCninfoEvents, fetchSseLatestReport, fetchSseEvents,
   fetchCninfoEventsByYear, fetchSzseEvents, fetchSzseLatestReport, fetchSseEventsBatch, fetchSzseEventsBatch,
   fetchCninfoEventsBatch, fetchTushareAnnouncementBatch, sourceForUrl };

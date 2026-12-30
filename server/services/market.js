@@ -206,8 +206,12 @@ function pickMatchedQuote(quotes, rawCode, tsCode) {
   return fallback;
 }
 
-// 可复用的行情查询函数（单只：A股走Tushare日线，港股走腾讯实时）
-async function fetchQuoteByCode(code) {
+function hasValidQuotePrice(quote) {
+  return Boolean(quote && quote.price != null && Number.isFinite(Number(quote.price)) && Number(quote.price) > 0);
+}
+
+// 可复用的行情查询函数（单只：A股优先腾讯实时，缺价统一回退Tushare日线，港股/转债/基金走实时/缓存）
+async function fetchQuoteByCode(code, options = {}) {
   const c = code.trim().toUpperCase().replace(/\s/g, '');
   if (!c) return null;
   if (c === '404002') return { price: null, name: '搜特退债', code: c, change: null };
@@ -231,20 +235,26 @@ async function fetchQuoteByCode(code) {
   } catch (_) {
     // 腾讯限流、熔断或临时网络失败时继续走 Tushare 日线回退。
   }
-  if (liveQuote) {
-    return { price: liveQuote.price, name: liveQuote.name || c, code: normalizeCode(c), change: todayChangeOf(liveQuote), quote_time: liveQuote.quote_time, source: liveQuote.source };
+  if (hasValidQuotePrice(liveQuote)) {
+    return { price: Number(liveQuote.price), name: liveQuote.name || c, code: normalizeCode(c), change: todayChangeOf(liveQuote), quote_time: liveQuote.quote_time, source: liveQuote.source };
   }
 
-  // 腾讯临时不可用时，保留原 Tushare 日线回退；辅助数据失败不阻断请求。
+  const caller = String(options.caller || 'market.fetchQuoteByCode').slice(0, 64);
+  console.info(JSON.stringify({
+    event: 'quote_fallback', caller, market: 'CN', tradeDate: todayCN(),
+    missingNameCount: liveQuote && String(liveQuote.name || '').trim() ? 0 : 1,
+    missingPriceCount: 1, reason: 'realtime_price_missing',
+  }));
+  // 腾讯临时不可用或返回空价时，保留原 Tushare 日线回退；辅助数据失败不阻断请求。
   const [names, daily] = await Promise.all([
-    ensureTsNames().catch(() => new Map()),
+    liveQuote && String(liveQuote.name || '').trim() ? Promise.resolve(new Map()) : ensureTsNames().catch(() => new Map()),
     ensureTsDaily().catch(() => new Map()),
   ]);
   const d = daily.get(tsCode);
-  const name = names.get(tsCode) || '';
-  if (d && d.close != null && !isNaN(d.close)) {
+  const name = (liveQuote && liveQuote.name) || names.get(tsCode) || '';
+  if (d && d.close != null && Number.isFinite(Number(d.close))) {
     const dailyChange = d.pct_chg != null && !isNaN(d.pct_chg) ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }) : null;
-    return { price: d.close, name, code: c, change: dailyChange,
+    return { price: Number(d.close), name, code: c, change: dailyChange,
       quote_time: d.quote_time || null, source: 'tushare_daily' };
   }
   // 有名称但无价格（停牌/数据延迟）：尝试腾讯 fallback
@@ -292,7 +302,7 @@ async function fetchQuotesByCodes(codes, options = {}) {
   });
   const missingPriceStocks = stockCodes.filter(c => {
     const q = pickMatchedQuote(tencent, c, toTsCode(c));
-    return !q || q.price == null || !Number.isFinite(Number(q.price));
+    return !hasValidQuotePrice(q);
   });
   const today = todayCN();
   if (missingNameStocks.length || missingPriceStocks.length) {
@@ -314,21 +324,25 @@ async function fetchQuotesByCodes(codes, options = {}) {
     const ts = toTsCode(c);
     const d = daily.get(ts);
     const quote = pickMatchedQuote(tencent, c, ts);
-    const price = quote ? quote.price : (d ? d.close : null);
-    // 今日涨跌取自实际报价日期：昨日行情被重新抓取或日线缓存跨日时不得冒充今日涨跌。
-    const quoteChange = quote ? todayChangeOf(quote, today) : null;
-    const dailyChange = d && d.pct_chg != null && !isNaN(d.pct_chg)
+    const useLivePrice = hasValidQuotePrice(quote);
+    const useDailyFallback = !useLivePrice && Boolean(d && d.close != null && Number.isFinite(Number(d.close)));
+    const price = useLivePrice ? Number(quote.price) : (useDailyFallback ? Number(d.close) : null);
+    // 今日涨跌与时间来源必须跟随实际采用的价格来源，严禁混用实时空值对象与日线备用价（F-05）。
+    const quoteChange = useLivePrice ? todayChangeOf(quote, today) : null;
+    const dailyChange = useDailyFallback && d.pct_chg != null && !isNaN(d.pct_chg)
       ? todayChangeOf({ change: d.pct_chg, quote_time: d.quote_time }, today) : null;
-    const change = quoteChange != null ? quoteChange : dailyChange;
-    const changeSource = quoteChange != null
-      ? (quote && quote.source ? quote.source : null)
-      : (dailyChange != null ? 'tushare_daily' : null);
+    const change = useLivePrice ? quoteChange : (useDailyFallback ? dailyChange : null);
+    const changeSource = useLivePrice && quoteChange != null
+      ? (quote.source || null)
+      : (useDailyFallback && dailyChange != null ? 'tushare_daily' : null);
+    const finalSource = useLivePrice ? (quote.source || 'tencent') : (useDailyFallback ? 'tushare_daily' : (quote && quote.source || null));
+    const finalQuoteTime = useLivePrice ? quote.quote_time : (useDailyFallback ? (d.quote_time || null) : null);
     result[c] = {
       price: price != null && !isNaN(price) ? price : null,
-      name: names.get(ts) || (quote && quote.name) || '', code: c,
+      name: (quote && quote.name) || names.get(ts) || '', code: c,
       change: change != null && !isNaN(change) ? change : null,
-      quote_time: quote ? quote.quote_time : (d && d.quote_time || null),
-      source: quote ? quote.source : 'tushare_daily',
+      quote_time: finalQuoteTime,
+      source: finalSource,
       changeSource,
       market: quote && quote.market ? quote.market : 'cn',
       symbol: quote && quote.symbol ? quote.symbol : ts,

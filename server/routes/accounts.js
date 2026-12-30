@@ -437,7 +437,7 @@ async function loadAccountWithIntradayQuotes(req, name, loader, options = {}) {
   let quotes = null;
   try {
     // #302：首次加载仅对缺失或失效的 pendingCodes 进行批量补取，避免无谓重拉已热缓存证券。
-    const fetchPromise = fetchQuotesByCodes(pendingCodes);
+    const fetchPromise = fetchQuotesByCodes(pendingCodes, { caller: 'route:/api/accounts/prewarm' });
     quotes = await Promise.race([
       fetchPromise,
       new Promise(resolve => {
@@ -648,7 +648,7 @@ async function attachHoldingViewExtras(req, name, result, preloadedQuotes = null
             quotes = preloadedQuotes.quotes;
           }
         } else {
-          quotes = await fetchQuotesByCodes(codes);
+          quotes = await fetchQuotesByCodes(codes, { caller: 'route:/api/accounts/holdings' });
         }
         if (quotes) {
           const nowMs = Date.now();

@@ -143,8 +143,15 @@ async function buildUpcomingHolidayNotice({
         while (endIdx + 1 < rawDays.length && rawDays[endIdx + 1].status === 'closed') {
           endIdx += 1;
         }
-        const reopenIdx = rawDays.findIndex((item, idx) => idx > endIdx && item.status === 'open');
-        const reopenDate = reopenIdx >= 0 ? rawDays[reopenIdx].date : null;
+        // 恢复开市日必须拥有连续完整的日历证据；遇到 unknown 立即终止，严禁跳过缺失日推断开市（F-04）。
+        let reopenDate = null;
+        for (let r = endIdx + 1; r < rawDays.length; r += 1) {
+          if (rawDays[r].status === 'unknown') break;
+          if (rawDays[r].status === 'open') {
+            reopenDate = rawDays[r].date;
+            break;
+          }
+        }
         events.push({
           kind: 'closed_range',
           startDate: cur.date,

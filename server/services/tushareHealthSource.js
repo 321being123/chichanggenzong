@@ -50,12 +50,42 @@ function readTushareHealth(token, probeName, probe) {
           return reject(error);
         }
         const data = payload.data;
-        if (data && (!Array.isArray(data.fields) || !Array.isArray(data.items))) {
-          return reject(new Error('Tushare 返回的数据结构无效'));
+        if (!data || typeof data !== 'object') {
+          const emptyErr = new Error('Tushare 未返回有效数据集');
+          emptyErr.code = 'EMPTY_DATA';
+          emptyErr.apiName = probeName;
+          return reject(emptyErr);
+        }
+        if (!Array.isArray(data.fields) || !Array.isArray(data.items)) {
+          const structErr = new Error('Tushare 返回的数据结构无效');
+          structErr.code = 'INVALID_RESPONSE';
+          structErr.apiName = probeName;
+          return reject(structErr);
+        }
+        const expectedFields = String(probe && probe.fields || '')
+          .split(',').map(f => f.trim()).filter(Boolean);
+        const missingFields = expectedFields.filter(f => !data.fields.includes(f));
+        if (missingFields.length) {
+          const fieldErr = new Error(`Tushare 探测响应缺少必需字段：${missingFields.join(',')}`);
+          fieldErr.code = 'INVALID_RESPONSE';
+          fieldErr.apiName = probeName;
+          return reject(fieldErr);
+        }
+        if (data.items.some(row => !Array.isArray(row) || row.length !== data.fields.length)) {
+          const rowErr = new Error('Tushare 探测响应列数不一致');
+          rowErr.code = 'INVALID_RESPONSE';
+          rowErr.apiName = probeName;
+          return reject(rowErr);
+        }
+        if (data.items.length === 0 && !(probe && probe.allowEmpty === true)) {
+          const emptyErr = new Error(`Tushare ${probeName} 返回空数据`);
+          emptyErr.code = 'EMPTY_DATA';
+          emptyErr.apiName = probeName;
+          return reject(emptyErr);
         }
         resolve({
           latency_ms: Date.now() - startedAt,
-          data_count: data && Array.isArray(data.items) ? data.items.length : 0,
+          data_count: data.items.length,
           returned_data: normalizeReturnedData(data),
           api_name: probeName,
         });

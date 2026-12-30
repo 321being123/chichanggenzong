@@ -2257,6 +2257,7 @@
             "scripts": [
               "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
               "public/vendor/cunzaimarkdown/reader.iife.min.js",
+              "public/shared/chart-annotations.js",
               "public/js/api/stock-analysis-api.js",
               "public/js/stock-analysis.js",
               "public/js/presenters/stock-analysis-presenter.js",

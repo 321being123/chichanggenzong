@@ -156,7 +156,12 @@ const KNOWN_STRICT_TUSHARE_APIS = new Set([
 function isValidTushareRow(apiName, obj, params = null) {
   if (params && params.ts_code) {
     if (!Object.prototype.hasOwnProperty.call(obj, 'ts_code')) return false;
-    if (String(obj.ts_code || '').trim().toUpperCase() !== String(params.ts_code).trim().toUpperCase()) return false;
+    // F-01：批量请求 ts_code 为逗号分隔多只证券，解析成集合后逐行判定归属，严禁整串等值比较。
+    const requestedCodes = new Set(
+      String(params.ts_code).split(',').map(s => s.trim().toUpperCase()).filter(Boolean)
+    );
+    const gotCode = String(obj.ts_code || '').trim().toUpperCase();
+    if (!gotCode || (requestedCodes.size && !requestedCodes.has(gotCode))) return false;
   }
   if (!matchesTushareDateRange(obj, params)) return false;
   switch (apiName) {

@@ -68,7 +68,18 @@ function failedCodesOf(detail) {
 
 // 快照：成功批次覆盖的代码 = 请求代码 − 失败批次代码（空批次也算成功，不能只取返回行）。
 function succeededCodes(codes, detail) {
+  // F-02：不仅排除失败批次代码，还必须排除逐证券检查发现的缺失、错日、字段不齐与未确认类型代码；
+  // 优先直接消费适配器返回的 coveredCodes（真正取得同日有效完整证据的证券集合）。
+  if (detail && Array.isArray(detail.coveredCodes)) {
+    const allowed = new Set(detail.coveredCodes.map(String));
+    const failed = failedCodesOf(detail);
+    return (codes || []).map(String).filter(code => allowed.has(code) && !failed.has(code));
+  }
   const failed = failedCodesOf(detail);
+  const gaps = (detail && detail.gaps) || {};
+  for (const k of ['missingCodes', 'dateMismatchCodes', 'fieldIncompleteCodes', 'unknownTypeCodes']) {
+    for (const c of gaps[k] || []) failed.add(String(c));
+  }
   return (codes || []).map(String).filter(code => !failed.has(code));
 }
 
@@ -661,6 +672,7 @@ async function readStockDailyBatch({ tsCodes, tradeDate } = {}) {
 // 官方失败证据写入日志，不能因此声称"官方采集完整"。
 async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
   if (!tradeDate) return [];
+  const targetDay = normDate(tradeDate);
   const universeData = await tushareQuery('daily_basic', { trade_date: String(tradeDate).replace(/-/g, '') },
     'ts_code,trade_date,pe,pe_ttm,pb,dv_ttm,total_mv,circ_mv', { failoverOnEmpty: true });
   const universeRows = tsRows(universeData);
@@ -668,22 +680,35 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
   let officialRows = [];
   if (codes.length) {
     try {
-      // F-11：把按代码解析的 fsTableType 透传到官方快照，供港股按适用端点分组；
-      // A 股仍走 non_financial，行为不变。
+      // F-11 / F-02：把按代码解析的 fsTableType 透传到官方快照；
+      // 严格消费逐证券覆盖结果（detail.coveredCodes / detail.gaps），绝不用错日、缺日或异常类型行覆盖备源或关闭缺口。
       const detail = await official.resolveValuationRowsDetailed({
         codes, tradeDate, options: { fsTableTypes },
       });
-      officialRows = (detail && detail.rows) || [];
-      if (detail && !detail.complete) {
-        console.warn(`[数据层] stock_valuation 官方快照未取全（计划 ${detail.planned} 批，失败 ${detail.failed} 批，空 ${detail.emptyBatches} 批），缺失代码按备源补齐`);
+      const rawOfficialRows = (detail && detail.rows) || [];
+      const coveredSet = new Set(succeededCodes(codes, detail));
+      const seenOfficial = new Set();
+      officialRows = rawOfficialRows.filter(row => {
+        if (!row || !row.ts_code || seenOfficial.has(row.ts_code)) return false;
+        if (!coveredSet.has(row.ts_code)) return false;
+        if (normDate(row.trade_date) !== targetDay) return false;
+        if (typeof row.pb !== 'number' || !Number.isFinite(row.pb)) return false;
+        if (typeof row.total_mv !== 'number' || !Number.isFinite(row.total_mv)) return false;
+        seenOfficial.add(row.ts_code);
+        return true;
+      });
+      if (detail && (!detail.complete || detail.businessComplete === false)) {
+        console.warn(`[数据层] stock_valuation 官方快照未完整覆盖（计划 ${detail.planned} 批，失败 ${detail.failed} 批，空 ${detail.emptyBatches} 批），缺失/异常代码按备源补齐`);
         await recordValuationGaps({ kind: 'snapshot', stage: 'snapshot', detail });
       }
       if (detail) {
-        // 成功批次覆盖的代码逐批确认：只有同一交易日、同一批代码这次都成功，才算该单元恢复。
-        await resolveValuationGaps({
-          kind: 'snapshot', stage: 'snapshot', tradeDate: String(tradeDate),
-          securities: succeededCodes(codes, detail),
-        });
+        const verifiedRecoveries = officialRows.map(row => row.ts_code);
+        if (verifiedRecoveries.length) {
+          await resolveValuationGaps({
+            kind: 'snapshot', stage: 'snapshot', tradeDate: String(tradeDate),
+            securities: verifiedRecoveries,
+          });
+        }
       }
     } catch (error) {
       if (isAbort(error)) throw error;
@@ -693,17 +718,24 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
   }
   // 主源只有市值时，同日两项估值都齐的沪深备源才可整行替代。保留真实来源，不拼接指标。
   const completeBackup = new Map(universeRows.filter(row =>
-    /\.(SH|SZ)$/.test(row.ts_code) && normDate(row.trade_date) === normDate(tradeDate)
+    /\.(SH|SZ)$/.test(row.ts_code) && normDate(row.trade_date) === targetDay
     && [row.pe_ttm, row.pb].every(v => typeof v === 'number' && Number.isFinite(v))
   ).map(row => [row.ts_code, row]));
   officialRows = officialRows.map(row => {
     const backup = completeBackup.get(row.ts_code);
-    return backup && row.pe_ttm == null && row.pb == null && normDate(row.trade_date) === normDate(tradeDate)
+    return backup && row.pe_ttm == null && row.pb == null && normDate(row.trade_date) === targetDay
       ? { ...backup, source_code: 'tushare' } : row;
   });
   const covered = new Set(officialRows.map(row => row.ts_code));
-  const fallbackRows = universeRows.filter(row => !covered.has(row.ts_code)).map(row => ({ ...row, source_code: 'tushare' }));
-  return [...officialRows, ...fallbackRows];
+  const fallbackRows = universeRows
+    .filter(row => !covered.has(row.ts_code) && normDate(row.trade_date) === targetDay)
+    .map(row => ({ ...row, source_code: 'tushare' }));
+  // 最终保证同一证券同一日期唯一输出一条记录
+  const finalByCode = new Map();
+  for (const row of [...officialRows, ...fallbackRows]) {
+    if (row && row.ts_code && !finalByCode.has(row.ts_code)) finalByCode.set(row.ts_code, row);
+  }
+  return [...finalByCode.values()];
 }
 
 // 单日估值快照的详细结果（F-11）：供选股补数按目标日一次性取一批证券的估值，

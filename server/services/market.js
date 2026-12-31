@@ -100,11 +100,25 @@ function normalizeDailyQuoteRow(row, expectedTradeDate = null) {
 
 /* saveInstrumentCache 已迁入 server/repositories/marketRepository.js */
 
-async function loadDailyCache() {
+const DAILY_CACHE_TTL_MS = 12 * 3600 * 1000;
+
+// F-05：按证券逐条核验缓存新鲜度与交易日期，严禁用整集合最新 fetched_at 让历史脏缓存（如 2018-01-02）死灰复燃。
+async function loadDailyCache(expectedTradeDate = null) {
   try {
     const { rows } = await repository.select_market_quote_cache();
-    const map = new Map(rows.map(row => [row.ts_code, normalizeDailyQuoteRow(row)]));
-    const newest = rows.reduce((value, row) => Math.max(value, new Date(row.fetched_at).getTime() || 0), 0);
+    const nowMs = Date.now();
+    const expectedYmd = expectedTradeDate ? strictYmd(expectedTradeDate) : null;
+    const map = new Map();
+    let newest = 0;
+    for (const row of rows || []) {
+      if (!row || !row.ts_code) continue;
+      const fetchedAtMs = new Date(row.fetched_at).getTime() || 0;
+      if (!fetchedAtMs || nowMs - fetchedAtMs >= DAILY_CACHE_TTL_MS) continue;
+      const normalized = normalizeDailyQuoteRow(row, expectedYmd);
+      if (normalized.close === null) continue;
+      map.set(row.ts_code, normalized);
+      if (fetchedAtMs > newest) newest = fetchedAtMs;
+    }
     return { map, newest };
   } catch (_) {
     return { map: new Map(), newest: 0 };
@@ -190,13 +204,17 @@ function ensureTsNames() {
   });
 }
 
-// 缓存：日线（每日批量一次）ts_code→{close,pre_close,pct_chg}
-let TS_DAILY = { map: null, ts: 0, inflight: null, failedAt: 0 };
+// 缓存：日线（每日批量一次，按证券逐条校验交易日期与新鲜度）ts_code→{close,pre_close,pct_chg}
+let TS_DAILY = { map: null, ts: 0, day: null, inflight: null, failedAt: 0 };
 function ensureTsDaily() {
-  return withSingleFlight(TS_DAILY, 12 * 3600 * 1000, async () => {
-    const cached = await loadDailyCache();
-    if (cached.map.size && Date.now() - cached.newest < 12 * 3600 * 1000) return cached.map;
-    const td = tsDateStr(new Date());
+  const td = tsDateStr(new Date());
+  if (TS_DAILY.day && TS_DAILY.day !== td) {
+    TS_DAILY = { map: null, ts: 0, day: td, inflight: null, failedAt: 0 };
+  }
+  return withSingleFlight(TS_DAILY, DAILY_CACHE_TTL_MS, async () => {
+    const cached = await loadDailyCache(td);
+    TS_DAILY.day = td;
+    if (cached.map.size) return cached.map;
     const rows = await require('../dataAccess/marketDatasets')
       .readStockDailyByDate({ tradeDate: td, fields: 'ts_code,trade_date,close,pre_close,pct_chg' });
     if (!rows.length) return cached.map;

@@ -771,13 +771,22 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
       });
       const rawOfficialRows = (detail && detail.rows) || [];
       const coveredSet = new Set(succeededCodes(codes, detail));
+      const detailGaps = (detail && detail.gaps) || {};
+      const blockedForRow = new Set([
+        ...failedCodesOf(detail),
+        ...(detailGaps.dateMismatchCodes || []).map(String),
+        ...(detailGaps.conflictCodes || []).map(String),
+        ...(detailGaps.unknownTypeCodes || []).map(String),
+      ]);
       const seenOfficial = new Set();
       officialRows = rawOfficialRows.filter(row => {
         if (!row || !row.ts_code || seenOfficial.has(row.ts_code)) return false;
-        if (!coveredSet.has(row.ts_code)) return false;
+        if (blockedForRow.has(row.ts_code)) return false;
         if (normDate(row.trade_date) !== targetDay) return false;
         if (row.pb !== null && row.pb !== undefined && (typeof row.pb !== 'number' || !Number.isFinite(row.pb))) return false;
         if (typeof row.total_mv !== 'number' || !Number.isFinite(row.total_mv) || row.total_mv <= 0) return false;
+        // 仅缺 pb（非畸形且无冲突/错日）时保留主源行供下方「双空整行替换备源」合同裁决，
+        // 但若 pb 与 pe_ttm 均非空或均为空都不允许拿未通过 coveredCodes 的不完整行关闭缺口。
         seenOfficial.add(row.ts_code);
         return true;
       });
@@ -786,7 +795,7 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
         await recordValuationGaps({ kind: 'snapshot', stage: 'snapshot', detail });
       }
       if (detail) {
-        const verifiedRecoveries = officialRows.map(row => row.ts_code);
+        const verifiedRecoveries = officialRows.map(row => row.ts_code).filter(code => coveredSet.has(code));
         if (verifiedRecoveries.length) {
           await resolveValuationGaps({
             kind: 'snapshot', stage: 'snapshot', tradeDate: String(tradeDate),

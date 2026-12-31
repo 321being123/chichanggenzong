@@ -358,8 +358,7 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
       else dateMismatchCodes.push(tsCode);
       continue;
     }
-    if ((row.pb !== null && row.pb !== undefined && (typeof row.pb !== 'number' || !Number.isFinite(row.pb)))
-      || row.total_mv === null || row.total_mv === undefined || row.total_mv <= 0) {
+    if (row.pb === null || row.pb === undefined || row.total_mv === null || row.total_mv === undefined || row.total_mv <= 0) {
       fieldIncompleteCodes.push(tsCode);
       continue;
     }

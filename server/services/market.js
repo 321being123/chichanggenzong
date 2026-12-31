@@ -31,7 +31,7 @@ const { loadInstrumentCache, saveInstrumentCache } = require('../repositories/ma
 // 响应格式化与日期归一放在 services/tushareFormat（零 I/O 的底层工具），这里只转出，
 // 避免数据层为了拿这几个纯函数而反向依赖行情服务（曾因此挡住行情门面的收口）。
 const tushareFormat = require('./tushareFormat');
-const { tsRows, tsDateStr, normDate, parseStrictFiniteNumber, parseStrictPositiveNumber } = tushareFormat;
+const { tsRows, tsDateStr, normDate, parseStrictFiniteNumber, parseStrictPositiveNumber, strictYmd } = tushareFormat;
 
 // 行情时间统一换算为北京时间日期，供收盘价落库前做事实日期校验。
 function quoteDateCN(value) {
@@ -66,7 +66,19 @@ async function validateDailyPriceBatch(dateStr, prices) {
   return { ok: true, date };
 }
 
-function normalizeDailyQuoteRow(row) {
+function normalizeDailyQuoteRow(row, expectedTradeDate = null) {
+  const rawDate = row && row.trade_date != null ? row.trade_date : null;
+  const rowYmd = rawDate !== null
+    ? strictYmd(rawDate)
+    : (row && row.quote_time ? strictYmd(row.quote_time, { allowIsoTimestamp: true }) : null);
+  const expectedYmd = expectedTradeDate ? strictYmd(expectedTradeDate) : null;
+  // F-05：拒绝缺失日期、非法日期及与目标交易日不符的行进入内存与缓存。
+  if (rawDate !== null && !rowYmd) {
+    return { close: null, pre_close: null, pct_chg: null, quote_time: null };
+  }
+  if (expectedYmd && (!rowYmd || rowYmd !== expectedYmd)) {
+    return { close: null, pre_close: null, pct_chg: null, quote_time: null };
+  }
   const rawClose = row && row.close != null ? row.close : (row && row.price != null ? row.price : null);
   const close = parseStrictPositiveNumber(rawClose);
   const rawPct = row && row.pct_chg != null ? row.pct_chg : (row && row.change_pct != null ? row.change_pct : null);
@@ -80,7 +92,7 @@ function normalizeDailyQuoteRow(row) {
     close,
     pre_close: preClose,
     pct_chg: pctChg,
-    quote_time: row && row.quote_time ? row.quote_time : tushareTradeTime(row && row.trade_date),
+    quote_time: close !== null ? (row && row.quote_time ? row.quote_time : tushareTradeTime(rowYmd)) : null,
   };
 }
 
@@ -100,19 +112,22 @@ async function loadDailyCache() {
 }
 
 function tushareTradeTime(tradeDate) {
-  const value = String(tradeDate || '');
-  if (!/^\d{8}$/.test(value)) return null;
-  return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T15:00:00+08:00`;
+  const ymd = strictYmd(tradeDate);
+  if (!ymd) return null;
+  return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T15:00:00+08:00`;
 }
 
-async function saveDailyCache(rows) {
+async function saveDailyCache(rows, expectedTradeDate = null) {
   try {
+    const expectedYmd = expectedTradeDate ? strictYmd(expectedTradeDate) : null;
     const validRows = (rows || []).reduce((acc, row) => {
       if (!row || !row.ts_code) return acc;
+      const rowYmd = strictYmd(row.trade_date);
+      if (!rowYmd || (expectedYmd && rowYmd !== expectedYmd)) return acc;
       const close = parseStrictPositiveNumber(row.close);
       if (close === null) return acc;
       const pctChg = parseStrictFiniteNumber(row.pct_chg);
-      acc.push({ ...row, close, pct_chg: pctChg, quote_time: tushareTradeTime(row.trade_date) });
+      acc.push({ ...row, trade_date: rowYmd, close, pct_chg: pctChg, quote_time: tushareTradeTime(rowYmd) });
       return acc;
     }, []);
     if (!validRows.length) return;
@@ -188,10 +203,10 @@ function ensureTsDaily() {
     const map = new Map();
     rows.forEach(r => {
       if (!r || !r.ts_code) return;
-      const normalized = normalizeDailyQuoteRow(r);
+      const normalized = normalizeDailyQuoteRow(r, td);
       if (normalized.close !== null) map.set(r.ts_code, normalized);
     });
-    await saveDailyCache(rows);
+    await saveDailyCache(rows, td);
     return map;
   });
 }

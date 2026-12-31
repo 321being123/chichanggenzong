@@ -396,12 +396,20 @@ async function withExternalCallGuard(source, dataset, businessDate, fn, circuitS
       }
       // 取源失败/抛错时同样记录 source 阶段，便于解释失败请求慢在哪一段。
       const result = await requestTiming.measure('source', () => fn(lock.client, guardResult));
-      // 恢复探测成功后立即关闭对应熔断；否则下一次同来源请求会继续被旧熔断拦截。
+      // 恢复探测成功后立即关闭对应熔断；若业务层显式标记 skipCircuitClose（例如 allowEmpty 空数组或无效业务证据），
+      // 仅释放探测租约而绝不误关闭熔断（F-01 / F-02）。
       if (guardResult && guardResult.probeToken) {
-        await closeExternalCircuit(
-          guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
-          lock.client, guardResult.probeToken
-        );
+        if (guardResult.skipCircuitClose === true) {
+          await releaseExternalCircuitProbe(
+            guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
+            5000, guardResult.probeToken
+          ).catch(() => {});
+        } else {
+          await closeExternalCircuit(
+            guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
+            lock.client, guardResult.probeToken
+          );
+        }
       }
       return result;
     } catch (error) {

@@ -321,7 +321,7 @@ async function cleanup() {
       }
     });
 
-    await test('F-01 全 25 个 Tushare 探测接口矩阵 + 期间错配/[1]数组/脏日期/业务入口无效价格拦截', async () => {
+    await test('F-01 全 25 个 Tushare 接口双入口 100 组正负矩阵 + allowEmpty 空数组不得关闭熔断', async () => {
       const { TUSHARE_TEST_PROBES } = require('../services/externalApiConfig');
       const { validateTushareProbeResult } = require('../services/circuitRecoveryProbe');
       const { normalizeReturnedData } = require('../services/tushareHealthSource');
@@ -355,60 +355,113 @@ async function cleanup() {
       const idFields = new Set(['ts_code', 'trade_date', 'cal_date', 'end_date', 'ann_date', 'ipo_date', 'publish_date', 'change_date', 'is_new']);
       const allApis = Object.keys(TUSHARE_TEST_PROBES);
       assert.strictEqual(allApis.length, 25, `应覆盖全部 25 个探测接口，实际=${allApis.length}`);
-      for (const api of allApis) {
-        const spec = TUSHARE_TEST_PROBES[api];
-        const fields = spec.fields.split(',').map(f => f.trim());
-        const okRow = validSamples[api];
-        assert.ok(okRow && okRow.length === fields.length, `缺少有效样本: ${api}`);
-        assert.doesNotThrow(
-          () => validateTushareProbeResult(api, { data_count: 1, returned_data: { fields, items: [okRow] } }),
-          `接口 ${api} 的有效样本应当通过校验`
-        );
-        // 仅保留识别信息、清空所有关键业务字段 → 必须拒绝！
-        const strippedRow = okRow.map((v, i) => (idFields.has(fields[i]) ? v : null));
-        assert.throws(
-          () => validateTushareProbeResult(api, { data_count: 1, returned_data: { fields, items: [strippedRow] } }),
-          `接口 ${api} 清空关键业务字段后必须拒绝恢复`
-        );
-      }
 
-      // 专项毒样本：2019 年报返回 2025 三季报、价格返回数组 [1]、日期 '20200102wrong'
-      assert.throws(() => validateTushareProbeResult('income', {
-        data_count: 1,
-        returned_data: { fields: ['ts_code', 'ann_date', 'end_date', 'total_revenue', 'n_income_attr_p'], items: [['000001.SZ', '20251030', '20250930', 1000, 100]] },
-      }), '请求 2019 年报返回 2025 三季报必须拒绝');
-      const arrNorm = normalizeReturnedData({ fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102', [1]]] });
-      assert.throws(() => validateTushareProbeResult('daily', { data_count: 1, returned_data: arrNorm }), '价格返回数组 [1] 必须拒绝');
-      assert.throws(() => validateTushareProbeResult('daily', {
-        data_count: 1,
-        returned_data: { fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102wrong', 16.87]] },
-      }), '脏日期 20200102wrong 必须拒绝');
-
-      // 正常业务行情请求返回全无效价格时不得关闭熔断
-      await seedOpenCircuit('tushare', 'daily', TS_FP);
       const origRequest = https.request;
       const origTsToken = process.env.TUSHARE_TOKEN;
       process.env.TUSHARE_TOKEN = TS_TOKEN;
       const extApiCfg = require('../services/externalApiConfig');
       const origGetRuntime = extApiCfg.getProviderRuntime;
       extApiCfg.getProviderRuntime = async () => ({ provider: 'tushare', primary: TS_TOKEN, backup: '', mode: 'primary' });
-      https.request = (url, opts, cb) => {
-        const req = new EventEmitter();
-        req.write = () => {}; req.destroy = () => {};
-        req.end = () => {
-          const res = new EventEmitter();
-          res.statusCode = 200; res.setEncoding = () => {};
-          cb(res);
-          process.nextTick(() => {
-            res.emit('data', JSON.stringify({ code: 0, msg: '', data: { fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102', -1], ['000001.SZ', '20200103', true]] } }));
-            res.emit('end');
-          });
+      const stubHttps = (payload) => {
+        https.request = (url, opts, cb) => {
+          const req = new EventEmitter();
+          req.write = () => {}; req.destroy = () => {};
+          req.end = () => {
+            const res = new EventEmitter();
+            res.statusCode = 200; res.setEncoding = () => {};
+            cb(res);
+            process.nextTick(() => { res.emit('data', JSON.stringify(payload)); res.emit('end'); });
+          };
+          return req;
         };
-        return req;
       };
+
       try {
+        let matrixCount = 0;
+        for (const api of allApis) {
+          const spec = TUSHARE_TEST_PROBES[api];
+          const fields = spec.fields.split(',').map(f => f.trim());
+          const okRow = validSamples[api];
+          const strippedRow = okRow.map((v, i) => (idFields.has(fields[i]) ? v : null));
+          assert.ok(okRow && okRow.length === fields.length, `缺少有效样本: ${api}`);
+
+          // 1 & 2: 主动探测入口（正/负）
+          await seedOpenCircuit('tushare', api, TS_FP);
+          stubHttps({ code: 0, msg: '', data: { fields, items: [okRow] } });
+          const prOk = await probeExpiredCircuits({
+            force: true,
+            deps: {
+              loadExpiredOpenCircuits: async () => [{ source: 'tushare', api_name: api, token_fingerprint: TS_FP, state: 'open' }],
+              getProviderRuntime: async () => ({ primary: TS_TOKEN, backup: '' }),
+              readTushareHealth,
+            },
+          });
+          assert.strictEqual(prOk.recovered, 1, `主动探测正样本 ${api} 必须恢复`);
+          assert.strictEqual((await readCircuitState('tushare', api, TS_FP)).state, 'closed');
+          matrixCount += 1;
+
+          await seedOpenCircuit('tushare', api, TS_FP);
+          stubHttps({ code: 0, msg: '', data: { fields, items: [strippedRow] } });
+          const prBad = await probeExpiredCircuits({
+            force: true,
+            deps: {
+              loadExpiredOpenCircuits: async () => [{ source: 'tushare', api_name: api, token_fingerprint: TS_FP, state: 'open' }],
+              getProviderRuntime: async () => ({ primary: TS_TOKEN, backup: '' }),
+              readTushareHealth,
+            },
+          });
+          assert.strictEqual(prBad.recovered, 0, `主动探测负样本 ${api} 不得恢复`);
+          assert.strictEqual((await readCircuitState('tushare', api, TS_FP)).state, 'open');
+          matrixCount += 1;
+
+          // 3 & 4: 正常业务入口 tushareQuery（正/负）
+          delete require.cache[require.resolve('../services/tushare')];
+          const tushare = require('../services/tushare');
+          await seedOpenCircuit('tushare', api, TS_FP);
+          stubHttps({ code: 0, msg: '', data: { fields, items: [okRow] } });
+          await tushare.tushareQuery(api, spec.params, spec.fields);
+          const bizOkRow = await readCircuitState('tushare', api, TS_FP);
+          assert.strictEqual(bizOkRow.state, 'closed', `正常业务正样本 ${api} 必须关闭熔断`);
+          assert.ok(bizOkRow.last_success_at, `正常业务正样本 ${api} 必须写入 last_success_at`);
+          matrixCount += 1;
+
+          await seedOpenCircuit('tushare', api, TS_FP);
+          stubHttps({ code: 0, msg: '', data: { fields, items: [strippedRow] } });
+          await assert.rejects(() => tushare.tushareQuery(api, spec.params, spec.fields), err => err && err.code === 'INVALID_RESPONSE');
+          const bizBadRow = await readCircuitState('tushare', api, TS_FP);
+          assert.strictEqual(bizBadRow.state, 'open', `正常业务负样本 ${api} 不得关闭熔断`);
+          assert.strictEqual(bizBadRow.last_success_at, null, `正常业务负样本 ${api} 不得写入成功时间`);
+          matrixCount += 1;
+        }
+        assert.strictEqual(matrixCount, 100, `必须完整跑通 100 组双入口正负矩阵，实际=${matrixCount}`);
+
+        // allowEmpty: true 返回空数组时，业务正常收到空数组但熔断必须保持 open！
+        await seedOpenCircuit('tushare', 'daily', TS_FP);
+        stubHttps({ code: 0, msg: '', data: { fields: ['ts_code', 'trade_date', 'close'], items: [] } });
         delete require.cache[require.resolve('../services/tushare')];
         const tushare = require('../services/tushare');
+        const emptyData = await tushare.tushareQuery('daily', { ts_code: '000001.SZ' }, 'ts_code,trade_date,close', { allowEmpty: true });
+        assert.strictEqual(emptyData.items.length, 0);
+        const stillOpen = await readCircuitState('tushare', 'daily', TS_FP);
+        assert.strictEqual(stillOpen.state, 'open', 'allowEmpty 空数组不得关闭熔断');
+        assert.strictEqual(stillOpen.last_success_at, null);
+        assert.strictEqual(stillOpen.probe_in_flight, false);
+
+        // 专项毒样本：2019 年报返回 2025 三季报、价格返回数组 [1]、日期 '20200102wrong'
+        assert.throws(() => validateTushareProbeResult('income', {
+          data_count: 1,
+          returned_data: { fields: ['ts_code', 'ann_date', 'end_date', 'total_revenue', 'n_income_attr_p'], items: [['000001.SZ', '20251030', '20250930', 1000, 100]] },
+        }), '请求 2019 年报返回 2025 三季报必须拒绝');
+        const arrNorm = normalizeReturnedData({ fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102', [1]]] });
+        assert.throws(() => validateTushareProbeResult('daily', { data_count: 1, returned_data: arrNorm }), '价格返回数组 [1] 必须拒绝');
+        assert.throws(() => validateTushareProbeResult('daily', {
+          data_count: 1,
+          returned_data: { fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102wrong', 16.87]] },
+        }), '脏日期 20200102wrong 必须拒绝');
+
+        // 正常业务行情请求返回全无效价格时不得关闭熔断
+        await seedOpenCircuit('tushare', 'daily', TS_FP);
+        stubHttps({ code: 0, msg: '', data: { fields: ['ts_code', 'trade_date', 'close'], items: [['000001.SZ', '20200102', -1], ['000001.SZ', '20200103', true]] } });
         await assert.rejects(() => tushare.tushareQuery('daily', { ts_code: '000001.SZ' }, 'ts_code,trade_date,close'), err => err && err.code === 'INVALID_RESPONSE');
         assert.strictEqual((await readCircuitState('tushare', 'daily', TS_FP)).state, 'open', '全无效价格业务响应不得关闭熔断');
       } finally {
@@ -466,6 +519,139 @@ async function cleanup() {
         extApiCfg.getProviderRuntime = origGetRuntime;
         if (origTsToken === undefined) delete process.env.TUSHARE_TOKEN;
         else process.env.TUSHARE_TOKEN = origTsToken;
+      }
+    });
+
+    await test('F-02 DB：理杏仁 4 接口双入口（主动探测+业务请求）、精确交易所校验与 A 股估值逐证券核查', async () => {
+      const origLxToken = process.env.LIXINGER_TOKEN;
+      process.env.LIXINGER_TOKEN = LX_TOKEN;
+      const lixingerOfficial = require('../services/lixingerOfficial');
+      const lixingerAdapter = require('../dataAccess/adapters/lixingerDatasetAdapter');
+      try {
+        // 1) 4 个已登记恢复接口：正常业务入口收到空数据或错股均不得关闭熔断
+        const bizEndpoints = [
+          { src: 'lixinger_official:cn.company.profile', key: 'cn/company/profile', params: { stockCodes: ['600519'] }, badData: [[], [{}], [{ stockCode: '000001', companyName: '平安银行' }], [{ stockCode: '600519.SZ', companyName: '错交易所' }], [{ stockCode: '600519.BJ', companyName: '错交易所' }], [{ stockCode: ['600519'], companyName: '数组代码' }]] },
+          { src: 'lixinger_official:cn.company', key: 'cn/company', params: { stockCodes: ['600519'] }, badData: [[], [{}], [{ stockCode: '000001', name: '平安银行' }]] },
+          { src: 'lixinger_official:hk.company', key: 'hk/company', params: { stockCodes: ['00700'] }, badData: [[], [{}], [{ stockCode: '00941', name: '中国移动' }], [{ stockCode: '00700.SH', name: '错市场' }]] },
+          { src: 'lixinger_official:cn.company.fundamental.non_financial', key: 'cn/company/fundamental/non_financial', params: { date: '2026-12-30', stockCodes: ['600519'], metricsList: ['pe_ttm'] }, badData: [[], [{}], [{ stockCode: '000001', date: '2026-12-30', pe_ttm: 5.5 }], [{ stockCode: '600519.SZ', date: '2026-12-30', pe_ttm: 25 }], [{ stockCode: ['600519'], date: '2026-12-30', pe_ttm: 25 }]] },
+        ];
+        for (const ep of bizEndpoints) {
+          for (const badRows of ep.badData) {
+            await seedOpenCircuit(ep.src, '*', LX_FP);
+            await lixingerOfficial.callEndpoint(ep.key, ep.params, {
+              dataset: `biz_test:${ep.key}`,
+              persist: false,
+              fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 1, message: 'success', data: badRows }) }),
+            });
+            const after = await readCircuitState(ep.src, '*', LX_FP);
+            assert.strictEqual(after.state, 'open', `正常业务入口 ${ep.key} 无效样本 ${JSON.stringify(badRows)} 不得关闭熔断`);
+            assert.strictEqual(after.last_success_at, null);
+            assert.strictEqual(after.probe_in_flight, false);
+          }
+        }
+
+        // 2) 主动探测拒绝 600519.SZ / 600519.BJ / ['600519']
+        const pfSrc = 'lixinger_official:cn.company.profile';
+        for (const badCode of ['600519.SZ', '600519.BJ', ['600519']]) {
+          await seedOpenCircuit(pfSrc, '*', LX_FP);
+          const r = await probeExpiredCircuits({
+            force: true,
+            deps: {
+              lixingerToken: LX_TOKEN,
+              loadExpiredOpenCircuits: async () => [{ source: pfSrc, api_name: '*', token_fingerprint: LX_FP, state: 'open' }],
+              callLixingerEndpoint: (key, params, opts) => lixingerOfficial.callEndpoint(key, params, {
+                ...opts,
+                fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 1, message: 'success', data: [{ stockCode: badCode, companyName: '贵州茅台' }] }) }),
+              }),
+            },
+          });
+          assert.strictEqual(r.recovered, 0, `主动探测错误交易所/类型 ${JSON.stringify(badCode)} 不得恢复`);
+          assert.strictEqual((await readCircuitState(pfSrc, '*', LX_FP)).state, 'open');
+        }
+
+        // 3) 实际估值适配器 A 股逐证券核查
+        const origFetch = global.fetch;
+        const callOrig = lixingerOfficial.callEndpoint;
+        const adapterPath = require.resolve('../dataAccess/adapters/lixingerDatasetAdapter');
+        const officialPath = require.resolve('../services/lixingerOfficial');
+        const origOfficialMod = require.cache[officialPath];
+        const testCases = [
+          { name: '空数组', data: [], expectComplete: false },
+          { name: '空对象', data: [{}], expectComplete: false },
+          { name: '其他股票', data: [{ stockCode: '000001', date: '2026-12-30', pb: 0.9, mc: 3e11, pe_ttm: 5.5 }], expectComplete: false },
+          { name: '2018 历史日期', data: [{ stockCode: '600519', date: '2018-01-02', pb: 8.1, mc: 9e11, pe_ttm: 35 }], expectComplete: false },
+          { name: '正确股票日期字段', data: [{ stockCode: '600519', date: '2026-12-30', pb: 7.5, mc: 1.9e12, pe_ttm: 22.1 }], expectComplete: true },
+        ];
+        try {
+          for (const tc of testCases) {
+            require.cache[officialPath] = {
+              id: officialPath, filename: officialPath, loaded: true,
+              exports: { ...lixingerOfficial, callEndpoint: async () => ({ rows: tc.data, total: tc.data.length, empty: tc.data.length === 0 }) },
+            };
+            delete require.cache[adapterPath];
+            const freshAdapter = require('../dataAccess/adapters/lixingerDatasetAdapter');
+            const detail = await freshAdapter.resolveValuationRowsDetailed({ codes: ['600519.SH'], tradeDate: '2026-12-30' });
+            assert.strictEqual(detail.businessComplete, tc.expectComplete, `A 股估值适配器 ${tc.name} businessComplete 应为 ${tc.expectComplete}，实际=${detail.businessComplete} gaps=${JSON.stringify(detail.gaps)}`);
+          }
+        } finally {
+          global.fetch = origFetch;
+          if (origOfficialMod) require.cache[officialPath] = origOfficialMod;
+          delete require.cache[adapterPath];
+        }
+        assert.ok(lixingerAdapter && typeof callOrig === 'function');
+      } finally {
+        if (origLxToken === undefined) delete process.env.LIXINGER_TOKEN;
+        else process.env.LIXINGER_TOKEN = origLxToken;
+      }
+    });
+
+    await test('F-05 DB：ensureTsDaily 混合批次仅写入匹配目标交易日的行情，错日 2018-01-02 不入库不返回', async () => {
+      const { tsDateStr } = require('../services/tushareFormat');
+      const todayYmd = tsDateStr(new Date());
+      const testCodes = ['600519.SH', '600520.SH', '600521.SH', '600522.SH', '600523.SH'];
+      const md = require('../dataAccess/marketDatasets');
+      const origDaily = md.readStockDailyByDate;
+      const origRt = md.readRealtimeQuotes;
+      md.readRealtimeQuotes = async () => new Map();
+      md.readStockDailyByDate = async () => [
+        { ts_code: '600519.SH', trade_date: '20180102', close: 10, pct_chg: 1 },
+        { ts_code: '600520.SH', trade_date: todayYmd, close: 11, pct_chg: 2 },
+        { ts_code: '600521.SH', trade_date: '20180102', close: 12, pct_chg: 1 },
+        { ts_code: '600522.SH', trade_date: todayYmd, close: 13, pct_chg: 3 },
+        { ts_code: '600523.SH', trade_date: '20180102', close: 14, pct_chg: 1 },
+      ];
+      try {
+        await pool.query(`DELETE FROM market_quote_cache WHERE source='tushare_daily' AND symbol = ANY($1::text[])`, [testCodes]);
+        // 清空其他可能影响 loadDailyCache 判定新鲜度的旧行，确保走 ensureTsDaily 拉取分支
+        const marketRepo = require('../repositories/marketRepository');
+        const origSelectCache = marketRepo.select_market_quote_cache;
+        marketRepo.select_market_quote_cache = async () => ({ rows: [] });
+        try {
+          delete require.cache[require.resolve('../services/market')];
+          const market = require('../services/market');
+          const batch = await market.fetchQuotesByCodes(testCodes, { caller: 'test:f05-date-mix' });
+          assert.strictEqual(batch['600519.SH'].price, null, '错日 600519 不得返回');
+          assert.strictEqual(batch['600520.SH'].price, 11, '正日 600520 应返回 11');
+          assert.strictEqual(batch['600521.SH'].price, null, '错日 600521 不得返回');
+          assert.strictEqual(batch['600522.SH'].price, 13, '正日 600522 应返回 13');
+          assert.strictEqual(batch['600523.SH'].price, null, '错日 600523 不得返回');
+
+          const dbRows = await pool.query(
+            `SELECT symbol, price::float AS price FROM market_quote_cache WHERE source='tushare_daily' AND symbol = ANY($1::text[]) ORDER BY symbol`,
+            [testCodes]
+          );
+          assert.deepStrictEqual(
+            dbRows.rows,
+            [{ symbol: '600520.SH', price: 11 }, { symbol: '600522.SH', price: 13 }],
+            `DB 缓存只能包含匹配日期的 2 条，实际=${JSON.stringify(dbRows.rows)}`
+          );
+        } finally {
+          marketRepo.select_market_quote_cache = origSelectCache;
+        }
+      } finally {
+        md.readStockDailyByDate = origDaily;
+        md.readRealtimeQuotes = origRt;
+        await pool.query(`DELETE FROM market_quote_cache WHERE source='tushare_daily' AND symbol = ANY($1::text[])`, [testCodes]).catch(() => {});
       }
     });
 

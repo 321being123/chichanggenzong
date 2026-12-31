@@ -9,7 +9,7 @@
 // 额度口径：官方限制按账号（同一 token 跨接口共享），因此预算按接口名 '*' 记账；
 // 熔断按单接口作用域（source='lixinger_official:<接口名>'），
 // 单接口 429/403 不会熔断整个来源或其他接口。
-const crypto = require('crypto');
+const { parseStrictFiniteNumber, strictYmd, matchesLixingerCodeWithExchange } = require('./tushareFormat');
 const { tokenFingerprint, withExternalCallGuard, openExternalCircuit } = require('./externalCallGuard');
 const { recordEndpointPermission } = require('./sourceEndpointPolicy');
 const { apiNameOf, buildRequestBody, endpointUrl, getEndpoint } = require('../dataAccess/lixingerCatalog');
@@ -244,6 +244,65 @@ async function callEndpoint(endpointKey, params = {}, options = {}) {
   }
 }
 
+const crypto = require('crypto');
+const LIXINGER_STRICT_RECOVERY_ENDPOINTS = new Set([
+  'cn/company/fundamental/non_financial',
+  'cn/company/profile',
+  'cn/company',
+  'hk/company',
+]);
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isLixingerDateAcceptable(rowDate, reqDate) {
+  const req = strictYmd(reqDate, { allowIsoTimestamp: true });
+  if (!req) return true;
+  const got = strictYmd(rowDate, { allowIsoTimestamp: true });
+  if (!got) return false;
+  const toUtcMs = (ymd) => Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)));
+  const diffDays = (toUtcMs(req) - toUtcMs(got)) / (24 * 3600 * 1000);
+  // 允许周末及春节/国庆长假（最多回退 14 天），拒绝陈旧历史年份（如 2018）或未来超 1 天数据。
+  return diffDays >= -1 && diffDays <= 14;
+}
+
+// 理杏仁 4 个登记恢复接口的唯一共享业务证据校验（主动探测与正常业务请求共用，F-02）。
+function validateLixingerRecoveryPayload(endpointKey, params, parsed) {
+  const rows = parsed && Array.isArray(parsed.rows) ? parsed.rows : [];
+  if (!rows.length) {
+    return { ok: false, code: 'EMPTY_DATA', message: `理杏仁 ${endpointKey} 返回空数据，不能作为恢复证据` };
+  }
+  const targetCodes = Array.isArray(params && params.stockCodes) ? params.stockCodes : null;
+  const metricsList = Array.isArray(params && params.metricsList) ? params.metricsList : [];
+  const valid = rows.some(row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+    if (targetCodes && targetCodes.length) {
+      if (!matchesLixingerCodeWithExchange(endpointKey, row.stockCode != null ? row.stockCode : row.code, targetCodes)) {
+        return false;
+      }
+    }
+    if (endpointKey === 'cn/company/fundamental/non_financial') {
+      if (params && params.date && !isLixingerDateAcceptable(row.date, params.date)) return false;
+      if (metricsList.length) {
+        return metricsList.every(m => parseStrictFiniteNumber(row[m]) !== null);
+      }
+      return parseStrictFiniteNumber(row.pe_ttm) !== null;
+    }
+    if (endpointKey === 'cn/company/profile') {
+      return isNonEmptyString(row.companyName) || isNonEmptyString(row.name) || isNonEmptyString(row.actualControllerName);
+    }
+    if (endpointKey === 'cn/company' || endpointKey === 'hk/company') {
+      return isNonEmptyString(row.name) || isNonEmptyString(row.shortName) || isNonEmptyString(row.market);
+    }
+    return false;
+  });
+  if (!valid) {
+    return { ok: false, code: 'INVALID_RESPONSE', message: `理杏仁 ${endpointKey} 返回无效数据或股票/交易所/日期/指标不匹配` };
+  }
+  return { ok: true };
+}
+
 async function runWithRetry(ctx) {
   const { endpoint, body, token, fingerprint, apiName, dataset, requestKey, circuitSource, guardOptions, fetcher, sleep, options } = ctx;
   let retryIndex = 0;
@@ -270,6 +329,12 @@ async function runWithRetry(ctx) {
         const parsed = unwrapPayload(payload, endpoint);
         if (typeof options.validateResponse === 'function') {
           options.validateResponse(parsed, endpoint);
+        }
+        // F-02：正常业务请求同样必须通过共享业务证据校验才能关闭熔断；
+        // 未通过时置 guard.skipCircuitClose=true（业务可正常返回空结果，但绝不误关熔断）。
+        if (LIXINGER_STRICT_RECOVERY_ENDPOINTS.has(endpoint.key)) {
+          const check = validateLixingerRecoveryPayload(endpoint.key, body, parsed);
+          if (!check.ok && guard) guard.skipCircuitClose = true;
         }
         const payloadJson = JSON.stringify(payload);
         const payloadHash = sha256(payloadJson);
@@ -338,4 +403,6 @@ module.exports = {
   RETRY_DELAYS_MS,
   callEndpoint,
   unwrapPayload,
+  LIXINGER_STRICT_RECOVERY_ENDPOINTS,
+  validateLixingerRecoveryPayload,
 };

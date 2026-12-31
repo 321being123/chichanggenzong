@@ -334,13 +334,16 @@ function segHitsRect(x1, y1, x2, y2, r) {
     const capturedLogs = [];
     const origInfo = console.info;
     console.info = (msg) => { capturedLogs.push(String(msg)); };
+    const { tsDateStr } = require('../services/tushareFormat');
+    const todayYmd = tsDateStr(new Date());
+    const todayIso = `${todayYmd.slice(0, 4)}-${todayYmd.slice(4, 6)}-${todayYmd.slice(6, 8)}`;
     marketDatasets.readRealtimeQuotes = async () => new Map([
-      ['600519.SH', { price: 100, name: '贵州茅台', change: 1.5, quote_time: '2026-12-30T14:30:00+08:00', source: 'tencent', market: 'cn', symbol: '600519.SH' }],
-      ['600520.SH', { price: null, name: '文一科技', change: null, quote_time: '2026-12-30T14:30:00+08:00', source: 'tencent', market: 'cn', symbol: '600520.SH' }],
+      ['600519.SH', { price: 100, name: '贵州茅台', change: 1.5, quote_time: `${todayIso}T14:30:00+08:00`, source: 'tencent', market: 'cn', symbol: '600519.SH' }],
+      ['600520.SH', { price: null, name: '文一科技', change: null, quote_time: `${todayIso}T14:30:00+08:00`, source: 'tencent', market: 'cn', symbol: '600520.SH' }],
     ]);
     marketDatasets.readSecurityMaster = async () => { masterCalls += 1; return []; };
     marketDatasets.readStockDailyByDate = async () => [
-      { ts_code: '600520.SH', trade_date: '20261230', close: 123, pre_close: 120, pct_chg: 2.5 },
+      { ts_code: '600520.SH', trade_date: todayYmd, close: 123, pre_close: 120, pct_chg: 2.5 },
     ];
     try {
       const market = require('../services/market');
@@ -349,13 +352,19 @@ function segHitsRect(x1, y1, x2, y2, r) {
       assert.strictEqual(batch['600519.SH'].source, 'tencent');
       assert.strictEqual(batch['600520.SH'].price, 123, '实时空价必须回退到备用日线价格 123');
       assert.strictEqual(batch['600520.SH'].source, 'tushare_daily', '回退价格须同步切换来源');
-      assert.ok(String(batch['600520.SH'].quote_time).includes('2026-12-30T15:00:00'), '回退价格须同步切换时间');
+      assert.ok(String(batch['600520.SH'].quote_time).includes(`${todayIso}T15:00:00`), '回退价格须同步切换时间');
       assert.strictEqual(masterCalls, 0, '名称均齐全时仍不得调 stock_basic');
       assert.ok(capturedLogs.some(l => l.includes('"caller":"route:/api/quotes"')), '日志须携带业务 caller');
 
       const single = await market.fetchQuoteByCode('600520.SH', { caller: 'route:/api/quote' });
       assert.strictEqual(single.price, 123, '单只行情缺价也须回退到日线价格 123');
       assert.strictEqual(single.source, 'tushare_daily');
+
+      // F-05 五轮反例：错日/缺日/非法日期日线行不得通过归一化
+      assert.strictEqual(market.normalizeDailyQuoteRow({ ts_code: '600519.SH', trade_date: '20180102', close: 10 }, '20261231').close, null, '错日不得通过');
+      assert.strictEqual(market.normalizeDailyQuoteRow({ ts_code: '600519.SH', trade_date: 'bad-date', close: 10 }, '20261231').close, null, '非法日期不得通过');
+      assert.strictEqual(market.normalizeDailyQuoteRow({ ts_code: '600519.SH', close: 10 }, '20261231').close, null, '缺日期不得通过');
+      assert.strictEqual(market.normalizeDailyQuoteRow({ ts_code: '600520.SH', trade_date: '20261231', close: 11 }, '20261231').close, 11, '匹配日期应通过');
 
       // F-05 三/四轮反例：零/负价格、布尔、数组、纯空格均不得转换成有效行情或写入缓存
       const marketRepo = require('../repositories/marketRepository');

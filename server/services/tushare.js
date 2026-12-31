@@ -1,4 +1,4 @@
-const { classifyTushareUpstreamError, parseStrictPositiveNumber } = require('./tushareFormat');
+const { classifyTushareUpstreamError, KNOWN_STRICT_TUSHARE_APIS, validateTusharePayload } = require('./tushareFormat');
 const {
   withExternalCallGuard,
   openExternalCircuit,
@@ -79,23 +79,9 @@ function classifyUpstreamError(payload, statusCode, apiName) {
   });
 }
 
-function hasValidBusinessRecoveryPayload(apiName, data) {
-  const fields = Array.isArray(data && data.fields) ? data.fields : [];
-  const items = Array.isArray(data && data.items) ? data.items : [];
-  if (!items.length) return true;
-  if (['daily', 'index_daily', 'cb_daily', 'rt_min'].includes(apiName)) {
-    const closeIdx = fields.indexOf('close');
-    if (closeIdx >= 0) {
-      return items.some(row => Array.isArray(row) && parseStrictPositiveNumber(row[closeIdx]) !== null);
-    }
-  }
-  if (apiName === 'adj_factor') {
-    const afIdx = fields.indexOf('adj_factor');
-    if (afIdx >= 0) {
-      return items.some(row => Array.isArray(row) && parseStrictPositiveNumber(row[afIdx]) !== null);
-    }
-  }
-  return true;
+function hasValidBusinessRecoveryPayload(apiName, data, params = null) {
+  if (!KNOWN_STRICT_TUSHARE_APIS.has(apiName)) return false;
+  return validateTusharePayload(apiName, data, params).ok;
 }
 
 function failoverEligible(error, options = {}) {
@@ -159,7 +145,11 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
         if (data.items.some(row => !Array.isArray(row) || row.length !== data.fields.length)) {
           return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 数据列数不一致`, { apiName, statusCode: response.statusCode }));
         }
-        // code=0 且结构完整已证明认证成功；空结果或全无效价格不得关闭熔断（F-01）。
+        // 区分「业务允许空结果」与「取得有效恢复证据」（F-01）：
+        //   - 空数组且 !allowEmpty → 抛 EMPTY_DATA；
+        //   - 空数组且 allowEmpty → 置 skipCircuitClose=true 正常返回空结果，但绝不关闭熔断；
+        //   - 非空但未通过全部 25 接口共享严格校验 → 抛 INVALID_RESPONSE，绝不关闭熔断；
+        //   - 非登记的未知接口 → 仅放行结构完整结果，但不据此关闭熔断。
         const profile = guardSource === BACKUP_SOURCE ? 'backup' : 'primary';
         await recoverCredentialAuthentication(PRIMARY_SOURCE, profile, fingerprint,
           guardResult && guardResult.requestStartedAt, guardClient)
@@ -167,11 +157,50 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
         if (data.items.length === 0 && !options.allowEmpty) {
           return reject(new TushareRequestError('EMPTY_DATA', `Tushare ${apiName} 返回空数据`, { errorType: 'empty_data', apiName, statusCode: response.statusCode }));
         }
-        if (data.items.length > 0 && !hasValidBusinessRecoveryPayload(apiName, data)) {
-          return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 返回的数据无有效业务数值，不能关闭熔断`, { apiName, statusCode: response.statusCode }));
+        const knownStrict = KNOWN_STRICT_TUSHARE_APIS.has(apiName);
+        const recoveryCheck = knownStrict ? validateTusharePayload(apiName, data, params) : { ok: false };
+        const hasRequestedCoreFields = (name, fields) => {
+          const set = new Set(Array.isArray(fields) ? fields : []);
+          const coreMap = {
+            trade_cal: ['cal_date', 'is_open'],
+            stock_basic: ['name', 'list_status'],
+            daily: ['close'], index_daily: ['close'], cb_daily: ['close'],
+            rt_min: ['time', 'close'],
+            adj_factor: ['adj_factor'],
+            daily_basic: ['total_mv'],
+            income: ['total_revenue', 'n_income_attr_p'], income_vip: ['total_revenue', 'n_income_attr_p'],
+            balancesheet: ['total_assets', 'total_liab'], balancesheet_vip: ['total_assets', 'total_liab'],
+            cashflow: ['n_cashflow_act'], cashflow_vip: ['n_cashflow_act'],
+            fina_indicator: ['roe', 'roa'], fina_indicator_vip: ['roe', 'roa'],
+            forecast: ['type'], dividend: ['div_proc'],
+            new_share: ['name', 'ipo_date'],
+            cb_basic: ['bond_short_name', 'stk_code'],
+            cb_issue: ['issue_size'],
+            cb_price_chg: ['convert_price_initial', 'convertprice_aft'],
+            index_member_all: ['l1_code', 'l1_name'],
+            top10_cb_holders: ['holder_rank', 'holder_name'],
+            pledge_stat: ['pledge_count'],
+          };
+          const req = coreMap[name];
+          return Array.isArray(req) && req.every(f => set.has(f));
+        };
+        if (data.items.length > 0 && knownStrict && !recoveryCheck.ok) {
+          // 响应已包含核心业务字段但值无效（如营收全空、close=-1）→ 拒绝返回并保留熔断；
+          // 仅因调用方未请求恢复所需完整字段（如仅查 cal_date 或 ts_code）→ 业务照常返回但绝不据此关闭熔断！
+          if (hasRequestedCoreFields(apiName, data.fields)) {
+            return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 返回的数据未通过业务有效性校验，不能关闭熔断`, { apiName, statusCode: response.statusCode }));
+          }
+          if (guardResult) guardResult.skipCircuitClose = true;
+          await releaseExternalCircuitProbe(guardSource, apiName, fingerprint, 5000, probeToken).catch(() => {});
+          return resolve(data);
         }
         try {
-          await closeExternalCircuit(guardSource, apiName, fingerprint, guardClient, probeToken);
+          if (data.items.length > 0 && knownStrict && recoveryCheck.ok) {
+            await closeExternalCircuit(guardSource, apiName, fingerprint, guardClient, probeToken);
+          } else {
+            if (guardResult) guardResult.skipCircuitClose = true;
+            await releaseExternalCircuitProbe(guardSource, apiName, fingerprint, 5000, probeToken).catch(() => {});
+          }
           resolve(data);
         } catch (error) {
           reject(error);

@@ -144,6 +144,8 @@ function stockCodeOf(tsCode) {
   return match ? match[1] : null;
 }
 
+const { matchesLixingerCodeWithExchange } = require('../../services/tushareFormat');
+
 // 官方估值行 → 现有链路字段（Tushare 口径：市值万元、股息率为百分数点）。
 // 官方没有静态市盈率指标（实测 metricsList 报 "(pe,pe_static) are invalid price metrics"），
 // pe 这里恒为 null，需要静态市盈率时由 fillStaticPe 用官方市值与官方年报归母净利派生。
@@ -269,10 +271,17 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
       if (!result.rows.length) emptyBatches += 1;
       const byCode = new Map(group.items.map(item => [item.code, item.tsCode]));
       for (const row of result.rows) {
-        const tsCode = byCode.get(String(row.stockCode));
-        if (!tsCode) continue;
+        if (!row || typeof row !== 'object' || Array.isArray(row) || typeof row.stockCode !== 'string') continue;
+        const matchedItem = group.items.find(item => matchesLixingerCodeWithExchange(group.endpoint, row.stockCode, [item.tsCode]));
+        if (!matchedItem) continue;
+        const tsCode = matchedItem.tsCode;
         const mapped = isHkCode(tsCode) ? hkValuationRow(row, tsCode, tradeDate) : valuationRow(row, tsCode, tradeDate);
-        if (mapped) rows.push(mapped);
+        if (mapped) {
+          // 原始返回带了 date 但与目标日不符时不得用 fallbackDate 掩盖（F-02）。
+          mapped._rawDatePresent = row.date !== undefined && row.date !== null && String(row.date).trim() !== '';
+          mapped._rawDate = row.date;
+          rows.push(mapped);
+        }
       }
     } catch (error) {
       if (isControlError(error)) throw error;
@@ -288,26 +297,32 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
     rows, planned: plan.length, attempted, failures, emptyBatches,
     scope: { kind: 'snapshot', tradeDate: date, codes: list.length },
   });
-  // B2-3：逐证券核对 trade_date 与必需估值字段。漏返回、日期不符、字段不齐都显式留证，
-  // 供上层进入既有受控续补队列，不能把"计划批次成功"当"业务覆盖完整"。
-  const hkByCode = new Map();
-  list.filter(item => isHkCode(item.tsCode)).forEach(item => hkByCode.set(item.tsCode, item));
-  const rowByHk = new Map();
+  // B2-3 / F-02：A 股与港股统一逐证券核对 trade_date 与必需估值字段。
+  // 漏返回、日期不符、字段不齐都显式留证，严禁把"空数组/空对象/错股/错日期"当成业务覆盖完整。
+  const allByCode = new Map();
+  list.forEach(item => allByCode.set(item.tsCode, item));
+  const rowByCode = new Map();
   for (const row of rows) {
-    if (hkByCode.has(row.ts_code)) rowByHk.set(row.ts_code, row);
+    if (allByCode.has(row.ts_code)) rowByCode.set(row.ts_code, row);
   }
   const missingCodes = [];
   const dateMismatchCodes = [];
   const fieldIncompleteCodes = [];
   const unknownTypeSet = new Set(unknownTypeCodes);
-  for (const [tsCode] of hkByCode) {
+  for (const [tsCode] of allByCode) {
     if (unknownTypeSet.has(tsCode)) continue; // 未确认类型已单独记缺口，不重复算漏返回。
-    const row = rowByHk.get(tsCode);
+    const row = rowByCode.get(tsCode);
     if (!row) { missingCodes.push(tsCode); continue; }
-    if (dashDate(row.trade_date) !== date) { dateMismatchCodes.push(tsCode); continue; }
+    const effectiveDate = row._rawDatePresent ? dashDate(row._rawDate) : dashDate(row.trade_date);
+    if (effectiveDate !== date) { dateMismatchCodes.push(tsCode); continue; }
     if (row.pb === null || row.pb === undefined || row.total_mv === null || row.total_mv === undefined) {
       fieldIncompleteCodes.push(tsCode);
     }
+  }
+  // 清理内部临时标记，避免污染下游返回值
+  for (const row of rows) {
+    delete row._rawDatePresent;
+    delete row._rawDate;
   }
   const gaps = { missingCodes, dateMismatchCodes, fieldIncompleteCodes, unknownTypeCodes };
   return Object.assign(summary, {

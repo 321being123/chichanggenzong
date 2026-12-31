@@ -564,3 +564,13 @@ v10 修复代码前后格式、代码标签、大类与子类拼接和标准号�
 > 2026-12-29 路由核对（分支 `docs/perf-once-20261228`，未部署）：`jobDefinitions.js` 仅在 `nav_snapshot` 新增夜间只读对账模式 `mode: 'reconcile'`，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
 
 > 2026-12-30 路由核对（第一轮验收整改 `integrate/0.9.7.4-all`）：`jobOrchestrator.js` 仅在 `runDueSlots` 隔离 `syncScheduleSlots` 异常避免阻断到期派发，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-30 路由核对（线上反馈与告警审核整改 `fix/prod-review-20261230`）：`jobOrchestrator.js` 仅在 `runDueSlots` 接入过期临时熔断主动恢复探测 `circuitRecoveryProbe.probeExpiredCircuits`，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-30 路由核对（三轮聚焦整改 F-08）：`tushare.js` 仅补齐 `40203 / 每分钟最多访问` 的 `RATE_LIMIT` 分类，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-30 路由核对（四轮整改 F-08）：`tushare.js` 仅将 HTTP `429/401/403` 状态码判定提前到 JSON 解析前，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-31 路由核对（五轮全矩阵根治 F-01/F-08）：`tushare.js` 复用共享错误分类器并校验价格/复权因子正数，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。
+
+> 2026-12-31 路由核对（六轮收口整改 F-01）：`tushare.js` 仅统一复用 `tushareFormat.validateTusharePayload` 并区分 `allowEmpty` 空结果与熔断恢复证据，A 股 IPO 行业补全调度、解析版本与证据口径均未改动。

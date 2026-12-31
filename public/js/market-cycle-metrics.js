@@ -178,8 +178,8 @@ function mvcShowTooltip(event,chart,data,left,right,width){
   if(!item||!tooltip)return;
   var lines=['<strong>'+mvcEsc(item.date)+'</strong>',mvcEsc(mvcMeta[mvcState.metric].label)+'：'+mvcFormat(item.value)];
   if(mvcState.metric==='m2_market_cap'){
-    lines.push('M2：'+mvcNum(item.m2_100m_yuan,2)+'亿元');
-    lines.push('A股总市值：'+mvcNum(item.total_market_cap_100m_yuan,2)+'亿元');
+    lines.push('M2：'+(item.m2_100m_yuan==null||!Number.isFinite(Number(item.m2_100m_yuan))?'—':mvcNum(item.m2_100m_yuan,2)+'亿元'));
+    lines.push('A股总市值：'+(item.total_market_cap_100m_yuan==null||!Number.isFinite(Number(item.total_market_cap_100m_yuan))?'—':mvcNum(item.total_market_cap_100m_yuan,2)+'亿元'));
   }else if(item.close!=null&&Number.isFinite(Number(item.close))&&Number(item.close)>0){
     lines.push(mvcEsc((mvcState.overview&&mvcState.overview.indexName)||'指数')+'：'+mvcNum(item.close,2)+'点');
   }

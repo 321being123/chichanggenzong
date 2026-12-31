@@ -398,6 +398,8 @@ async function switchProvider(provider, mode, options = {}) {
 module.exports = {
   CONFIG_KEY,
   PROVIDERS,
+  TUSHARE_TEST_PROBES,
+  readTushareHealth,
   encryptSecret,
   decryptSecret,
   maskSecret,

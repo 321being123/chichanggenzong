@@ -164,17 +164,18 @@ function renderHomeBondCycle(payload) {
     ' · 周期分位 ' + homeCycleNumber(latest.rolling_percentile, 1) + '% · 综合估值 ' + homeCycleNumber(latest.composite_value, 2) +
     (payload.stale ? ' · 数据待更新' : ''));
 
-  var W=window.ChartInteraction ? ChartInteraction.width(root,1100) : 1100,H=window.innerWidth<=760?260:300,L=58,R=58,T=18,B=36,plotH=H-T-B;
+  var W=window.ChartInteraction ? ChartInteraction.width(root,1100) : 1100,H=window.innerWidth<=760?260:300,L=58,R=58,T=26,B=42,plotH=H-T-B;
   var compositeRange = homeCycleRange(rows.map(function(row) { return row.composite_value; }));
   var percentileRange = { min:0, max:100 };
+  var yPad = Math.max(plotH * 0.14, 24), innerTop = T + yPad, innerH = Math.max(plotH - yPad * 2, 40);
   if (!compositeRange) { root.innerHTML = '<div class="home-overview-empty">暂无可用数据</div>'; return; }
   function xAt(index) { return L + index * (W-L-R) / Math.max(rows.length-1, 1); }
-  function yComposite(value) { return T + (compositeRange.max-value) * plotH / (compositeRange.max-compositeRange.min); }
-  function yPercentile(value) { return T + (percentileRange.max-value) * plotH / 100; }
+  function yComposite(value) { return innerTop + (compositeRange.max-value) * innerH / (compositeRange.max-compositeRange.min); }
+  function yPercentile(value) { return innerTop + (percentileRange.max-value) * innerH / 100; }
   var th = window.SiteChartTheme ? window.SiteChartTheme.get() : { chart1: '#2563eb', chart5: '#dc2626', primaryLight: '#3b82f6' };
   var svg = [];
   for (var i=0;i<=4;i++) {
-    var y=T+i*plotH/4;
+    var y=innerTop+i*innerH/4;
     svg.push('<line class="home-cycle-grid-line" x1="'+L+'" y1="'+y+'" x2="'+(W-R)+'" y2="'+y+'"/>');
     svg.push('<text class="home-cycle-axis" x="'+(L-8)+'" y="'+(y+4)+'" text-anchor="end" data-style="fill:'+th.chart1+'">'+
       homeCycleNumber(compositeRange.max-i*(compositeRange.max-compositeRange.min)/4,0)+'</text>');
@@ -182,21 +183,23 @@ function renderHomeBondCycle(payload) {
   }
   svg.push('<path class="home-cycle-path" stroke="'+th.chart1+'" d="'+homeCyclePath(rows,'composite_value',xAt,yComposite)+'"/>');
   svg.push('<path class="home-cycle-path" stroke="'+th.chart5+'" d="'+homeCyclePath(rows,'rolling_percentile',xAt,yPercentile)+'"/>');
-  if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
-    var compExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+  if (window.ChartInteraction && ChartInteraction.renderSvgExtremaLabels) {
+    var compPts = rows.map(function(row, index) {
       var raw = row.composite_value;
       if (raw === null || raw === undefined || raw === '') return null;
       var v = Number(raw);
       return Number.isFinite(v) ? { x: xAt(index), y: yComposite(v), value: v, index: index } : null;
-    }));
-    if (compExt) svg.push(ChartInteraction.renderSvgExtremaLabels(compExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart1, colorMin: th.chart1, digits: 2 }));
-    var pctExt = ChartInteraction.findExtrema(rows.map(function(row, index) {
+    });
+    var pctPts = rows.map(function(row, index) {
       var raw = row.rolling_percentile;
       if (raw === null || raw === undefined || raw === '') return null;
       var v = Number(raw);
       return Number.isFinite(v) ? { x: xAt(index), y: yPercentile(v), value: v, index: index } : null;
-    }));
-    if (pctExt) svg.push(ChartInteraction.renderSvgExtremaLabels(pctExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { colorMax: th.chart5, colorMin: th.chart5, digits: 1, suffix: '%' }));
+    });
+    svg.push(ChartInteraction.renderSvgExtremaLabels([
+      { pts: compPts, color: th.chart1, options: { digits: 2 } },
+      { pts: pctPts, color: th.chart5, options: { digits: 1, suffix: '%' } }
+    ], { left: L, right: W - R, top: 4, bottom: H - 22 }, {}));
   }
   svg.push(homeCycleAxisLabels(rows,xAt,H));
   svg.push('<rect class="home-cycle-hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+plotH+'"/>');
@@ -274,7 +277,7 @@ function renderHomeMarketCycle(payload) {
       var v = Number(raw);
       return Number.isFinite(v) ? { x: xAt(index), y: yAt(v), value: v, index: index } : null;
     }));
-    if (mktExt) svg.push(ChartInteraction.renderSvgExtremaLabels(mktExt, { left: L, right: W - R, top: T, bottom: T + plotH }, { digits: 2, suffix: meta.suffix }));
+    if (mktExt) svg.push(ChartInteraction.renderSvgExtremaLabels(mktExt, { left: L, right: W - R, top: 4, bottom: H - 22 }, { digits: 2, suffix: meta.suffix }));
   }
   svg.push(homeCycleAxisLabels(rows,xAt,H));
   svg.push('<rect class="home-cycle-hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+plotH+'"/>');
@@ -282,7 +285,7 @@ function renderHomeMarketCycle(payload) {
   homeBindCycleTooltip(root, rows, L, R, W, function(row) {
     var detail = '<strong>'+escapeHtml(String(row.date).slice(0,10))+'</strong><br>'+escapeHtml(meta.title)+'：'+homeCycleNumber(row.value,2)+meta.suffix;
     if (metric === 'graham') detail += '<br>指数 PE：'+homeCycleNumber(row.pe,2)+'倍';
-    else if (metric === 'm2_market_cap') detail += '<br>M2：'+homeCycleNumber(row.m2_100m_yuan,2)+'亿元<br>A股总市值：'+homeCycleNumber(row.total_market_cap_100m_yuan,2)+'亿元';
+    else if (metric === 'm2_market_cap') detail += '<br>M2：'+(row.m2_100m_yuan==null||!Number.isFinite(Number(row.m2_100m_yuan))?'—':homeCycleNumber(row.m2_100m_yuan,2)+'亿元')+'<br>A股总市值：'+(row.total_market_cap_100m_yuan==null||!Number.isFinite(Number(row.total_market_cap_100m_yuan))?'—':homeCycleNumber(row.total_market_cap_100m_yuan,2)+'亿元');
     else detail += '<br>指数点位：'+homeCycleNumber(row.close,2);
     return detail;
   });

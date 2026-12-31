@@ -253,7 +253,7 @@ async function test330ActualController() {
 async function test329ExtremaLabels() {
   const env = bootFrontendEnv({
     html: '<!DOCTYPE html><html lang="zh-CN"><head></head><body><div id="stock-analysis-percentiles" data-mode="pe"></div></body></html>',
-    scripts: ['shared/chart-theme.js', 'shared/chart-interaction.js', 'js/stock-analysis-valuation-chart.js'],
+    scripts: ['shared/chart-theme.js', 'shared/chart-annotations.js', 'shared/chart-interaction.js', 'js/stock-analysis-valuation-chart.js'],
     globals: {
       escapeHtml: (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]

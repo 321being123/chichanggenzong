@@ -271,7 +271,7 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
   const client = providedClient || await getPool().connect();
   try {
     await client.query('BEGIN');
-    const probe = await assertCircuitAvailable(client, key, guardOptions.apiName, guardOptions.tokenFingerprint, dataset);
+    const probe = await assertCircuitAvailable(client, guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint, dataset);
     // 旧 ops.consume_external_call_budget 仅保留迁移兼容；实际限额由 reserve_external_call 读取策略。
     const { rows: budgetRows } = await client.query(
       'SELECT r.*,clock_timestamp()::text AS request_started_at FROM ops.reserve_external_call($1,$2,$3,$4) r',
@@ -280,8 +280,9 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
     const budget = budgetRows[0] || {};
     if (!budget.allowed) {
       const reason = String(budget.reason || 'policy_missing');
+      // 任何未取得调用许可的分支都必须回滚事务，避免把刚置上的 probe_in_flight=true 误提交自锁 5 分钟（F-02）。
+      await client.query('ROLLBACK');
       if (reason === 'policy_missing' || reason === 'policy_disabled') {
-        await client.query('COMMIT');
         throw new ExternalCallGuardError(reason === 'policy_disabled' ? 'POLICY_DISABLED' : 'POLICY_NOT_CONFIGURED',
           `${guardOptions.budgetSource} ${guardOptions.apiName} 未配置可用接口策略`, key, dataset, {
             apiName: guardOptions.apiName, credentialProfile: guardOptions.credentialProfile,
@@ -289,7 +290,6 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
           });
       }
       if (reason === 'permission_denied') {
-        await client.query('COMMIT');
         throw new ExternalCallGuardError('PERMISSION_DENIED', `${guardOptions.budgetSource} ${guardOptions.apiName} 权限策略禁止调用`, key, dataset, {
           apiName: guardOptions.apiName, credentialProfile: guardOptions.credentialProfile,
           tokenFingerprint: guardOptions.tokenFingerprint,
@@ -297,7 +297,6 @@ async function consumeExternalCall(source, dataset = '', providedClient = null, 
       }
       const dayWait = reason === 'day' || reason === 'credential_day';
       const recoverAt = budget.wait_until || recoverAtFor('BUDGET_WAIT', dayWait ? 'day' : 'minute');
-      await client.query('COMMIT');
       throw new ExternalCallGuardError('BUDGET_WAIT',
         `${guardOptions.budgetSource} ${guardOptions.apiName} 已达到${dayWait ? '日' : reason === 'concurrency' ? '并发或间隔' : '分钟'}保护线，等待恢复`,
         key, dataset, {
@@ -397,12 +396,20 @@ async function withExternalCallGuard(source, dataset, businessDate, fn, circuitS
       }
       // 取源失败/抛错时同样记录 source 阶段，便于解释失败请求慢在哪一段。
       const result = await requestTiming.measure('source', () => fn(lock.client, guardResult));
-      // 恢复探测成功后立即关闭对应熔断；否则下一次同来源请求会继续被旧熔断拦截。
+      // 恢复探测成功后立即关闭对应熔断；若业务层显式标记 skipCircuitClose（例如 allowEmpty 空数组或无效业务证据），
+      // 仅释放探测租约而绝不误关闭熔断（F-01 / F-02）。
       if (guardResult && guardResult.probeToken) {
-        await closeExternalCircuit(
-          guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
-          lock.client, guardResult.probeToken
-        );
+        if (guardResult.skipCircuitClose === true) {
+          await releaseExternalCircuitProbe(
+            guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
+            5000, guardResult.probeToken
+          ).catch(() => {});
+        } else {
+          await closeExternalCircuit(
+            guardOptions.circuitSource, guardOptions.apiName, guardOptions.tokenFingerprint,
+            lock.client, guardResult.probeToken
+          );
+        }
       }
       return result;
     } catch (error) {
@@ -675,6 +682,40 @@ function getExternalCallStats() {
   return { total, sources, endpoints };
 }
 
+async function loadExpiredOpenCircuits(limit = 10, providedClient = null) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
+  const queryable = providedClient || getPool();
+  const { rows } = await queryable.query(
+    `SELECT source, api_name, token_fingerprint, state, recover_at,
+            probe_in_flight, probe_lease_until, error_code, error_type,
+            consecutive_rate_limit_count, last_success_at, updated_at
+       FROM ops.external_circuits
+      WHERE state='open'
+        AND recover_at IS NOT NULL
+        AND recover_at <= now()
+        AND (
+          NOT probe_in_flight
+          OR COALESCE(probe_lease_until, COALESCE(updated_at, opened_at) + interval '5 minutes') < now()
+        )
+      ORDER BY recover_at ASC
+      LIMIT $1`,
+    [safeLimit]
+  );
+  return rows;
+}
+
+async function readCircuitState(source, apiName, fingerprint = 'none', providedClient = null) {
+  const queryable = providedClient || getPool();
+  const { rows } = await queryable.query(
+    `SELECT source, api_name, token_fingerprint, state, recover_at,
+            probe_in_flight, error_code, consecutive_rate_limit_count, last_success_at, updated_at
+       FROM ops.external_circuits
+      WHERE source=$1 AND api_name=$2 AND token_fingerprint=$3`,
+    [sourceKey(source), String(apiName || '*').slice(0, 64), String(fingerprint || 'none')]
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
   ExternalCallGuardError,
   tokenFingerprint,
@@ -689,6 +730,8 @@ module.exports = {
   releaseExternalCallSlot,
   invalidateExternalCircuits,
   getExternalCircuitStatuses,
+  loadExpiredOpenCircuits,
+  readCircuitState,
   resetExternalCallGuard,
   resetExternalCallGuardPersistence,
   getExternalCallStats,

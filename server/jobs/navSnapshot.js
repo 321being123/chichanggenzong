@@ -664,16 +664,18 @@ async function runNavReconcileJob({
   const writeErrors = [];
   let timedOut = false;
 
-  // F-02：必须精确核验 targetDate 当日分区（禁止拿早日分区顶替、禁止缺失 quality_status 放行）
+  // F-02 / F-09：必须使用 nav_snapshot 登记作用域（GLOBAL）精确核验 targetDate 当日分区（禁止空作用域误读、早日分区顶替或缺失 quality_status 放行）
   const readTargetPartitionStatus = async (executor = null) => {
     try {
       const dp = require('../services/datasetPartitions');
+      const { DATASET_PARTITION_REGISTRY } = require('../services/datasetPartitionRegistry');
+      const scopeKey = (DATASET_PARTITION_REGISTRY && DATASET_PARTITION_REGISTRY.nav_snapshot && DATASET_PARTITION_REGISTRY.nav_snapshot.scopeKey) || 'GLOBAL';
       const queryFn = typeof executor === 'function'
         ? executor
         : (executor && typeof executor.query === 'function' ? executor.query.bind(executor) : undefined);
       const part = typeof dp.getPartition === 'function'
-        ? await dp.getPartition('nav_snapshot', '', targetDate, queryFn)
-        : await dp.getLatestPublishedPartition('nav_snapshot', '');
+        ? await dp.getPartition('nav_snapshot', scopeKey, targetDate, queryFn)
+        : await dp.getLatestPublishedPartition('nav_snapshot', scopeKey);
       const partKey = part && dp.dateText ? dp.dateText(part.partition_key) : (part && String(part.partition_key || '').slice(0, 10));
       const partStatus = part && (part.status || 'published');
       const qualityStatus = part && part.diagnostics && part.diagnostics.quality_status;
@@ -896,10 +898,15 @@ async function runNavReconcileJob({
   }
 
   const finalFailed = mismatchAccounts.length > 0 || writeErrors.length > 0;
+  const stageComplete = !timedOut && !finalFailed && !hasIncomplete;
   return {
-    ok: !timedOut && !finalFailed && !hasIncomplete,
+    ok: stageComplete,
     mode: 'reconcile',
     status: finalFailed ? 'failed' : ((timedOut || hasIncomplete) ? 'partial' : 'succeeded'),
+    // F-09：严格匹配 jobDefinitions.js nav_snapshot.reconcile 契约（publish: [], requireStageComplete: true）
+    publishDatasetCodes: [],
+    stageComplete,
+    stageCompletedKind: stageComplete ? 'complete' : 'partial',
     targetDate,
     checkedCount,
     lastAccountId,

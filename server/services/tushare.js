@@ -1,4 +1,4 @@
-const https = require('https');
+const { classifyTushareUpstreamError, KNOWN_STRICT_TUSHARE_APIS, validateTusharePayload } = require('./tushareFormat');
 const {
   withExternalCallGuard,
   openExternalCircuit,
@@ -67,29 +67,21 @@ class TushareRequestError extends Error {
   }
 }
 
+const https = require('https');
+
 function classifyUpstreamError(payload, statusCode, apiName) {
-  const code = payload && payload.code;
-  const message = String(payload && (payload.msg || payload.message) || `Tushare HTTP ${statusCode || 'error'}`);
-  if (statusCode === 401 || code === 401 || code === 40101 || /token\s*(无效|错误|不对)|无效 token|invalid token|token is invalid/i.test(message)) {
-    return new TushareRequestError('AUTH_ERROR', message,
-      { errorType: 'permission', statusCode, apiName, upstreamCode: code });
-  }
-  if (statusCode === 403 || code === 2002 || /权限|permission|积分不足|没有接口|无权限/i.test(message)) {
-    return new TushareRequestError('PERMISSION_DENIED', message,
-      { errorType: 'permission', statusCode, apiName, upstreamCode: code });
-  }
-  if (/当日|每日|当天|日频|今日.*次数|次数.*耗尽|额度.*耗尽|配额.*耗尽|daily.*quota|daily.*limit/i.test(message)) {
-    return new TushareRequestError('QUOTA_EXHAUSTED', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
-  }
-  if (statusCode === 429 || /429|频率|频次|限速|配额|rate.?limit|quota/i.test(message)) {
-    return new TushareRequestError('RATE_LIMIT', message, { errorType: 'rate_limit', statusCode, apiName, upstreamCode: code });
-  }
-  if (/参数|parameter|invalid/i.test(message)) {
-    return new TushareRequestError('INVALID_PARAMETER', message,
-      { errorType: 'non_retryable', statusCode, apiName, upstreamCode: code });
-  }
-  return new TushareRequestError(statusCode >= 500 ? 'UPSTREAM_5XX' : 'UPSTREAM_ERROR', message,
-    { errorType: statusCode >= 500 ? 'network' : 'upstream', statusCode, apiName, upstreamCode: code });
+  const c = classifyTushareUpstreamError(payload, statusCode, apiName);
+  return new TushareRequestError(c.code, c.message, {
+    errorType: c.errorType,
+    statusCode,
+    apiName,
+    upstreamCode: c.upstreamCode,
+  });
+}
+
+function hasValidBusinessRecoveryPayload(apiName, data, params = null) {
+  if (!KNOWN_STRICT_TUSHARE_APIS.has(apiName)) return false;
+  return validateTusharePayload(apiName, data, params).ok;
 }
 
 function failoverEligible(error, options = {}) {
@@ -115,11 +107,17 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
       response.setEncoding('utf8');
       response.on('data', chunk => { responseBody += chunk; });
       response.on('end', async () => {
-        let payload;
+        let payload = null;
+        let parseFailed = false;
         try { payload = JSON.parse(responseBody); }
-        catch (_) { return reject(new TushareRequestError('INVALID_RESPONSE', 'Tushare 返回了无法解析的 JSON', { apiName, statusCode: response.statusCode })); }
+        catch (_) { parseFailed = true; }
+        // F-08：HTTP 429/401/403 优先按状态码分类，即使上游返回纯文本、HTML 或空正文也能准确触发限频退避。
+        if (parseFailed && ![429, 401, 403].includes(response.statusCode)) {
+          return reject(new TushareRequestError('INVALID_RESPONSE', 'Tushare 返回了无法解析的 JSON', { apiName, statusCode: response.statusCode }));
+        }
         if (response.statusCode !== 200 || !payload || payload.code !== 0) {
-          const error = classifyUpstreamError(payload, response.statusCode, apiName);
+          const effectivePayload = payload || { msg: String(responseBody || '').replace(/\s+/g, ' ').trim().slice(0, 120) || `Tushare HTTP ${response.statusCode}` };
+          const error = classifyUpstreamError(effectivePayload, response.statusCode, apiName);
           if (error.errorType === 'rate_limit') {
             const circuit = await openExternalCircuit(guardSource, error.message, {
               // 上游日额度属于当前接口；本系统总预算由 externalCallGuard 单独写入 Token 级 '*'.
@@ -147,7 +145,11 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
         if (data.items.some(row => !Array.isArray(row) || row.length !== data.fields.length)) {
           return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 数据列数不一致`, { apiName, statusCode: response.statusCode }));
         }
-        // code=0 且结构完整已证明认证成功；空结果仍不代表该数据集完整。
+        // 区分「业务允许空结果」与「取得有效恢复证据」（F-01）：
+        //   - 空数组且 !allowEmpty → 抛 EMPTY_DATA；
+        //   - 空数组且 allowEmpty → 置 skipCircuitClose=true 正常返回空结果，但绝不关闭熔断；
+        //   - 非空但未通过全部 25 接口共享严格校验 → 抛 INVALID_RESPONSE，绝不关闭熔断；
+        //   - 非登记的未知接口 → 仅放行结构完整结果，但不据此关闭熔断。
         const profile = guardSource === BACKUP_SOURCE ? 'backup' : 'primary';
         await recoverCredentialAuthentication(PRIMARY_SOURCE, profile, fingerprint,
           guardResult && guardResult.requestStartedAt, guardClient)
@@ -155,8 +157,50 @@ function requestWithToken(apiName, params, fields, token, guardSource, dataset, 
         if (data.items.length === 0 && !options.allowEmpty) {
           return reject(new TushareRequestError('EMPTY_DATA', `Tushare ${apiName} 返回空数据`, { errorType: 'empty_data', apiName, statusCode: response.statusCode }));
         }
+        const knownStrict = KNOWN_STRICT_TUSHARE_APIS.has(apiName);
+        const recoveryCheck = knownStrict ? validateTusharePayload(apiName, data, params) : { ok: false };
+        const hasRequestedCoreFields = (name, fields) => {
+          const set = new Set(Array.isArray(fields) ? fields : []);
+          const coreMap = {
+            trade_cal: ['cal_date', 'is_open'],
+            stock_basic: ['name', 'list_status'],
+            daily: ['close'], index_daily: ['close'], cb_daily: ['close'],
+            rt_min: ['time', 'close'],
+            adj_factor: ['adj_factor'],
+            daily_basic: ['total_mv'],
+            income: ['total_revenue', 'n_income_attr_p'], income_vip: ['total_revenue', 'n_income_attr_p'],
+            balancesheet: ['total_assets', 'total_liab'], balancesheet_vip: ['total_assets', 'total_liab'],
+            cashflow: ['n_cashflow_act'], cashflow_vip: ['n_cashflow_act'],
+            fina_indicator: ['roe', 'roa'], fina_indicator_vip: ['roe', 'roa'],
+            forecast: ['type'], dividend: ['div_proc'],
+            new_share: ['name', 'ipo_date'],
+            cb_basic: ['bond_short_name', 'stk_code'],
+            cb_issue: ['issue_size'],
+            cb_price_chg: ['convert_price_initial', 'convertprice_aft'],
+            index_member_all: ['l1_code', 'l1_name'],
+            top10_cb_holders: ['holder_rank', 'holder_name'],
+            pledge_stat: ['pledge_count'],
+          };
+          const req = coreMap[name];
+          return Array.isArray(req) && req.every(f => set.has(f));
+        };
+        if (data.items.length > 0 && knownStrict && !recoveryCheck.ok) {
+          // 响应已包含核心业务字段但值无效（如营收全空、close=-1）→ 拒绝返回并保留熔断；
+          // 仅因调用方未请求恢复所需完整字段（如仅查 cal_date 或 ts_code）→ 业务照常返回但绝不据此关闭熔断！
+          if (hasRequestedCoreFields(apiName, data.fields)) {
+            return reject(new TushareRequestError('INVALID_RESPONSE', `Tushare ${apiName} 返回的数据未通过业务有效性校验，不能关闭熔断`, { apiName, statusCode: response.statusCode }));
+          }
+          if (guardResult) guardResult.skipCircuitClose = true;
+          await releaseExternalCircuitProbe(guardSource, apiName, fingerprint, 5000, probeToken).catch(() => {});
+          return resolve(data);
+        }
         try {
-          await closeExternalCircuit(guardSource, apiName, fingerprint, guardClient, probeToken);
+          if (data.items.length > 0 && knownStrict && recoveryCheck.ok) {
+            await closeExternalCircuit(guardSource, apiName, fingerprint, guardClient, probeToken);
+          } else {
+            if (guardResult) guardResult.skipCircuitClose = true;
+            await releaseExternalCircuitProbe(guardSource, apiName, fingerprint, 5000, probeToken).catch(() => {});
+          }
           resolve(data);
         } catch (error) {
           reject(error);

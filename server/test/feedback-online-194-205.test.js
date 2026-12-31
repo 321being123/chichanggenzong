@@ -200,8 +200,8 @@ async function test(name, fn) {
     const adminHtml = read('public/admin.html');
     assert.ok(adminHtml.includes('js/feedback-fab.js') && adminHtml.includes('js/feedback.js') && adminHtml.includes('js/presenters/feedback-presenter.js'),
       'admin.html 须加载全局反馈组件');
-    const fbCss = read('public/css/feedback.css');
-    assert.ok(/\.fb-fab\s*\{[^}]*padding:\s*10px\s+4px/.test(fbCss), '全站左侧 .fb-fab 须收窄为 10px 4px');
+    const sharedCss = read('public/shared/style.css');
+    assert.ok(/\.fb-fab\s*\{[^}]*padding:\s*10px\s+4px/.test(sharedCss), '全站左侧 .fb-fab 须在全局共享样式中常驻并收窄为 10px 4px');
     const styleCss = read('public/shared/style.css') + '\n' + read('public/css/admin-shell.css') + '\n' + read('public/css/position-compare.css');
     assert.ok(/\.admin-brand\s*\{[^}]*padding:\s*18px\s+18px\s+18px\s+34px/.test(styleCss), '后台侧栏标题须右移留白');
     assert.ok(/\.admin-menu\s*\{[^}]*padding:\s*10px\s+10px\s+10px\s+28px/.test(styleCss), '后台侧栏菜单须右移留白');

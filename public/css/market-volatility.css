@@ -5,6 +5,18 @@
 .mvi-period-group{flex-wrap:wrap;min-width:0}
 .mvi-refresh-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .mvi-last-time{font-size:12px;color:var(--text-muted);white-space:nowrap}
+.mvi-holidays{flex:1 1 100%;display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px dashed var(--border-subtle);font-size:12px;color:var(--text-secondary)}
+.mvi-holidays[hidden]{display:none!important}
+.mvi-holidays-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;line-height:1.5}
+.mvi-holidays-label{color:var(--text-muted);font-weight:600;white-space:nowrap}
+.mvi-holidays-text{color:var(--text-secondary)}
+.mvi-holidays-sep{color:var(--border-strong)}
+.mvi-holidays-toggle{border:0;background:transparent;padding:0;color:var(--primary);font-size:12px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.mvi-holidays-detail{padding:8px 10px;border-radius:var(--r-md);background:var(--bg-subtle);border:1px solid var(--border-subtle);font-size:12px;color:var(--text-secondary);line-height:1.6}
+.mvi-holidays-detail[hidden]{display:none!important}
+.mvi-holidays-detail-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.mvi-holidays-detail-list strong{color:var(--text-primary);font-weight:600}
+@media(max-width:760px){.mvi-holidays-row{gap:4px 8px}.mvi-holidays-toggle{min-height:32px;display:inline-flex;align-items:center}}
 .mvi-cards-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:0 0 16px}
 .mvi-card{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:9px 11px;border-radius:var(--r-lg);border:1px solid var(--border-default);background:var(--bg-subtle);text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s;min-width:0}
 .mvi-card--up{background:var(--up-soft);border-color:rgba(220,38,38,.18)}

@@ -401,19 +401,44 @@ async function recordResolutionFailure(error, context = {}) {
   });
 }
 
+function reconcileSummaryWithSlotState(summary, slotStatus, nextAttemptAt) {
+  const clean = sanitizeJobError(summary || '', 4000);
+  const status = String(slotStatus || '').trim();
+  if (!status) return clean;
+  const staleRetryPattern = /将在\s*\d+\s*分钟后自动重试[。.]?/;
+  if (status === 'blocked' && !nextAttemptAt) {
+    if (staleRetryPattern.test(clean)) {
+      return clean.replace(staleRetryPattern, '当前任务已暂停（阻塞），不再自动重试，等待人工处理或条件恢复。');
+    }
+    return clean.includes('已暂停') || clean.includes('阻塞')
+      ? clean
+      : `${clean}（当前任务已暂停（阻塞），等待人工处理或条件恢复）`;
+  }
+  if (status === 'failed' && !nextAttemptAt && staleRetryPattern.test(clean)) {
+    return clean.replace(staleRetryPattern, '当前任务已最终失败，已停止自动重试。');
+  }
+  if (status === 'succeeded' && staleRetryPattern.test(clean)) {
+    return clean.replace(staleRetryPattern, '原任务当前已恢复成功，待证据核对或确认。');
+  }
+  return clean;
+}
+
 function sanitizeAlertRecord(alert) {
   if (!alert) return null;
+  const rawSummary = sanitizeJobError(alert.summary || '', 4000);
   const groupItems = Array.isArray(alert.group_items)
     ? alert.group_items.map(item => ({
       ...item,
       subject: sanitizeJobError(item.subject || '', 500),
-      summary: sanitizeJobError(item.summary || '', 4000),
+      summary: reconcileSummaryWithSlotState(item.summary || '', item.slotStatus || item.slot_status, item.slotNextAttemptAt || item.slot_next_attempt_at),
+      raw_summary: sanitizeJobError(item.summary || '', 4000),
     }))
     : alert.group_items;
   return {
     ...alert,
     subject: sanitizeJobError(alert.subject || '', 500),
-    summary: sanitizeJobError(alert.summary || '', 4000),
+    summary: reconcileSummaryWithSlotState(rawSummary, alert.slot_status, alert.slot_next_attempt_at),
+    raw_summary: rawSummary,
     last_send_error: alert.last_send_error ? sanitizeJobError(alert.last_send_error, 1000) : null,
     group_items: groupItems,
   };
@@ -866,6 +891,7 @@ module.exports = {
   reconcileRecoveredSourceAlerts, reconcileHistoricalAlerts, reconcilePartialDataAlerts, resolveWorkerOfflineAlert, notifyJobFailure, sendTestEmail, listAlerts, resendAlert, acknowledgeAlert,
   ACTIVE_ALERT_WHERE, parseAlertScope, allCircuitsClosed, verifyAlertScope, ALERT_EVIDENCE_POLICIES,
   classifyAlertDisposition, ALERT_DISPOSITION_LABELS, alertEvidencePolicy, RECOVERY_SEQUENCE_STATUSES,
+  reconcileSummaryWithSlotState, sanitizeAlertRecord,
 };
 
 // 告警服务挂载到数据集发布钩子：数据层不反向依赖本模块，加载时自动接线。

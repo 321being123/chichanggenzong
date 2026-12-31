@@ -1178,6 +1178,13 @@
       "note": "service_legacy 存量终态归位：按实际职责登记（0 SQL/0 联网/0 DOM，扫描器核验）"
     },
     {
+      "path": "server/services/circuitRecoveryProbe.js",
+      "role": "application",
+      "batch": 3,
+      "status": "registered",
+      "note": "过期临时熔断主动恢复探测编排（复用 externalCallGuard/externalApiConfig/lixingerOfficial，0 直连 SQL）"
+    },
+    {
       "path": "server/services/externalApiConfig.js",
       "role": "config",
       "batch": 3,
@@ -2250,6 +2257,7 @@
             "scripts": [
               "public/vendor/cunzaimarkdown/katex-mathml.iife.min.js",
               "public/vendor/cunzaimarkdown/reader.iife.min.js",
+              "public/shared/chart-annotations.js",
               "public/js/api/stock-analysis-api.js",
               "public/js/stock-analysis.js",
               "public/js/presenters/stock-analysis-presenter.js",

@@ -1138,6 +1138,8 @@ async function runDueSlots() {
   try {
     const { sendDueAlerts } = require('./jobAlertMailer');
     await sendDueAlerts(20).catch(error => console.warn('[job-alert] 到期告警投递失败:', error.message));
+    const { probeExpiredCircuits } = require('./circuitRecoveryProbe');
+    await probeExpiredCircuits().catch(error => console.warn('[circuit-probe] 过期熔断恢复探测失败:', error.message));
     await recoverExpiredSlots();
     await syncScheduleSlots().catch(error => {
       console.error('[job-slot] 同步计划槽位失败（继续派发已到期槽位）:', error && error.message ? error.message : String(error));

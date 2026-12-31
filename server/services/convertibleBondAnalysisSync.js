@@ -1688,7 +1688,9 @@ async function backfillUnderlyingStockMarket({ windowDays = 500, targetTradeDate
             let saved = { bars: 0 };
             for (const [code, rows] of bySource) {
               if (!source[code]) continue;
-              const part = await saveFullStockMarketPartition(client, instrumentMap, rows, [], source[code]);
+              const part = await saveFullStockMarketPartition(client, instrumentMap, rows, [], source[code], [], {
+                expectedStartDate: startDate, expectedEndDate: endDate, expectedTsCode: stock.canonical_code,
+              });
               saved = { bars: saved.bars + part.bars };
             }
             await txControl.commit(client);
@@ -1737,7 +1739,9 @@ async function backfillUnderlyingStockMarket({ windowDays = 500, targetTradeDate
           const sourceId = source[code];
           if (!sourceId) continue;
           const part = await saveFullStockMarketPartition(client, instrumentMap,
-            barsBySource.get(code) || [], valuationsBySource.get(code) || [], sourceId);
+            barsBySource.get(code) || [], valuationsBySource.get(code) || [], sourceId, [], {
+              expectedTradeDate: isoDate(tradeDate),
+            });
           saved.bars += part.bars;
           saved.valuations += part.valuations;
           for (const day of part.valuationDates || []) projectionValuationDates.add(day);
@@ -1784,7 +1788,9 @@ async function backfillUnderlyingStockMarket({ windowDays = 500, targetTradeDate
           await txControl.begin(client);
           for (const [code, rows] of barsBySource) {
             if (!source[code]) continue;
-            const part = await saveFullStockMarketPartition(client, instrumentMap, rows, [], source[code]);
+            const part = await saveFullStockMarketPartition(client, instrumentMap, rows, [], source[code], [], {
+              expectedStartDate: isoDate(recentDays[0]), expectedEndDate: isoDate(recentDays[recentDays.length - 1]), expectedTsCode: stock.canonical_code,
+            });
             repairedBars += part.bars;
           }
           await txControl.commit(client);

@@ -217,7 +217,7 @@ function renderHistoryChart(history) {
     if (!vals.length) continue;
     var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
     if (mn === mx) { mx += 1; mn = Math.max(0, mn - 1); }
-    else { var pad = (mx - mn) * 0.08; mn -= pad; mx += pad; }
+    else { var pad = (mx - mn) * 0.14; mn -= pad; mx += pad; }
     series.push({ cfg: BC_SERIES[s], field: field, mn: mn, mx: mx });
   }
   if (!series.length) { root.innerHTML = '<div class="bond-cycle-chart-empty">无有效数据</div>'; return; }
@@ -232,7 +232,8 @@ function renderHistoryChart(history) {
     svg.push('<line class="bc-grid" x1="' + L + '" y1="' + gy + '" x2="' + (W - R) + '" y2="' + gy + '"/>');
   }
 
-  // 每条序列：独立纵轴 + 曲线（轴色与线同色）
+  // 每条序列：独立纵轴 + 曲线（轴色与线同色）；标注统一收集后一次避让绘制（F-03）
+  var annotationSeries = [];
   for (var si = 0; si < series.length; si++) {
     var s = series[si], ax = bcAxisX(s.cfg.side), col = s.cfg.color, isLeft = (s.cfg.side[0] === 'L');
     svg.push('<line x1="' + ax + '" y1="' + T + '" x2="' + ax + '" y2="' + (T + plotH) + '" stroke="' + col + '" stroke-width="1.2"/>');
@@ -261,19 +262,12 @@ function renderHistoryChart(history) {
     }
     var d = bcSmoothPath(pts);
     svg.push('<path class="bc-line" data-style="stroke:' + col + '" d="' + d + '"/>');
-    if (window.ChartInteraction && ChartInteraction.findExtrema && ChartInteraction.renderSvgExtremaLabels) {
-      var bcExt = ChartInteraction.findExtrema(pts);
-      if (bcExt) {
-        var bcSuffix = s.cfg.key === 'percentile' ? '%' : (s.cfg.key === 'median_conversion_premium_pct' ? '%' : '');
-        var bcDigits = s.cfg.key === 'percentile' ? 1 : 2;
-        svg.push(ChartInteraction.renderSvgExtremaLabels(bcExt, { left: L, right: W - R, top: T, bottom: T + plotH }, {
-          colorMax: col,
-          colorMin: col,
-          digits: bcDigits,
-          suffix: bcSuffix
-        }));
-      }
-    }
+    var bcSuffix = s.cfg.key === 'percentile' ? '%' : (s.cfg.key === 'median_conversion_premium_pct' ? '%' : '');
+    var bcDigits = s.cfg.key === 'percentile' ? 1 : 2;
+    annotationSeries.push({ pts: pts, color: col, options: { digits: bcDigits, suffix: bcSuffix } });
+  }
+  if (annotationSeries.length && window.ChartInteraction && ChartInteraction.renderSvgExtremaLabels) {
+    svg.push(ChartInteraction.renderSvgExtremaLabels(annotationSeries, { left: L, right: W - R, top: T, bottom: T + plotH }, {}));
   }
 
   // 横轴时间标签

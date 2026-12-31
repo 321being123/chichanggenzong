@@ -91,6 +91,23 @@ function normalizeHkCalendarRow(row) {
 }
 
 function cnMarketFacts(date) {
+  const year = String(date || '').slice(0, 4);
+  const { loadHolidays } = require('../config/holidays');
+  const calendar = loadHolidays();
+  const hasYear = Boolean(calendar && calendar.years && Array.isArray(calendar.years[year]));
+  if (!hasYear) {
+    return {
+      market: 'CN',
+      businessDate: date,
+      status: 'unknown',
+      sessionType: null,
+      closeTime: null,
+      source: 'calendar_missing',
+      evidence: { calendar: 'local_cn_holidays', date, missingYear: year },
+      qualityStatus: 'unknown',
+      conflict: null,
+    };
+  }
   const isOpen = isCnTradingDate(date);
   return {
     market: 'CN',

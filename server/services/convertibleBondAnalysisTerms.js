@@ -1,14 +1,14 @@
 // 可转债条款/数值纯工具与常量（数据层可安全共用的纯函数子集）。
 // 拆自 convertibleBondAnalysisCore.js：不含任何 I/O。
+const { parseStrictFiniteNumber, strictYmd } = require('./tushareFormat');
 const BOND_PREFIX = /^(110|111|113|118|123|127|128)\d{3}$/;
 const CN_OFFSET_MS = 8 * 3600 * 1000;
 
 const STOCK_STATUS_FIELDS = 'ts_code,symbol,name,area,industry,market,exchange,list_date,list_status,delist_date';
 
 function finite(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+  // F-02：统一复用严格标量数值解析，拒绝 boolean/array/object/空串/纯空格（防 Number(true)=1、Number([500])=500）。
+  return parseStrictFiniteNumber(value);
 }
 
 function pricePairFromReason(reason) {
@@ -49,8 +49,8 @@ function isoDate(value) {
     const cn = new Date(value.getTime() + CN_OFFSET_MS);
     return `${cn.getUTCFullYear()}-${String(cn.getUTCMonth()+1).padStart(2,'0')}-${String(cn.getUTCDate()).padStart(2,'0')}`;
   }
-  const text = String(value || '').replace(/-/g, '').slice(0, 8);
-  return /^\d{8}$/.test(text) ? `${text.slice(0,4)}-${text.slice(4,6)}-${text.slice(6,8)}` : null;
+  const ymd = strictYmd(value, { allowIsoTimestamp: true });
+  return ymd ? `${ymd.slice(0,4)}-${ymd.slice(4,6)}-${ymd.slice(6,8)}` : null;
 }
 
 function normalizeBondCode(value) {

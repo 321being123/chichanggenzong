@@ -440,12 +440,15 @@ async function clearAccountQuarantineIfUnchanged({
     );
     // 对共享汇率表加 SHARE 表锁：既不阻塞其他只读查询，又能拦截并发新增（INSERT）/修改/删除汇率行
     await runner.query('LOCK TABLE market.fx_rates IN SHARE MODE');
+    // F-09：锁定 nav_snapshot 分区必须使用注册表登记作用域（GLOBAL），与读/校验严格一致。
     if (endDate) {
+      const { DATASET_PARTITION_REGISTRY } = require('../services/datasetPartitionRegistry');
+      const scopeKey = (DATASET_PARTITION_REGISTRY && DATASET_PARTITION_REGISTRY.nav_snapshot && DATASET_PARTITION_REGISTRY.nav_snapshot.scopeKey) || 'GLOBAL';
       await runner.query(
         `SELECT partition_key FROM ops.dataset_partitions
-          WHERE dataset_code = 'nav_snapshot' AND scope_key = '' AND partition_key = $1::date
+          WHERE dataset_code = 'nav_snapshot' AND scope_key = $2 AND partition_key = $1::date
           FOR SHARE`,
-        [endDate],
+        [endDate, scopeKey],
       );
     }
     // 3. 在锁内复核全量输入摘要，确保从比较开始至解除提交期间没有任何业务数据变更

@@ -9,10 +9,19 @@ function asDate(value) {
   return /^\d{8}$/.test(text) ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}` : null;
 }
 
+const STRICT_FINITE_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+// 严格标量数值解析（纯领域实现，拒绝 boolean/array/object/空串/纯空格/Infinity，防 true→1、[500]→500）。
 function finite(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+  if (value === null || value === undefined || typeof value === 'boolean' || Array.isArray(value)) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || !STRICT_FINITE_RE.test(trimmed)) return null;
+    const number = Number(trimmed);
+    return Number.isFinite(number) ? number : null;
+  }
+  return null;
 }
 
 function marketMultiple(value) {

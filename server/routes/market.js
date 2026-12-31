@@ -10,13 +10,13 @@ const { getCurrentMarketStates, getMarketState } = require('../services/marketSt
 router.get('/quote/:code', requireLogin, asyncHandler(async (req, res) => {
   const code = req.params.code.trim().toUpperCase().replace(/\s/g, '');
   if (!code) return res.json({ price: null });
-  res.json(await fetchQuoteByCode(code) || { price: null, code });
+  res.json(await fetchQuoteByCode(code, { caller: 'route:/api/quote' }) || { price: null, code });
 }));
 
 // 手动刷新行情：绕过腾讯行情缓存，A股/可转债/港股统一取最新报价，Tushare 日线仅作回退
 router.get('/quotes', requireLogin, asyncHandler(async (req, res) => {
   const codes = (req.query.codes || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
-  res.json(await fetchQuotesByCodes(codes, { force: true }));
+  res.json(await fetchQuotesByCodes(codes, { force: true, caller: 'route:/api/quotes' }));
 }));
 
 router.get('/market-state', requireLogin, asyncHandler(async (req, res) => {

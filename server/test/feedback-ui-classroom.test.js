@@ -48,9 +48,10 @@ test('feedback.css 使用全站 Design Tokens，不再残留旧版硬编码深�
 });
 
 test('悬浮入口 .fb-fab 与悬浮面板 .fb-float-panel 对齐全站浅色现代设计', () => {
+  const sharedCss = read('public/shared/style.css');
   const css = read('public/css/feedback.css');
-  const fabRule = css.match(/(?:^|\n)\.fb-fab\s*\{[^}]*\}/);
-  assert.ok(fabRule, '缺少 .fb-fab 规则');
+  const fabRule = sharedCss.match(/(?:^|\n)\.fb-fab\s*\{[^}]*\}/);
+  assert.ok(fabRule, 'public/shared/style.css 缺少 .fb-fab 规则');
   assert.ok(fabRule[0].includes('var(--bg-surface)'), '.fb-fab 应使用 --bg-surface');
   assert.ok(fabRule[0].includes('var(--primary-text)'), '.fb-fab 应使用 --primary-text');
   assert.ok(fabRule[0].includes('var(--shadow-sm)'), '.fb-fab 应使用 --shadow-sm');

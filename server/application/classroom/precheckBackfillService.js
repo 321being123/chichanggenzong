@@ -9,6 +9,7 @@ const marketDatasets = require('../../dataAccess/marketDatasets');
 const referenceDatasets = require('../../dataAccess/referenceDatasets');
 const pbProjectionSync = require('../../services/pbProjectionSync');
 const { marketMultiple } = require('../../domain/stockFacts');
+const { parseStrictFiniteNumber, parseStrictPositiveNumber, strictYmd } = require('../../services/tushareFormat');
 const rules = require('../../domain/classroomPrecheckRules');
 const {
   PRE_WINDOW_CALENDAR_BUFFER_YEARS,
@@ -139,43 +140,79 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
 
   await crRepo.withTransaction(async (client) => {
     const sources = await proj.sourceIds(client);
-    const barBatch = [];
+    const expectedCode = String(code || '').trim().toUpperCase();
+    const startYmd = strictYmd(startDate);
+    const endYmd = strictYmd(endDate);
+    const inScopeRow = (r) => {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+      if (r.ts_code !== undefined && r.ts_code !== null && String(r.ts_code).trim().toUpperCase() !== expectedCode) return null;
+      const ymd = strictYmd(r.trade_date);
+      if (!ymd || (startYmd && ymd < startYmd) || (endYmd && ymd > endYmd)) return null;
+      return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+    };
+    const dedupeByDateRejectConflict = (items, compareFields) => {
+      const kept = new Map();
+      const sigs = new Map();
+      const conflicted = new Set();
+      for (const item of items) {
+        const key = item.tradeDate;
+        if (!key || conflicted.has(key)) continue;
+        const sig = JSON.stringify(compareFields.map(f => item[f] == null ? null : item[f]));
+        if (!kept.has(key)) { kept.set(key, item); sigs.set(key, sig); }
+        else if (sigs.get(key) !== sig) { kept.delete(key); sigs.delete(key); conflicted.add(key); }
+      }
+      return [...kept.values()];
+    };
+    const rawBars = [];
     for (const r of dailyRows || []) {
-      const td = formatIsoTradeDate(r.trade_date);
-      if (!td || r.close == null || !(Number(r.close) > 0)) continue;
+      const td = inScopeRow(r);
+      const close = parseStrictPositiveNumber(r && r.close);
+      if (!td || close === null) continue;
       const sid = sources[r.source_code] || sources.tushare;
       if (!sid) continue;
-      barBatch.push({ instrumentId, tradeDate: td, sourceId: sid, close: Number(r.close) });
+      rawBars.push({ instrumentId, tradeDate: td, sourceId: sid, close });
     }
-    const factorBatch = [];
+    const barBatch = dedupeByDateRejectConflict(rawBars, ['close']);
+    const rawFactors = [];
     for (const r of factorRows || []) {
-      const td = formatIsoTradeDate(r.trade_date);
-      if (!td || r.adj_factor == null || !(Number(r.adj_factor) > 0)) continue;
+      const td = inScopeRow(r);
+      const adjFactor = parseStrictPositiveNumber(r && r.adj_factor);
+      if (!td || adjFactor === null) continue;
       const sid = sources[r.source_code] || sources.tushare;
       if (!sid) continue;
-      factorBatch.push({ instrumentId, tradeDate: td, sourceId: sid, adjFactor: Number(r.adj_factor) });
+      rawFactors.push({ instrumentId, tradeDate: td, sourceId: sid, adjFactor });
     }
-    const valBatch = [];
+    const factorBatch = dedupeByDateRejectConflict(rawFactors, ['adjFactor']);
+    const isMalformedNum = v => v !== null && v !== undefined && parseStrictFiniteNumber(v) === null;
+    const rawVals = [];
     for (const r of valRows || []) {
-      const td = formatIsoTradeDate(r.trade_date);
+      const td = inScopeRow(r);
       if (!td) continue;
+      if (isMalformedNum(r.pb) || isMalformedNum(r.total_mv)) continue;
       const sid = sources[r.source_code] || sources.tushare;
       if (!sid) continue;
-      valuationDates.push(td);
-      valBatch.push({
+      const dv = parseStrictFiniteNumber(r.dv_ttm);
+      const mv = parseStrictFiniteNumber(r.total_mv);
+      const circMv = parseStrictFiniteNumber(r.circ_mv);
+      if (mv !== null && mv <= 0) continue;
+      const item = {
         instrumentId,
         tradeDate: td,
         sourceId: sid,
         peStatic: marketMultiple(r.pe),
         peTtm: marketMultiple(r.pe_ttm),
         pb: marketMultiple(r.pb),
-        dividendYieldTtm: r.dv_ttm == null ? null : Number(r.dv_ttm) / 100,
-        totalMarketCap: r.total_mv == null ? null : Number(r.total_mv) * 10000,
-        circulatingMarketCap: r.circ_mv == null ? null : Number(r.circ_mv) * 10000,
+        dividendYieldTtm: dv === null ? null : dv / 100,
+        totalMarketCap: mv === null ? null : mv * 10000,
+        circulatingMarketCap: circMv === null ? null : circMv * 10000,
         freeFloatMarketCap: null,
         currencyCode: 'CNY',
-      });
+      };
+      if ([item.peStatic, item.peTtm, item.pb, item.dividendYieldTtm, item.totalMarketCap, item.circulatingMarketCap].every(v => v === null)) continue;
+      rawVals.push(item);
     }
+    const valBatch = dedupeByDateRejectConflict(rawVals, ['peStatic', 'peTtm', 'pb', 'dividendYieldTtm', 'totalMarketCap', 'circulatingMarketCap']);
+    for (const item of valBatch) valuationDates.push(item.tradeDate);
     const suspMapByDate = new Map();
     for (const r of suspRows || []) {
       const td = formatIsoTradeDate(r.trade_date);

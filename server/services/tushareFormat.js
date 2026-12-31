@@ -287,18 +287,99 @@ function canonicalScalar(value) {
   return `s:${String(value).trim()}`;
 }
 
+// 按全部 25 个已登记 Tushare 接口的合法多行语义生成业务唯一键（F-01）。
+// - 行情/日估值/复权因子：(ts_code, trade_date)
+// - top10_cb_holders：同一报告期允许 10 名不同持有人，键含 holder_rank
+// - cb_price_chg：同一转债允许多次调价，键含 change_date / ann_date / publish_date
+// - 三表/财务指标/预告/分红/指数成分：纳入各自合法多行区分列
+// - 若调用方仅请求无身份列的极简投影（如 fields='close'），返回空串代表跳过键去重
 function tushareRowKey(apiName, obj) {
-  const code = String(obj && obj.ts_code || '').trim().toUpperCase();
-  if (apiName === 'trade_cal') {
-    const ex = String(obj && obj.exchange || '').trim().toUpperCase();
-    return `${ex}|${strictYmd(obj && obj.cal_date) || ''}`;
+  const txt = v => (v === null || v === undefined ? '' : String(v).trim().toUpperCase());
+  const ymd = v => strictYmd(v) || '';
+  const code = txt(obj && obj.ts_code);
+  switch (apiName) {
+    case 'trade_cal': {
+      const cal = ymd(obj && obj.cal_date);
+      return cal ? `${txt(obj && obj.exchange)}|${cal}` : '';
+    }
+    case 'stock_basic':
+    case 'cb_basic':
+      return code;
+    case 'daily':
+    case 'daily_basic':
+    case 'adj_factor':
+    case 'index_daily':
+    case 'cb_daily': {
+      const td = ymd(obj && obj.trade_date);
+      return code && td ? `${code}|${td}` : '';
+    }
+    case 'rt_min': {
+      if (!code) return '';
+      const dt = obj && obj.time != null ? strictDateTime(obj.time) : null;
+      return dt ? `${code}|${dt.key}` : code;
+    }
+    case 'income':
+    case 'income_vip':
+    case 'balancesheet':
+    case 'balancesheet_vip':
+    case 'cashflow':
+    case 'cashflow_vip': {
+      const end = ymd(obj && obj.end_date);
+      if (!code && !end) return '';
+      return [code, end, ymd(obj && obj.ann_date), txt(obj && obj.report_type), txt(obj && obj.comp_type), txt(obj && obj.update_flag)].join('|');
+    }
+    case 'fina_indicator':
+    case 'fina_indicator_vip': {
+      const end = ymd(obj && obj.end_date);
+      if (!code && !end) return '';
+      return [code, end, ymd(obj && obj.ann_date), txt(obj && obj.update_flag)].join('|');
+    }
+    case 'forecast': {
+      const end = ymd(obj && obj.end_date);
+      if (!code && !end) return '';
+      return [code, end, ymd(obj && obj.ann_date), txt(obj && obj.type)].join('|');
+    }
+    case 'dividend': {
+      const end = ymd(obj && obj.end_date);
+      const ann = ymd(obj && obj.ann_date);
+      if (!code && !end && !ann) return '';
+      return [code, end, ann, ymd(obj && obj.ex_date), txt(obj && obj.div_proc), ymd(obj && obj.record_date)].join('|');
+    }
+    case 'new_share': {
+      const ipo = ymd(obj && obj.ipo_date);
+      return code && ipo ? `${code}|${ipo}` : code;
+    }
+    case 'cb_issue': {
+      const ann = ymd(obj && obj.ann_date);
+      return code ? (ann ? `${code}|${ann}` : code) : '';
+    }
+    case 'cb_price_chg': {
+      if (!code) return '';
+      const chg = ymd(obj && obj.change_date);
+      const ann = ymd(obj && obj.ann_date);
+      const pub = ymd(obj && obj.publish_date);
+      return chg || ann || pub ? [code, chg, ann, pub].join('|') : '';
+    }
+    case 'index_member_all': {
+      const l1 = txt(obj && obj.l1_code);
+      if (!l1 && !code) return '';
+      return [l1, txt(obj && obj.l2_code), txt(obj && obj.l3_code), code, ymd(obj && obj.in_date), ymd(obj && obj.out_date), txt(obj && obj.is_new)].join('|');
+    }
+    case 'top10_cb_holders': {
+      const end = ymd(obj && obj.end_date);
+      const rank = parseStrictFiniteNumber(obj && obj.holder_rank);
+      if (!code && rank === null) return '';
+      return [code, end, rank === null ? '' : String(rank)].join('|');
+    }
+    case 'pledge_stat': {
+      const end = ymd(obj && obj.end_date);
+      return code && end ? `${code}|${end}` : code;
+    }
+    default: {
+      const td = ymd(obj && obj.trade_date) || ymd(obj && obj.end_date) || ymd(obj && obj.ann_date) || ymd(obj && obj.ipo_date);
+      return code && td ? `${code}|${td}` : code;
+    }
   }
-  if (apiName === 'rt_min') {
-    const dt = obj && obj.time != null ? strictDateTime(obj.time) : null;
-    return dt ? `${code}|${dt.key}` : code;
-  }
-  const td = strictYmd(obj && obj.trade_date) || strictYmd(obj && obj.end_date) || strictYmd(obj && obj.ann_date) || strictYmd(obj && obj.ipo_date) || '';
-  return td ? `${code}|${td}` : code;
 }
 
 function tushareRowSignature(obj, ignoredKeys = new Set(['source_code', 'ingested_at'])) {
@@ -317,6 +398,7 @@ function filterValidTushareRows(apiName, rows, params = null, options = {}) {
   const reqTd = params && params.trade_date ? strictYmd(params.trade_date) : null;
   const keptByKey = new Map();
   const sigByKey = new Map();
+  const unkeyedRows = [];
   const conflictedKeys = new Set();
   let rejectedCount = 0;
 
@@ -335,7 +417,11 @@ function filterValidTushareRows(apiName, rows, params = null, options = {}) {
     }
     if (!valid) { rejectedCount += 1; continue; }
     const key = tushareRowKey(apiName, row);
-    if (!key) { rejectedCount += 1; continue; }
+    if (!key) {
+      // 调用方仅查询无身份列的极简投影（如 fields='close' 的认证证据探测），保留合法行但不参与跨行键冲突判定。
+      unkeyedRows.push(row);
+      continue;
+    }
     if (conflictedKeys.has(key)) { rejectedCount += 1; continue; }
     const sig = tushareRowSignature(row);
     if (!keptByKey.has(key)) {
@@ -350,7 +436,7 @@ function filterValidTushareRows(apiName, rows, params = null, options = {}) {
       rejectedCount += 1;
     }
   }
-  return { rows: [...keptByKey.values()], rejectedCount, conflictedKeys: [...conflictedKeys] };
+  return { rows: [...keptByKey.values(), ...unkeyedRows], rejectedCount, conflictedKeys: [...conflictedKeys] };
 }
 
 function validateTusharePayload(apiName, data, params = null) {

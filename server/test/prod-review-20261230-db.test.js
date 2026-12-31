@@ -1050,6 +1050,219 @@ async function cleanup() {
       }
     });
 
+    await test('F-01/F-02 R8 回归：合法多行转债语义（10名持有人/多次调价正反序）、历史区间补采与课堂写库全防线', async () => {
+      const { validateTusharePayload, filterValidTushareRows, tsRows } = require('../services/tushareFormat');
+      const { marketMultiple } = require('../domain/stockFacts');
+      assert.strictEqual(marketMultiple(true), null, 'stockFacts.marketMultiple 必须拒绝 boolean true');
+      assert.strictEqual(marketMultiple([500]), null, 'stockFacts.marketMultiple 必须拒绝数组 [500]');
+      assert.strictEqual(marketMultiple('   '), null, 'stockFacts.marketMultiple 必须拒绝纯空格');
+      assert.strictEqual(marketMultiple(2.5), 2.5);
+
+      // 1) top10_cb_holders：10 名不同持有人正反序均保留 10 条；同名次冲突双丢
+      const holderFields = ['ts_code', 'end_date', 'holder_rank', 'holder_name', 'hold_amount', 'hold_ratio'];
+      const holderItems = Array.from({ length: 10 }, (_, i) => ['113001.SH', '20260930', i + 1, `持有人${i + 1}`, 1000 - i * 10, 5 - i * 0.1]);
+      for (const list of [holderItems, [...holderItems].reverse()]) {
+        const data = { fields: holderFields, items: list };
+        assert.strictEqual(validateTusharePayload('top10_cb_holders', data, { ts_code: '113001.SH' }).ok, true);
+        assert.strictEqual(filterValidTushareRows('top10_cb_holders', tsRows(data), { ts_code: '113001.SH' }).rows.length, 10);
+      }
+      const conflictHolders = [
+        ['113001.SH', '20260930', 1, '持有人甲', 1000, 5],
+        ['113001.SH', '20260930', 1, '持有人乙', 900, 4.5],
+        ['113001.SH', '20260930', 2, '持有人2', 800, 4],
+      ];
+      assert.deepStrictEqual(
+        filterValidTushareRows('top10_cb_holders', tsRows({ fields: holderFields, items: conflictHolders }), { ts_code: '113001.SH' }).rows.map(r => r.holder_rank),
+        [2],
+        'top10_cb_holders 同报告期同名次冲突必须双丢，仅保留无冲突名次'
+      );
+
+      // 2) cb_price_chg：同转债 2 个不同 change_date 正反序均保留 2 条
+      const chgFields = ['ts_code', 'change_date', 'convert_price_initial', 'convertprice_aft'];
+      const chgItems = [
+        ['113001.SH', '20250601', 10.0, 9.5],
+        ['113001.SH', '20260601', 10.0, 8.8],
+      ];
+      for (const list of [chgItems, [...chgItems].reverse()]) {
+        const data = { fields: chgFields, items: list };
+        assert.strictEqual(validateTusharePayload('cb_price_chg', data, { ts_code: '113001.SH' }).ok, true);
+        assert.strictEqual(filterValidTushareRows('cb_price_chg', tsRows(data), { ts_code: '113001.SH' }).rows.length, 2);
+      }
+
+      // 3) 历史区间读取：readStockDailySeries / readAdjustmentFactorSeries / readStockValuationHistory
+      const origRequest = https.request;
+      const origTsToken = process.env.TUSHARE_TOKEN;
+      process.env.TUSHARE_TOKEN = TS_TOKEN;
+      const extApiCfg = require('../services/externalApiConfig');
+      const origGetRuntime = extApiCfg.getProviderRuntime;
+      extApiCfg.getProviderRuntime = async () => ({ provider: 'tushare', primary: TS_TOKEN, backup: '', mode: 'primary' });
+      const stubHttps = (payload) => {
+        https.request = (url, opts, cb) => {
+          const req = new EventEmitter();
+          req.write = () => {}; req.destroy = () => {};
+          req.end = () => {
+            const res = new EventEmitter();
+            res.statusCode = 200; res.setEncoding = () => {};
+            cb(res);
+            process.nextTick(() => { res.emit('data', JSON.stringify(payload)); res.emit('end'); });
+          };
+          return req;
+        };
+      };
+      const adapterMod = require('../dataAccess/adapters/lixingerDatasetAdapter');
+      const origDaily = adapterMod.resolveStockDaily;
+      const origProfile = adapterMod.resolveCnCompanyProfiles;
+      const origValSeries = adapterMod.resolveValuationSeriesDetailed;
+      adapterMod.resolveStockDaily = async () => [];
+      adapterMod.resolveCnCompanyProfiles = async () => [];
+      adapterMod.resolveValuationSeriesDetailed = async () => ({
+        rows: [], planned: 1, succeeded: 1, failed: 0, notAttempted: 0, emptyBatches: 1, complete: true, failures: [], scope: { kind: 'series' },
+      });
+      const md = require('../dataAccess/marketDatasets');
+      const startDate = '2026-12-28';
+      const endDate = '2026-12-31';
+      try {
+        for (const conflictPair of [[13, 42], [42, 13]]) {
+          stubHttps({
+            code: 0, msg: '',
+            data: {
+              fields: ['ts_code', 'trade_date', 'open', 'high', 'low', 'close', 'vol', 'amount'],
+              items: [
+                ['600519.SH', '20261228', 10, 10, 10, 10, 100, 1000], // 合格
+                ['600519.SH', '20180102', 12, 12, 12, 12, 100, 1000], // 越界错日
+                ['000001.SZ', '20261229', 11, 11, 11, 11, 100, 1000], // 错股
+                ['600519.SH', '20261230', 13, 13, 13, conflictPair[0], 100, 1000], // 冲突 1
+                ['600519.SH', '20261230', 13, 13, 13, conflictPair[1], 100, 1000], // 冲突 2
+                ['600519.SH', '20261231', 10, 10, 10, true, 100, 1000], // 异常类型
+              ],
+            },
+          });
+          const histBars = await md.readStockDailySeries({ tsCode: '600519.SH', startDate, endDate, market: 'cn' });
+          assert.deepStrictEqual(histBars.map(r => [r.trade_date, r.close]), [['20261228', 10]], `readStockDailySeries 冲突顺序 ${conflictPair.join('->')} 必须仅保留合格行`);
+
+          stubHttps({
+            code: 0, msg: '',
+            data: {
+              fields: ['ts_code', 'trade_date', 'adj_factor'],
+              items: [
+                ['600519.SH', '20261228', 1.5],
+                ['600519.SH', '20180102', 9.9],
+                ['000001.SZ', '20261229', 2.2],
+                ['600519.SH', '20261230', conflictPair[0]],
+                ['600519.SH', '20261230', conflictPair[1]],
+                ['600519.SH', '20261231', true],
+              ],
+            },
+          });
+          const histFactors = await md.readAdjustmentFactorSeries({ tsCode: '600519.SH', startDate, endDate });
+          assert.deepStrictEqual(histFactors.map(r => [r.trade_date, r.adj_factor]), [['20261228', 1.5]], `readAdjustmentFactorSeries 冲突顺序 ${conflictPair.join('->')} 必须仅保留合格行`);
+
+          stubHttps({
+            code: 0, msg: '',
+            data: {
+              fields: ['ts_code', 'trade_date', 'pe', 'pe_ttm', 'pb', 'dv_ttm', 'total_mv', 'circ_mv'],
+              items: [
+                ['600519.SH', '20261228', 20, 20, 2, 3, 300, 300],
+                ['600519.SH', '20180102', 20, 20, 8, 3, 300, 300],
+                ['000001.SZ', '20261229', 20, 20, 1, 3, 300, 300],
+                ['600519.SH', '20261230', 20, 20, conflictPair[0], 3, 300, 300],
+                ['600519.SH', '20261230', 20, 20, conflictPair[1], 3, 300, 300],
+                ['600519.SH', '20261231', 20, 20, true, 3, [500], 500],
+              ],
+            },
+          });
+          const histVals = await md.readStockValuationHistory({ tsCode: '600519.SH', startDate, endDate });
+          assert.deepStrictEqual(histVals.map(r => [r.trade_date, r.pb, r.total_mv]), [['20261228', 2, 300]], `readStockValuationHistory 冲突顺序 ${conflictPair.join('->')} 必须仅保留合格行`);
+        }
+
+        // 4) 模拟课堂补采写入层防线（直接注入毒数据验证纵深防御）
+        const { createPrecheckBackfillService } = require('../application/classroom/precheckBackfillService');
+        const captured = { bars: null, factors: null, vals: null };
+        const fakeSvc = createPrecheckBackfillService({});
+        await fakeSvc.backfillSingleStock({
+          inst: { canonical_code: '600519.SH', instrument_id: 999999 },
+          startDate, endDate,
+          deps: {
+            marketDatasets: {
+              readStockDailySeries: async () => [
+                { ts_code: '600519.SH', trade_date: '20261228', close: 10, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20180102', close: 12, source_code: 'tushare' },
+                { ts_code: '000001.SZ', trade_date: '20261229', close: 11, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', close: 13, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', close: 42, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261231', close: true, source_code: 'tushare' },
+              ],
+              readAdjustmentFactorSeries: async () => [
+                { ts_code: '600519.SH', trade_date: '20261228', adj_factor: 1.5, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261231', adj_factor: true, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', adj_factor: 2, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', adj_factor: 3, source_code: 'tushare' },
+              ],
+              readStockValuationHistory: async () => [
+                { ts_code: '600519.SH', trade_date: '20261228', pb: 2, total_mv: 300, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261229', pb: true, total_mv: [500], source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', pb: 13, total_mv: 300, source_code: 'tushare' },
+                { ts_code: '600519.SH', trade_date: '20261230', pb: 42, total_mv: 300, source_code: 'tushare' },
+              ],
+            },
+            referenceDatasets: { readSuspensions: async () => [] },
+            stockProjection: {
+              sourceIds: async () => ({ tushare: 1 }),
+              upsertDailyBarsBatch: async (b) => { captured.bars = b; return b.length; },
+              upsertAdjustmentFactorsBatch: async (b) => { captured.factors = b; return b.length; },
+              upsertDailyValuationsBatch: async (b) => { captured.vals = b; return b.length; },
+            },
+            repo: { withTransaction: async (fn) => fn({}) },
+            pbProjectionSync: null,
+          },
+        });
+        assert.deepStrictEqual(captured.bars.map(b => [b.tradeDate, b.close]), [['2026-12-28', 10]], '课堂补采 barBatch 必须剔除错日/错股/冲突/异常类型');
+        assert.deepStrictEqual(captured.factors.map(f => [f.tradeDate, f.adjFactor]), [['2026-12-28', 1.5]], '课堂补采 factorBatch 必须剔除冲突与 true');
+        assert.deepStrictEqual(captured.vals.map(v => [v.tradeDate, v.pb, v.totalMarketCap]), [['2026-12-28', 2, 3000000]], '课堂补采 valBatch 必须剔除 pb=true / total_mv=[500] / 冲突');
+
+        // 5) saveFullStockMarketPartition 范围与代码守卫（隔离事务回滚验证）
+        const store = require('../services/convertibleBondAnalysisStore');
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const srcId = (await client.query(`SELECT source_id FROM ops.data_sources WHERE source_code='tushare' LIMIT 1`)).rows[0].source_id;
+          const idA = (await client.query(`INSERT INTO core.instruments(canonical_code, name, asset_class, market, exchange_code, currency_code, status) VALUES ('990021.SH', 'R8A', 'stock', 'CN', 'SSE', 'CNY', 'listed') ON CONFLICT (canonical_code) DO UPDATE SET name=EXCLUDED.name RETURNING instrument_id`)).rows[0].instrument_id;
+          const idB = (await client.query(`INSERT INTO core.instruments(canonical_code, name, asset_class, market, exchange_code, currency_code, status) VALUES ('990022.SZ', 'R8B', 'stock', 'CN', 'SZSE', 'CNY', 'listed') ON CONFLICT (canonical_code) DO UPDATE SET name=EXCLUDED.name RETURNING instrument_id`)).rows[0].instrument_id;
+          const imap = new Map([['990021.SH', idA], ['990022.SZ', idB]]);
+          await store.saveFullStockMarketPartition(
+            client, imap,
+            [
+              { ts_code: '990021.SH', trade_date: '20261228', close: 10 },
+              { ts_code: '990021.SH', trade_date: '20180102', close: 12 },
+              { ts_code: '990022.SZ', trade_date: '20261229', close: 11 },
+            ],
+            [], srcId,
+            [
+              { ts_code: '990021.SH', trade_date: '20261228', adj_factor: 1.5 },
+              { ts_code: '990021.SH', trade_date: '20261229', adj_factor: true },
+            ],
+            { expectedStartDate: startDate, expectedEndDate: endDate, expectedTsCode: '990021.SH' }
+          );
+          const dbBars = await client.query(`SELECT instrument_id, trade_date::text AS td, close::float AS close FROM market.daily_bars WHERE instrument_id = ANY($1::bigint[]) AND source_id=$2`, [[idA, idB], srcId]);
+          assert.deepStrictEqual(dbBars.rows.map(r => [String(r.instrument_id), r.td, r.close]), [[String(idA), '2026-12-28', 10]]);
+          const dbFactors = await client.query(`SELECT instrument_id, trade_date::text AS td, adj_factor::float AS af FROM market.adjustment_factors WHERE instrument_id = ANY($1::bigint[]) AND source_id=$2`, [[idA, idB], srcId]);
+          assert.deepStrictEqual(dbFactors.rows.map(r => [String(r.instrument_id), r.td, r.af]), [[String(idA), '2026-12-28', 1.5]]);
+          await client.query('ROLLBACK');
+        } finally {
+          await client.query('ROLLBACK').catch(() => {});
+          client.release();
+        }
+      } finally {
+        adapterMod.resolveStockDaily = origDaily;
+        adapterMod.resolveCnCompanyProfiles = origProfile;
+        adapterMod.resolveValuationSeriesDetailed = origValSeries;
+        https.request = origRequest;
+        extApiCfg.getProviderRuntime = origGetRuntime;
+        if (origTsToken === undefined) delete process.env.TUSHARE_TOKEN;
+        else process.env.TUSHARE_TOKEN = origTsToken;
+      }
+    });
+
     await test('F-05 DB：ensureTsDaily 混合批次仅写入匹配目标交易日的行情，错日 2018-01-02 不入库不返回', async () => {
       const { tsDateStr } = require('../services/tushareFormat');
       const todayYmd = tsDateStr(new Date());

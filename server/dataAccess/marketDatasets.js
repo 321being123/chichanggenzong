@@ -630,23 +630,38 @@ async function readStockDailySeries({ tsCode, startDate, endDate, market = 'cn' 
     // 拿它当收盘价会直接算错历史资产，因此没有 day 时保持缺口，绝不退而求其次。
     const dayRows = node && node.day;
     if (!Array.isArray(dayRows)) return [];
-    return dayRows.map(item => ({
-      ts_code: tsCode,
-      trade_date: String(normDate(item && item[0]) || '').replace(/-/g, ''),
-      close: parseFloat(item && item[2]),
-      source_code: 'tencent_day',
-      price_adjust: 'none',
-    })).filter(row => row.trade_date && row.close > 0);
+    const startYmd = strictYmd(startDate);
+    const endYmd = strictYmd(endDate);
+    const kept = new Map();
+    const conflicted = new Set();
+    for (const item of dayRows) {
+      const td = strictYmd(item && item[0]);
+      const close = parseStrictFiniteNumber(item && item[2]);
+      if (!td || close === null || close <= 0) continue;
+      if ((startYmd && td < startYmd) || (endYmd && td > endYmd)) continue;
+      if (conflicted.has(td)) continue;
+      if (!kept.has(td)) kept.set(td, { ts_code: tsCode, trade_date: td, close, source_code: 'tencent_day', price_adjust: 'none' });
+      else if (kept.get(td).close !== close) { kept.delete(td); conflicted.add(td); }
+    }
+    return [...kept.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, row]) => row);
   }
+  const startYmd = strictYmd(startDate);
+  const endYmd = strictYmd(endDate);
   const rawRows = [];
   for (const [segStart, segEnd] of tushareRangeChunks(startDate, endDate)) {
-    const data = await tushareQuery('daily', {
-      ts_code: tsCode, start_date: segStart, end_date: segEnd,
-    }, 'ts_code,trade_date,open,high,low,close,vol,amount', { allowEmpty: true });
+    const reqParams = { ts_code: tsCode, start_date: segStart, end_date: segEnd };
+    const data = await tushareQuery('daily', reqParams, 'ts_code,trade_date,open,high,low,close,vol,amount', { allowEmpty: true });
     rawRows.push(...tsRows(data));
   }
-  // Tushare `daily` 本身是不复权口径。
-  return dedupeByTradeDate(rawRows).map(row => ({ ...row, source_code: 'tushare', price_adjust: 'none' }));
+  // Tushare `daily` 本身是不复权口径；严格逐行过滤证券归属、请求区间、正价格与跨段同日冲突（F-01）。
+  const filtered = filterValidTushareRows('daily', rawRows, {
+    ts_code: tsCode,
+    ...(startYmd ? { start_date: startYmd } : {}),
+    ...(endYmd ? { end_date: endYmd } : {}),
+  });
+  return filtered.rows
+    .sort((a, b) => (String(a.trade_date) < String(b.trade_date) ? -1 : String(a.trade_date) > String(b.trade_date) ? 1 : 0))
+    .map(row => ({ ...row, source_code: 'tushare', price_adjust: 'none' }));
 }
 
 // 单只前复权日线：官方 candlestick type=forward，仅用于港股复权因子派生。
@@ -681,22 +696,33 @@ async function readStockDailyBatch({ tsCodes, tradeDate } = {}) {
 }
 
 // 严格校验并去重备源估值行（F-02）：
-// - 拒绝错日、缺日与异常标量类型（pb=true、total_mv=[500] 等不得被 Number() 转成虚假估值）；
+// - 拒绝错股、错日/越界、缺日与异常标量类型（pb=true、total_mv=[500] 等不得被 Number() 转成虚假估值）；
 // - 同证券同日同值幂等去重，异值冲突全部丢弃，严禁依赖返回顺序选胜者。
-function sanitizeBackupValuationRows(rawRows, targetYmd) {
+function sanitizeBackupValuationRows(rawRows, targetYmdOrScope) {
+  const scope = typeof targetYmdOrScope === 'object' && targetYmdOrScope !== null
+    ? targetYmdOrScope
+    : { targetYmd: targetYmdOrScope };
+  const expectedCode = scope.expectedTsCode ? String(scope.expectedTsCode).trim().toUpperCase() : null;
+  const targetYmd = scope.targetYmd ? strictYmd(scope.targetYmd) : null;
+  const startYmd = scope.startYmd ? strictYmd(scope.startYmd) : null;
+  const endYmd = scope.endYmd ? strictYmd(scope.endYmd) : null;
   const fields = ['pe', 'pe_ttm', 'pb', 'dv_ttm', 'total_mv', 'circ_mv'];
   const kept = new Map();
   const sigs = new Map();
   const conflicted = new Set();
   for (const row of rawRows || []) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-    const tsCode = typeof row.ts_code === 'string' ? row.ts_code.trim() : '';
+    const tsCode = typeof row.ts_code === 'string' ? row.ts_code.trim().toUpperCase() : '';
     if (!tsCode) continue;
+    if (expectedCode && tsCode !== expectedCode) continue;
     const rowYmd = strictYmd(row.trade_date);
-    if (!rowYmd || rowYmd !== targetYmd) continue;
+    if (!rowYmd) continue;
+    if (targetYmd && rowYmd !== targetYmd) continue;
+    if (startYmd && rowYmd < startYmd) continue;
+    if (endYmd && rowYmd > endYmd) continue;
     const isMalformed = value => value !== null && value !== undefined && parseStrictFiniteNumber(value) === null;
     if (isMalformed(row.pb) || isMalformed(row.total_mv)) continue;
-    const clean = { ...row, ts_code: tsCode, trade_date: rowYmd };
+    const clean = { ...row, ts_code: row.ts_code.trim(), trade_date: rowYmd };
     for (const f of fields) {
       clean[f] = row[f] === null || row[f] === undefined ? null : parseStrictFiniteNumber(row[f]);
     }
@@ -714,7 +740,7 @@ function sanitizeBackupValuationRows(rawRows, targetYmd) {
       conflicted.add(key);
     }
   }
-  return [...kept.values()];
+  return [...kept.values()].sort((a, b) => (a.trade_date < b.trade_date ? -1 : a.trade_date > b.trade_date ? 1 : 0));
 }
 
 // 全市场估值（某交易日）：官方逐批（一次 100 只）优先，官方没覆盖的代码由 Tushare daily_basic 补。
@@ -853,6 +879,8 @@ async function readStockValuationSeriesDetailed({ codes = [], startDate, endDate
 
 // 复权因子（按代码区间）：官方无因子接口，复权仍以本来源计算（长区间按 ≤8 年分段防截断）。
 async function readAdjustmentFactorSeries({ tsCode, startDate, endDate, fields = 'ts_code,trade_date,adj_factor' } = {}) {
+  const startYmd = strictYmd(startDate);
+  const endYmd = strictYmd(endDate);
   const rawRows = [];
   for (const [segStart, segEnd] of tushareRangeChunks(startDate, endDate)) {
     const data = await tushareQuery('adj_factor', {
@@ -862,7 +890,14 @@ async function readAdjustmentFactorSeries({ tsCode, startDate, endDate, fields =
     }, fields, { allowEmpty: true });
     rawRows.push(...tsRows(data));
   }
-  return dedupeByTradeDate(rawRows).map(row => ({ ...row, source_code: 'tushare' }));
+  const filtered = filterValidTushareRows('adj_factor', rawRows, {
+    ts_code: tsCode,
+    ...(startYmd ? { start_date: startYmd } : {}),
+    ...(endYmd ? { end_date: endYmd } : {}),
+  });
+  return filtered.rows
+    .sort((a, b) => (String(a.trade_date) < String(b.trade_date) ? -1 : String(a.trade_date) > String(b.trade_date) ? 1 : 0))
+    .map(row => ({ ...row, source_code: 'tushare' }));
 }
 
 // 估值历史（按代码区间）：单只证券的每日估值，用于分析页与异常修复。// 官方按 (证券, 日期区间) 整段取数；官方覆盖到的日期，六项估值一律取官方数值（不是只换标签），
@@ -919,7 +954,11 @@ async function readStockValuationHistory({ tsCode, startDate, endDate, fields = 
       const data = await tushareQuery('daily_basic', { ts_code: tsCode, start_date: segStart, end_date: segEnd }, fields, { allowEmpty: true });
       rawSkeleton.push(...tsRows(data));
     }
-    skeleton = dedupeByTradeDate(rawSkeleton);
+    skeleton = sanitizeBackupValuationRows(rawSkeleton, {
+      expectedTsCode: tsCode,
+      startYmd: strictYmd(from),
+      endYmd: strictYmd(to),
+    });
   } catch (error) {
     if (isAbort(error)) throw error;
     backupUnavailable = true;
@@ -941,7 +980,7 @@ async function readStockValuationHistory({ tsCode, startDate, endDate, fields = 
       if (value === null || value === undefined) {
         // 官方这一天该项为空（如未披露年报算不出静态市盈率）：保留备源数值，
         // 但把字段记进 carried_fields，页面上不会出现「数值来自备源、标签写着官方」而无人知情。
-        if (Number.isFinite(Number(row[field])) && row[field] !== null && row[field] !== '') carried.push(field);
+        if (parseStrictFiniteNumber(row[field]) !== null) carried.push(field);
         continue;
       }
       merged[field] = value;

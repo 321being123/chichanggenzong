@@ -1011,12 +1011,22 @@ function dedupePartitionRows(rows, keyFn, compareFields) {
 
 async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, valuationRows, sourceId, adjustmentRows = [], options = {}) {
   const expectedTradeDate = options && options.expectedTradeDate ? isoDate(options.expectedTradeDate) : null;
+  const expectedStartDate = options && options.expectedStartDate ? isoDate(options.expectedStartDate) : null;
+  const expectedEndDate = options && options.expectedEndDate ? isoDate(options.expectedEndDate) : null;
+  const expectedTsCode = options && options.expectedTsCode ? String(options.expectedTsCode).trim().toUpperCase() : null;
+  const matchesScope = (row, tradeDate) => {
+    if (!tradeDate) return false;
+    if (expectedTsCode && String(row && row.ts_code || '').trim().toUpperCase() !== expectedTsCode) return false;
+    if (expectedTradeDate && tradeDate !== expectedTradeDate) return false;
+    if (expectedStartDate && tradeDate < expectedStartDate) return false;
+    if (expectedEndDate && tradeDate > expectedEndDate) return false;
+    return true;
+  };
   const rawBars = (dailyRows || []).map(row => {
     const instrumentId = instrumentMap.get(row.ts_code);
     const tradeDate = isoDate(row.trade_date);
     const close = parseStrictPositiveNumber(row.close);
-    if (!instrumentId || !tradeDate || close == null) return null;
-    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    if (!instrumentId || !matchesScope(row, tradeDate) || close == null) return null;
     return {
       instrument_id: instrumentId, trade_date: tradeDate,
       open: finite(row.open), high: finite(row.high), low: finite(row.low), close,
@@ -1038,12 +1048,12 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
   const rawValuations = (valuationRows || []).map(row => {
     const instrumentId = instrumentMap.get(row.ts_code);
     const tradeDate = isoDate(row.trade_date);
-    if (!instrumentId || !tradeDate) return null;
-    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    if (!instrumentId || !matchesScope(row, tradeDate)) return null;
     if (hasMalformed(row.pb) || hasMalformed(row.total_mv)) return null;
     const mv = finite(row.total_mv);
     const circMv = finite(row.circ_mv);
     const dv = finite(row.dv_ttm);
+    if (mv !== null && mv <= 0) return null;
     return {
       instrument_id: instrumentId, trade_date: tradeDate,
       pe_static: finite(row.pe), pe_ttm: finite(row.pe_ttm), pb: finite(row.pb),
@@ -1073,8 +1083,7 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
     const instrumentId = instrumentMap.get(row.ts_code);
     const tradeDate = isoDate(row.trade_date);
     const factor = parseStrictPositiveNumber(row.adj_factor);
-    if (!instrumentId || !tradeDate || factor == null) return null;
-    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    if (!instrumentId || !matchesScope(row, tradeDate) || factor == null) return null;
     return { instrument_id: instrumentId, trade_date: tradeDate, adj_factor: factor };
   }).filter(Boolean);
   const factors = dedupePartitionRows(rawFactors, r => `${r.instrument_id}|${r.trade_date}`, ['adj_factor']);

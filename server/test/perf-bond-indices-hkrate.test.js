@@ -203,6 +203,7 @@ async function testCommonIndicesHistoryReuse() {
   const revRepo = require('../repositories/datasetRevisionRepository');
   const marketDatasets = require('../dataAccess/marketDatasets');
   const marketState = require('../services/marketState');
+  const marketStateRepo = require('../repositories/marketStateRepository');
   const svc = require('../services/marketCycleIndicesService');
 
   const orig = {
@@ -213,6 +214,7 @@ async function testCommonIndicesHistoryReuse() {
     readRevisions: revRepo.readRevisions,
     readRealtimeQuotes: marketDatasets.readRealtimeQuotes,
     getCurrentMarketStates: marketState.getCurrentMarketStates,
+    readHkCalendarWatermark: marketStateRepo.readHkCalendarWatermark,
   };
 
   let histCalls = 0;
@@ -243,6 +245,7 @@ async function testCommonIndicesHistoryReuse() {
         [DATASET_REVISION_KEYS.COMMON_INDICES_QUOTES, { revision: 1 }],
       ]),
     });
+    marketStateRepo.readHkCalendarWatermark = async () => ({ rows: [{ cnt: 31, open_cnt: 22, half_cnt: 1, latest_ingested: '2026-12-26T18:00:00Z' }] });
     marketState.getCurrentMarketStates = async () => ({
       businessDate: '2026-12-28',
       time: '10:30',
@@ -289,6 +292,7 @@ async function testCommonIndicesHistoryReuse() {
     revRepo.readRevisions = orig.readRevisions;
     marketDatasets.readRealtimeQuotes = orig.readRealtimeQuotes;
     marketState.getCurrentMarketStates = orig.getCurrentMarketStates;
+    marketStateRepo.readHkCalendarWatermark = orig.readHkCalendarWatermark;
     svc.resetRefreshCooldownForTest();
   }
 }

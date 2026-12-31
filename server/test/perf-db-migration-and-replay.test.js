@@ -315,7 +315,7 @@ async function cleanup() {
       // 6b) 写入 published + quality_status=passed 的 targetDate 分区后，先测零覆盖（checkedDays=0）仍严禁解隔离
       await pool.query(
         `INSERT INTO ops.dataset_partitions (dataset_code, scope_key, partition_key, status, data_as_of, is_stale, diagnostics)
-         VALUES ('nav_snapshot', '', '2026-09-24', 'published', '2026-09-24', false, '{"quality_status":"passed"}'::jsonb)
+         VALUES ('nav_snapshot', 'GLOBAL', '2026-09-24', 'published', '2026-09-24', false, '{"quality_status":"passed"}'::jsonb)
          ON CONFLICT (dataset_code, scope_key, partition_key) DO UPDATE
          SET status = 'published', data_as_of = '2026-09-24', is_stale = false, diagnostics = '{"quality_status":"passed"}'::jsonb`,
       );
@@ -683,7 +683,7 @@ async function cleanup() {
       await pool.query(`UPDATE nav_history SET nav=3.0, total_asset=300, cash_cny=190, market_value_cny=110 WHERE username=$1 AND account_name=$2 AND nav_date='2026-09-23'`, [TEST_USER, TEST_ACCT]);
       await pool.query(
         `INSERT INTO ops.dataset_partitions (dataset_code, scope_key, partition_key, status, data_as_of, is_stale, diagnostics)
-         VALUES ('nav_snapshot', '', '2026-09-24', 'published', '2026-09-24', false, '{"quality_status":"passed"}'::jsonb)
+         VALUES ('nav_snapshot', 'GLOBAL', '2026-09-24', 'published', '2026-09-24', false, '{"quality_status":"passed"}'::jsonb)
          ON CONFLICT (dataset_code, scope_key, partition_key) DO UPDATE
          SET status = 'published', data_as_of = '2026-09-24', is_stale = false, diagnostics = '{"quality_status":"passed"}'::jsonb`,
       );
@@ -741,7 +741,7 @@ async function cleanup() {
       );
       await runTxLockRace(
         'F02_r4_concurrent_partition_stale',
-        `UPDATE ops.dataset_partitions SET is_stale = true WHERE dataset_code = 'nav_snapshot' AND scope_key = '' AND partition_key = '2026-09-24'`,
+        `UPDATE ops.dataset_partitions SET is_stale = true WHERE dataset_code = 'nav_snapshot' AND scope_key = 'GLOBAL' AND partition_key = '2026-09-24'`,
         [],
       );
       await runTxLockRace(

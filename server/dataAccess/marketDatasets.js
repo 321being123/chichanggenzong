@@ -722,12 +722,13 @@ function sanitizeBackupValuationRows(rawRows, targetYmdOrScope) {
     if (endYmd && rowYmd > endYmd) continue;
     const isMalformed = value => value !== null && value !== undefined && parseStrictFiniteNumber(value) === null;
     if (isMalformed(row.pb) || isMalformed(row.total_mv)) continue;
+    const hasAnyValCol = fields.some(f => Object.prototype.hasOwnProperty.call(row, f));
     const clean = { ...row, ts_code: row.ts_code.trim(), trade_date: rowYmd };
     for (const f of fields) {
       clean[f] = row[f] === null || row[f] === undefined ? null : parseStrictFiniteNumber(row[f]);
     }
     if (clean.total_mv !== null && clean.total_mv <= 0) continue;
-    if (fields.every(f => clean[f] === null)) continue;
+    if (hasAnyValCol && fields.every(f => clean[f] === null)) continue;
     const key = `${tsCode}|${rowYmd}`;
     if (conflicted.has(key)) continue;
     const sig = JSON.stringify(fields.map(f => clean[f]));
@@ -755,9 +756,10 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
     'ts_code,trade_date,pe,pe_ttm,pb,dv_ttm,total_mv,circ_mv', { failoverOnEmpty: true });
   const rawUniverseRows = tsRows(universeData);
   const universeRows = sanitizeBackupValuationRows(rawUniverseRows, targetYmd);
-  // 向主源请求代码清单时仍使用通过日期校验的合法 ts_code 集合，避免单条备源脏字段阻止获取有效主源数据。
+  // 向主源请求代码清单时保留所有合法 ts_code（即使备源自身日期滞后或字段脏），
+  // 备源行仍由 sanitizeBackupValuationRows 严格按 targetYmd 与标量类型过滤，绝不把旧日期备源行当成当日回退。
   const codes = [...new Set(rawUniverseRows
-    .filter(row => row && typeof row.ts_code === 'string' && row.ts_code.trim() && strictYmd(row.trade_date) === targetYmd)
+    .filter(row => row && typeof row.ts_code === 'string' && row.ts_code.trim())
     .map(row => row.ts_code.trim()))];
   let officialRows = [];
   if (codes.length) {
@@ -774,8 +776,8 @@ async function readStockValuationRows({ tradeDate, fsTableTypes = null } = {}) {
         if (!row || !row.ts_code || seenOfficial.has(row.ts_code)) return false;
         if (!coveredSet.has(row.ts_code)) return false;
         if (normDate(row.trade_date) !== targetDay) return false;
-        if (typeof row.pb !== 'number' || !Number.isFinite(row.pb)) return false;
-        if (typeof row.total_mv !== 'number' || !Number.isFinite(row.total_mv)) return false;
+        if (row.pb !== null && row.pb !== undefined && (typeof row.pb !== 'number' || !Number.isFinite(row.pb))) return false;
+        if (typeof row.total_mv !== 'number' || !Number.isFinite(row.total_mv) || row.total_mv <= 0) return false;
         seenOfficial.add(row.ts_code);
         return true;
       });

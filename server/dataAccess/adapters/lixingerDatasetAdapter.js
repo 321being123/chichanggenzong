@@ -284,12 +284,19 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
           badDateCodes.add(tsCode);
           continue;
         }
+        const isMalformedRaw = value => value !== null && value !== undefined && numberOrNull(value) === null;
+        if (isMalformedRaw(row.pb) || isMalformedRaw(row.mc) || isMalformedRaw(row.cmc) || isMalformedRaw(row.pe_ttm)) {
+          incompleteFieldCodes.add(tsCode);
+          continue;
+        }
         const mapped = isHkCode(tsCode) ? hkValuationRow(row, tsCode) : valuationRow(row, tsCode);
         if (!mapped) {
           incompleteFieldCodes.add(tsCode);
           continue;
         }
-        if (mapped.pb === null || mapped.pb === undefined || mapped.total_mv === null || mapped.total_mv === undefined) {
+        // 允许官方仅返回有效市值（pb 为空、非畸形），供上层按「同日双齐备源整行替换」合同裁决；
+        // 但市值本身为空/非法或畸形字段仍判为缺口并拦截。
+        if (mapped.total_mv === null || mapped.total_mv === undefined || mapped.total_mv <= 0) {
           incompleteFieldCodes.add(tsCode);
           continue;
         }
@@ -351,7 +358,8 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
       else dateMismatchCodes.push(tsCode);
       continue;
     }
-    if (row.pb === null || row.pb === undefined || row.total_mv === null || row.total_mv === undefined) {
+    if ((row.pb !== null && row.pb !== undefined && (typeof row.pb !== 'number' || !Number.isFinite(row.pb)))
+      || row.total_mv === null || row.total_mv === undefined || row.total_mv <= 0) {
       fieldIncompleteCodes.push(tsCode);
       continue;
     }

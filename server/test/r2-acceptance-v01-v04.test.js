@@ -201,7 +201,7 @@ function valuationRows(params, count = 1) {
     officialHandler = async (endpointKey, params) => {
       if (!String(endpointKey || '').includes('fundamental')) return { rows: [] };
       const codes = (params.stockCodes || []).map(String);
-      return { rows: [{ stockCode: codes[0], date: params.date, pe_ttm: 20, pb: 2, dyr: 0.02, mc: 1e12, cmc: 9e11 }] };
+      return { rows: codes.map(stockCode => ({ stockCode, date: params.date, pe_ttm: 20, pb: 2, dyr: 0.02, mc: 1e12, cmc: 9e11 })) };
     };
     await datasets.readStockValuationRows({ tradeDate: '2026-10-30' });
     assert.strictEqual((await openGapUnits()).filter(unit => unit.kind === 'snapshot').length, 0, '同批次都成功后快照缺口必须关闭');

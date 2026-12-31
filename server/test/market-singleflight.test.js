@@ -75,7 +75,7 @@ async function main() {
     const marketRoute = fs.readFileSync(path.join(routesDir, 'market.js'), 'utf8');
     const marketService = fs.readFileSync(path.join(servicesDir, 'market.js'), 'utf8');
     const accountsRoute = fs.readFileSync(path.join(routesDir, 'accounts.js'), 'utf8');
-    assert.ok(marketService.includes("quote_time: quote ? quote.quote_time : (d && d.quote_time || null)"), '批量行情回退未透传 Tushare 日期');
+    assert.ok(marketService.includes('const finalQuoteTime = useLivePrice ? quote.quote_time : (useDailyFallback ? (d.quote_time || null) : null);'), '批量行情回退未透传 Tushare 日期');
     // 2026-11-15 统一估值合同：浏览器收盘写入收口，旧接口返回 409 且不写任何日价。
     assert.ok(accountsRoute.includes('DAILY_PRICE_WRITE_RETIRED'), '关闭浏览器收盘写入时必须返回明确的状态码与提示');
     assert.ok(!accountsRoute.includes('saveDailyPrices(req.session.user'), '旧收盘写接口不得再写 daily_prices');

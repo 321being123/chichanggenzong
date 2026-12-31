@@ -6,7 +6,7 @@ const { reportPeriod, isFullReport, latestFullReport, latestProspectus } = requi
 const { normalizeBondRating } = require('../domain/bondRating');
 // 证券主档与实时报价经数据层中立需求接口取。
 const marketDatasets = require('../dataAccess/marketDatasets');
-const { tsRows, tsDateStr } = require('./tushareFormat');
+const { tsRows, tsDateStr, parseStrictPositiveNumber } = require('./tushareFormat');
 const { fetchTencentQuotes, describeTencentCode } = require('./tencentQuote');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -987,15 +987,43 @@ async function saveStockValuation(client, stockId, row, sourceId) {
   return tradeDate;
 }
 
-async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, valuationRows, sourceId, adjustmentRows = []) {
-  const bars = (dailyRows || []).map(row => {
+// 写库前按业务唯一键幂等去重；同键异值（冲突）全部丢弃，防止 PG 21000 与按返回顺序选胜者（F-01/F-02）。
+function dedupePartitionRows(rows, keyFn, compareFields) {
+  const kept = new Map();
+  const sigs = new Map();
+  const conflicted = new Set();
+  for (const row of rows || []) {
+    if (!row) continue;
+    const key = keyFn(row);
+    if (!key || conflicted.has(key)) continue;
+    const sig = JSON.stringify(compareFields.map(field => row[field] == null ? null : row[field]));
+    if (!kept.has(key)) {
+      kept.set(key, row);
+      sigs.set(key, sig);
+    } else if (sigs.get(key) !== sig) {
+      kept.delete(key);
+      sigs.delete(key);
+      conflicted.add(key);
+    }
+  }
+  return [...kept.values()];
+}
+
+async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, valuationRows, sourceId, adjustmentRows = [], options = {}) {
+  const expectedTradeDate = options && options.expectedTradeDate ? isoDate(options.expectedTradeDate) : null;
+  const rawBars = (dailyRows || []).map(row => {
     const instrumentId = instrumentMap.get(row.ts_code);
-    return instrumentId ? {
-      instrument_id: instrumentId, trade_date: isoDate(row.trade_date),
-      open: finite(row.open), high: finite(row.high), low: finite(row.low), close: finite(row.close),
+    const tradeDate = isoDate(row.trade_date);
+    const close = parseStrictPositiveNumber(row.close);
+    if (!instrumentId || !tradeDate || close == null) return null;
+    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    return {
+      instrument_id: instrumentId, trade_date: tradeDate,
+      open: finite(row.open), high: finite(row.high), low: finite(row.low), close,
       volume: finite(row.vol), amount: finite(row.amount),
-    } : null;
-  }).filter(row => row && row.trade_date);
+    };
+  }).filter(Boolean);
+  const bars = dedupePartitionRows(rawBars, r => `${r.instrument_id}|${r.trade_date}`, ['open', 'high', 'low', 'close', 'volume', 'amount']);
   if (bars.length) {
     await client.query(
       `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,open,high,low,close,volume,amount)
@@ -1006,19 +1034,30 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
       [JSON.stringify(bars), sourceId]
     );
   }
-  const valuations = (valuationRows || []).map(row => {
+  const hasMalformed = value => value !== null && value !== undefined && finite(value) === null;
+  const rawValuations = (valuationRows || []).map(row => {
     const instrumentId = instrumentMap.get(row.ts_code);
-    return instrumentId ? {
-      instrument_id: instrumentId, trade_date: isoDate(row.trade_date),
+    const tradeDate = isoDate(row.trade_date);
+    if (!instrumentId || !tradeDate) return null;
+    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    if (hasMalformed(row.pb) || hasMalformed(row.total_mv)) return null;
+    const mv = finite(row.total_mv);
+    const circMv = finite(row.circ_mv);
+    const dv = finite(row.dv_ttm);
+    return {
+      instrument_id: instrumentId, trade_date: tradeDate,
       pe_static: finite(row.pe), pe_ttm: finite(row.pe_ttm), pb: finite(row.pb),
       // Tushare daily_basic.dv_ttm 是百分数点（5 表示 5%），标准层统一存小数（0.05）。
-      dividend_yield_ttm: finite(row.dv_ttm) == null ? null : finite(row.dv_ttm) / 100,
-      total_market_cap: finite(row.total_mv) == null ? null : finite(row.total_mv) * 10000,
-      circulating_market_cap: finite(row.circ_mv) == null ? null : finite(row.circ_mv) * 10000,
-    } : null;
-  }).filter(row => row && row.trade_date && [
+      dividend_yield_ttm: dv == null ? null : dv / 100,
+      total_market_cap: mv == null ? null : mv * 10000,
+      circulating_market_cap: circMv == null ? null : circMv * 10000,
+    };
+  }).filter(row => row && [
     row.pe_static, row.pe_ttm, row.pb, row.dividend_yield_ttm, row.total_market_cap, row.circulating_market_cap,
   ].some(value => value != null));
+  const valuations = dedupePartitionRows(rawValuations, r => `${r.instrument_id}|${r.trade_date}`, [
+    'pe_static', 'pe_ttm', 'pb', 'dividend_yield_ttm', 'total_market_cap', 'circulating_market_cap',
+  ]);
   if (valuations.length) {
     await client.query(
       `INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_static,pe_ttm,pb,dividend_yield_ttm,total_market_cap,circulating_market_cap)
@@ -1030,13 +1069,15 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
       [JSON.stringify(valuations), sourceId]
     );
   }
-  const factors = (adjustmentRows || []).map(row => {
+  const rawFactors = (adjustmentRows || []).map(row => {
     const instrumentId = instrumentMap.get(row.ts_code);
-    const factor = finite(row.adj_factor);
-    return instrumentId && factor != null && isoDate(row.trade_date)
-      ? { instrument_id: instrumentId, trade_date: isoDate(row.trade_date), adj_factor: factor }
-      : null;
+    const tradeDate = isoDate(row.trade_date);
+    const factor = parseStrictPositiveNumber(row.adj_factor);
+    if (!instrumentId || !tradeDate || factor == null) return null;
+    if (expectedTradeDate && tradeDate !== expectedTradeDate) return null;
+    return { instrument_id: instrumentId, trade_date: tradeDate, adj_factor: factor };
   }).filter(Boolean);
+  const factors = dedupePartitionRows(rawFactors, r => `${r.instrument_id}|${r.trade_date}`, ['adj_factor']);
   if (factors.length) {
     await client.query(
       `INSERT INTO market.adjustment_factors(instrument_id,trade_date,source_id,adj_factor)

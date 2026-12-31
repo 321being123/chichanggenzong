@@ -257,11 +257,14 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
   }
   const rows = [];
   const validRowByCode = new Map();
+  const conflictCodes = new Set();
   const badDateCodes = new Set();
   const incompleteFieldCodes = new Set();
   const failures = [];
   let attempted = 0;
   let emptyBatches = 0;
+  const VAL_COMPARE_FIELDS = ['trade_date', 'pe', 'pe_ttm', 'pb', 'dv_ttm', 'total_mv', 'circ_mv'];
+  const sameValuation = (a, b) => VAL_COMPARE_FIELDS.every(k => (a[k] == null ? null : a[k]) === (b[k] == null ? null : b[k]));
   for (const group of plan) {
     attempted += 1;
     try {
@@ -290,10 +293,14 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
           incompleteFieldCodes.add(tsCode);
           continue;
         }
-        // 同一证券同一日期仅保留一条有效估值结果，避免重复行。
+        // 同一证券同一日期：同值去重，异值（冲突）全部丢弃并标记异常，严禁依赖返回顺序选胜者（F-02）。
+        if (conflictCodes.has(tsCode)) continue;
         if (!validRowByCode.has(tsCode)) {
           validRowByCode.set(tsCode, mapped);
           rows.push(mapped);
+        } else if (!sameValuation(validRowByCode.get(tsCode), mapped)) {
+          conflictCodes.add(tsCode);
+          validRowByCode.delete(tsCode);
         }
       }
     } catch (error) {
@@ -306,12 +313,13 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
       }));
     }
   }
+  const cleanRows = conflictCodes.size ? rows.filter(r => !conflictCodes.has(r.ts_code)) : rows;
   const summary = summarizeBatches({
-    rows, planned: plan.length, attempted, failures, emptyBatches,
+    rows: cleanRows, planned: plan.length, attempted, failures, emptyBatches,
     scope: { kind: 'snapshot', tradeDate: date, codes: list.length },
   });
   // B2-3 / F-02：A 股与港股统一逐证券核对 trade_date 与必需估值字段。
-  // 漏返回、日期不符（含同日混入错日）、字段不齐都显式留证，严禁把错误数据当成已覆盖或用于关闭缺口。
+  // 漏返回、日期不符（含同日混入错日）、字段不齐、同日数值冲突都显式留证，严禁把错误数据当成已覆盖或用于关闭缺口。
   const allByCode = new Map();
   list.forEach(item => allByCode.set(item.tsCode, item));
   const missingCodes = [];
@@ -321,9 +329,14 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
   const unknownTypeSet = new Set(unknownTypeCodes);
   for (const [tsCode] of allByCode) {
     if (unknownTypeSet.has(tsCode)) continue; // 未确认类型已单独记缺口，不重复算漏返回。
+    const hasConflict = conflictCodes.has(tsCode);
     const hasBadDate = badDateCodes.has(tsCode);
     const hasIncomplete = incompleteFieldCodes.has(tsCode);
     const row = validRowByCode.get(tsCode);
+    if (hasConflict) {
+      fieldIncompleteCodes.push(tsCode);
+      continue;
+    }
     if (hasBadDate) {
       dateMismatchCodes.push(tsCode);
       continue;
@@ -344,12 +357,13 @@ async function resolveValuationRowsDetailed({ codes = [], tradeDate, options = {
     }
     coveredCodes.push(tsCode);
   }
-  const gaps = { missingCodes, dateMismatchCodes, fieldIncompleteCodes, unknownTypeCodes };
+  const gaps = { missingCodes, dateMismatchCodes, fieldIncompleteCodes, unknownTypeCodes, conflictCodes: [...conflictCodes] };
   return Object.assign(summary, {
     gaps,
     coveredCodes,
     businessComplete: summary.complete
-      && !missingCodes.length && !dateMismatchCodes.length && !fieldIncompleteCodes.length && !unknownTypeCodes.length,
+      && !missingCodes.length && !dateMismatchCodes.length && !fieldIncompleteCodes.length
+      && !unknownTypeCodes.length && !conflictCodes.size,
   });
 }
 

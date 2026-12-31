@@ -39,16 +39,26 @@ function parseStrictPositiveNumber(value) {
 }
 
 // 严格日期校验：仅接受恰好 YYYYMMDD 或 YYYY-MM-DD（或完整 ISO 时间前缀），严禁截断 '20200102wrong'。
+// 当 allowIsoTimestamp=true 时支持 PostgreSQL 返回的 JS Date 对象，统一按上海业务日（UTC+8）换算。
 function strictYmd(value, { allowIsoTimestamp = false } = {}) {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime()) || !allowIsoTimestamp) return null;
+    return tsDateStr(value);
+  }
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   const raw = String(value).trim();
   let digits = null;
+  let isoHasTz = false;
   if (/^\d{8}$/.test(raw)) {
     digits = raw;
   } else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
     digits = raw.replace(/-/g, '');
-  } else if (allowIsoTimestamp && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(raw)) {
-    digits = raw.slice(0, 10).replace(/-/g, '');
+  } else if (allowIsoTimestamp && /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.test(raw)) {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(raw);
+    const hh = Number(m[2]), mm = Number(m[3]), ss = m[4] ? Number(m[4]) : 0;
+    if (hh > 23 || mm > 59 || ss > 59) return null;
+    digits = m[1].replace(/-/g, '');
+    isoHasTz = Boolean(m[5]);
   }
   if (!digits) return null;
   const y = Number(digits.slice(0, 4));
@@ -57,7 +67,38 @@ function strictYmd(value, { allowIsoTimestamp = false } = {}) {
   if (m < 1 || m > 12 || d < 1) return null;
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  if (isoHasTz) {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return tsDateStr(parsed);
+  }
   return digits;
+}
+
+// 严格日期时间校验（供 rt_min 的 time 字段使用）：支持 'YYYY-MM-DD HH:mm(:ss)?'、ISO 时间戳与 Date 对象。
+function strictDateTime(value) {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    const cn = new Date(value.getTime() + 8 * 3600 * 1000);
+    const p = n => String(n).padStart(2, '0');
+    const ymd = '' + cn.getUTCFullYear() + p(cn.getUTCMonth() + 1) + p(cn.getUTCDate());
+    return { ymd, key: `${ymd} ${p(cn.getUTCHours())}:${p(cn.getUTCMinutes())}:${p(cn.getUTCSeconds())}` };
+  }
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(raw);
+  if (!m) return null;
+  const baseYmd = strictYmd(m[1]);
+  if (!baseYmd) return null;
+  const hh = Number(m[2]), mm = Number(m[3]), ss = m[4] ? Number(m[4]) : 0;
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  if (m[5]) {
+    const parsed = new Date(`${m[1]}T${m[2]}:${m[3]}:${String(ss).padStart(2, '0')}${m[5]}`);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return strictDateTime(parsed);
+  }
+  const p = n => String(n).padStart(2, '0');
+  return { ymd: baseYmd, key: `${baseYmd} ${p(hh)}:${p(mm)}:${p(ss)}` };
 }
 
 // 上游 HTTP 状态与错误码唯一分类规则（F-08）：
@@ -123,7 +164,9 @@ function matchesTushareDateRange(obj, params) {
   }
   if (params.trade_date) {
     const reqTd = strictYmd(params.trade_date);
-    const gotTd = strictYmd(obj.trade_date);
+    const gotTd = Object.prototype.hasOwnProperty.call(obj, 'trade_date')
+      ? strictYmd(obj.trade_date)
+      : (Object.prototype.hasOwnProperty.call(obj, 'time') ? ((strictDateTime(obj.time) || {}).ymd || null) : null);
     if (!reqTd || !gotTd || gotTd !== reqTd) return false;
   }
   if (params.end_date && !params.start_date) {
@@ -176,8 +219,15 @@ function isValidTushareRow(apiName, obj, params = null) {
     case 'index_daily':
     case 'cb_daily':
       return parseStrictPositiveNumber(obj.close) !== null;
-    case 'rt_min':
-      return isNonEmptyText(obj.time) && parseStrictPositiveNumber(obj.close) !== null;
+    case 'rt_min': {
+      const dt = strictDateTime(obj.time);
+      if (!dt) return false;
+      if (params && params.trade_date) {
+        const reqTd = strictYmd(params.trade_date);
+        if (!reqTd || dt.ymd !== reqTd) return false;
+      }
+      return parseStrictPositiveNumber(obj.close) !== null;
+    }
     case 'adj_factor':
       return parseStrictPositiveNumber(obj.adj_factor) !== null;
     case 'daily_basic':
@@ -230,6 +280,79 @@ function isValidTushareRow(apiName, obj, params = null) {
   }
 }
 
+function canonicalScalar(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = parseStrictFiniteNumber(value);
+  if (num !== null) return `n:${num}`;
+  return `s:${String(value).trim()}`;
+}
+
+function tushareRowKey(apiName, obj) {
+  const code = String(obj && obj.ts_code || '').trim().toUpperCase();
+  if (apiName === 'trade_cal') {
+    const ex = String(obj && obj.exchange || '').trim().toUpperCase();
+    return `${ex}|${strictYmd(obj && obj.cal_date) || ''}`;
+  }
+  if (apiName === 'rt_min') {
+    const dt = obj && obj.time != null ? strictDateTime(obj.time) : null;
+    return dt ? `${code}|${dt.key}` : code;
+  }
+  const td = strictYmd(obj && obj.trade_date) || strictYmd(obj && obj.end_date) || strictYmd(obj && obj.ann_date) || strictYmd(obj && obj.ipo_date) || '';
+  return td ? `${code}|${td}` : code;
+}
+
+function tushareRowSignature(obj, ignoredKeys = new Set(['source_code', 'ingested_at'])) {
+  const keys = Object.keys(obj || {}).filter(k => !ignoredKeys.has(k)).sort();
+  return JSON.stringify(keys.map(k => [k, canonicalScalar(obj[k])]));
+}
+
+// 逐行过滤有效 Tushare 行，并按业务唯一键执行幂等去重；
+// 同键同值保留 1 条，同键异值（冲突）全部丢弃，严禁按响应顺序选胜者（F-01）。
+function filterValidTushareRows(apiName, rows, params = null, options = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const allowMissingTime = Boolean(options.allowMissingTime && apiName === 'rt_min');
+  const requestedCodes = params && params.ts_code
+    ? new Set(String(params.ts_code).split(',').map(s => s.trim().toUpperCase()).filter(Boolean))
+    : null;
+  const reqTd = params && params.trade_date ? strictYmd(params.trade_date) : null;
+  const keptByKey = new Map();
+  const sigByKey = new Map();
+  const conflictedKeys = new Set();
+  let rejectedCount = 0;
+
+  for (const row of list) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) { rejectedCount += 1; continue; }
+    let valid = false;
+    if (allowMissingTime && (row.time === undefined || row.time === null)) {
+      const gotCode = String(row.ts_code || '').trim().toUpperCase();
+      valid = Boolean(gotCode && (!requestedCodes || !requestedCodes.size || requestedCodes.has(gotCode)) && parseStrictPositiveNumber(row.close) !== null);
+    } else {
+      valid = isValidTushareRow(apiName, row, params);
+      if (valid && reqTd && apiName === 'rt_min' && row.time != null) {
+        const dt = strictDateTime(row.time);
+        valid = Boolean(dt && dt.ymd === reqTd);
+      }
+    }
+    if (!valid) { rejectedCount += 1; continue; }
+    const key = tushareRowKey(apiName, row);
+    if (!key) { rejectedCount += 1; continue; }
+    if (conflictedKeys.has(key)) { rejectedCount += 1; continue; }
+    const sig = tushareRowSignature(row);
+    if (!keptByKey.has(key)) {
+      keptByKey.set(key, row);
+      sigByKey.set(key, sig);
+    } else if (sigByKey.get(key) !== sig) {
+      keptByKey.delete(key);
+      sigByKey.delete(key);
+      conflictedKeys.add(key);
+      rejectedCount += 2;
+    } else {
+      rejectedCount += 1;
+    }
+  }
+  return { rows: [...keptByKey.values()], rejectedCount, conflictedKeys: [...conflictedKeys] };
+}
+
 function validateTusharePayload(apiName, data, params = null) {
   if (!data || typeof data !== 'object') return { ok: false, code: 'EMPTY_DATA', message: `Tushare ${apiName} 未返回有效数据集` };
   const fields = Array.isArray(data.fields) ? data.fields : [];
@@ -242,9 +365,9 @@ function validateTusharePayload(apiName, data, params = null) {
     // 非探测白名单接口无法做字段级恢复保证时，交由上层按需处理（不阻断未知业务接口，但不放宽白名单 25 项）。
     return { ok: false, code: 'NO_VALIDATOR', message: `Tushare ${apiName} 未登记严格恢复校验规则` };
   }
-  const hasValidRow = items.some(row => isValidTushareRow(apiName, rowToObject(fields, row), params));
-  if (!hasValidRow) {
-    return { ok: false, code: 'INVALID_RESPONSE', message: `Tushare ${apiName} 未返回匹配请求且数值有效的业务数据` };
+  const filtered = filterValidTushareRows(apiName, items.map(row => rowToObject(fields, row)), params);
+  if (!filtered.rows.length) {
+    return { ok: false, code: 'INVALID_RESPONSE', message: `Tushare ${apiName} 未返回匹配请求且无冲突的有效业务数据` };
   }
   return { ok: true };
 }
@@ -299,9 +422,11 @@ module.exports = {
   parseStrictFiniteNumber,
   parseStrictPositiveNumber,
   strictYmd,
+  strictDateTime,
   classifyTushareUpstreamError,
   KNOWN_STRICT_TUSHARE_APIS,
   isValidTushareRow,
+  filterValidTushareRows,
   validateTusharePayload,
   expectedCnExchangeOfBare,
   matchesLixingerCodeWithExchange,

@@ -841,19 +841,212 @@ async function cleanup() {
         assert.strictEqual(firstRun['600522.SH'].price, 13);
         assert.strictEqual(firstRun['600523.SH'].price, null);
 
-        // 3) 模拟进程重新加载（清空 require.cache），再读 DB 缓存 → 3 条旧 55 仍不得出现！
+        // 3) 模拟进程重新加载（清空 require.cache），并将上游切为空数组且统计调用次数 → 3 条旧 55 不得出现，2 条当日有效缓存独立命中且零外采！
+        let reloadUpstreamCalls = 0;
+        md.readStockDailyByDate = async () => { reloadUpstreamCalls += 1; return []; };
         delete require.cache[require.resolve('../services/market')];
         const mReload = require('../services/market');
         const secondRun = await mReload.fetchQuotesByCodes(testCodes, { caller: 'test:f05-reload-2' });
         assert.strictEqual(secondRun['600519.SH'].price, null, '重新加载后 600519 旧价 55 不得死灰复燃');
-        assert.strictEqual(secondRun['600520.SH'].price, 11, '重新加载后 600520 应保留当日 11');
+        assert.strictEqual(secondRun['600520.SH'].price, 11, '重新加载后 600520 有效当日缓存（PG Date）必须命中 11');
         assert.strictEqual(secondRun['600521.SH'].price, null, '重新加载后 600521 旧价 55 不得死灰复燃');
-        assert.strictEqual(secondRun['600522.SH'].price, 13, '重新加载后 600522 应保留当日 13');
+        assert.strictEqual(secondRun['600522.SH'].price, 13, '重新加载后 600522 有效当日缓存（PG Date）必须命中 13');
         assert.strictEqual(secondRun['600523.SH'].price, null, '重新加载后 600523 旧价 55 不得死灰复燃');
+        assert.strictEqual(reloadUpstreamCalls, 0, '命中有效当日缓存后不得重复外采上游');
+
+        // 4) UTC 跨日边界：2026-12-30T16:30:00Z = 北京时间 2026-12-31 00:30:00
+        const { strictYmd } = require('../services/tushareFormat');
+        assert.strictEqual(strictYmd(new Date('2026-12-30T16:30:00Z'), { allowIsoTimestamp: true }), '20261231');
+        assert.strictEqual(strictYmd('2026-12-30T16:30:00Z', { allowIsoTimestamp: true }), '20261231');
       } finally {
         md.readStockDailyByDate = origDaily;
         md.readRealtimeQuotes = origRt;
         await pool.query(`DELETE FROM market_quote_cache WHERE source='tushare_daily' AND symbol = ANY($1::text[])`, [testCodes]).catch(() => {});
+      }
+    });
+
+    await test('F-01/F-02 DB 写入回归：混合异常批次过滤、同日冲突顺序无关且零 PG 21000、备源异常类型不落库', async () => {
+      const targetDate = '2026-12-30';
+      const targetYmd = '20261230';
+      const origRequest = https.request;
+      const origTsToken = process.env.TUSHARE_TOKEN;
+      process.env.TUSHARE_TOKEN = TS_TOKEN;
+      const extApiCfg = require('../services/externalApiConfig');
+      const origGetRuntime = extApiCfg.getProviderRuntime;
+      extApiCfg.getProviderRuntime = async () => ({ provider: 'tushare', primary: TS_TOKEN, backup: '', mode: 'primary' });
+      const stubHttps = (payload) => {
+        https.request = (url, opts, cb) => {
+          const req = new EventEmitter();
+          req.write = () => {}; req.destroy = () => {};
+          req.end = () => {
+            const res = new EventEmitter();
+            res.statusCode = 200; res.setEncoding = () => {};
+            cb(res);
+            process.nextTick(() => {
+              res.emit('data', JSON.stringify(payload));
+              res.emit('end');
+            });
+          };
+          return req;
+        };
+      };
+      const md = require('../dataAccess/marketDatasets');
+      const adapterMod = require('../dataAccess/adapters/lixingerDatasetAdapter');
+      const origBatch = adapterMod.resolveStockDailyBatch;
+      adapterMod.resolveStockDailyBatch = async ({ tsCodes }) => ({ rows: [], missing: tsCodes });
+
+      const officialPath = require.resolve('../services/lixingerOfficial');
+      const origOfficial = require.cache[officialPath];
+      const vq = require('../dataAccess/valuationQualityIssues');
+      const store = require('../services/convertibleBondAnalysisStore');
+      const seedDetail = {
+        planned: 1, succeeded: 0, failed: 1, notAttempted: 0, emptyBatches: 0,
+        scope: { kind: 'snapshot', tradeDate: targetDate, codes: 1 },
+        failures: [{ tradeDate: targetDate, tsCodes: ['600519.SH'], stockCodes: ['600519'], reason: 'r7_conflict_seed' }],
+      };
+      const fieldCode = vq.unitsFromDetail('snapshot', seedDetail)[0].fieldCode;
+      const client = await pool.connect();
+      try {
+        // 1) F-01 混合异常批次：daily / cb_daily / rt_min
+        stubHttps({
+          code: 0, msg: '',
+          data: {
+            fields: ['ts_code', 'trade_date', 'open', 'high', 'low', 'close', 'vol', 'amount'],
+            items: [
+              ['600519.SH', targetYmd, 1500, 1520, 1490, 1510, 100, 150000],
+              ['999999.SH', targetYmd, 10, 11, 9, 10.5, 100, 1000], // 未请求证券
+              ['000001.SZ', '20180102', 10, 11, 9, 10.5, 100, 1000], // 错日
+              ['000002.SZ', targetYmd, 20, 21, 19, 20.0, 100, 2000], // 冲突 1
+              ['000002.SZ', targetYmd, 20, 21, 19, 25.0, 100, 2500], // 冲突 2
+            ],
+          },
+        });
+        const mixedDaily = await md.readStockDailyBatch({ tsCodes: ['600519.SH', '000001.SZ', '000002.SZ'], tradeDate: targetDate });
+        assert.deepStrictEqual(mixedDaily.map(r => r.ts_code), ['600519.SH'], 'daily 混合异常批次必须只保留合格唯一行');
+
+        stubHttps({
+          code: 0, msg: '',
+          data: {
+            fields: ['ts_code', 'trade_date', 'close'],
+            items: [
+              ['113001.SH', targetYmd, 112.5],
+              ['119999.SH', targetYmd, 100.0], // 未请求
+              ['127001.SZ', '20180102', 118.2], // 错日
+              ['128001.SZ', targetYmd, 110.0], // 冲突 1
+              ['128001.SZ', targetYmd, 115.0], // 冲突 2
+            ],
+          },
+        });
+        const mixedCb = await md.readConvertibleBondQuotes({ tradeDate: targetDate, codes: ['113001.SH', '127001.SZ', '128001.SZ'], fields: 'ts_code,trade_date,close' });
+        assert.deepStrictEqual(mixedCb.map(r => r.ts_code), ['113001.SH'], 'cb_daily 混合异常批次必须只保留合格唯一行');
+
+        stubHttps({
+          code: 0, msg: '',
+          data: {
+            fields: ['ts_code', 'time', 'close'],
+            items: [
+              ['600519.SH', `${targetDate} 14:55:00`, 1510],
+              ['999999.SH', `${targetDate} 14:55:00`, 10], // 未请求
+              ['000001.SZ', 'bad-time-value', 11.4], // 非法时间
+              ['000002.SZ', `${targetDate} 14:55:00`, 20.0], // 冲突 1
+              ['000002.SZ', `${targetDate} 14:55:00`, 21.0], // 冲突 2
+            ],
+          },
+        });
+        const mixedMin = await md.readMinuteQuotes({ codes: ['600519.SH', '000001.SZ', '000002.SZ'], fields: 'ts_code,time,close', tradeDate: targetDate });
+        assert.deepStrictEqual([...mixedMin.keys()], ['600519.SH'], 'rt_min 混合异常批次必须只保留合格唯一行');
+
+        // 2) F-01/F-02 真实数据库写入层（事务回滚隔离）
+        await client.query('BEGIN');
+        const srcRes = await client.query(`SELECT source_id FROM ops.data_sources WHERE source_code='tushare' LIMIT 1`);
+        const sourceId = srcRes.rows[0].source_id;
+        const instA = await client.query(
+          `INSERT INTO core.instruments(canonical_code, name, asset_class, market, exchange_code, currency_code, status)
+           VALUES ('990011.SH', 'R7测试A', 'stock', 'CN', 'SSE', 'CNY', 'listed')
+           ON CONFLICT (canonical_code) DO UPDATE SET name=EXCLUDED.name RETURNING instrument_id`
+        );
+        const instB = await client.query(
+          `INSERT INTO core.instruments(canonical_code, name, asset_class, market, exchange_code, currency_code, status)
+           VALUES ('990012.SZ', 'R7测试B', 'stock', 'CN', 'SZSE', 'CNY', 'listed')
+           ON CONFLICT (canonical_code) DO UPDATE SET name=EXCLUDED.name RETURNING instrument_id`
+        );
+        const idA = instA.rows[0].instrument_id;
+        const idB = instB.rows[0].instrument_id;
+        const imap = new Map([['990011.SH', idA], ['990012.SZ', idB]]);
+        // 写入层防线：expectedTradeDate 过滤错日、冲突重复不抛 21000、pb=true / total_mv=[500] 不转成 1 / 5000000
+        await store.saveFullStockMarketPartition(
+          client, imap,
+          [
+            { ts_code: '990011.SH', trade_date: targetYmd, open: 10, high: 11, low: 9, close: 10.5, vol: 100, amount: 1000 },
+            { ts_code: '990012.SZ', trade_date: '20180102', open: 10, high: 11, low: 9, close: 10.5, vol: 100, amount: 1000 },
+            { ts_code: '990012.SZ', trade_date: targetYmd, open: 20, high: 21, low: 19, close: 20.0, vol: 100, amount: 2000 },
+            { ts_code: '990012.SZ', trade_date: targetYmd, open: 20, high: 21, low: 19, close: 25.0, vol: 100, amount: 2500 },
+          ],
+          [
+            { ts_code: '990011.SH', trade_date: targetYmd, pe: 20, pe_ttm: 20, pb: 2, dv_ttm: 3, total_mv: 300, circ_mv: 300 },
+            { ts_code: '990012.SZ', trade_date: targetYmd, pe: 20, pe_ttm: 20, pb: true, dv_ttm: 3, total_mv: [500], circ_mv: 500 },
+          ],
+          sourceId,
+          [],
+          { expectedTradeDate: targetDate }
+        );
+        const barsOut = await client.query(`SELECT instrument_id, trade_date::text FROM market.daily_bars WHERE instrument_id = ANY($1::bigint[]) AND source_id=$2`, [[idA, idB], sourceId]);
+        assert.strictEqual(barsOut.rows.length, 1, 'daily_bars 只能写入 1 条合格当日行，不得含错日或冲突行');
+        assert.strictEqual(String(barsOut.rows[0].instrument_id), String(idA));
+        const valOut = await client.query(`SELECT instrument_id, pb::float AS pb, total_market_cap::float AS mv FROM market.daily_valuations WHERE instrument_id = ANY($1::bigint[]) AND source_id=$2`, [[idA, idB], sourceId]);
+        assert.strictEqual(valOut.rows.length, 1, 'daily_valuations 不得写入 pb=true / total_mv=[500] 虚假估值');
+        assert.strictEqual(valOut.rows[0].pb, 2);
+        assert.strictEqual(valOut.rows[0].mv, 3000000);
+        await client.query('ROLLBACK');
+
+        // 3) F-02 readStockValuationRows 备源异常类型过滤 + 主源同日冲突顺序无关且保持缺口 open
+        stubHttps({
+          code: 0, msg: '',
+          data: {
+            fields: ['ts_code', 'trade_date', 'pe', 'pe_ttm', 'pb', 'dv_ttm', 'total_mv', 'circ_mv'],
+            items: [
+              ['600519.SH', targetYmd, 22, 22.5, 7.6, 3.1, 190000000, 190000000],
+              ['000001.SZ', targetYmd, 5, 5, true, 4, [500], 500], // 备源脏类型
+            ],
+          },
+        });
+        const orders = [
+          [{ stockCode: '600519', date: targetDate, pb: 5, mc: 1.9e12, pe_ttm: 22 }, { stockCode: '600519', date: targetDate, pb: 42, mc: 1.9e12, pe_ttm: 22 }],
+          [{ stockCode: '600519', date: targetDate, pb: 42, mc: 1.9e12, pe_ttm: 22 }, { stockCode: '600519', date: targetDate, pb: 5, mc: 1.9e12, pe_ttm: 22 }],
+        ];
+        const results = [];
+        for (const conflictRows of orders) {
+          await pool.query(`DELETE FROM ops.data_quality_issues WHERE dataset_code=$1 AND field_code=$2`, [vq.DATASET_CODE, fieldCode]);
+          await vq.recordGaps({ kind: 'snapshot', stage: 'snapshot', detail: seedDetail }, pool);
+          const origModExports = origOfficial ? origOfficial.exports : require('../services/lixingerOfficial');
+          require.cache[officialPath] = {
+            id: officialPath, filename: officialPath, loaded: true,
+            exports: { ...origModExports, callEndpoint: async () => ({ rows: conflictRows, total: conflictRows.length, empty: false }) },
+          };
+          delete require.cache[require.resolve('../dataAccess/adapters/lixingerDatasetAdapter')];
+          delete require.cache[require.resolve('../dataAccess/marketDatasets')];
+          const mdFresh = require('../dataAccess/marketDatasets');
+          const out = await mdFresh.readStockValuationRows({ tradeDate: targetDate });
+          const gapRow = await pool.query(`SELECT status FROM ops.data_quality_issues WHERE dataset_code=$1 AND field_code=$2 AND issue_type=$3 ORDER BY issue_id DESC LIMIT 1`, [vq.DATASET_CODE, fieldCode, vq.ISSUE_TYPE]);
+          assert.strictEqual(out.length, 1, '备源脏类型 000001.SZ 必须被剔除，仅保留 600519.SH 回退行');
+          assert.strictEqual(out[0].source_code, 'tushare', '主源同日冲突必须回退备源，不得依赖返回顺序采用主源');
+          assert.strictEqual(out[0].pb, 7.6, '回退值必须来自合格备源而非冲突主源 5 或 42');
+          assert.strictEqual(gapRow.rows[0].status, 'open', '主源同日冲突不得关闭真实缺口');
+          results.push(out[0].pb);
+        }
+        assert.deepStrictEqual(results, [7.6, 7.6], '交换冲突记录顺序后结果必须完全一致');
+      } finally {
+        await client.query('ROLLBACK').catch(() => {});
+        client.release();
+        https.request = origRequest;
+        extApiCfg.getProviderRuntime = origGetRuntime;
+        adapterMod.resolveStockDailyBatch = origBatch;
+        if (origOfficial) require.cache[officialPath] = origOfficial;
+        delete require.cache[require.resolve('../dataAccess/adapters/lixingerDatasetAdapter')];
+        delete require.cache[require.resolve('../dataAccess/marketDatasets')];
+        if (origTsToken === undefined) delete process.env.TUSHARE_TOKEN;
+        else process.env.TUSHARE_TOKEN = origTsToken;
+        await pool.query(`DELETE FROM ops.data_quality_issues WHERE dataset_code=$1 AND field_code=$2`, [vq.DATASET_CODE, fieldCode]).catch(() => {});
       }
     });
 

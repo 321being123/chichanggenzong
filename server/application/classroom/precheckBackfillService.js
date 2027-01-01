@@ -270,10 +270,16 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
   });
 
   // 同步结果必须检查：应执行的同步被跳过或失败时不能静默当作补录成功。
-  const recordSyncFailure = (label, res) => {
+  // 保留失败证券、涉及月份与待续补标记，供上层任务判断失败与续跑范围。
+  const recordSyncFailure = (label, res, months = []) => {
     if (!res) return;
     if (res.ok === false || (res.skipped && res.skipped !== 'test_env')) {
-      errors.push({ code, message: `${label}未生效：${res.skipped || res.error || '未知原因'}` });
+      errors.push({
+        code,
+        months,
+        pendingRetry: true,
+        message: `${label}未生效${months.length ? `（${months.join('、')}）` : ''}：${res.skipped || res.error || '未知原因'}`,
+      });
     }
   };
   if (valuationDates.length && pbSync && typeof pbSync.safeSyncValuations === 'function') {
@@ -281,7 +287,7 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
     const res = await pbSync.safeSyncValuations({
       market: 'CN', dates: Array.from(new Set(valuationDates)).sort(),
     }).catch((err) => ({ ok: false, error: err && err.message ? err.message : String(err) }));
-    recordSyncFailure('估值同步到 PB 月汇总', res);
+    recordSyncFailure('估值同步到 PB 月汇总', res, monthsOfDates(valuationDates));
   }
   if (suspensionDates.length && pbSync && typeof pbSync.safeSyncSuspendChange === 'function') {
     // 服务要求 { year, month } 对象数组；传字符串月份会被静默当成「无月份」跳过。
@@ -290,7 +296,8 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
       .filter((item) => Number.isInteger(item.year) && Number.isInteger(item.month));
     const res = await pbSync.safeSyncSuspendChange({ market: 'CN', months })
       .catch((err) => ({ ok: false, error: err && err.message ? err.message : String(err) }));
-    recordSyncFailure('停牌同步到 PB 月汇总', res);
+    recordSyncFailure('停牌同步到 PB 月汇总', res,
+      months.map((item) => `${item.year}-${String(item.month).padStart(2, '0')}`));
   }
 
   return { filledBars, filledFactors, filledValuations, filledSuspensions, errors };

@@ -216,17 +216,25 @@ async function runCnStockEodSync(reason, businessDate, context, runChild) {
         const listDateRepair = typeof projectionSync.safeSyncStaleListDateSummaries === 'function'
           ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'CN' })
           : null;
-        // 新股进入主档后要补齐对账窗口内应有的历史空月；只补缺失月份，已有月份不动。
+        // 新股进入主档后要补齐对账窗口内应有的历史空月；以任务业务日为准（回放历史日也同样成立）。
         const newListingCoverage = typeof projectionSync.safeEnsureRecentListedCoverage === 'function'
-          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'CN' })
+          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'CN', asOfDate: targetDate })
           : null;
+        const stageOk = Boolean(result && result.ok !== false
+          && (!listDateRepair || listDateRepair.ok !== false)
+          && (!newListingCoverage || newListingCoverage.ok !== false));
         return {
-          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false)
-            && (!newListingCoverage || newListingCoverage.ok !== false),
+          ok: stageOk,
           mode: 'core',
           ...result,
           ...(listDateRepair ? { listDateRepair } : {}),
           ...(newListingCoverage ? { newListingCoverage } : {}),
+          // 综合 ok 必须最后写：展开 result 会把上游 ok 带进来覆盖前面的判断。
+          ...(stageOk ? {} : { error: 'PB 投影同步未完成（需续跑）：' + [
+            result && result.ok === false ? (result.error || '估值同步失败') : null,
+            listDateRepair && listDateRepair.ok === false ? (listDateRepair.error || '上市日清理失败') : null,
+            newListingCoverage && newListingCoverage.ok === false ? (newListingCoverage.error || '新股补月失败') : null,
+          ].filter(Boolean).join('；') }),
         };
       },
     },
@@ -270,15 +278,22 @@ async function runHkStockEodSync(reason, businessDate, context, runChild) {
           ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'HK' })
           : null;
         const newListingCoverage = typeof projectionSync.safeEnsureRecentListedCoverage === 'function'
-          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'HK' })
+          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'HK', asOfDate: targetDate })
           : null;
+        const stageOk = Boolean(result && result.ok !== false
+          && (!listDateRepair || listDateRepair.ok !== false)
+          && (!newListingCoverage || newListingCoverage.ok !== false));
         return {
-          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false)
-            && (!newListingCoverage || newListingCoverage.ok !== false),
+          ok: stageOk,
           mode: 'core',
           ...result,
           ...(listDateRepair ? { listDateRepair } : {}),
           ...(newListingCoverage ? { newListingCoverage } : {}),
+          ...(stageOk ? {} : { error: 'PB 投影同步未完成（需续跑）：' + [
+            result && result.ok === false ? (result.error || '估值同步失败') : null,
+            listDateRepair && listDateRepair.ok === false ? (listDateRepair.error || '上市日清理失败') : null,
+            newListingCoverage && newListingCoverage.ok === false ? (newListingCoverage.error || '新股补月失败') : null,
+          ].filter(Boolean).join('；') }),
         };
       },
     },

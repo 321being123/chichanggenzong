@@ -210,12 +210,28 @@ async function runJobByCode(jobCode, reason = 'manual-retry', businessDate, cont
       });
       const candidatePool = await classroom.refreshPublishedCandidatePool(window);
       const result = backfill || { mode: 'candidate_pool_only' };
-      const ok = candidatePool.published && candidatePool.ready;
+      // 补录错误（如估值/停牌同步到 PB 月度汇总失败）必须让任务判失败并保留待续补明细；
+      // 不能只看候选池就绪就宣布成功。
+      const backfillErrors = Array.isArray(result && result.errors) ? result.errors : [];
+      const poolOk = candidatePool.published && candidatePool.ready;
+      const ok = poolOk && backfillErrors.length === 0;
+      const poolError = poolOk
+        ? ''
+        : ('候选池未就绪：' + (candidatePool.blockers?.join('；') || candidatePool.reason || '有更新的候选池发布'));
+      const retryError = backfillErrors.length
+        ? `补录未完成（待续补 ${backfillErrors.length} 项）：` + backfillErrors
+          .slice(0, 5)
+          .map((item) => `${item.code || '未知证券'} ${item.message || ''}`.trim())
+          .join('；')
+        : '';
       return {
         ...result,
         candidatePool,
         ok,
-        ...(ok ? {} : { error: '候选池未就绪：' + (candidatePool.blockers?.join('；') || candidatePool.reason || '有更新的候选池发布') }),
+        ...(ok ? {} : {
+          error: [poolError, retryError].filter(Boolean).join('；'),
+          pendingRetry: backfillErrors,
+        }),
       };
     }
     case 'convertible_bond_valuation_refresh':

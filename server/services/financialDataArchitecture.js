@@ -216,7 +216,9 @@ async function persistCollectedData(metadata, bundle) {
   });
   // 触发面 1：估值入库提交后同步 PB 投影（只重算本证券与受影响月份）。
   if (master && master.instrumentId) {
-    const market = (master.legacy && master.legacy.market) || (tsCode.endsWith('.HK') ? 'HK' : 'CN');
+    // 主档里的市场原始值可能是「主板」「创业板」等中文板块名，必须按规范市场（CN/HK）调用投影同步。
+    const legacyMarket = String((master.legacy && master.legacy.market) || '').trim().toUpperCase();
+    const market = (tsCode.endsWith('.HK') || legacyMarket === 'HK' || legacyMarket === '港股') ? 'HK' : 'CN';
     if (valuationDates.length) {
       await pbProjectionSync.safeSyncValuations({
         market, dates: valuationDates, instrumentIds: [master.instrumentId],

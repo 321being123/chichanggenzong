@@ -271,11 +271,157 @@ async function testReconcileIncompleteAndMismatchClassification() {
   }
 }
 
+async function testCurveAndReconcileUseSameCutoff() {
+  // A-02 反例：截止日之后、今天之前的导入记录不得干扰历史对账
+  const navHistory = [
+    { date: '2026-12-04', nav: 1.05, totalAsset: 105000, snapshotSource: 'system', snapshot_at: '2026-12-04T16:00:00+08:00' },
+    { date: '2026-12-20', nav: 1.2, totalAsset: 120000, snapshotSource: 'imported', snapshot_at: '2026-12-20T16:00:00+08:00' },
+  ];
+  const data = { navHistory, trades: [], cashFlows: [], cashBase: 0, positions: [] };
+  const totals = { '2026-12-04': 108000, '2026-12-20': 120000 };
+  const asOf = await buildNavPerformance(data, totals, { requireLive: false, asOfDate: '2026-12-05' });
+  assert.ok(asOf.some(r => String(r.date).slice(0, 10) === '2026-12-04'),
+    '截止日 12-05 时 12-04 的记录必须仍在历史曲线内（不得被 12-20 的导入覆盖）');
+  const todayCurve = await buildNavPerformance(data, totals, { requireLive: false });
+  assert.ok(!todayCurve.some(r => String(r.date).slice(0, 10) === '2026-12-04'),
+    '对照：按今天看时，12-04 已被后来导入覆盖（说明必须显式传截止日）');
+
+  const cmp = await computeNavShadowComparison('u1', 'acc', {
+    inputSnapshot: data,
+    fromDate: '2026-12-04',
+    toDate: '2026-12-05',
+    query: async () => ({ rows: [] }),
+  });
+  assert.ok(cmp.expectedDates.includes('2026-12-04'), '截止日 12-05 的核对范围必须包含 12-04');
+  assert.strictEqual(cmp.supersededDates.includes('2026-12-04'), false,
+    '12-20 的导入不得让 12-04 被误判成「被覆盖」');
+  assert.ok(cmp.uncoveredDates.includes('2026-12-04'),
+    '简化夹具没有行情依据时，12-04 应表现为待核对缺口（说明它仍参与核对），而不是被偷偷跳过');
+
+  const cmpToday = await computeNavShadowComparison('u1', 'acc', {
+    inputSnapshot: data,
+    fromDate: '2026-12-04',
+    toDate: '2027-01-01',
+    query: async () => ({ rows: [] }),
+  });
+  assert.ok(cmpToday.supersededDates.includes('2026-12-04'),
+    '对照：按今天核对时 12-04 属于被导入覆盖的旧记录');
+}
+
+async function testMixedFailureKeepsRetryableGap() {
+  const hexAccount = TOXIC_FIXTURES.HEX64_ACCOUNT_ID;
+  const hexAccountB = 'abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd';
+  const orig = {
+    readReconcileState: navReplayRepository.readReconcileState,
+    upsertReconcileState: navReplayRepository.upsertReconcileState,
+    readAccountNavDigest: navReplayRepository.readAccountNavDigest,
+    readQuarantineRecord: navReplayRepository.readQuarantineRecord,
+    setAccountQuarantine: navReplayRepository.setAccountQuarantine,
+    getPartition: datasetPartitions.getPartition,
+  };
+  let savedState = null;
+  try {
+    navReplayRepository.readReconcileState = async () => savedState;
+    navReplayRepository.upsertReconcileState = async (st) => { savedState = st; return st; };
+    navReplayRepository.readAccountNavDigest = async () => 'stable-digest-v1';
+    navReplayRepository.readQuarantineRecord = async () => null;
+    navReplayRepository.setAccountQuarantine = async () => null;
+    datasetPartitions.getPartition = async () => ({
+      partition_key: '2027-01-01', status: 'published', is_stale: false,
+      diagnostics: { quality_status: 'passed' },
+    });
+    const accounts = [
+      { id: hexAccount, username: 'u1', account_name: '账户A' },
+      { id: hexAccountB, username: 'u2', account_name: '账户B' },
+    ];
+    const run = await runNavReconcileJob({
+      targetDate: '2027-01-01',
+      listAccountsFn: async () => accounts,
+      compareFn: async (u) => (u === 'u1'
+        ? {
+          ok: false, checkedDays: 2, expectedDates: ['2026-12-04'],
+          coveredDates: ['2026-12-04'], uncoveredDates: [], supersededDates: [],
+          diagnosis: 'snapshot_only_history',
+          mismatches: [{ date: '2026-12-04', diffs: [{ field: 'totalAsset', full: 200, stored: 400 }] }],
+        }
+        : {
+          ok: true, checkedDays: 5, expectedDates: ['2026-12-29', '2026-12-30', '2026-12-31'],
+          coveredDates: ['2026-12-29', '2026-12-31'], uncoveredDates: ['2026-12-30'], supersededDates: [],
+          mismatches: [],
+        }),
+    });
+    assert.strictEqual(run.ok, false);
+    assert.ok(run.mismatchAccounts.length === 1);
+    assert.ok(run.incompleteAccounts.length === 1, '另一账户的临时缺口必须保留在未完成清单中');
+    assert.ok(String(run.error).includes('计算差异账户 1 个'));
+    assert.ok(String(run.error).includes('覆盖不完整 1 个'), '错误摘要必须同时列出临时缺口');
+    assert.strictEqual(run.errorType, undefined,
+      '混合场景只要仍有可重试缺口，就不能因为已有确定性差异取消重试');
+
+    // 同一账户同时出现金额差异与临时缺口：缺口也要单独记下来（续跑才有依据）
+    savedState = null;
+    const runSame = await runNavReconcileJob({
+      targetDate: '2027-01-01',
+      listAccountsFn: async () => [{ id: hexAccount, username: 'u1', account_name: '账户A' }],
+      compareFn: async () => ({
+        ok: false, checkedDays: 2, expectedDates: ['2026-12-04', '2026-12-10'],
+        coveredDates: ['2026-12-04'], uncoveredDates: ['2026-12-10'], supersededDates: [],
+        diagnosis: 'snapshot_only_history',
+        mismatches: [{ date: '2026-12-04', diffs: [{ field: 'totalAsset', full: 200, stored: 400 }] }],
+      }),
+    });
+    assert.strictEqual(runSame.ok, false);
+    const entry = runSame.incompleteAccounts.find((item) => item.accountId === hexAccount);
+    assert.ok(entry && entry.reason === 'uncovered_dates_present', '同账户的缺口必须一并记录');
+    assert.strictEqual(runSame.errorType, 'non_retryable',
+      '整轮都属同一种孤立快照账户时按确定性数据处理（缺口已单独留证）');
+  } finally {
+    navReplayRepository.readReconcileState = orig.readReconcileState;
+    navReplayRepository.upsertReconcileState = orig.upsertReconcileState;
+    navReplayRepository.readAccountNavDigest = orig.readAccountNavDigest;
+    navReplayRepository.readQuarantineRecord = orig.readQuarantineRecord;
+    navReplayRepository.setAccountQuarantine = orig.setAccountQuarantine;
+    datasetPartitions.getPartition = orig.getPartition;
+  }
+}
+
+async function testClassroomBackfillErrorPropagatesToJob() {
+  const classroom = require('../services/classroomPrecheckService');
+  const jobRunners = require('../services/jobRunners');
+  const origBackfill = classroom.runClassroomWindowBackfill;
+  const origPool = classroom.refreshPublishedCandidatePool;
+  try {
+    classroom.runClassroomWindowBackfill = async () => ({
+      mode: 'targeted',
+      errors: [{
+        code: '000001.SZ', months: ['2017-08'], pendingRetry: true,
+        message: '停牌同步到 PB 月汇总未生效（2017-08）：simulated',
+      }],
+    });
+    classroom.refreshPublishedCandidatePool = async () => ({ published: true, ready: true });
+    const result = await jobRunners.runJobByCode('classroom_window_backfill', 'test', '2027-01-01', {});
+    assert.strictEqual(result.ok, false, '补录同步失败时课堂任务不得判成功');
+    assert.ok(String(result.error || '').includes('补录未完成'), '必须给出补录未完成原因');
+    assert.ok(String(result.error).includes('000001.SZ'), '必须保留失败证券');
+    assert.ok(Array.isArray(result.pendingRetry) && result.pendingRetry.length === 1, '必须保留待续补明细');
+
+    classroom.runClassroomWindowBackfill = async () => ({ mode: 'targeted', errors: [] });
+    const okResult = await jobRunners.runJobByCode('classroom_window_backfill', 'test', '2027-01-01', {});
+    assert.strictEqual(okResult.ok, true, '无错误且候选池就绪时应恢复正常成功');
+  } finally {
+    classroom.runClassroomWindowBackfill = origBackfill;
+    classroom.refreshPublishedCandidatePool = origPool;
+  }
+}
+
 async function main() {
   testImportedCoverageSharedRule();
   await testNightlyReconcileIgnoresSupersededLegacyRows();
   testSnapshotAnchorRespectsTargetDate();
   await testReconcileIncompleteAndMismatchClassification();
+  await testCurveAndReconcileUseSameCutoff();
+  await testMixedFailureKeepsRetryableGap();
+  await testClassroomBackfillErrorPropagatesToJob();
   console.log('OK prod-alerts-20270101-regression.test.js (all assertions passed)');
 }
 

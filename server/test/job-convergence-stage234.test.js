@@ -509,6 +509,24 @@ async function failureIsolationChecks() {
       assert.ok(pb && pb.status === 'succeeded', '快照失败不得阻断 PB 投影');
     });
 
+    // F-04：新股补月失败必须让日终阶段失败并进入续跑，不得被上游估值同步的 ok 覆盖成成功。
+    await checkAsync('日终新股补月失败必须上报阶段失败并保留待续跑', async () => {
+      const result = await convergence.runHkStockEodSync('test', '2027-01-16', {
+        targetTradeDate: '2027-01-15',
+        hkSnapshotSync: async () => ({ ok: true }),
+        pbProjectionSync: {
+          safeSyncValuations: async () => ({ ok: true, dates: ['2027-01-15'] }),
+          safeSyncStaleListDateSummaries: async () => ({ ok: true }),
+          safeEnsureRecentListedCoverage: async () => ({ ok: false, error: 'simulated coverage failure' }),
+        },
+      }, async (code, reason, businessDate, context) => fakeSuccess(context.mode, ['hk_trade_calendar'], '2027-01-15'));
+      const pb = result.stageSummaries.find(item => item.stage === 'pb_projection');
+      assert.ok(pb && pb.status === 'failed', '补月失败必须让 PB 投影阶段失败');
+      assert.strictEqual(result.ok, false, '补月失败时整个日终不得判成功');
+      assert.ok(Array.isArray(result.pendingStages) && result.pendingStages.includes('pb_projection'),
+        '失败的补月阶段必须进入待续跑清单');
+    });
+
     // 港股当日快照服务本体：只补当日缺口，停牌/无成交标的由目标池口径排除，不判失败。
     await checkAsync('港股当日快照只补当日缺口并按目标池口径判完成', async () => {
       const sync = require('../services/stockSelectionInputsSync');

@@ -1160,17 +1160,19 @@ async function listMissingMonthlySummaryMonths({ market, months, instrumentIds }
  * 近期上市（或主档新增）的股票证券：供日终兜底补齐历史空月汇总。
  * 只读；list_date 为空（上市日期未知）的证券不在此范围，需单独核查。
  */
-async function listRecentlyListedInstruments({ market, days = 180 }, tx) {
+async function listRecentlyListedInstruments({ market, days = 180, asOfDate = null }, tx) {
   const exec = executorOf(tx);
   const span = Math.max(1, Math.floor(Number(days) || 180));
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || '')) ? String(asOfDate) : null;
   const { rows } = await exec(`
     SELECT instrument_id
       FROM core.instruments
      WHERE market = $1 AND asset_class = 'stock'
        AND COALESCE(raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
        AND list_date IS NOT NULL
-       AND list_date >= (CURRENT_DATE - ($2::int * INTERVAL '1 day'))
-     ORDER BY instrument_id`, [market, span]);
+       AND list_date <= COALESCE($3::date, CURRENT_DATE)
+       AND list_date >= (COALESCE($3::date, CURRENT_DATE) - ($2::int * INTERVAL '1 day'))
+     ORDER BY instrument_id`, [market, span, asOf]);
   return rows.map(row => Number(row.instrument_id)).filter(id => Number.isFinite(id));
 }
 
@@ -1501,6 +1503,48 @@ async function readPbProjectionPartitionDiagnostics({ market, partitionKey }, tx
   return value && typeof value === 'object' ? value : null;
 }
 
+/** 读取某个 PB 分区的当前状态与诊断（用于判断是否已有未收口的失败分区）。 */
+async function readPbProjectionPartitionState({ market, partitionKey }, tx) {
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT status, is_stale, diagnostics
+      FROM ops.dataset_partitions
+     WHERE dataset_code = 'pb_projection'
+       AND scope_key = $1
+       AND partition_key = $2::date
+     LIMIT 1`,
+  [String(market || '').toUpperCase(), String(partitionKey || '').slice(0, 10)]);
+  if (!rows.length) return null;
+  const row = rows[0];
+  const diagnostics = row.diagnostics && typeof row.diagnostics === 'object' ? row.diagnostics : null;
+  return {
+    status: row.status || null,
+    isStale: row.is_stale === true,
+    qualityStatus: diagnostics && diagnostics.quality_status ? String(diagnostics.quality_status) : null,
+    diagnostics,
+  };
+}
+
+/** 最近一周已冻结的对账样本与截止月（旧失败分区诊断缺范围清单时用于回溯原失败范围）。 */
+async function readLatestFrozenReconcileWindow({ market, beforeDate = null }, tx) {
+  const exec = executorOf(tx);
+  const before = /^\d{4}-\d{2}-\d{2}$/.test(String(beforeDate || '')) ? String(beforeDate) : null;
+  const { rows } = await exec(`
+    SELECT week_start::text AS week_start, cutoff_month,
+           array_agg(instrument_id ORDER BY ordinal) AS instrument_ids
+      FROM ops.pb_reconcile_samples
+     WHERE market = $1
+       AND ($2::date IS NULL OR week_start <= $2::date)
+     GROUP BY week_start, cutoff_month, algorithm_version
+     ORDER BY week_start DESC
+     LIMIT 1`,
+  [String(market || '').toUpperCase(), before]);
+  if (!rows.length) return null;
+  const instrumentIds = (rows[0].instrument_ids || []).map(Number).filter(Number.isFinite);
+  if (!instrumentIds.length) return null;
+  return { weekStart: rows[0].week_start, cutoffMonth: rows[0].cutoff_month, instrumentIds };
+}
+
 module.exports = {
   MARKET_CONFIG,
   monthsBetween,
@@ -1544,4 +1588,6 @@ module.exports = {
   repairStalePreListingMonthlySummary,
   listRejectedPbProjectionPartitions,
   readPbProjectionPartitionDiagnostics,
+  readPbProjectionPartitionState,
+  readLatestFrozenReconcileWindow,
 };

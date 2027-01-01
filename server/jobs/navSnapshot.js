@@ -766,6 +766,17 @@ async function runNavReconcileJob({
           diagnosis: cmpDiagnosis,
           supersededCount: cmp && Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
         });
+        // 同一账户可能同时存在金额差异与临时缺口（如某日缺行情）：缺口也必须单独记下并保留可续跑信息。
+        if (cmp && Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0) {
+          incompleteAccounts.push({
+            accountId,
+            reason: 'uncovered_dates_present',
+            checkedDays: Number(cmp.checkedDays || 0),
+            uncoveredCount: cmp.uncoveredDates.length,
+            supersededCount: Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
+            diagnosis: cmpDiagnosis,
+          });
+        }
       } else if (wasQuarantined) {
         // F-02 第三轮：严禁零覆盖/部分覆盖/只传端点/旧分区/缺质量/摘要不可读/并发输入变更/旧隔离代次解除隔离
         const checkedDays = Number(cmp.checkedDays || 0);
@@ -917,23 +928,16 @@ async function runNavReconcileJob({
   const uncoveredTotal = incompleteAccounts.reduce((sum, item) => sum + Number((item && item.uncoveredCount) || 0), 0);
   const snapshotOnlyIncomplete = incompleteAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
   const snapshotOnlyMismatch = mismatchAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
-  // 重试策略：只有确定是数据本身问题的才禁止自动重试（金额差异已隔离、仅有历史快照的孤立账户）；
-  // 缺行情等临时缺口仍保留自动重试恢复机会。
+  // 重试策略：只有「全部失败都是确定性数据问题」才禁止自动重试；
+  // 只要还存在缺行情等可恢复缺口（混合场景），整体仍可重试，不能因已有确定性实差取消临时缺口的重试机会。
+  const retryableGap = incompleteAccounts.some((item) => item && item.diagnosis !== 'snapshot_only_history');
   const deterministicMismatch = finalFailed && writeErrors.length === 0 && mismatchAccounts.length > 0
+    && !retryableGap
     && mismatchAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
   const deterministicIncomplete = hasIncomplete && !timedOut && !finalFailed && writeErrors.length === 0
     && incompleteAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
   const deterministicFailure = deterministicMismatch || deterministicIncomplete;
-  const readableFailure = (() => {
-    if (!finalFailed && !hasIncomplete) return null;
-    if (finalFailed) {
-      const mismatchIds = mismatchAccounts.map((item) => String(item && item.accountId || '')).filter(Boolean).slice(0, 5);
-      const writeErrCount = writeErrors.length;
-      return `净值夜间对账失败：计算差异账户 ${mismatchAccounts.length} 个`
-        + (mismatchIds.length ? `（${mismatchIds.join('、')}）` : '')
-        + (snapshotOnlyMismatch ? `，其中 ${snapshotOnlyMismatch} 个仅有历史快照、缺少后续账本` : '')
-        + (writeErrCount ? `，状态写入错误 ${writeErrCount} 次` : '');
-    }
+  const incompleteParts = () => {
     const parts = [
       `共检查 ${checkedCount} 个账户`,
       `计算差异 ${mismatchAccounts.length} 个`,
@@ -943,7 +947,21 @@ async function runNavReconcileJob({
     if (allSupersededCount) parts.push(`另有 ${allSupersededCount} 条被导入历史覆盖的旧记录已标注为审计不参与核对`);
     if (snapshotOnlyIncomplete) parts.push(`其中 ${snapshotOnlyIncomplete} 个账户仅有历史快照、缺少后续账本，需单独核查`);
     if (timedOut) parts.push('本次执行超时已保存进度，等待续跑');
-    return `净值夜间对账未完成：${parts.join('，')}。`;
+    return parts.join('，');
+  };
+  const readableFailure = (() => {
+    if (!finalFailed && !hasIncomplete) return null;
+    if (finalFailed) {
+      const mismatchIds = mismatchAccounts.map((item) => String(item && item.accountId || '')).filter(Boolean).slice(0, 5);
+      const writeErrCount = writeErrors.length;
+      return `净值夜间对账失败：计算差异账户 ${mismatchAccounts.length} 个`
+        + (mismatchIds.length ? `（${mismatchIds.join('、')}）` : '')
+        + (snapshotOnlyMismatch ? `，其中 ${snapshotOnlyMismatch} 个仅有历史快照、缺少后续账本` : '')
+        + (writeErrCount ? `，状态写入错误 ${writeErrCount} 次` : '')
+        // 同一轮里同时存在的临时缺口也要写出来，便于判断能否续跑。
+        + (hasIncomplete ? `；另有覆盖缺口待续跑：${incompleteParts()}。` : '');
+    }
+    return `净值夜间对账未完成：${incompleteParts()}。`;
   })();
   return {
     ok: stageComplete,

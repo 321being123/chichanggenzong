@@ -9,9 +9,13 @@ const assert = require('assert');
 const datasetPartitions = require('../services/datasetPartitions');
 const publishCalls = [];
 let publishMode = 'ok';
+let publishThrowKey = null;
 datasetPartitions.publishDatasetPartition = async (datasetCode, scopeKey, payload) => {
   publishCalls.push({ datasetCode, scopeKey, partitionKey: payload && payload.partitionKey, status: payload && payload.status });
   if (publishMode === 'throw') throw new Error('simulated partition write failure');
+  if (publishThrowKey && payload && payload.partitionKey === publishThrowKey) {
+    throw new Error('simulated history recovery write failure');
+  }
   return { ok: true };
 };
 const jobAlertMailer = require('../services/jobAlertMailer');
@@ -27,6 +31,7 @@ for (const key of [
   'loadRawMonthlyAggregates', 'loadProjectedMonthlyRows', 'loadRawPickedRange', 'loadProjectedPickedRange',
   'loadRawMarketDates', 'loadProjectedMarketDates',
   'listRejectedPbProjectionPartitions', 'readPbProjectionPartitionDiagnostics',
+  'readPbProjectionPartitionState', 'readLatestFrozenReconcileWindow',
   'rebuildProjectionRange', 'rebuildMonthlySummaryMonth',
 ]) origRepo[key] = pbRepo[key];
 
@@ -42,6 +47,13 @@ function baseSummaryRow(instrumentId = 101) {
 
 // 某些证券的投影被故意做脏（值差异）：可用它模拟「原失败范围仍有差异」。
 let dirtyIds = new Set();
+// 可编程夹具：当日分区既有状态、冻结样本回退、每日选源 fixture、当次重建是否修好。
+let priorState = null;
+let frozenWindow = null;
+let pickedRawFixture = [];
+let pickedProjectedFixture = [];
+let rebuildFixesValueDirty = true;
+let valueDirtySeed = new Map();
 
 function installMocks({ rejected = [], partitionDiagnostics = {} } = {}) {
   const writes = { syncCursor: [], cursorValues: [] };
@@ -53,21 +65,30 @@ function installMocks({ rejected = [], partitionDiagnostics = {} } = {}) {
   pbRepo.listReconcileCandidates = async () => [];
   pbRepo.readLatestCursorValue = async () => null;
   pbRepo.listAnnualCoveredInstrumentIds = async () => [];
+  pbRepo.readPbProjectionPartitionState = async () => priorState;
+  pbRepo.readLatestFrozenReconcileWindow = async () => frozenWindow;
   pbRepo.loadRawMonthlyAggregates = async ({ instrumentIds }) => {
     const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds : [101];
     return ids.map(id => baseSummaryRow(Number(id)));
   };
   pbRepo.loadProjectedMonthlyRows = async ({ instrumentIds }) => {
     const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds : [101];
-    return ids.map(id => (dirtyIds.has(Number(id)) ? { ...baseSummaryRow(Number(id)), covered_days: 9 } : baseSummaryRow(Number(id))));
+    return ids.map((id) => {
+      const num = Number(id);
+      const valueDirty = dirtyIds.has(num) || (valueDirtySeed.has(num) && !rebuildFixesValueDirty);
+      return valueDirty ? { ...baseSummaryRow(num), covered_days: 9 } : baseSummaryRow(num);
+    });
   };
-  pbRepo.loadRawPickedRange = async () => [];
-  pbRepo.loadProjectedPickedRange = async () => [];
+  pbRepo.loadRawPickedRange = async () => pickedRawFixture;
+  pbRepo.loadProjectedPickedRange = async () => pickedProjectedFixture;
   pbRepo.loadRawMarketDates = async () => [];
   pbRepo.loadProjectedMarketDates = async () => [];
   pbRepo.listRejectedPbProjectionPartitions = async () => rejected;
   pbRepo.readPbProjectionPartitionDiagnostics = async ({ partitionKey }) => partitionDiagnostics[partitionKey] || null;
-  pbRepo.rebuildProjectionRange = async () => ({ picked: 0, marketDates: 0, summaries: 0 });
+  pbRepo.rebuildProjectionRange = async () => {
+    if (rebuildFixesValueDirty) valueDirtySeed = new Map();
+    return { picked: 0, marketDates: 0, summaries: 0 };
+  };
   pbRepo.rebuildMonthlySummaryMonth = async () => 1;
   return writes;
 }
@@ -206,13 +227,106 @@ async function testTargetedRepairVerifyScopeBounded() {
     '复验范围必须限定在缺行的那只证券');
 }
 
+function resetFixture() {
+  dirtyIds = new Set();
+  priorState = null;
+  frozenWindow = null;
+  pickedRawFixture = [];
+  pickedProjectedFixture = [];
+  rebuildFixesValueDirty = true;
+  valueDirtySeed = new Map();
+  publishMode = 'ok';
+  publishThrowKey = null;
+  publishCalls.length = 0;
+}
+
+async function testScopedSuccessCannotOverwriteSameDayRejected() {
+  resetFixture();
+  // 当日分区原本 rejected，原失败范围（证券 999 的 2026-11）仍有差异；
+  // 另一只证券（101）限定范围核对干净，绝不能把当日失败分区改成 published。
+  priorState = {
+    status: 'rejected', isStale: false, qualityStatus: 'failed',
+    diagnostics: { scope_instruments: [999], window_months: ['2026-11'] },
+  };
+  dirtyIds = new Set([999]);
+  installMocks();
+  const report = await runReconcile({ instrumentIds: [101] });
+  assert.strictEqual(report.ok, false, '原失败范围未恢复时本次不得判成功');
+  assert.strictEqual(report.markets.CN.priorFailureUnconfirmed, true);
+  const publishedToday = publishCalls.filter((c) => c.partitionKey === report.at && c.status === 'published');
+  assert.strictEqual(publishedToday.length, 0, '限定范围的成功不得覆盖当日失败分区');
+}
+
+async function testRecoveryRequiresFullCoverage() {
+  resetFixture();
+  const rejectedKey = '2026-12-20';
+  installMocks({
+    rejected: [rejectedKey],
+    partitionDiagnostics: { [rejectedKey]: { scope_instruments: [8888], window_months: ['2026-11'] } },
+  });
+  // 原证券已不存在：原始口径与投影都返回空集，不能当作「零差异」恢复
+  pbRepo.loadRawMonthlyAggregates = async ({ instrumentIds }) => {
+    const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [101];
+    return ids.filter((id) => id !== 8888).map((id) => baseSummaryRow(id));
+  };
+  pbRepo.loadProjectedMonthlyRows = async ({ instrumentIds }) => {
+    const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [101];
+    return ids.filter((id) => id !== 8888).map((id) => baseSummaryRow(id));
+  };
+  const report = await runReconcile({});
+  assert.strictEqual(report.ok, true, '本轮自身核对干净');
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '空结果不得判定为恢复');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
+}
+
+async function testRecoveryRechecksDailySource() {
+  resetFixture();
+  // 月汇总会被重建修好，但每日来源（source_id）仍然错误：复验必须发现并保持 rejected
+  valueDirtySeed = new Map([[101, true]]);
+  installMocks();
+  pickedRawFixture = [{ instrument_id: 101, trade_date: '2026-11-05', source_id: 1, pb: '1.5' }];
+  pickedProjectedFixture = [{ instrument_id: 101, trade_date: '2026-11-05', source_id: 7, pb: '1.5' }];
+  const report = await runReconcile({});
+  assert.strictEqual(report.ok, false, '来源仍然错误时对账不得判成功');
+  assert.ok(Number(report.markets.CN.postRepairDiffCount) > 0, '复验必须包含每日来源差异');
+  assert.strictEqual(report.markets.CN.unresolved, true);
+  assert.ok(publishCalls.some((c) => c.status === 'rejected'), '未收口必须发布 rejected 分区');
+  assert.strictEqual(publishCalls.filter((c) => c.status === 'published').length, 0);
+}
+
+async function testRecoveryPublishFailureBlocksRotation() {
+  resetFixture();
+  const rejectedKey = '2026-12-20';
+  const writes = installMocks({
+    rejected: [rejectedKey],
+    partitionDiagnostics: { [rejectedKey]: { scope_instruments: [999], window_months: ['2026-11'] } },
+  });
+  publishThrowKey = rejectedKey;
+  try {
+    const report = await runReconcile({});
+    assert.strictEqual(report.ok, false, '历史恢复发布失败时必须判失败');
+    assert.strictEqual(report.reason, 'partition_publish_failed');
+    assert.strictEqual(writes.cursorValues.length, 0, '历史恢复发布失败时不得推进抽样轮换');
+  } finally {
+    publishThrowKey = null;
+  }
+}
+
 async function main() {
   try {
     await testMonthParamsNotSilentlySkipped();
+    resetFixture();
     await testPublishFailureBlocksSuccessWatermark();
+    resetFixture();
     await testScopedReconcileCannotRecoverRejectedPartition();
+    resetFixture();
     await testRecoveredOnlyWhenOriginalScopeClean();
+    resetFixture();
     await testTargetedRepairVerifyScopeBounded();
+    await testScopedSuccessCannotOverwriteSameDayRejected();
+    await testRecoveryRequiresFullCoverage();
+    await testRecoveryRechecksDailySource();
+    await testRecoveryPublishFailureBlocksRotation();
   } finally {
     restoreRepo();
   }

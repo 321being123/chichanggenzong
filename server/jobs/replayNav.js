@@ -620,7 +620,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], supersededDates: [], diagnosis: null, mismatches: [], fromDate, toDate };
     }
     const totals = await computeNavHistoryTotals(username, accountName, input, queryFn);
-    const fullPerformance = await buildNavPerformance(input, totals, { requireLive: false });
+    const fullPerformance = await buildNavPerformance(input, totals, { requireLive: false, asOfDate: toDate });
     const fullByDate = new Map(fullPerformance.map((row) => [navFastPath.dateText(row.date), row]));
     const storedByDate = new Map(navs.map((row) => [row.date, row]));
 

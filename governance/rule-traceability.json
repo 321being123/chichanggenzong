@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2027-01-01T16:30:00+08:00",
+  "lastReviewed": "2027-01-01T16:55:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8244,6 +8244,14 @@
         {
           "file": "server/test/prod-alerts-20270101-regression.test.js",
           "pattern": "未来日期的导入不得把 2026 年的真实系统记录判成被覆盖"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "截止日 12-05 时 12-04 的记录必须仍在历史曲线内"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "混合场景只要仍有可重试缺口，就不能因为已有确定性差异取消重试"
         }
       ],
       "owner": "净值与任务治理",
@@ -8292,9 +8300,45 @@
         {
           "file": "server/test/pb-reconcile-recovery-20270101.test.js",
           "pattern": "原失败范围仍有差异时不得恢复历史分区"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "限定范围的成功不得覆盖当日失败分区"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "历史恢复发布失败时不得推进抽样轮换"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "复验必须包含每日来源差异"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "空结果不得判定为恢复"
         }
       ],
       "owner": "选股数据层与任务治理",
+      "status": "local_verified"
+    },
+    {
+      "id": "JOB-PB-SYNC-FAILURE-PROPAGATION-001",
+      "title": "课堂补录与两市日终的 PB 同步/补月失败必须传递到任务结果（ok=false + 失败阶段或待续补明细），不得被其他子结果的成功掩盖",
+      "implementation": {
+        "file": "server/services/jobRunners.js",
+        "symbol": "runJobByCode"
+      },
+      "tests": [
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "补录同步失败时课堂任务不得判成功"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "补月失败必须让 PB 投影阶段失败"
+        }
+      ],
+      "owner": "任务治理与选股数据层",
       "status": "local_verified"
     }
   ]

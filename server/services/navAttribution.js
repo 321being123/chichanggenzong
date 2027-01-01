@@ -609,7 +609,9 @@ async function intervalHasGap(data, previous, current) {
 
 // 首页资产基准→同一净值续链。只读投影与自动写入均调用此入口；原导入事实不改写。
 async function buildNavPerformance(data, totals, options = {}) {
-  const today = dateKey(new Date());
+  // 历史截止日：夜间对账等回放场景必须显式传入核对截止日，
+  // 否则「截止日之后、今天之前」的导入仍会参与覆盖判定，把历史差异误判掉。
+  const today = options.asOfDate ? dateKey(options.asOfDate) : dateKey(new Date());
   const history = (data.navHistory || []).filter(n => dateKey(n.date) <= today);
   // 截止到「今天」：今天以后误录的导入记录不能把更早的真实记录判成被覆盖。
   const coverage = resolveImportedCoverage(history, today);

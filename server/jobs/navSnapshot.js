@@ -951,6 +951,7 @@ async function runNavReconcileJob({
     && !retryableGap
     && mismatchAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
   const deterministicIncomplete = hasIncomplete && !timedOut && !finalFailed && writeErrors.length === 0
+    && !retryableGap
     && incompleteAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
   const deterministicFailure = deterministicMismatch || deterministicIncomplete;
   const incompleteParts = () => {

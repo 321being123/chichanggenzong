@@ -603,6 +603,15 @@ async function recomputeNav(username, accountName, fromDate, options = {}) {
   };
 }
 
+// A-26：缺口日期的最终原因。曲线已经确定的缺口原因优先保留——中间快照缺失、估值证据不完整
+// 都不是「缺当日行情」（补行情不会恢复）；只有曲线缺价（missing_nav_basis）才用持仓依据的兜底分类。
+function resolveUncoveredReason({ basisStatus, fallbackReason } = {}) {
+  const status = String(basisStatus || '');
+  if (status === 'missing_intermediate_snapshot') return 'missing_intermediate_snapshot';
+  if (status === 'valuation_incomplete') return 'valuation_incomplete';
+  return fallbackReason || 'missing_history_basis';
+}
+
 // 2026-12-28 Item 09 + 2026-12-29 F-01/F-02：纯只读、零联网、零写入的影子计算对账入口。
 // 在同一个一致事务快照下，独立核对：
 //   A. 正式落库 nav_history 行 vs 权威完整算法（buildNavPerformance），立即捕获任何持久化错写；
@@ -675,9 +684,12 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
     const uncoveredDates = [];
     // 每个缺口日期的原因：缺行情（可补数据续跑）还是缺历史依据（确定性）。
     const uncoveredReasons = [];
-    const markUncovered = (day) => {
+    const markUncovered = (day, row) => {
       uncoveredDates.push(day);
-      uncoveredReasons.push({ date: day, reason: classifyHistoryGap(input, day) });
+      const reason = row
+        ? resolveUncoveredReason({ basisStatus: row.basisStatus, fallbackReason: classifyHistoryGap(input, day) })
+        : 'missing_history_basis';
+      uncoveredReasons.push({ date: day, reason });
     };
     let checkedDays = 0;
 
@@ -685,7 +697,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       const storedRow = storedByDate.get(day);
       const fullRow = fullByDate.get(day);
       if (!fullRow) {
-        markUncovered(day);
+        markUncovered(day, null);
         continue;
       }
       if (navFastPath.isAuthoritativeSnapshot(fullRow) || navFastPath.isAuthoritativeSnapshot(storedRow)) {
@@ -702,7 +714,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       }
 
       if (!(fullRow.nav > 0) || !(fullRow.totalAsset > 0)) {
-        markUncovered(day);
+        markUncovered(day, fullRow);
         continue;
       }
 
@@ -931,6 +943,7 @@ async function processPendingReplayQueue({
 module.exports = {
   recomputeNav,
   computeNavShadowComparison,
+  resolveUncoveredReason,
   processPendingReplayQueue,
   ensureTradeClosePrice,
   settleCashIncomeForRecompute,

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2027-01-01T18:05:00+08:00",
+  "lastReviewed": "2027-01-01T20:05:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8264,6 +8264,18 @@
         {
           "file": "server/test/prod-alerts-20270101-regression.test.js",
           "pattern": "有持仓却缺当日应有收盘价，属于可补行情的临时缺口"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "仅缺行情时不得被判不可重试（A-25）"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "仅缺行情也必须标为可续跑"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "中间快照缺失不得被改判为缺行情"
         }
       ],
       "owner": "净值与任务治理",
@@ -8368,6 +8380,26 @@
         {
           "file": "server/test/pb-reconcile-recovery-20270101.test.js",
           "pattern": "同周冻结样本按原窗口核齐后必须恢复"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "历史诊断读取失败时对账不得判成功"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "范围残缺（缺月份窗口）不得用冻结样本补齐恢复"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "同日再次失败不得丢掉前一次的证券（甲）"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "甲仍未恢复时不得发布通过分区"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "全部确认恢复后才发布通过分区"
         }
       ],
       "owner": "选股数据层与任务治理",

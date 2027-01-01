@@ -11,7 +11,7 @@ const publishCalls = [];
 let publishMode = 'ok';
 let publishThrowKey = null;
 datasetPartitions.publishDatasetPartition = async (datasetCode, scopeKey, payload) => {
-  publishCalls.push({ datasetCode, scopeKey, partitionKey: payload && payload.partitionKey, status: payload && payload.status });
+  publishCalls.push({ datasetCode, scopeKey, partitionKey: payload && payload.partitionKey, status: payload && payload.status, diagnostics: payload && payload.diagnostics });
   if (publishMode === 'throw') throw new Error('simulated partition write failure');
   if (publishThrowKey && payload && payload.partitionKey === publishThrowKey) {
     throw new Error('simulated history recovery write failure');
@@ -393,6 +393,145 @@ async function testHistoricalRecoveryRequiresSameWeekFrozenSamples() {
   assert.ok(publishCalls.some((c) => c.partitionKey === rejectedKey && c.status === 'published'));
 }
 
+async function testHistoricalDiagnosticsReadFailureOrPartialScopeNeverRecover() {
+  // A-27：原失败分区诊断读取抛错、或诊断只剩一维（范围残缺）时，
+  // 不得用当周冻结样本（乙）补全后恢复——已知的原对象不得被其他样本覆盖。
+  const rejectedKey = '2026-12-22';
+  const monthsWithRows = (instrumentIds, months) => {
+    const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [101];
+    const list = Array.isArray(months) && months.length ? months : [{ year: 2026, month: 11 }];
+    const out = [];
+    for (const id of ids) {
+      for (const m of list) out.push({ ...baseSummaryRow(id), cal_year: Number(m.year), cal_month: Number(m.month) });
+    }
+    return out;
+  };
+  const cleanFullWindow = (opts) => {
+    const writes = installMocks(opts);
+    pbRepo.loadRawMonthlyAggregates = async ({ instrumentIds, months }) => monthsWithRows(instrumentIds, months);
+    pbRepo.loadProjectedMonthlyRows = async ({ instrumentIds, months }) => monthsWithRows(instrumentIds, months);
+    return writes;
+  };
+  const diagWith = (diag) => ({ [rejectedKey]: diag });
+
+  // 1) 仅让历史诊断读取抛错：本轮干净、当周冻结样本（乙）可核齐 120 月，仍不得恢复/推进水位与轮换
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [202] };
+  const writes = cleanFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  pbRepo.readPbProjectionPartitionDiagnostics = async () => { throw new Error('simulated diagnostics read failure'); };
+  let report = await runReconcile({});
+  assert.strictEqual(report.ok, false, '历史诊断读取失败时对账不得判成功');
+  assert.strictEqual(report.lastSuccessCursorSkipped, true, '读取失败不得推进成功水位');
+  assert.strictEqual(writes.syncCursor.length, 0, '成功水位不得写入');
+  assert.strictEqual(writes.cursorValues.length, 0, '读取失败不得推进抽样轮换');
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '读取失败不得恢复历史失败分区');
+  assert.strictEqual(report.markets.CN.recoveryReadFailed, true);
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0, '不得改写原失败分区');
+
+  // 2) 诊断只剩证券清单、缺月份窗口：不得用冻结样本补另一维后恢复
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [202] };
+  cleanFullWindow({ rejected: [rejectedKey], partitionDiagnostics: diagWith({ scope_instruments: [999] }) });
+  report = await runReconcile({});
+  assert.strictEqual(report.ok, true, '本轮自身核对干净');
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '范围残缺（缺月份窗口）不得用冻结样本补齐恢复');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
+
+  // 3) 诊断只剩月份窗口、缺证券清单：同样不得恢复
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [202] };
+  cleanFullWindow({ rejected: [rejectedKey], partitionDiagnostics: diagWith({ window_months: ['2026-11'] }) });
+  report = await runReconcile({});
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '范围残缺（缺证券清单）不得用冻结样本补齐恢复');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
+}
+
+async function testSameDaySecondFailureKeepsEarlierFailureEvidence() {
+  // A-28：同日第二次失败（乙 2～8 月 7 个脏月触发 pendingFullRebuild）不得覆盖前一次失败的证据（甲 2026-11）；
+  // 只有全部失败对象逐一确认恢复后才允许发布通过。
+  resetFixture();
+  const instA = 101;
+  const instB = 202;
+  const sevenMonths = [2, 3, 4, 5, 6, 7, 8].map((m) => ({ year: 2026, month: m }));
+  let fixA = false;
+  let fixB = false;
+  const rowOf = (id, m) => ({ ...baseSummaryRow(id), cal_year: Number(m.year), cal_month: Number(m.month) });
+  const isDirty = (id, m) => {
+    if (id === instB && m.year === 2026 && m.month >= 2 && m.month <= 8) return !fixB;
+    if (id === instA && m.year === 2026 && m.month === 11) return !fixA;
+    return false;
+  };
+  const install = () => {
+    installMocks();
+    priorState = { status: 'rejected', isStale: false, qualityStatus: 'failed',
+      diagnostics: priorDiag };
+    pbRepo.readFrozenReconcileSamples = async () => [{ instrumentId: instB, reason: 'rotating' }];
+    pbRepo.loadRawMonthlyAggregates = async ({ months, instrumentIds }) => {
+      const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [instB];
+      const list = Array.isArray(months) && months.length ? months : sevenMonths;
+      const out = [];
+      for (const id of ids) for (const m of list) out.push(rowOf(id, m));
+      return out;
+    };
+    pbRepo.loadProjectedMonthlyRows = async ({ months, instrumentIds }) => {
+      const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [instB];
+      const list = Array.isArray(months) && months.length ? months : sevenMonths;
+      const out = [];
+      for (const id of ids) for (const m of list) out.push(isDirty(id, m) ? { ...rowOf(id, m), covered_days: 9 } : rowOf(id, m));
+      return out;
+    };
+  };
+  let priorDiag = { scope_instruments: [instA], window_months: ['2026-11'] };
+  const syncPriorFromLastRejected = (reportAt) => {
+    const last = publishCalls.filter((c) => c.partitionKey === reportAt && c.status === 'rejected').pop();
+    assert.ok(last && last.diagnostics, '必须写入 rejected 分区诊断');
+    priorDiag = last.diagnostics;
+    return last.diagnostics;
+  };
+
+  // 1) 甲已失败的同一天，乙 7 个脏月再次失败 → 新诊断必须并集保留甲乙与两个范围
+  install();
+  const report1 = await runReconcile({ monthList: sevenMonths, latestMonth: { year: 2026, month: 7 } });
+  assert.strictEqual(report1.ok, false, 'pendingFullRebuild 时对账必须判失败');
+  const merged = syncPriorFromLastRejected(report1.at);
+  assert.ok(Array.isArray(merged.scope_instruments) && merged.scope_instruments.includes(instA),
+    '同日再次失败不得丢掉前一次的证券（甲）');
+  assert.ok(merged.scope_instruments.includes(instB), '本轮失败证券（乙）也要保留');
+  assert.ok(Array.isArray(merged.window_months) && merged.window_months.includes('2026-11'),
+    '前一次的失败月份（2026-11）不得丢失');
+  assert.ok(merged.window_months.includes('2026-02'), '本轮失败月份（2026-02）要保留');
+
+  // 2) 只修甲（乙仍 7 月脏）→ 仍失败，不得发布通过
+  fixA = true;
+  publishCalls.length = 0;
+  install();
+  const report2a = await runReconcile({ monthList: sevenMonths, latestMonth: { year: 2026, month: 7 } });
+  assert.strictEqual(report2a.ok, false, '乙仍错时不得判成功');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === report2a.at && c.status === 'published').length, 0);
+  syncPriorFromLastRejected(report2a.at);
+
+  // 3) 只修乙（甲仍错）→ 仍失败，不得发布通过
+  fixA = false;
+  fixB = true;
+  publishCalls.length = 0;
+  install();
+  const report2b = await runReconcile({ monthList: sevenMonths, latestMonth: { year: 2026, month: 7 } });
+  assert.strictEqual(report2b.ok, false, '甲仍错时不得判成功（只修乙不够）');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === report2b.at && c.status === 'published').length, 0,
+    '甲仍未恢复时不得发布通过分区');
+  assert.strictEqual(report2b.markets.CN.unresolved, true);
+
+  // 4) 甲乙都修好 → 才允许发布通过
+  fixA = true;
+  fixB = true;
+  publishCalls.length = 0;
+  install();
+  const report3 = await runReconcile({ monthList: sevenMonths, latestMonth: { year: 2026, month: 7 } });
+  assert.strictEqual(report3.ok, true, '全部失败对象确认恢复后应通过对账');
+  assert.ok(publishCalls.some((c) => c.partitionKey === report3.at && c.status === 'published'),
+    '全部确认恢复后才发布通过分区');
+}
+
 async function main() {
   try {
     await testMonthParamsNotSilentlySkipped();
@@ -410,6 +549,8 @@ async function main() {
     await testRecoveryPublishFailureBlocksRotation();
     await testPriorStateReadFailureKeepsRejectedPartition();
     await testHistoricalRecoveryRequiresSameWeekFrozenSamples();
+    await testHistoricalDiagnosticsReadFailureOrPartialScopeNeverRecover();
+    await testSameDaySecondFailureKeepsEarlierFailureEvidence();
   } finally {
     restoreRepo();
   }

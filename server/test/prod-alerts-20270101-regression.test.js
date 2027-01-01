@@ -7,7 +7,7 @@
 const assert = require('assert');
 const { TOXIC_FIXTURES } = require('./helpers/regression-harness');
 const { buildNavPerformance, resolveImportedCoverage } = require('../services/navAttribution');
-const { computeNavShadowComparison } = require('../jobs/replayNav');
+const { computeNavShadowComparison, resolveUncoveredReason } = require('../jobs/replayNav');
 const { runNavReconcileJob } = require('../jobs/navSnapshot');
 const navReplayRepository = require('../repositories/navReplayRepository');
 const datasetPartitions = require('../services/datasetPartitions');
@@ -568,6 +568,29 @@ async function testSameAccountPriceGapRemainsRetryable() {
     const noBasis = await runWithGapReason('missing_history_basis');
     assert.strictEqual(noBasis.incompleteAccounts[0].retryableGap, false, '缺历史依据不是可补行情缺口');
     assert.strictEqual(noBasis.errorType, 'non_retryable', '只有缺历史依据时才按确定性数据问题不重试');
+
+    // A-25：只有缺行情、没有实差时也必须保留自动重试，不能被「只有历史快照」整轮判死
+    const runOnlyGap = (reason) => runNavReconcileJob({
+      targetDate: '2027-01-01',
+      listAccountsFn: async () => [{ id: hexAccount, username: 'u1', account_name: '账户A' }],
+      compareFn: async () => ({
+        ok: true, checkedDays: 1, expectedDates: ['2026-12-04'], coveredDates: [],
+        uncoveredDates: ['2026-12-04'], supersededDates: [],
+        diagnosis: 'snapshot_only_history',
+        uncoveredReasons: [{ date: '2026-12-04', reason }],
+        mismatches: [],
+      }),
+    });
+    quarantined.clear();
+    const onlyPriceGap = await runOnlyGap('missing_market_price');
+    assert.strictEqual(onlyPriceGap.ok, false, '有未覆盖日期时对账不得判完成');
+    assert.strictEqual(onlyPriceGap.incompleteAccounts[0].retryableGap, true, '仅缺行情也必须标为可续跑');
+    assert.strictEqual(onlyPriceGap.errorType, undefined, '仅缺行情时不得被判不可重试（A-25）');
+    assert.strictEqual(onlyPriceGap.errorCode, undefined);
+    assert.strictEqual(quarantined.size, 0, '只有缺口没有实差时不得隔离账户');
+    const onlyBasisGap = await runOnlyGap('missing_history_basis');
+    assert.strictEqual(onlyBasisGap.errorType, 'non_retryable', '只有缺历史依据（确定性）才不重试');
+    assert.strictEqual(onlyBasisGap.errorCode, 'NAV_RECONCILE_INCOMPLETE');
   } finally {
     navReplayRepository.readReconcileState = orig.readReconcileState;
     navReplayRepository.upsertReconcileState = orig.upsertReconcileState;
@@ -576,6 +599,23 @@ async function testSameAccountPriceGapRemainsRetryable() {
     navReplayRepository.setAccountQuarantine = orig.setAccountQuarantine;
     datasetPartitions.getPartition = orig.getPartition;
   }
+}
+
+function testUncoveredReasonKeepsCurveReason() {
+  // A-26：行情齐全只缺中间快照时，曲线已经给出 missing_intermediate_snapshot，
+  // 不能因为「当天有持仓」被改判为可补行情的 missing_market_price（否则会反复无效重试）。
+  assert.strictEqual(resolveUncoveredReason({
+    basisStatus: 'missing_intermediate_snapshot', fallbackReason: 'missing_market_price',
+  }), 'missing_intermediate_snapshot', '中间快照缺失不得被改判为缺行情');
+  assert.strictEqual(resolveUncoveredReason({
+    basisStatus: 'valuation_incomplete', fallbackReason: 'missing_market_price',
+  }), 'valuation_incomplete', '估值证据不完整不得被改判为缺行情');
+  assert.strictEqual(resolveUncoveredReason({
+    basisStatus: 'missing_nav_basis', fallbackReason: 'missing_market_price',
+  }), 'missing_market_price', '曲线缺价且当日有持仓时才归为可补行情');
+  assert.strictEqual(resolveUncoveredReason({
+    basisStatus: 'missing_nav_basis', fallbackReason: 'missing_history_basis',
+  }), 'missing_history_basis', '曲线缺价但无持仓依据时仍属缺历史依据');
 }
 
 async function main() {
@@ -587,6 +627,7 @@ async function main() {
   await testMixedFailureKeepsRetryableGap();
   await testReplayCutoffDoesNotBecomeLiveValuationDay();
   await testSameAccountPriceGapRemainsRetryable();
+  testUncoveredReasonKeepsCurveReason();
   await testClassroomBackfillErrorPropagatesToJob();
   console.log('OK prod-alerts-20270101-regression.test.js (all assertions passed)');
 }

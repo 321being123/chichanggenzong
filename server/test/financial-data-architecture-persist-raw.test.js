@@ -13,14 +13,25 @@ const assert = require('assert');
 
 const rawRecords = [];
 const finishCalls = [];
+const pbCalls = [];
 const client = { query: async () => ({ rows: [] }) };
+
+const pbSyncPath = require.resolve('../services/pbProjectionSync');
+require.cache[pbSyncPath] = {
+  id: pbSyncPath, filename: pbSyncPath, loaded: true,
+  exports: {
+    safeSyncValuations: async (options) => { pbCalls.push(['valuations', options && options.market]); return { ok: true }; },
+    safeEnsureInstrumentMonthlyCoverage: async (options) => { pbCalls.push(['coverage', options && options.market]); return { ok: true }; },
+    safeSyncSuspendChange: async () => ({ ok: true }),
+  },
+};
 
 const projectionPath = require.resolve('../repositories/stockProjectionRepository');
 require.cache[projectionPath] = {
   id: projectionPath, filename: projectionPath, loaded: true,
   exports: {
     sourceIds: async () => ({ tushare: 1, lixinger_official: 2 }),
-    ensureMaster: async () => ({ instrumentId: 11, companyId: 22, currency: 'CNY' }),
+    ensureMaster: async () => ({ instrumentId: 11, companyId: 22, currency: 'CNY', legacy: { market: '主板' } }),
     createIngestionRun: async () => 99,
     insertRawRecord: async (record, _client) => { rawRecords.push(record); },
     syncReportRows: async () => {},
@@ -91,6 +102,12 @@ const { persistCollectedData } = require('../services/financialDataArchitecture'
   );
   assert.strictEqual(rawRecords.length, 0, '已具备上游留证的财报行不得再写转换报文副本');
   assert.strictEqual(finishCalls[0].rowCount, 0, '无实际落库行时 rowCount 为 0');
+
+  // A-08：主档市场原始值是「主板」这类中文板块名时，PB 投影同步必须收到规范市场码 CN，
+  // 不能把「主板」原样传下去（会被判市场不合法而静默跳过）。
+  assert.ok(pbCalls.length > 0, '建档后必须调用 PB 投影同步/补月');
+  assert.ok(pbCalls.every(([, market]) => market === 'CN'),
+    `主档市场「主板」必须规范化为 CN，实际收到：${JSON.stringify(pbCalls)}`);
 
   console.log('financial-data-architecture persist raw：逐行判断作用域正确，混合来源与纯留证批次均通过');
 })().catch(error => {

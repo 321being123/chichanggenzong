@@ -527,6 +527,51 @@ async function failureIsolationChecks() {
         '失败的补月阶段必须进入待续跑清单');
     });
 
+    // F-04（A-16）：A 股日终同样必须把补月失败上报为阶段失败并保留续跑，不能被上游估值同步的 ok 掩盖。
+    await checkAsync('A 股日终新股补月失败必须上报阶段失败并保留待续跑', async () => {
+      const cnStubDatasets = ['bond_master', 'bond_daily', 'stock_daily', 'stock_valuation', 'stock_adj_factor',
+        'stock_suspend_calendar', 'repo_daily_rates', 'stock_financial_reports', 'index_daily', 'market_volatility'];
+      const stageDatasets = (code, context) => {
+        if (context && context.mode === 'selection_inputs') return [];
+        if (code === 'convertible_bond_universe_refresh') {
+          return ['bond_master', 'bond_daily', 'stock_daily', 'stock_valuation', 'stock_adj_factor',
+            'stock_suspend_calendar', 'repo_daily_rates'];
+        }
+        if (code === 'company_financial_incremental_sync') return ['stock_financial_reports'];
+        if (code === 'index_recent') return ['index_daily'];
+        if (code === 'market_volatility_sync') return ['market_volatility'];
+        return [];
+      };
+      const run = (coverage) => convergence.runCnStockEodSync('test', '2027-01-16', {
+        targetTradeDate: target,
+        pbProjectionSync: {
+          safeSyncValuations: async () => ({ ok: true, dates: [target] }),
+          safeSyncStaleListDateSummaries: async () => ({ ok: true }),
+          safeEnsureRecentListedCoverage: async () => coverage,
+        },
+      }, async (code, reason, businessDate, context) => fakeSuccess(context.mode, stageDatasets(code, context), target));
+      try {
+        const failed = await run({ ok: false, error: 'simulated coverage failure' });
+        const pbFailed = failed.stageSummaries.find(item => item.stage === 'pb_projection');
+        assert.ok(pbFailed && pbFailed.status === 'failed', 'A 股补月失败必须让 PB 投影阶段失败');
+        assert.strictEqual(failed.ok, false, 'A 股补月失败时整个日终不得判成功');
+        assert.ok(Array.isArray(failed.pendingStages) && failed.pendingStages.includes('pb_projection'),
+          'A 股失败的补月阶段必须进入待续跑清单');
+        // 成功对照：解除故障后再次执行必须判成功且不留下待续跑阶段。
+        const retried = await run({ ok: true, rows: 1 });
+        const pbOk = retried.stageSummaries.find(item => item.stage === 'pb_projection');
+        assert.ok(pbOk && pbOk.status === 'succeeded', '补月恢复后 PB 投影阶段必须成功');
+        assert.strictEqual(retried.ok, true,
+          '补月恢复后 A 股日终必须判成功，实际错误：' + JSON.stringify(retried.error || retried.stageSummaries.filter(i => i.status === 'failed')));
+        assert.ok(!(retried.pendingStages || []).includes('pb_projection'), '恢复后不得残留待续跑阶段');
+      } finally {
+        await pool.query(
+          'DELETE FROM ops.dataset_partitions WHERE partition_key = $1::date AND dataset_code = ANY($2::text[])',
+          [target, cnStubDatasets],
+        ).catch(() => {});
+      }
+    });
+
     // 港股当日快照服务本体：只补当日缺口，停牌/无成交标的由目标池口径排除，不判失败。
     await checkAsync('港股当日快照只补当日缺口并按目标池口径判完成', async () => {
       const sync = require('../services/stockSelectionInputsSync');

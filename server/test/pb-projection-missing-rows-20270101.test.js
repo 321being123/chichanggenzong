@@ -9,6 +9,7 @@ const sync = require('../services/pbProjectionSync');
 
 const MARKET = 'CN';
 const CODE = '93' + String(Date.now() % 10000).padStart(4, '0') + '.SH';
+const CODE_REPLAY = '92' + String((Date.now() + 7) % 10000).padStart(4, '0') + '.SH';
 const TEST_TAG = 'PB_EMPTY_' + Date.now().toString(36).toUpperCase();
 
 async function cleanup(instrumentId) {
@@ -21,6 +22,7 @@ async function cleanup(instrumentId) {
 
 async function main() {
   let instrumentId = null;
+  let replayId = null;
   try {
     const { rows } = await pool.query(`
       INSERT INTO core.instruments (canonical_code, name, asset_class, market, exchange_code, currency_code, list_date, status)
@@ -74,7 +76,38 @@ async function main() {
       instrumentIds: [instrumentId],
     });
     assert.strictEqual(missingLeft.length, 0, '定向补齐后缺行必须归零');
+
+    // A-08：近期上市判定必须按任务业务日（回放历史日）而不是系统当天；
+    // 2017-09-15 上市的新股在 2017-09-29 日终必须被识别并补齐近 120 个月。
+    const replayRows = await pool.query(`
+      INSERT INTO core.instruments (canonical_code, name, asset_class, market, exchange_code, currency_code, list_date, status)
+      VALUES ($1, $2, 'stock', 'CN', 'SSE', 'CNY', DATE '2017-09-15', 'listed')
+      RETURNING instrument_id`, [CODE_REPLAY, TEST_TAG + CODE_REPLAY]);
+    replayId = Number(replayRows.rows[0].instrument_id);
+    assert.ok(replayId > 0, '回放用 2017 新股必须入库');
+
+    const atReplayDay = await pbRepo.listRecentlyListedInstruments({ market: MARKET, days: 180, asOfDate: '2017-09-29' });
+    assert.ok(atReplayDay.includes(replayId), '按业务日 2017-09-29 回放时必须识别 2017-09-15 上市的新股');
+    const atToday = await pbRepo.listRecentlyListedInstruments({ market: MARKET, days: 180 });
+    assert.strictEqual(atToday.includes(replayId), false, '按系统当天判断不得把 2017 年上市纳入近期新股');
+
+    const originList = pbRepo.listRecentlyListedInstruments;
+    const seenQueries = [];
+    pbRepo.listRecentlyListedInstruments = async (options) => { seenQueries.push(options); return [replayId]; };
+    try {
+      const replay = await sync.ensureRecentListedCoverage({ market: MARKET, asOfDate: '2017-09-29' });
+      assert.strictEqual(replay.ok, true);
+      assert.strictEqual(replay.asOfDate, '2017-09-29', '日终补月入口必须按业务日判定近期上市');
+      assert.strictEqual(seenQueries[0] && seenQueries[0].asOfDate, '2017-09-29', '近期上市查询必须收到业务日');
+      assert.ok(Number(replay.months) > 0, '2017 新股回放必须补齐历史空月');
+      const replaySummary = await pool.query(
+        'SELECT COUNT(*)::int AS n FROM analytics.instrument_pb_monthly_summary WHERE instrument_id = $1', [replayId]);
+      assert.ok(Number(replaySummary.rows[0].n) >= 119, '回放后该股应覆盖近 120 个月而不是只剩 1 个月');
+    } finally {
+      pbRepo.listRecentlyListedInstruments = originList;
+    }
   } finally {
+    await cleanup(replayId).catch(() => {});
     await cleanup(instrumentId).catch(() => {});
   }
   console.log('OK pb-projection-missing-rows-20270101.test.js (all assertions passed)');

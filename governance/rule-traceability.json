@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2027-01-01T16:55:00+08:00",
+  "lastReviewed": "2027-01-01T17:35:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8272,6 +8272,18 @@
         {
           "file": "server/test/pb-reconcile-recovery-20270101.test.js",
           "pattern": "复验范围必须限定在缺行的那只证券"
+        },
+        {
+          "file": "server/test/pb-projection-missing-rows-20270101.test.js",
+          "pattern": "按业务日 2017-09-29 回放时必须识别"
+        },
+        {
+          "file": "server/test/pb-projection-missing-rows-20270101.test.js",
+          "pattern": "日终补月入口必须按业务日判定近期上市"
+        },
+        {
+          "file": "server/test/financial-data-architecture-persist-raw.test.js",
+          "pattern": "必须规范化为 CN"
         }
       ],
       "owner": "选股数据层",
@@ -8336,6 +8348,10 @@
         {
           "file": "server/test/job-convergence-stage234.test.js",
           "pattern": "补月失败必须让 PB 投影阶段失败"
+        },
+        {
+          "file": "server/test/job-convergence-stage234.test.js",
+          "pattern": "A 股补月失败必须让 PB 投影阶段失败"
         }
       ],
       "owner": "任务治理与选股数据层",

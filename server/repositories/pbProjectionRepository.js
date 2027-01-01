@@ -1156,6 +1156,24 @@ async function listMissingMonthlySummaryMonths({ market, months, instrumentIds }
   return rows;
 }
 
+/**
+ * 近期上市（或主档新增）的股票证券：供日终兜底补齐历史空月汇总。
+ * 只读；list_date 为空（上市日期未知）的证券不在此范围，需单独核查。
+ */
+async function listRecentlyListedInstruments({ market, days = 180 }, tx) {
+  const exec = executorOf(tx);
+  const span = Math.max(1, Math.floor(Number(days) || 180));
+  const { rows } = await exec(`
+    SELECT instrument_id
+      FROM core.instruments
+     WHERE market = $1 AND asset_class = 'stock'
+       AND COALESCE(raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+       AND list_date IS NOT NULL
+       AND list_date >= (CURRENT_DATE - ($2::int * INTERVAL '1 day'))
+     ORDER BY instrument_id`, [market, span]);
+  return rows.map(row => Number(row.instrument_id)).filter(id => Number.isFinite(id));
+}
+
 async function latestCompleteMonth({ market }, tx) {
   const exec = executorOf(tx);
   const { rows } = await exec(`
@@ -1468,6 +1486,21 @@ async function listRejectedPbProjectionPartitions({ market }, tx) {
   return rows.map(row => String(row.partition_key).slice(0, 10)).filter(Boolean);
 }
 
+/** 读取某个 PB 分区原诊断（恢复前要按当时的冻结对象与窗口复验，不能跨范围代替）。 */
+async function readPbProjectionPartitionDiagnostics({ market, partitionKey }, tx) {
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    SELECT diagnostics
+      FROM ops.dataset_partitions
+     WHERE dataset_code = 'pb_projection'
+       AND scope_key = $1
+       AND partition_key = $2::date
+     LIMIT 1`,
+  [String(market || '').toUpperCase(), String(partitionKey || '').slice(0, 10)]);
+  const value = rows[0] && rows[0].diagnostics;
+  return value && typeof value === 'object' ? value : null;
+}
+
 module.exports = {
   MARKET_CONFIG,
   monthsBetween,
@@ -1500,6 +1533,7 @@ module.exports = {
   listAnnualCoveredInstrumentIds,
   latestCompleteMonth,
   listMissingMonthlySummaryMonths,
+  listRecentlyListedInstruments,
   loadRawMonthlyAggregates,
   loadProjectedMonthlyRows,
   loadRawPickedRange,
@@ -1509,4 +1543,5 @@ module.exports = {
   deleteProjectedMonth,
   repairStalePreListingMonthlySummary,
   listRejectedPbProjectionPartitions,
+  readPbProjectionPartitionDiagnostics,
 };

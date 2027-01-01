@@ -94,14 +94,24 @@ function isAuthoritativeSnapshot(nav) {
 
 // 导入覆盖口径（唯一来源）：被券商导入历史覆盖的旧系统记录只留作审计，
 // 不参与当前净值链与夜间对账。收益曲线与夜间对账必须共用这一判定，不能各写一套。
-function resolveImportedCoverage(history) {
-  const importedThrough = (history || []).filter(n => n && n.snapshotSource === 'imported')
-    .reduce((latest, n) => { const d = dateKey(n.date); return d > latest ? d : latest; }, '');
+// asOfDate 是本次核对/展示的截止日：截止日之后的导入记录（例如误录的未来日期）
+// 不能反过来覆盖截止日之前的历史，否则真实差异会被整段跳过。
+function resolveImportedCoverage(history, asOfDate = '') {
+  const cutoff = asOfDate ? dateKey(asOfDate) : '';
+  const importedThrough = (history || []).filter(n => {
+    if (!n || n.snapshotSource !== 'imported') return false;
+    const d = dateKey(n.date);
+    if (!d) return false;
+    return !cutoff || d <= cutoff;
+  }).reduce((latest, n) => { const d = dateKey(n.date); return d > latest ? d : latest; }, '');
   return {
     importedThrough,
     isSuperseded(nav) {
       if (!importedThrough || !nav) return false;
-      return dateKey(nav.date) < importedThrough && !isAuthoritativeSnapshot(nav);
+      const d = dateKey(nav.date);
+      if (!d) return false;
+      if (cutoff && d > cutoff) return false;
+      return d < importedThrough && !isAuthoritativeSnapshot(nav);
     },
   };
 }
@@ -601,7 +611,8 @@ async function intervalHasGap(data, previous, current) {
 async function buildNavPerformance(data, totals, options = {}) {
   const today = dateKey(new Date());
   const history = (data.navHistory || []).filter(n => dateKey(n.date) <= today);
-  const coverage = resolveImportedCoverage(history);
+  // 截止到「今天」：今天以后误录的导入记录不能把更早的真实记录判成被覆盖。
+  const coverage = resolveImportedCoverage(history, today);
   // 导入覆盖的历史按原记录频率展示；旧系统日记录留作审计，不插入周记录之间制造断点。
   const navs = history.filter(n => !coverage.isSuperseded(n))
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)));

@@ -29,6 +29,10 @@ async function main() {
     instrumentId = Number(rows[0].instrument_id);
     assert.ok(instrumentId > 0, '测试证券必须入库');
 
+    // 日终兜底入口：近期上市的新股必须被识别（否则日终同步后仍会缺 119 个月）
+    const recent = await pbRepo.listRecentlyListedInstruments({ market: MARKET, days: 180 });
+    assert.ok(recent.includes(instrumentId), '近期上市的新股必须进入日终兜底清单');
+
     // 新股尚无任何估值数据时，也要按对账窗口补齐历史空月汇总
     const filled = await sync.ensureInstrumentMonthlyCoverage({ market: MARKET, instrumentIds: [instrumentId] });
     assert.strictEqual(filled.ok, true);

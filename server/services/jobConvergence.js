@@ -216,11 +216,17 @@ async function runCnStockEodSync(reason, businessDate, context, runChild) {
         const listDateRepair = typeof projectionSync.safeSyncStaleListDateSummaries === 'function'
           ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'CN' })
           : null;
+        // 新股进入主档后要补齐对账窗口内应有的历史空月；只补缺失月份，已有月份不动。
+        const newListingCoverage = typeof projectionSync.safeEnsureRecentListedCoverage === 'function'
+          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'CN' })
+          : null;
         return {
-          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false),
+          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false)
+            && (!newListingCoverage || newListingCoverage.ok !== false),
           mode: 'core',
           ...result,
           ...(listDateRepair ? { listDateRepair } : {}),
+          ...(newListingCoverage ? { newListingCoverage } : {}),
         };
       },
     },
@@ -263,11 +269,16 @@ async function runHkStockEodSync(reason, businessDate, context, runChild) {
         const listDateRepair = typeof projectionSync.safeSyncStaleListDateSummaries === 'function'
           ? await projectionSync.safeSyncStaleListDateSummaries({ market: 'HK' })
           : null;
+        const newListingCoverage = typeof projectionSync.safeEnsureRecentListedCoverage === 'function'
+          ? await projectionSync.safeEnsureRecentListedCoverage({ market: 'HK' })
+          : null;
         return {
-          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false),
+          ok: result && result.ok !== false && (!listDateRepair || listDateRepair.ok !== false)
+            && (!newListingCoverage || newListingCoverage.ok !== false),
           mode: 'core',
           ...result,
           ...(listDateRepair ? { listDateRepair } : {}),
+          ...(newListingCoverage ? { newListingCoverage } : {}),
         };
       },
     },

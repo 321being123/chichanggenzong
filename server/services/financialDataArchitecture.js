@@ -215,11 +215,18 @@ async function persistCollectedData(metadata, bundle) {
     return master;
   });
   // 触发面 1：估值入库提交后同步 PB 投影（只重算本证券与受影响月份）。
-  if (valuationDates.length && master && master.instrumentId) {
+  if (master && master.instrumentId) {
     const market = (master.legacy && master.legacy.market) || (tsCode.endsWith('.HK') ? 'HK' : 'CN');
-    await pbProjectionSync.safeSyncValuations({
-      market, dates: valuationDates, instrumentIds: [master.instrumentId],
-    });
+    if (valuationDates.length) {
+      await pbProjectionSync.safeSyncValuations({
+        market, dates: valuationDates, instrumentIds: [master.instrumentId],
+      });
+    }
+    // 主档建档/首次采集后补齐对账窗口内应有的历史空月（只补缺失月份，已有月份不动）；
+    // 否则新股上市后一旦有估值，就会一次性冒出上百条缺行差异。
+    if (typeof pbProjectionSync.safeEnsureInstrumentMonthlyCoverage === 'function') {
+      await pbProjectionSync.safeEnsureInstrumentMonthlyCoverage({ market, instrumentIds: [master.instrumentId] });
+    }
   }
   return master;
 }

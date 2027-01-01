@@ -269,12 +269,28 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
     }
   });
 
+  // 同步结果必须检查：应执行的同步被跳过或失败时不能静默当作补录成功。
+  const recordSyncFailure = (label, res) => {
+    if (!res) return;
+    if (res.ok === false || (res.skipped && res.skipped !== 'test_env')) {
+      errors.push({ code, message: `${label}未生效：${res.skipped || res.error || '未知原因'}` });
+    }
+  };
   if (valuationDates.length && pbSync && typeof pbSync.safeSyncValuations === 'function') {
     // 参数名必须是 dates（服务按实际日期推导受影响月份）；此前误传 months 会被静默跳过。
-    await pbSync.safeSyncValuations({ market: 'CN', dates: Array.from(new Set(valuationDates)).sort() }).catch(() => {});
+    const res = await pbSync.safeSyncValuations({
+      market: 'CN', dates: Array.from(new Set(valuationDates)).sort(),
+    }).catch((err) => ({ ok: false, error: err && err.message ? err.message : String(err) }));
+    recordSyncFailure('估值同步到 PB 月汇总', res);
   }
   if (suspensionDates.length && pbSync && typeof pbSync.safeSyncSuspendChange === 'function') {
-    await pbSync.safeSyncSuspendChange({ market: 'CN', months: monthsOfDates(suspensionDates) }).catch(() => {});
+    // 服务要求 { year, month } 对象数组；传字符串月份会被静默当成「无月份」跳过。
+    const months = monthsOfDates(suspensionDates)
+      .map((key) => ({ year: Number(String(key).slice(0, 4)), month: Number(String(key).slice(5, 7)) }))
+      .filter((item) => Number.isInteger(item.year) && Number.isInteger(item.month));
+    const res = await pbSync.safeSyncSuspendChange({ market: 'CN', months })
+      .catch((err) => ({ ok: false, error: err && err.message ? err.message : String(err) }));
+    recordSyncFailure('停牌同步到 PB 月汇总', res);
   }
 
   return { filledBars, filledFactors, filledValuations, filledSuspensions, errors };

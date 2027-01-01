@@ -208,9 +208,10 @@ function resolvePositionAnchor(data, date, options = {}) {
   if (options.ledgerGenesis === false) return null;
   const genesis = ledgerGenesisAnchor(data);
   // 账户没有任何账本记录（无交易/无现金流、当前空仓）但首页净值快照保存过历史持仓时，
-  // 空仓起点不能反向抹掉历史持仓事实：以该快照作为锚点，缺少快照时才按空仓起点处理。
+  // 空仓起点不能反向抹掉历史持仓事实：以当日或之前最近一条首页快照作为锚点；
+  // 该快照若是明确空仓就如实返回空仓，不再往前穿透取旧持仓。
   if (genesis && (genesis.rows || []).length === 0 && isEmptyLedgerWithHistorySnapshot(data)) {
-    const fromSnapshot = systemSnapshotHoldingsAnchor(data);
+    const fromSnapshot = systemSnapshotHoldingsAnchor(data, date);
     if (fromSnapshot) return fromSnapshot;
   }
   return genesis;
@@ -223,12 +224,19 @@ function isEmptyLedgerWithHistorySnapshot(data) {
   return !(data.positions || []).some(p => Number(p && p.quantity) > 0);
 }
 
-// 首页净值快照（homepage-v1）保存的持仓：有明确历史依据时按历史事实恢复。
-function systemSnapshotHoldingsAnchor(data) {
-  const snapshots = (data.navHistory || []).filter(nav => nav && nav.diagnostics
-    && nav.diagnostics.homepageBasis
-    && Array.isArray(nav.diagnostics.homepageBasis.positions)
-    && nav.diagnostics.homepageBasis.positions.length > 0);
+// 首页净值快照（homepage-v1）保存的持仓：只采用目标日当时（含）最近的一条快照，
+// 未来快照与未知版本一律不采纳；明确的空仓快照返回空持仓锚点，禁止向前穿透取旧持仓。
+function systemSnapshotHoldingsAnchor(data, date) {
+  const targetDate = dateText(date);
+  if (!targetDate) return null;
+  const snapshots = (data.navHistory || []).filter(nav => {
+    if (!nav || !nav.diagnostics || !nav.diagnostics.homepageBasis) return false;
+    const basis = nav.diagnostics.homepageBasis;
+    if (basis.version !== 'homepage-v1') return false;
+    if (!Array.isArray(basis.positions)) return false;
+    const navDate = dateText(nav.date);
+    return Boolean(navDate) && navDate <= targetDate;
+  });
   if (!snapshots.length) return null;
   const latest = snapshots.reduce((best, nav) => {
     if (!best) return nav;
@@ -257,7 +265,11 @@ function systemSnapshotHoldingsAnchor(data) {
     const { key } = snapshotHolding(row);
     if (key) holdingCutoffs.set(key, anchorDate);
   }
-  if (!rows.length) return null;
+  if (!rows.length) {
+    // 明确空仓的快照同样返回锚点：rows 为空表示「从这天起已知空仓」；
+    // 没有快照（null）才是「当时没有持仓依据」，两者必须区分。
+    return { anchorDate, rows: [], holdingCutoffs, source: 'system_nav' };
+  }
   return { anchorDate, rows, holdingCutoffs, source: 'system_nav' };
 }
 

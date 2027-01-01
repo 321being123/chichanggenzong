@@ -653,7 +653,8 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
     const supersededDates = [];
     // 与收益曲线共用同一覆盖口径：被券商导入历史覆盖的旧系统记录只留作审计，
     // 不参与当前净值链核对（否则每晚都会把它们误判成"缺失日期"）。
-    const coverage = resolveImportedCoverage(navs);
+    // 截止到本次核对范围末尾：未来日期的导入记录不能把截止日之前的真实记录判成被覆盖。
+    const coverage = resolveImportedCoverage(navs, toDate);
     for (const n of navs) {
       if (coverage.isSuperseded(n)) { supersededDates.push(n.date); continue; }
       if (fromDate && n.date < fromDate) continue;
@@ -663,8 +664,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
     // 账户只有历史首页快照、没有任何后续账本（无交易/无现金流/当前空仓）时单独归类，
     // 不再泛化成大量"缺失日期"。
     const snapshotOnlyHistory = Boolean(
-      targetDates.length
-      && !(input.trades || []).length
+      !(input.trades || []).length
       && !(input.cashFlows || []).length
       && !(input.positions || []).some(p => Number(p && p.quantity) > 0)
       && (input.navHistory || []).some(n => n && n.diagnostics && n.diagnostics.homepageBasis && n.diagnostics.homepageBasis.initial === true)
@@ -683,12 +683,15 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
         continue;
       }
       if (navFastPath.isAuthoritativeSnapshot(fullRow) || navFastPath.isAuthoritativeSnapshot(storedRow)) {
+        // 权威导入/锁定记录无需比对算法结果，但仍属于已覆盖的有效日期。
         coveredDates.push(day);
+        checkedDays += 1;
         continue;
       }
       // 手工覆写日由用户明确锁定，不按系统算法判差异，但仍记覆盖
       if (storedRow && storedRow.diagnostics && storedRow.diagnostics.manualNavOverride) {
         coveredDates.push(day);
+        checkedDays += 1;
         continue;
       }
 
@@ -772,7 +775,8 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       coveredDates,
       uncoveredDates,
       supersededDates,
-      diagnosis: snapshotOnlyHistory && uncoveredDates.length > 0 ? 'snapshot_only_history' : null,
+      // 账户历史类型与核对结果分开：缺行情、计算差异都不影响「仅有历史快照」这个事实。
+      diagnosis: snapshotOnlyHistory ? 'snapshot_only_history' : null,
       mismatches,
       fromDate: targetDates[0] || fromDate,
       toDate: targetDates[targetDates.length - 1] || toDate,

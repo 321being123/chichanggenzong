@@ -663,6 +663,9 @@ async function runNavReconcileJob({
   const incompleteAccounts = [];
   const writeErrors = [];
   let timedOut = false;
+  // 汇总全部账户（含成功账户）的诊断：被导入历史覆盖的旧记录数、仅有历史快照的账户数。
+  let allSupersededCount = 0;
+  let snapshotOnlyAccountCount = 0;
 
   // F-02 / F-09：必须使用 nav_snapshot 登记作用域（GLOBAL）精确核验 targetDate 当日分区（禁止空作用域误读、早日分区顶替或缺失 quality_status 放行）
   const readTargetPartitionStatus = async (executor = null) => {
@@ -733,6 +736,9 @@ async function runNavReconcileJob({
       const cmp = await compareFn(account.username, account.account_name, { fromDate: effectiveFromDate, toDate: targetDate });
       checkedCount += 1;
       lastAccountId = accountId;
+      allSupersededCount += cmp && Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0;
+      const cmpDiagnosis = (cmp && cmp.diagnosis) || null;
+      if (cmpDiagnosis === 'snapshot_only_history') snapshotOnlyAccountCount += 1;
       if (!cmp || !cmp.ok || (Array.isArray(cmp.mismatches) && cmp.mismatches.length > 0)) {
         const alertScope = `nav_reconcile:${accountId}`;
         const mismatches = (cmp && Array.isArray(cmp.mismatches)) ? cmp.mismatches : [];
@@ -757,6 +763,8 @@ async function runNavReconcileJob({
           mismatchCount: Math.max(1, mismatches.length),
           fromDate: (cmp && cmp.fromDate) || null,
           toDate: (cmp && cmp.toDate) || null,
+          diagnosis: cmpDiagnosis,
+          supersededCount: cmp && Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
         });
       } else if (wasQuarantined) {
         // F-02 第三轮：严禁零覆盖/部分覆盖/只传端点/旧分区/缺质量/摘要不可读/并发输入变更/旧隔离代次解除隔离
@@ -764,6 +772,9 @@ async function runNavReconcileJob({
         const uncoveredCount = Array.isArray(cmp.uncoveredDates) ? cmp.uncoveredDates.length : 0;
         const coveredDates = Array.isArray(cmp.coveredDates) ? cmp.coveredDates : [];
         const coveredSet = new Set(coveredDates);
+        // 被导入历史覆盖的旧记录已按审计口径处理完，同样算作「这段日期已处理」；
+        // 但 checkedDays 只统计真正核对过的日期。
+        const handledSet = new Set([...coveredSet, ...(Array.isArray(cmp.supersededDates) ? cmp.supersededDates : [])]);
         const expectedDates = Array.isArray(cmp.expectedDates) ? cmp.expectedDates : null;
         const expectedAllCovered = !expectedDates || expectedDates.every((d) => coveredSet.has(d));
         const requiredFrom = qRec.from_date || null;
@@ -771,9 +782,9 @@ async function runNavReconcileJob({
         const requiredTradingDates = (requiredFrom && requiredTo && requiredFrom <= requiredTo)
           ? requiredTradingDatesBetween(requiredFrom, requiredTo)
           : [];
-        const tradingDaysCovered = requiredTradingDates.every((d) => coveredSet.has(d));
-        const fromCovered = !requiredFrom || (Boolean(cmp.fromDate) && cmp.fromDate <= requiredFrom && coveredSet.size > 0 && coveredSet.has(requiredFrom));
-        const toCovered = !requiredTo || (Boolean(cmp.toDate) && cmp.toDate >= requiredTo && coveredSet.size > 0 && coveredSet.has(requiredTo));
+        const tradingDaysCovered = requiredTradingDates.every((d) => handledSet.has(d));
+        const fromCovered = !requiredFrom || (Boolean(cmp.fromDate) && cmp.fromDate <= requiredFrom && handledSet.size > 0 && handledSet.has(requiredFrom));
+        const toCovered = !requiredTo || (Boolean(cmp.toDate) && cmp.toDate >= requiredTo && handledSet.size > 0 && handledSet.has(requiredTo));
         const rangeCovered = Boolean(
           checkedDays > 0
           && uncoveredCount === 0
@@ -904,12 +915,15 @@ async function runNavReconcileJob({
   const stageComplete = !timedOut && !finalFailed && !hasIncomplete;
   // 告警可读化：把数据库里已有的诊断翻成一句话，不再只显示"任务执行失败"。
   const uncoveredTotal = incompleteAccounts.reduce((sum, item) => sum + Number((item && item.uncoveredCount) || 0), 0);
-  const supersededTotal = incompleteAccounts.reduce((sum, item) => sum + Number((item && item.supersededCount) || 0), 0);
-  const snapshotOnlyCount = incompleteAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
-  // 确定性数据问题（账本/覆盖口径导致的缺口）重试也不会变，避免机械重试四次。
+  const snapshotOnlyIncomplete = incompleteAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
+  const snapshotOnlyMismatch = mismatchAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
+  // 重试策略：只有确定是数据本身问题的才禁止自动重试（金额差异已隔离、仅有历史快照的孤立账户）；
+  // 缺行情等临时缺口仍保留自动重试恢复机会。
+  const deterministicMismatch = finalFailed && writeErrors.length === 0 && mismatchAccounts.length > 0
+    && mismatchAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
   const deterministicIncomplete = hasIncomplete && !timedOut && !finalFailed && writeErrors.length === 0
-    && incompleteAccounts.every((item) => ['uncovered_dates_present', 'zero_days_checked_with_expected_dates']
-      .includes(String((item && item.reason) || '')));
+    && incompleteAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');
+  const deterministicFailure = deterministicMismatch || deterministicIncomplete;
   const readableFailure = (() => {
     if (!finalFailed && !hasIncomplete) return null;
     if (finalFailed) {
@@ -917,6 +931,7 @@ async function runNavReconcileJob({
       const writeErrCount = writeErrors.length;
       return `净值夜间对账失败：计算差异账户 ${mismatchAccounts.length} 个`
         + (mismatchIds.length ? `（${mismatchIds.join('、')}）` : '')
+        + (snapshotOnlyMismatch ? `，其中 ${snapshotOnlyMismatch} 个仅有历史快照、缺少后续账本` : '')
         + (writeErrCount ? `，状态写入错误 ${writeErrCount} 次` : '');
     }
     const parts = [
@@ -925,8 +940,8 @@ async function runNavReconcileJob({
       `覆盖不完整 ${incompleteAccounts.length} 个`,
       `共涉及 ${uncoveredTotal} 条历史记录`,
     ];
-    if (supersededTotal) parts.push(`另有 ${supersededTotal} 条被导入历史覆盖的旧记录已标注为审计不参与核对`);
-    if (snapshotOnlyCount) parts.push(`其中 ${snapshotOnlyCount} 个账户仅有历史快照、缺少后续账本，需单独核查`);
+    if (allSupersededCount) parts.push(`另有 ${allSupersededCount} 条被导入历史覆盖的旧记录已标注为审计不参与核对`);
+    if (snapshotOnlyIncomplete) parts.push(`其中 ${snapshotOnlyIncomplete} 个账户仅有历史快照、缺少后续账本，需单独核查`);
     if (timedOut) parts.push('本次执行超时已保存进度，等待续跑');
     return `净值夜间对账未完成：${parts.join('，')}。`;
   })();
@@ -935,10 +950,10 @@ async function runNavReconcileJob({
     mode: 'reconcile',
     status: finalFailed ? 'failed' : ((timedOut || hasIncomplete) ? 'partial' : 'succeeded'),
     error: readableFailure,
-    errorType: deterministicIncomplete ? 'non_retryable' : undefined,
-    errorCode: deterministicIncomplete ? 'NAV_RECONCILE_INCOMPLETE' : undefined,
-    supersededCount: supersededTotal,
-    snapshotOnlyAccountCount: snapshotOnlyCount,
+    errorType: deterministicFailure ? 'non_retryable' : undefined,
+    errorCode: deterministicFailure ? (deterministicMismatch ? 'NAV_RECONCILE_MISMATCH' : 'NAV_RECONCILE_INCOMPLETE') : undefined,
+    supersededCount: allSupersededCount,
+    snapshotOnlyAccountCount,
     // F-09：严格匹配 jobDefinitions.js nav_snapshot.reconcile 契约（publish: [], requireStageComplete: true）
     publishDatasetCodes: [],
     stageComplete,

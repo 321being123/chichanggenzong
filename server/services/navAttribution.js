@@ -609,24 +609,28 @@ async function intervalHasGap(data, previous, current) {
 
 // 首页资产基准→同一净值续链。只读投影与自动写入均调用此入口；原导入事实不改写。
 async function buildNavPerformance(data, totals, options = {}) {
-  // 历史截止日：夜间对账等回放场景必须显式传入核对截止日，
-  // 否则「截止日之后、今天之前」的导入仍会参与覆盖判定，把历史差异误判掉。
-  const today = options.asOfDate ? dateKey(options.asOfDate) : dateKey(new Date());
+  // 回放截止日只用于历史过滤与覆盖判定；实时估值（当前账户总资产）只在没有传截止日的实时场景使用。
+  // 两者混用会让历史末日误拿「当前总资产」当历史值，真实差异会随核对截止日变化被漏掉。
+  const realToday = dateKey(new Date());
+  const replayCutoff = options.asOfDate ? dateKey(options.asOfDate) : null;
+  const today = replayCutoff || realToday;
+  const isLiveDay = !replayCutoff;
   const history = (data.navHistory || []).filter(n => dateKey(n.date) <= today);
-  // 截止到「今天」：今天以后误录的导入记录不能把更早的真实记录判成被覆盖。
+  // 截止到核对范围末尾：截止日之后误录的导入记录不能把更早的真实记录判成被覆盖。
   const coverage = resolveImportedCoverage(history, today);
   // 导入覆盖的历史按原记录频率展示；旧系统日记录留作审计，不插入周记录之间制造断点。
   const navs = history.filter(n => !coverage.isSuperseded(n))
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)));
   const live = data.navAttribution;
   // totalAsset 为空表示“估值不完整、没有完整总资产”，不能被当成 0 参与续链。
-  if (navs.length && dateKey(navs.at(-1).date) < today &&
+  // 仅实时场景才追加「今天」的实时总资产行；历史回放不得凭空补当日实时估值。
+  if (isLiveDay && navs.length && dateKey(navs.at(-1).date) < today &&
       data.totalAsset != null && Number.isFinite(Number(data.totalAsset))) {
     navs.push({ date: today, nav: null, totalAsset: data.totalAsset, snapshotSource: 'live',
       snapshot_at: new Date().toISOString(), isLive: true });
   }
   const bases = { ...totals };
-  if (live?.complete && live.currentDate === today && live.previousTotalAsset > 0) {
+  if (isLiveDay && live?.complete && live.currentDate === today && live.previousTotalAsset > 0) {
     bases[live.previousDate] = Number(live.previousTotalAsset);
   }
   // 当前估值不完整时，当日总资产只是“可用部分金额”，不能据此续出正式净值。
@@ -636,7 +640,7 @@ async function buildNavPerformance(data, totals, options = {}) {
     const date = dateKey(n.date);
     const imported = isAuthoritativeSnapshot(n);
     const previous = rows.at(-1);
-    const currentTotal = date === today && n.snapshotSource !== 'imported'
+    const currentTotal = isLiveDay && date === today && n.snapshotSource !== 'imported'
       ? (data.totalAsset == null ? null : Number(data.totalAsset))
       : bases[date];
     let nav = null, reason = null, dayChange = null, basis = null;
@@ -649,7 +653,7 @@ async function buildNavPerformance(data, totals, options = {}) {
     } else if (previous?.nav > 0 && base > 0 && currentTotal != null && Number.isFinite(currentTotal) && !gap) {
       const transfers = (data.cashFlows || []).filter(f => NavMath.isExternalTransfer(f) &&
         eventInInterval(f, dateKey(f.date), previous.date, date, timestamp(previous.snapshot_at),
-          date === today ? Date.now() : timestamp(n.snapshot_at)))
+          isLiveDay && date === today ? Date.now() : timestamp(n.snapshot_at)))
         .reduce((sum, f) => sum + Number(f.amount || 0), 0);
       if (base + transfers > 0) {
         nav = NavMath.chainNav(previous.nav, base, currentTotal, transfers);
@@ -659,13 +663,13 @@ async function buildNavPerformance(data, totals, options = {}) {
     }
     if (previous && base > 0 && currentTotal != null && !gap) dayChange = (currentTotal - base) / base;
     // 不完整估值一律阻断当日续链：保留缺口原因，不产出看似完整的净值。
-    if (date === today && !imported && valuationIncomplete) {
+    if (isLiveDay && date === today && !imported && valuationIncomplete) {
       nav = null;
       dayChange = null;
       basis = null;
       reason = 'valuation_incomplete';
     }
-    if (date === today && options.requireLive !== false && !(valuationIncomplete && !imported)) {
+    if (isLiveDay && date === today && options.requireLive !== false && !(valuationIncomplete && !imported)) {
       dayChange = live?.complete && live.currentDate === today && live.previousTotalAsset > 0 && live.totalChange != null
         ? Number(live.totalChange) / Number(live.previousTotalAsset) : null;
       if (nav == null || dayChange == null) reason = live?.reason || 'missing_nav_basis';
@@ -1175,4 +1179,17 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   };
 }
 
-module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice, resolveImportedCoverage };
+// 缺口日期原因分类（A-21）：区分「可补行情/汇率」的临时缺口与「缺历史依据」的确定性问题。
+//   missing_market_price —— 当日有历史持仓锚点且有持仓，缺的是当日应有收盘价/汇率等行情，补数据可恢复；
+//   missing_history_basis —— 当日没有持仓锚点，或有锚点但空仓仍缺现金/基准（账本依据缺失），补行情不会恢复。
+function classifyHistoryGap(data, date) {
+  const day = dateKey(date);
+  if (!day) return 'missing_history_basis';
+  const anchor = latestImportedPositionAnchor(data, day);
+  if (!anchor) return 'missing_history_basis';
+  const quantities = quantityAsOf(data, day, null);
+  const hasHolding = [...quantities.values()].some(item => Number(item && item.quantity) > 0);
+  return hasHolding ? 'missing_market_price' : 'missing_history_basis';
+}
+
+module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice, resolveImportedCoverage, classifyHistoryGap };

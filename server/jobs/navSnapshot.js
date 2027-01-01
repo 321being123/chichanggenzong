@@ -768,6 +768,10 @@ async function runNavReconcileJob({
         });
         // 同一账户可能同时存在金额差异与临时缺口（如某日缺行情）：缺口也必须单独记下并保留可续跑信息。
         if (cmp && Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0) {
+          const uncoveredReasons = Array.isArray(cmp.uncoveredReasons) ? cmp.uncoveredReasons : [];
+          const retryableGapDates = uncoveredReasons
+            .filter((item) => item && item.reason === 'missing_market_price')
+            .map((item) => item.date);
           incompleteAccounts.push({
             accountId,
             reason: 'uncovered_dates_present',
@@ -775,6 +779,8 @@ async function runNavReconcileJob({
             uncoveredCount: cmp.uncoveredDates.length,
             supersededCount: Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
             diagnosis: cmpDiagnosis,
+            retryableGap: retryableGapDates.length > 0,
+            retryableGapDates,
           });
         }
       } else if (wasQuarantined) {
@@ -885,6 +891,10 @@ async function runNavReconcileJob({
         (Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0)
         || (Number(cmp.checkedDays || 0) === 0 && Array.isArray(cmp.expectedDates) && cmp.expectedDates.length > 0)
       ) {
+        const uncoveredReasons = Array.isArray(cmp.uncoveredReasons) ? cmp.uncoveredReasons : [];
+        const retryableGapDates = uncoveredReasons
+          .filter((item) => item && item.reason === 'missing_market_price')
+          .map((item) => item.date);
         incompleteAccounts.push({
           accountId,
           reason: Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0 ? 'uncovered_dates_present' : 'zero_days_checked_with_expected_dates',
@@ -893,6 +903,10 @@ async function runNavReconcileJob({
           // 被导入历史覆盖的旧系统记录只作审计，不计入缺口；单独计数便于邮件说明。
           supersededCount: Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
           diagnosis: cmp.diagnosis || null,
+          // 同一账户里缺的若是当日行情（有持仓缺收盘价/汇率），补数据即可续跑；
+          // 缺的是账本/持仓依据才是确定性问题，不能因为「仅有历史快照」就一并判不可重试。
+          retryableGap: retryableGapDates.length > 0,
+          retryableGapDates,
         });
       }
     } catch (err) {
@@ -930,7 +944,9 @@ async function runNavReconcileJob({
   const snapshotOnlyMismatch = mismatchAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
   // 重试策略：只有「全部失败都是确定性数据问题」才禁止自动重试；
   // 只要还存在缺行情等可恢复缺口（混合场景），整体仍可重试，不能因已有确定性实差取消临时缺口的重试机会。
-  const retryableGap = incompleteAccounts.some((item) => item && item.diagnosis !== 'snapshot_only_history');
+  // 同一账户既有实差又有可补行情缺口时，也按缺口原因保留续跑。
+  const retryableGap = incompleteAccounts.some((item) => item
+    && (item.retryableGap === true || item.diagnosis !== 'snapshot_only_history'));
   const deterministicMismatch = finalFailed && writeErrors.length === 0 && mismatchAccounts.length > 0
     && !retryableGap
     && mismatchAccounts.every((item) => item && item.diagnosis === 'snapshot_only_history');

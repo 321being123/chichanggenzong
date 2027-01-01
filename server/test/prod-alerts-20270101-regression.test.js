@@ -414,6 +414,170 @@ async function testClassroomBackfillErrorPropagatesToJob() {
   }
 }
 
+async function testReplayCutoffDoesNotBecomeLiveValuationDay() {
+  // A-20：回放截止日只用于历史过滤，不能在历史末日读「当前账户总资产」。
+  // 历史持仓 100 股 × 2 元 + 现金 100 = 300；存量 100；当前空仓总资产 100。
+  // 无论截止 12-03 还是 12-05，12-03 行的总资产都必须是当日重算值 300，差异必须被检出并隔离。
+  const buildInput = (liveTotalAsset) => ({
+    navHistory: [{
+      date: '2026-12-03', nav: 1, totalAsset: 100, snapshotSource: 'system',
+      snapshot_at: '2026-12-03T16:00:00+08:00',
+      diagnostics: {
+        homepageBasis: {
+          version: 'homepage-v1', initial: true,
+          positions: [{ code: '00700', name: '腾讯控股', quantity: 100, quoteCurrency: 'HKD' }],
+        },
+      },
+    }],
+    trades: [], cashFlows: [], cashBase: 100, positions: [],
+    totalAsset: liveTotalAsset,
+    valuation: { complete: true },
+  });
+  const totals = { '2026-12-03': 300 };
+
+  for (const [cutoff, liveTotal] of [['2026-12-03', 100], ['2026-12-05', 100], ['2026-12-03', 0], ['2026-12-05', 500]]) {
+    const rows = await buildNavPerformance(buildInput(liveTotal), totals, { requireLive: false, asOfDate: cutoff });
+    const dayRow = rows.find(row => String(row.date).slice(0, 10) === '2026-12-03');
+    assert.ok(dayRow, `截止 ${cutoff} 必须保留 12-03 历史行`);
+    assert.strictEqual(Number(dayRow.totalAsset), 300,
+      `回放截止 ${cutoff}（当前总资产 ${liveTotal}）时历史日必须使用当日重算值 300`);
+    assert.strictEqual(Number(dayRow.recordedTotalAsset), 100, '存量 100 与重算 300 的差异必须保持可比较');
+    assert.ok(!rows.some(row => String(row.date).slice(0, 10) === cutoff && cutoff !== '2026-12-03'),
+      '历史回放不得凭空追加「截止日当天」的实时总资产行');
+  }
+
+  // 接入夜间对账：截止 12-03 与 12-05 都必须检出同一笔差异并隔离落库
+  const hexAccount = TOXIC_FIXTURES.HEX64_ACCOUNT_ID;
+  const orig = {
+    readReconcileState: navReplayRepository.readReconcileState,
+    upsertReconcileState: navReplayRepository.upsertReconcileState,
+    readAccountNavDigest: navReplayRepository.readAccountNavDigest,
+    readQuarantineRecord: navReplayRepository.readQuarantineRecord,
+    setAccountQuarantine: navReplayRepository.setAccountQuarantine,
+    getPartition: datasetPartitions.getPartition,
+  };
+  const quarantined = new Set();
+  try {
+    navReplayRepository.readReconcileState = async () => null;
+    navReplayRepository.upsertReconcileState = async (st) => st;
+    navReplayRepository.readAccountNavDigest = async () => 'stable-digest-v1';
+    navReplayRepository.readQuarantineRecord = async () => null;
+    navReplayRepository.setAccountQuarantine = async (payload) => { quarantined.add(payload.accountId); return payload; };
+    datasetPartitions.getPartition = async () => ({
+      partition_key: '2027-01-01', status: 'published', is_stale: false,
+      diagnostics: { quality_status: 'passed' },
+    });
+    for (const targetDate of ['2026-12-03', '2026-12-05']) {
+      quarantined.clear();
+      const run = await runNavReconcileJob({
+        targetDate,
+        listAccountsFn: async () => [{ id: hexAccount, username: 'u1', account_name: '账户A' }],
+        compareFn: async (username, accountName, opts = {}) => {
+          const asOf = opts.toDate || targetDate;
+          const rows = await buildNavPerformance(buildInput(100), totals, { requireLive: false, asOfDate: asOf });
+          const mismatches = rows
+            .filter(row => row.recordedTotalAsset != null
+              && Math.abs(Number(row.totalAsset) - Number(row.recordedTotalAsset)) > 1e-6)
+            .map(row => ({ date: String(row.date).slice(0, 10),
+              diffs: [{ field: 'totalAsset', full: Number(row.totalAsset), stored: Number(row.recordedTotalAsset) }] }));
+          return {
+            ok: mismatches.length === 0, checkedDays: 1, expectedDates: ['2026-12-03'],
+            coveredDates: ['2026-12-03'], uncoveredDates: [], supersededDates: [], mismatches,
+          };
+        },
+      });
+      assert.strictEqual(run.ok, false, `截止 ${targetDate} 必须检出历史差异，不能判成功`);
+      assert.strictEqual(run.mismatchAccounts.length, 1, `截止 ${targetDate} 必须留下 1 个差异账户`);
+      assert.strictEqual(quarantined.has(hexAccount), true, `截止 ${targetDate} 差异账户必须隔离落库`);
+    }
+  } finally {
+    navReplayRepository.readReconcileState = orig.readReconcileState;
+    navReplayRepository.upsertReconcileState = orig.upsertReconcileState;
+    navReplayRepository.readAccountNavDigest = orig.readAccountNavDigest;
+    navReplayRepository.readQuarantineRecord = orig.readQuarantineRecord;
+    navReplayRepository.setAccountQuarantine = orig.setAccountQuarantine;
+    datasetPartitions.getPartition = orig.getPartition;
+  }
+}
+
+async function testSameAccountPriceGapRemainsRetryable() {
+  // A-21：同一账户既有实差又有「缺行情」缺口时，实差照常隔离，缺行情缺口必须仍可续跑；
+  // 缺的是账本/历史依据才是确定性问题（不重试）。
+  const { classifyHistoryGap } = require('../services/navAttribution');
+  const gapData = {
+    navHistory: [{
+      date: '2026-12-03', nav: 1, totalAsset: 200, snapshotSource: 'system',
+      snapshot_at: '2026-12-03T16:00:00+08:00',
+      diagnostics: {
+        homepageBasis: {
+          version: 'homepage-v1', initial: true,
+          positions: [{ code: '00700', name: '腾讯控股', quantity: 100, quoteCurrency: 'HKD' }],
+        },
+      },
+    }],
+    trades: [], cashFlows: [], positions: [],
+  };
+  assert.strictEqual(classifyHistoryGap(gapData, '2026-12-04'), 'missing_market_price',
+    '有持仓却缺当日应有收盘价，属于可补行情的临时缺口');
+  assert.strictEqual(classifyHistoryGap(gapData, '2026-12-01'), 'missing_history_basis',
+    '早于任何持仓依据的日期属于缺历史依据（确定性）');
+
+  const hexAccount = TOXIC_FIXTURES.HEX64_ACCOUNT_ID;
+  const orig = {
+    readReconcileState: navReplayRepository.readReconcileState,
+    upsertReconcileState: navReplayRepository.upsertReconcileState,
+    readAccountNavDigest: navReplayRepository.readAccountNavDigest,
+    readQuarantineRecord: navReplayRepository.readQuarantineRecord,
+    setAccountQuarantine: navReplayRepository.setAccountQuarantine,
+    getPartition: datasetPartitions.getPartition,
+  };
+  const quarantined = new Set();
+  try {
+    navReplayRepository.readReconcileState = async () => null;
+    navReplayRepository.upsertReconcileState = async (st) => st;
+    navReplayRepository.readAccountNavDigest = async () => 'stable-digest-v1';
+    navReplayRepository.readQuarantineRecord = async () => null;
+    navReplayRepository.setAccountQuarantine = async (payload) => { quarantined.add(payload.accountId); return payload; };
+    datasetPartitions.getPartition = async () => ({
+      partition_key: '2027-01-01', status: 'published', is_stale: false,
+      diagnostics: { quality_status: 'passed' },
+    });
+
+    const runWithGapReason = (reason) => runNavReconcileJob({
+      targetDate: '2027-01-01',
+      listAccountsFn: async () => [{ id: hexAccount, username: 'u1', account_name: '账户A' }],
+      compareFn: async () => ({
+        ok: false, checkedDays: 2, expectedDates: ['2026-12-03', '2026-12-04'],
+        coveredDates: ['2026-12-03'], uncoveredDates: ['2026-12-04'], supersededDates: [],
+        diagnosis: 'snapshot_only_history',
+        uncoveredReasons: [{ date: '2026-12-04', reason }],
+        mismatches: [{ date: '2026-12-03', diffs: [{ field: 'totalAsset', full: 300, stored: 100 }] }],
+      }),
+    });
+
+    quarantined.clear();
+    const retryable = await runWithGapReason('missing_market_price');
+    assert.strictEqual(retryable.ok, false);
+    assert.strictEqual(retryable.mismatchAccounts.length, 1, '实差账户仍单独保留');
+    assert.strictEqual(retryable.incompleteAccounts.length, 1, '同账户缺口也单独记录');
+    assert.strictEqual(retryable.incompleteAccounts[0].retryableGap, true, '缺行情缺口必须标记可续跑');
+    assert.strictEqual(quarantined.has(hexAccount), true, '实差仍必须隔离，不得因缺行情一起放过');
+    assert.strictEqual(retryable.errorType, undefined, '缺行情可补数据恢复，整轮必须保留自动重试');
+
+    quarantined.clear();
+    const noBasis = await runWithGapReason('missing_history_basis');
+    assert.strictEqual(noBasis.incompleteAccounts[0].retryableGap, false, '缺历史依据不是可补行情缺口');
+    assert.strictEqual(noBasis.errorType, 'non_retryable', '只有缺历史依据时才按确定性数据问题不重试');
+  } finally {
+    navReplayRepository.readReconcileState = orig.readReconcileState;
+    navReplayRepository.upsertReconcileState = orig.upsertReconcileState;
+    navReplayRepository.readAccountNavDigest = orig.readAccountNavDigest;
+    navReplayRepository.readQuarantineRecord = orig.readQuarantineRecord;
+    navReplayRepository.setAccountQuarantine = orig.setAccountQuarantine;
+    datasetPartitions.getPartition = orig.getPartition;
+  }
+}
+
 async function main() {
   testImportedCoverageSharedRule();
   await testNightlyReconcileIgnoresSupersededLegacyRows();
@@ -421,6 +585,8 @@ async function main() {
   await testReconcileIncompleteAndMismatchClassification();
   await testCurveAndReconcileUseSameCutoff();
   await testMixedFailureKeepsRetryableGap();
+  await testReplayCutoffDoesNotBecomeLiveValuationDay();
+  await testSameAccountPriceGapRemainsRetryable();
   await testClassroomBackfillErrorPropagatesToJob();
   console.log('OK prod-alerts-20270101-regression.test.js (all assertions passed)');
 }

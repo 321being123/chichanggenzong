@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2027-01-01T17:35:00+08:00",
+  "lastReviewed": "2027-01-01T18:05:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8252,6 +8252,18 @@
         {
           "file": "server/test/prod-alerts-20270101-regression.test.js",
           "pattern": "混合场景只要仍有可重试缺口，就不能因为已有确定性差异取消重试"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "历史日必须使用当日重算值 300"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "缺行情可补数据恢复，整轮必须保留自动重试"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "有持仓却缺当日应有收盘价，属于可补行情的临时缺口"
         }
       ],
       "owner": "净值与任务治理",
@@ -8284,6 +8296,14 @@
         {
           "file": "server/test/financial-data-architecture-persist-raw.test.js",
           "pattern": "必须规范化为 CN"
+        },
+        {
+          "file": "server/test/pb-projection-missing-rows-20270101.test.js",
+          "pattern": "回放 2017-09-29 的补齐窗口上界必须是 2017-09"
+        },
+        {
+          "file": "server/test/pb-projection-missing-rows-20270101.test.js",
+          "pattern": "回放窗口必须逐月补齐 120 个月"
         }
       ],
       "owner": "选股数据层",
@@ -8328,6 +8348,26 @@
         {
           "file": "server/test/pb-reconcile-recovery-20270101.test.js",
           "pattern": "空结果不得判定为恢复"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "读不到旧失败状态时对账不得判成功"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "跨周冻结样本不得用于恢复历史失败分区"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "当周冻结样本缺失时不得恢复"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "非原算法版本样本不得用于恢复"
+        },
+        {
+          "file": "server/test/pb-reconcile-recovery-20270101.test.js",
+          "pattern": "同周冻结样本按原窗口核齐后必须恢复"
         }
       ],
       "owner": "选股数据层与任务治理",

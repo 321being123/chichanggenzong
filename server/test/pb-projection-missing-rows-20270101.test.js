@@ -103,6 +103,21 @@ async function main() {
       const replaySummary = await pool.query(
         'SELECT COUNT(*)::int AS n FROM analytics.instrument_pb_monthly_summary WHERE instrument_id = $1', [replayId]);
       assert.ok(Number(replaySummary.rows[0].n) >= 119, '回放后该股应覆盖近 120 个月而不是只剩 1 个月');
+      // A-22：回放窗口必须按业务日（2017-09-29 → 截止 2017-09）定界，
+      // 不能拿库里最新的 2026 年行情月份兜底（那会补成 2016-12～2026-11，原 2007-10～2017-09 仍缺 110 月）。
+      const range = await pool.query(`
+        SELECT MIN(cal_year * 100 + cal_month)::int AS lo,
+               MAX(cal_year * 100 + cal_month)::int AS hi,
+               COUNT(*)::int AS n
+          FROM analytics.instrument_pb_monthly_summary
+         WHERE instrument_id = $1`, [replayId]);
+      assert.strictEqual(range.rows[0].hi, 201709, '回放 2017-09-29 的补齐窗口上界必须是 2017-09');
+      assert.strictEqual(range.rows[0].lo, 200710, '回放 2017-09-29 的补齐窗口下界必须是 2007-10（近 120 个月）');
+      assert.strictEqual(range.rows[0].n, 120, '回放窗口必须逐月补齐 120 个月');
+      const outOfWindow = await pool.query(`
+        SELECT COUNT(*)::int AS n FROM analytics.instrument_pb_monthly_summary
+         WHERE instrument_id = $1 AND (cal_year * 100 + cal_month) > 201709`, [replayId]);
+      assert.strictEqual(outOfWindow.rows[0].n, 0, '回放不得写入业务日之后的月份（例如 2026 年的行情月）');
     } finally {
       pbRepo.listRecentlyListedInstruments = originList;
     }

@@ -457,7 +457,7 @@ async function safeSyncStaleListDateSummaries(options = {}) {
  * 新股/主档变更后的历史空月汇总补齐：证券进入主档后，对账窗口内应有每月一行汇总。
  * 只补投影表确实缺失的月份（已存在的月份一动不动），避免新增股票反复触发上百条缺行差异。
  */
-async function ensureInstrumentMonthlyCoverage({ market, instrumentIds = null, tx = null, years = 10 } = {}) {
+async function ensureInstrumentMonthlyCoverage({ market, instrumentIds = null, tx = null, years = 10, asOfDate = null } = {}) {
   const normalizedMarket = String(market || '').toUpperCase();
   if (!['CN', 'HK'].includes(normalizedMarket)) return { ok: true, skipped: 'invalid_market', market };
   const ids = Array.isArray(instrumentIds)
@@ -466,8 +466,13 @@ async function ensureInstrumentMonthlyCoverage({ market, instrumentIds = null, t
   if (!ids.length) return { ok: true, skipped: 'no_instruments', market: normalizedMarket, months: 0, rows: 0 };
   return withTransaction(async client => {
     const latest = await repository.latestCompleteMonth({ market: normalizedMarket }, client);
-    if (!latest) return { ok: true, market: normalizedMarket, skipped: 'no_complete_month', months: 0, rows: 0 };
-    const windowEnd = monthRange(latest.year, latest.month).end;
+    const latestEnd = latest ? monthRange(latest.year, latest.month).end : null;
+    // 回放历史业务日时窗口上界按业务日所在月份，不能拿全库最新估值月（否则 2017 年回放会补成 2016-12～2026-11）。
+    const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || '')) ? String(asOfDate) : null;
+    const asOfEnd = asOf ? monthRange(Number(asOf.slice(0, 4)), Number(asOf.slice(5, 7))).end : null;
+    let windowEnd = latestEnd;
+    if (asOfEnd) windowEnd = latestEnd && latestEnd < asOfEnd ? latestEnd : asOfEnd;
+    if (!windowEnd) return { ok: true, market: normalizedMarket, skipped: 'no_complete_month', months: 0, rows: 0 };
     const months = monthsEndingAt(windowEnd, Math.max(Number(years) || 10, 1) * 12);
     const missing = await repository.listMissingMonthlySummaryMonths({
       market: normalizedMarket, months, instrumentIds: ids,
@@ -503,7 +508,8 @@ async function ensureRecentListedCoverage({ market, days = 180, asOfDate = null 
   const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || '')) ? String(asOfDate) : todayShanghai();
   const ids = await repository.listRecentlyListedInstruments({ market: normalizedMarket, days, asOfDate: asOf });
   if (!ids.length) return { ok: true, market: normalizedMarket, asOfDate: asOf, instruments: 0, months: 0, rows: 0 };
-  return { ...(await ensureInstrumentMonthlyCoverage({ market: normalizedMarket, instrumentIds: ids })), asOfDate: asOf };
+  // 窗口上界同样按业务日，回放历史日才能补齐当时应有的月份窗口。
+  return { ...(await ensureInstrumentMonthlyCoverage({ market: normalizedMarket, instrumentIds: ids, asOfDate: asOf })), asOfDate: asOf };
 }
 
 async function safeEnsureInstrumentMonthlyCoverage(options = {}) {
@@ -728,22 +734,29 @@ async function repairMissingSummaryRows({ market, missingByMonth, sleepMs = RECO
   return rows;
 }
 
-// 原失败范围回溯：优先用分区诊断记录的冻结证券与窗口；旧版诊断缺范围时按最近冻结样本与截止月重建窗口。
+// 原失败范围回溯：优先用分区诊断记录的冻结证券与窗口；旧版诊断缺范围时，
+// 只能回溯「原失败分区所在周」的冻结样本，并核实周次、截止月与算法版本（v1）；
+// 跨周样本、同周多组截止月/版本（歧义）或缺失一律不采用，保留失败状态。
 async function resolveRecoveryScope({ market, diagnostics, partitionKey }) {
   let scope = diagnostics && Array.isArray(diagnostics.scope_instruments)
     ? Array.from(new Set(diagnostics.scope_instruments.map(Number).filter(Number.isFinite))) : [];
   let months = diagnostics && Array.isArray(diagnostics.window_months)
     ? Array.from(new Set(diagnostics.window_months.map(String).filter(ym => /^\d{4}-\d{2}$/.test(ym)))) : [];
-  if ((!scope.length || !months.length) && typeof repository.readLatestFrozenReconcileWindow === 'function') {
+  if ((!scope.length || !months.length) && typeof repository.readFrozenReconcileWindowForWeek === 'function') {
+    const originalWeekStart = weekStartMonday(partitionKey);
     let frozen = null;
     try {
-      frozen = await repository.readLatestFrozenReconcileWindow({ market, beforeDate: partitionKey });
+      frozen = await repository.readFrozenReconcileWindowForWeek({ market, weekStart: originalWeekStart });
     } catch (_) {
       frozen = null;
     }
-    const cutoff = frozen && /^\d{4}-\d{2}$/.test(String(frozen.cutoffMonth || '')) ? String(frozen.cutoffMonth) : '';
-    if (frozen && frozen.instrumentIds && frozen.instrumentIds.length && cutoff) {
+    const usable = frozen && !frozen.ambiguous
+      && String(frozen.weekStart || '') === originalWeekStart
+      && String(frozen.algorithmVersion || '') === 'v1'
+      && /^\d{4}-\d{2}$/.test(String(frozen.cutoffMonth || ''));
+    if (usable && Array.isArray(frozen.instrumentIds) && frozen.instrumentIds.length) {
       scope = frozen.instrumentIds;
+      const cutoff = String(frozen.cutoffMonth);
       months = monthsEndingAt(monthRange(Number(cutoff.slice(0, 4)), Number(cutoff.slice(5, 7))).end, 120)
         .map(item => `${item.year}-${String(item.month).padStart(2, '0')}`);
     }
@@ -811,13 +824,16 @@ async function verifyRecoveryScope({ market, scope, months, monthObjs }) {
 
 // 当日分区已有未收口失败记录时，本次要判 passed 之前必须先确认原失败范围真的恢复；
 // 不能用另一个（或更小的）范围的成功覆盖掉旧失败。
+// 读取旧状态失败（抛错/接口不可用）不等于「没有旧失败」：必须保留原分区与诊断，等待下次有效复核。
 async function checkPriorDayFailureCleared({ market, partitionKey }) {
-  if (typeof repository.readPbProjectionPartitionState !== 'function') return { ok: true };
+  if (typeof repository.readPbProjectionPartitionState !== 'function') {
+    return { ok: false, reason: 'prior_state_unavailable' };
+  }
   let prior = null;
   try {
     prior = await repository.readPbProjectionPartitionState({ market, partitionKey });
-  } catch (_) {
-    prior = null;
+  } catch (error) {
+    return { ok: false, reason: 'prior_state_read_failed', error: error && error.message };
   }
   if (!prior) return { ok: true };
   const pending = prior.status !== 'published' || prior.isStale === true

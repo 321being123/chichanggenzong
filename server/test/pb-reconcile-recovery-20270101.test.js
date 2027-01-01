@@ -31,7 +31,7 @@ for (const key of [
   'loadRawMonthlyAggregates', 'loadProjectedMonthlyRows', 'loadRawPickedRange', 'loadProjectedPickedRange',
   'loadRawMarketDates', 'loadProjectedMarketDates',
   'listRejectedPbProjectionPartitions', 'readPbProjectionPartitionDiagnostics',
-  'readPbProjectionPartitionState', 'readLatestFrozenReconcileWindow',
+  'readPbProjectionPartitionState', 'readFrozenReconcileWindowForWeek',
   'rebuildProjectionRange', 'rebuildMonthlySummaryMonth',
 ]) origRepo[key] = pbRepo[key];
 
@@ -66,7 +66,7 @@ function installMocks({ rejected = [], partitionDiagnostics = {} } = {}) {
   pbRepo.readLatestCursorValue = async () => null;
   pbRepo.listAnnualCoveredInstrumentIds = async () => [];
   pbRepo.readPbProjectionPartitionState = async () => priorState;
-  pbRepo.readLatestFrozenReconcileWindow = async () => frozenWindow;
+  pbRepo.readFrozenReconcileWindowForWeek = async () => frozenWindow;
   pbRepo.loadRawMonthlyAggregates = async ({ instrumentIds }) => {
     const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds : [101];
     return ids.map(id => baseSummaryRow(Number(id)));
@@ -312,6 +312,87 @@ async function testRecoveryPublishFailureBlocksRotation() {
   }
 }
 
+async function testPriorStateReadFailureKeepsRejectedPartition() {
+  // A-23：读取旧失败状态抛错不等于「没有旧失败」。必须保留原分区与诊断，暂停成功水位与轮换。
+  resetFixture();
+  const rejectedKey = '2026-12-22';
+  const writes = installMocks({
+    rejected: [rejectedKey],
+    partitionDiagnostics: { [rejectedKey]: { scope_instruments: [999], window_months: ['2026-11'] } },
+  });
+  priorState = {
+    status: 'rejected', isStale: false, qualityStatus: 'failed',
+    diagnostics: { scope_instruments: [999], window_months: ['2026-11'] },
+  };
+  pbRepo.readPbProjectionPartitionState = async () => { throw new Error('simulated state read failure'); };
+  const report = await runReconcile({});
+  assert.strictEqual(report.ok, false, '读不到旧失败状态时对账不得判成功');
+  assert.strictEqual(report.lastSuccessCursorSkipped, true, '读失败不得推进成功水位');
+  assert.strictEqual(writes.syncCursor.length, 0, '成功水位不得写入');
+  assert.strictEqual(writes.cursorValues.length, 0, '读失败不得推进抽样轮换');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === report.at).length, 0,
+    '读不到旧失败状态时不得改写当日分区（保留原失败证据）');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0,
+    '读失败时不得尝试恢复历史分区');
+  assert.strictEqual(report.markets.CN.unresolved, true);
+}
+
+async function testHistoricalRecoveryRequiresSameWeekFrozenSamples() {
+  // A-24：旧失败分区缺范围时，只能回溯「原失败分区所在周」的冻结样本，且核实截止月与算法版本；
+  // 缺失、跨周、版本不符时保留失败状态。每步都给出逐月完备的月汇总夹具（120 个月），
+  // 确保拦住恢复的只能是「原批次样本证据」不成立，而不是月覆盖不足。
+  const rejectedKey = '2026-12-22'; // 所在周周一 = 2026-12-21
+  const monthsWithRows = (instrumentIds, months) => {
+    const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [101];
+    const list = Array.isArray(months) && months.length ? months : [{ year: 2026, month: 11 }];
+    const out = [];
+    for (const id of ids) {
+      for (const m of list) out.push({ ...baseSummaryRow(id), cal_year: Number(m.year), cal_month: Number(m.month) });
+    }
+    return out;
+  };
+  const installFullWindow = (opts) => {
+    const writes = installMocks(opts);
+    pbRepo.loadRawMonthlyAggregates = async ({ instrumentIds, months }) => monthsWithRows(instrumentIds, months);
+    pbRepo.loadProjectedMonthlyRows = async ({ instrumentIds, months }) => monthsWithRows(instrumentIds, months);
+    return writes;
+  };
+
+  // 1) 仅存在更早一周（12-14 周）的冻结样本：即便该范围逐月核对一致，也不是原失败批次的样本
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-14', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [101] };
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  let report = await runReconcile({});
+  assert.strictEqual(report.ok, true, '本轮自身核对干净');
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '跨周冻结样本不得用于恢复历史失败分区');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
+
+  // 2) 当周无冻结样本 → 缺少原批次范围证据，保留失败
+  resetFixture();
+  frozenWindow = null;
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  report = await runReconcile({});
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '当周冻结样本缺失时不得恢复');
+  assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
+
+  // 3) 当周样本的算法版本不是 v1 → 不得用来证明恢复
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v2', instrumentIds: [101] };
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  report = await runReconcile({});
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '非原算法版本样本不得用于恢复');
+
+  // 4) 补齐当周（12-21 周）v1 样本且原范围（证券 101 × 120 个月）逐月核对一致 → 才允许恢复
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [101] };
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  report = await runReconcile({});
+  assert.strictEqual(report.ok, true);
+  assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [rejectedKey],
+    '同周冻结样本按原窗口核齐后必须恢复');
+  assert.ok(publishCalls.some((c) => c.partitionKey === rejectedKey && c.status === 'published'));
+}
+
 async function main() {
   try {
     await testMonthParamsNotSilentlySkipped();
@@ -327,6 +408,8 @@ async function main() {
     await testRecoveryRequiresFullCoverage();
     await testRecoveryRechecksDailySource();
     await testRecoveryPublishFailureBlocksRotation();
+    await testPriorStateReadFailureKeepsRejectedPartition();
+    await testHistoricalRecoveryRequiresSameWeekFrozenSamples();
   } finally {
     restoreRepo();
   }

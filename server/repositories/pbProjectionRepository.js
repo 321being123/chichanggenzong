@@ -1525,24 +1525,34 @@ async function readPbProjectionPartitionState({ market, partitionKey }, tx) {
   };
 }
 
-/** 最近一周已冻结的对账样本与截止月（旧失败分区诊断缺范围清单时用于回溯原失败范围）。 */
-async function readLatestFrozenReconcileWindow({ market, beforeDate = null }, tx) {
+/** 指定周次的已冻结对账样本与截止月（旧失败分区诊断缺范围清单时，只能按原失败分区所在周回溯）。 */
+async function readFrozenReconcileWindowForWeek({ market, weekStart }, tx) {
   const exec = executorOf(tx);
-  const before = /^\d{4}-\d{2}-\d{2}$/.test(String(beforeDate || '')) ? String(beforeDate) : null;
+  const week = /^\d{4}-\d{2}-\d{2}$/.test(String(weekStart || '')) ? String(weekStart) : null;
+  if (!week) return null;
   const { rows } = await exec(`
-    SELECT week_start::text AS week_start, cutoff_month,
+    SELECT week_start::text AS week_start, cutoff_month, algorithm_version,
            array_agg(instrument_id ORDER BY ordinal) AS instrument_ids
       FROM ops.pb_reconcile_samples
      WHERE market = $1
-       AND ($2::date IS NULL OR week_start <= $2::date)
+       AND week_start = $2::date
      GROUP BY week_start, cutoff_month, algorithm_version
-     ORDER BY week_start DESC
-     LIMIT 1`,
-  [String(market || '').toUpperCase(), before]);
+     ORDER BY cutoff_month, algorithm_version`,
+  [String(market || '').toUpperCase(), week]);
   if (!rows.length) return null;
+  // 同一周出现多组截止月或算法版本时属于歧义，不能任选一组去证明恢复。
+  const groups = new Set(rows.map(row => `${row.cutoff_month}|${row.algorithm_version}`));
+  if (groups.size !== 1 || rows.length !== 1) {
+    return { weekStart: week, ambiguous: true };
+  }
   const instrumentIds = (rows[0].instrument_ids || []).map(Number).filter(Number.isFinite);
   if (!instrumentIds.length) return null;
-  return { weekStart: rows[0].week_start, cutoffMonth: rows[0].cutoff_month, instrumentIds };
+  return {
+    weekStart: rows[0].week_start,
+    cutoffMonth: rows[0].cutoff_month,
+    algorithmVersion: rows[0].algorithm_version,
+    instrumentIds,
+  };
 }
 
 module.exports = {
@@ -1589,5 +1599,5 @@ module.exports = {
   listRejectedPbProjectionPartitions,
   readPbProjectionPartitionDiagnostics,
   readPbProjectionPartitionState,
-  readLatestFrozenReconcileWindow,
+  readFrozenReconcileWindowForWeek,
 };

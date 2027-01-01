@@ -7,7 +7,7 @@ const { loadAccountData, saveDailyPrices, upsertNav, pool } = require('../db');
 const accountsRepository = require('../repositories/accountsRepository');
 const navAttributionRepository = require('../repositories/navAttributionRepository');
 const navReplayRepository = require('../repositories/navReplayRepository');
-const { computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveImportedCoverage } = require('../services/navAttribution');
+const { computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveImportedCoverage, classifyHistoryGap } = require('../services/navAttribution');
 const navFastPath = require('../domain/navFastPath');
 const { toTsCode, normDate } = require('../services/market');
 const marketDatasets = require('../dataAccess/marketDatasets');
@@ -617,7 +617,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       .filter((n) => n.date)
       .sort((a, b) => a.date.localeCompare(b.date));
     if (navs.length === 0) {
-      return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], supersededDates: [], diagnosis: null, mismatches: [], fromDate, toDate };
+      return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], uncoveredReasons: [], supersededDates: [], diagnosis: null, mismatches: [], fromDate, toDate };
     }
     const totals = await computeNavHistoryTotals(username, accountName, input, queryFn);
     const fullPerformance = await buildNavPerformance(input, totals, { requireLive: false, asOfDate: toDate });
@@ -673,13 +673,19 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
     const mismatches = [];
     const coveredDates = [];
     const uncoveredDates = [];
+    // 每个缺口日期的原因：缺行情（可补数据续跑）还是缺历史依据（确定性）。
+    const uncoveredReasons = [];
+    const markUncovered = (day) => {
+      uncoveredDates.push(day);
+      uncoveredReasons.push({ date: day, reason: classifyHistoryGap(input, day) });
+    };
     let checkedDays = 0;
 
     for (const day of targetDates) {
       const storedRow = storedByDate.get(day);
       const fullRow = fullByDate.get(day);
       if (!fullRow) {
-        uncoveredDates.push(day);
+        markUncovered(day);
         continue;
       }
       if (navFastPath.isAuthoritativeSnapshot(fullRow) || navFastPath.isAuthoritativeSnapshot(storedRow)) {
@@ -696,7 +702,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       }
 
       if (!(fullRow.nav > 0) || !(fullRow.totalAsset > 0)) {
-        uncoveredDates.push(day);
+        markUncovered(day);
         continue;
       }
 
@@ -774,6 +780,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       expectedDates: targetDates,
       coveredDates,
       uncoveredDates,
+      uncoveredReasons,
       supersededDates,
       // 账户历史类型与核对结果分开：缺行情、计算差异都不影响「仅有历史快照」这个事实。
       diagnosis: snapshotOnlyHistory ? 'snapshot_only_history' : null,

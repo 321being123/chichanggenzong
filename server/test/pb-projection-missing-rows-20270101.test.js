@@ -14,6 +14,7 @@ const TEST_TAG = 'PB_EMPTY_' + Date.now().toString(36).toUpperCase();
 
 async function cleanup(instrumentId) {
   if (!instrumentId) return;
+  await pool.query('DELETE FROM market.daily_valuations WHERE instrument_id = $1', [instrumentId]);
   await pool.query('DELETE FROM analytics.instrument_pb_monthly_summary WHERE instrument_id = $1', [instrumentId]);
   await pool.query('DELETE FROM analytics.stock_daily_pb_picked WHERE instrument_id = ANY($1::bigint[])', [[instrumentId]]);
   await pool.query('DELETE FROM core.company_instruments WHERE instrument_id = $1', [instrumentId]);
@@ -30,6 +31,15 @@ async function main() {
       RETURNING instrument_id`, [CODE, TEST_TAG + CODE]);
     instrumentId = Number(rows[0].instrument_id);
     assert.ok(instrumentId > 0, '测试证券必须入库');
+
+    // CI 空库没有任何 CN 估值行，latestCompleteMonth 返回 null 会算不出窗口；
+    // 这里用该测试证券自己的一行估值把「最新完整月」定下来，测完由 cleanup 删除。
+    const seededValuation = await pool.query(`
+      INSERT INTO market.daily_valuations (instrument_id, trade_date, source_id, pb)
+      SELECT $1, DATE '2026-11-30', ds.source_id, 1.0
+        FROM ops.data_sources ds WHERE ds.source_code = 'tushare' LIMIT 1
+      RETURNING trade_date`, [instrumentId]);
+    assert.strictEqual(seededValuation.rowCount, 1, '估值种行必须写入（CI 空库需要可计算的最新完整月）');
 
     // 日终兜底入口：近期上市的新股必须被识别（否则日终同步后仍会缺 119 个月）
     const recent = await pbRepo.listRecentlyListedInstruments({ market: MARKET, days: 180 });

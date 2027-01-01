@@ -7,7 +7,7 @@ const { loadAccountData, saveDailyPrices, upsertNav, pool } = require('../db');
 const accountsRepository = require('../repositories/accountsRepository');
 const navAttributionRepository = require('../repositories/navAttributionRepository');
 const navReplayRepository = require('../repositories/navReplayRepository');
-const { computeNavHistoryTotals, buildNavPerformance, intervalHasGap } = require('../services/navAttribution');
+const { computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveImportedCoverage } = require('../services/navAttribution');
 const navFastPath = require('../domain/navFastPath');
 const { toTsCode, normDate } = require('../services/market');
 const marketDatasets = require('../dataAccess/marketDatasets');
@@ -617,7 +617,7 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       .filter((n) => n.date)
       .sort((a, b) => a.date.localeCompare(b.date));
     if (navs.length === 0) {
-      return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], mismatches: [], fromDate, toDate };
+      return { ok: true, checkedDays: 0, expectedDates: [], coveredDates: [], uncoveredDates: [], supersededDates: [], diagnosis: null, mismatches: [], fromDate, toDate };
     }
     const totals = await computeNavHistoryTotals(username, accountName, input, queryFn);
     const fullPerformance = await buildNavPerformance(input, totals, { requireLive: false });
@@ -649,9 +649,26 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       allFxRates = [];
     }
 
-    const targetDates = navs
-      .map((n) => n.date)
-      .filter((d) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate));
+    const targetDates = [];
+    const supersededDates = [];
+    // 与收益曲线共用同一覆盖口径：被券商导入历史覆盖的旧系统记录只留作审计，
+    // 不参与当前净值链核对（否则每晚都会把它们误判成"缺失日期"）。
+    const coverage = resolveImportedCoverage(navs);
+    for (const n of navs) {
+      if (coverage.isSuperseded(n)) { supersededDates.push(n.date); continue; }
+      if (fromDate && n.date < fromDate) continue;
+      if (toDate && n.date > toDate) continue;
+      targetDates.push(n.date);
+    }
+    // 账户只有历史首页快照、没有任何后续账本（无交易/无现金流/当前空仓）时单独归类，
+    // 不再泛化成大量"缺失日期"。
+    const snapshotOnlyHistory = Boolean(
+      targetDates.length
+      && !(input.trades || []).length
+      && !(input.cashFlows || []).length
+      && !(input.positions || []).some(p => Number(p && p.quantity) > 0)
+      && (input.navHistory || []).some(n => n && n.diagnostics && n.diagnostics.homepageBasis && n.diagnostics.homepageBasis.initial === true)
+    );
 
     const mismatches = [];
     const coveredDates = [];
@@ -754,6 +771,8 @@ async function computeNavShadowComparison(username, accountName, options = {}) {
       expectedDates: targetDates,
       coveredDates,
       uncoveredDates,
+      supersededDates,
+      diagnosis: snapshotOnlyHistory && uncoveredDates.length > 0 ? 'snapshot_only_history' : null,
       mismatches,
       fromDate: targetDates[0] || fromDate,
       toDate: targetDates[targetDates.length - 1] || toDate,

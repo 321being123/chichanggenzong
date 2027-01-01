@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-31T10:42:00+08:00",
+  "lastReviewed": "2027-01-01T15:40:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8220,6 +8220,46 @@
       ],
       "owner": "打新与通知",
       "status": "implemented"
+    },
+    {
+      "id": "NAV-IMPORT-COVERAGE-RECONCILE-001",
+      "title": "被券商导入历史覆盖的旧系统净值记录只作审计，收益曲线与夜间对账共用同一口径；空仓账本不得抹掉历史快照持仓；对账未完成输出可读原因且确定性缺口不自动重试",
+      "implementation": {
+        "file": "server/services/navAttribution.js",
+        "symbol": "resolveImportedCoverage"
+      },
+      "tests": [
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "被导入覆盖的旧记录不得再判为缺失日期"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "空账本有历史快照时不得退回空仓起点"
+        },
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "必须给出可读失败原因"
+        }
+      ],
+      "owner": "净值与任务治理",
+      "status": "local_verified"
+    },
+    {
+      "id": "PB-MISSING-ROW-TARGETED-REPAIR-001",
+      "title": "新股历史空月汇总可自动补齐；对账缺行按证券×月份定向修复，不升级为全库重建",
+      "implementation": {
+        "file": "server/services/pbProjectionSync.js",
+        "symbol": "repairMissingSummaryRows"
+      },
+      "tests": [
+        {
+          "file": "server/test/pb-projection-missing-rows-20270101.test.js",
+          "pattern": "必须生成缺失月份"
+        }
+      ],
+      "owner": "选股数据层",
+      "status": "local_verified"
     }
   ]
 }

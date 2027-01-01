@@ -206,7 +206,59 @@ function resolvePositionAnchor(data, date, options = {}) {
     };
   }
   if (options.ledgerGenesis === false) return null;
-  return ledgerGenesisAnchor(data);
+  const genesis = ledgerGenesisAnchor(data);
+  // 账户没有任何账本记录（无交易/无现金流、当前空仓）但首页净值快照保存过历史持仓时，
+  // 空仓起点不能反向抹掉历史持仓事实：以该快照作为锚点，缺少快照时才按空仓起点处理。
+  if (genesis && (genesis.rows || []).length === 0 && isEmptyLedgerWithHistorySnapshot(data)) {
+    const fromSnapshot = systemSnapshotHoldingsAnchor(data);
+    if (fromSnapshot) return fromSnapshot;
+  }
+  return genesis;
+}
+
+// 账本全空：没有交易、没有现金流、当前也没有任何持仓。
+function isEmptyLedgerWithHistorySnapshot(data) {
+  if ((data.trades || []).length) return false;
+  if ((data.cashFlows || []).length) return false;
+  return !(data.positions || []).some(p => Number(p && p.quantity) > 0);
+}
+
+// 首页净值快照（homepage-v1）保存的持仓：有明确历史依据时按历史事实恢复。
+function systemSnapshotHoldingsAnchor(data) {
+  const snapshots = (data.navHistory || []).filter(nav => nav && nav.diagnostics
+    && nav.diagnostics.homepageBasis
+    && Array.isArray(nav.diagnostics.homepageBasis.positions)
+    && nav.diagnostics.homepageBasis.positions.length > 0);
+  if (!snapshots.length) return null;
+  const latest = snapshots.reduce((best, nav) => {
+    if (!best) return nav;
+    const day = dateText(nav.date);
+    const bestDay = dateText(best.date);
+    if (day !== bestDay) return day > bestDay ? nav : best;
+    return String(nav.snapshot_at || '') >= String(best.snapshot_at || '') ? nav : best;
+  }, null);
+  const anchorDate = dateText(latest.date);
+  const rows = latest.diagnostics.homepageBasis.positions.map(position => {
+    const code = holdingCode(position.code || position.instrumentCode, position.name);
+    const info = classifyCode(code, position.name) || {};
+    const isHk = String(position.quoteCurrency || position.quote_currency || '').toUpperCase() === 'HKD'
+      || position.market === 'HK' || position.subtype === '港股' || Boolean(info.isHK);
+    return {
+      ...position,
+      code,
+      snapshotDate: anchorDate,
+      snapshotId: 'nav:' + anchorDate,
+      source: 'system_nav',
+      quoteCurrency: isHk ? 'HKD' : (position.quoteCurrency || 'CNY'),
+    };
+  });
+  const holdingCutoffs = new Map();
+  for (const row of rows) {
+    const { key } = snapshotHolding(row);
+    if (key) holdingCutoffs.set(key, anchorDate);
+  }
+  if (!rows.length) return null;
+  return { anchorDate, rows, holdingCutoffs, source: 'system_nav' };
 }
 
 /**

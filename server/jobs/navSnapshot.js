@@ -868,6 +868,9 @@ async function runNavReconcileJob({
           reason: Array.isArray(cmp.uncoveredDates) && cmp.uncoveredDates.length > 0 ? 'uncovered_dates_present' : 'zero_days_checked_with_expected_dates',
           checkedDays: Number(cmp.checkedDays || 0),
           uncoveredCount: Array.isArray(cmp.uncoveredDates) ? cmp.uncoveredDates.length : 0,
+          // 被导入历史覆盖的旧系统记录只作审计，不计入缺口；单独计数便于邮件说明。
+          supersededCount: Array.isArray(cmp.supersededDates) ? cmp.supersededDates.length : 0,
+          diagnosis: cmp.diagnosis || null,
         });
       }
     } catch (err) {
@@ -899,10 +902,43 @@ async function runNavReconcileJob({
 
   const finalFailed = mismatchAccounts.length > 0 || writeErrors.length > 0;
   const stageComplete = !timedOut && !finalFailed && !hasIncomplete;
+  // 告警可读化：把数据库里已有的诊断翻成一句话，不再只显示"任务执行失败"。
+  const uncoveredTotal = incompleteAccounts.reduce((sum, item) => sum + Number((item && item.uncoveredCount) || 0), 0);
+  const supersededTotal = incompleteAccounts.reduce((sum, item) => sum + Number((item && item.supersededCount) || 0), 0);
+  const snapshotOnlyCount = incompleteAccounts.filter((item) => item && item.diagnosis === 'snapshot_only_history').length;
+  // 确定性数据问题（账本/覆盖口径导致的缺口）重试也不会变，避免机械重试四次。
+  const deterministicIncomplete = hasIncomplete && !timedOut && !finalFailed && writeErrors.length === 0
+    && incompleteAccounts.every((item) => ['uncovered_dates_present', 'zero_days_checked_with_expected_dates']
+      .includes(String((item && item.reason) || '')));
+  const readableFailure = (() => {
+    if (!finalFailed && !hasIncomplete) return null;
+    if (finalFailed) {
+      const mismatchIds = mismatchAccounts.map((item) => String(item && item.accountId || '')).filter(Boolean).slice(0, 5);
+      const writeErrCount = writeErrors.length;
+      return `净值夜间对账失败：计算差异账户 ${mismatchAccounts.length} 个`
+        + (mismatchIds.length ? `（${mismatchIds.join('、')}）` : '')
+        + (writeErrCount ? `，状态写入错误 ${writeErrCount} 次` : '');
+    }
+    const parts = [
+      `共检查 ${checkedCount} 个账户`,
+      `计算差异 ${mismatchAccounts.length} 个`,
+      `覆盖不完整 ${incompleteAccounts.length} 个`,
+      `共涉及 ${uncoveredTotal} 条历史记录`,
+    ];
+    if (supersededTotal) parts.push(`另有 ${supersededTotal} 条被导入历史覆盖的旧记录已标注为审计不参与核对`);
+    if (snapshotOnlyCount) parts.push(`其中 ${snapshotOnlyCount} 个账户仅有历史快照、缺少后续账本，需单独核查`);
+    if (timedOut) parts.push('本次执行超时已保存进度，等待续跑');
+    return `净值夜间对账未完成：${parts.join('，')}。`;
+  })();
   return {
     ok: stageComplete,
     mode: 'reconcile',
     status: finalFailed ? 'failed' : ((timedOut || hasIncomplete) ? 'partial' : 'succeeded'),
+    error: readableFailure,
+    errorType: deterministicIncomplete ? 'non_retryable' : undefined,
+    errorCode: deterministicIncomplete ? 'NAV_RECONCILE_INCOMPLETE' : undefined,
+    supersededCount: supersededTotal,
+    snapshotOnlyAccountCount: snapshotOnlyCount,
     // F-09：严格匹配 jobDefinitions.js nav_snapshot.reconcile 契约（publish: [], requireStageComplete: true）
     publishDatasetCodes: [],
     stageComplete,

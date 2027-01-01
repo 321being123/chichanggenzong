@@ -440,6 +440,45 @@ async function safeSyncStaleListDateSummaries(options = {}) {
 }
 
 /**
+ * 新股/主档变更后的历史空月汇总补齐：证券进入主档后，对账窗口内应有每月一行汇总。
+ * 只补投影表确实缺失的月份（已存在的月份一动不动），避免新增股票反复触发上百条缺行差异。
+ */
+async function ensureInstrumentMonthlyCoverage({ market, instrumentIds = null, tx = null, years = 10 } = {}) {
+  const normalizedMarket = String(market || '').toUpperCase();
+  if (!['CN', 'HK'].includes(normalizedMarket)) return { ok: true, skipped: 'invalid_market', market };
+  const ids = Array.isArray(instrumentIds)
+    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
+    : [];
+  if (!ids.length) return { ok: true, skipped: 'no_instruments', market: normalizedMarket, months: 0, rows: 0 };
+  return withTransaction(async client => {
+    const latest = await repository.latestCompleteMonth({ market: normalizedMarket }, client);
+    if (!latest) return { ok: true, market: normalizedMarket, skipped: 'no_complete_month', months: 0, rows: 0 };
+    const windowEnd = monthRange(latest.year, latest.month).end;
+    const months = monthsEndingAt(windowEnd, Math.max(Number(years) || 10, 1) * 12);
+    const missing = await repository.listMissingMonthlySummaryMonths({
+      market: normalizedMarket, months, instrumentIds: ids,
+    }, client);
+    const byMonth = new Map();
+    for (const row of missing || []) {
+      const key = `${row.cal_year}-${String(row.cal_month).padStart(2, '0')}`;
+      if (!byMonth.has(key)) byMonth.set(key, new Set());
+      byMonth.get(key).add(Number(row.instrument_id));
+    }
+    let rows = 0;
+    let filledMonths = 0;
+    for (const [key, idSet] of Array.from(byMonth.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const [year, month] = key.split('-').map(Number);
+      if (!Number.isFinite(year) || !Number.isFinite(month)) continue;
+      rows += await repository.rebuildMonthlySummaryMonth({
+        market: normalizedMarket, year, month, instrumentIds: Array.from(idSet),
+      }, client);
+      filledMonths += 1;
+    }
+    return { ok: true, market: normalizedMarket, instruments: ids.length, months: filledMonths, rows };
+  }, { tx });
+}
+
+/**
  * 证券主档变更（list_date 纠错、市场/资产类别修正、证券合并）。
  * 即使新股尚未有 daily_valuations，也必须先清零上市日前已写脏的 listed_days 并校正上市当月。
  */
@@ -451,12 +490,15 @@ async function syncInstrumentChange({ market, instrumentIds, tx = null } = {}) {
     const bounds = await repository.getInstrumentValuationBounds({ market, instrumentIds: ids }, client);
     const start = bounds.min_list_date && bounds.min_list_date < bounds.min_date ? bounds.min_list_date : bounds.min_date;
     if (!start || !bounds.max_date) {
+      // 新股尚未有估值数据：仍按对账窗口补齐历史空月汇总，避免上市后一次性冒出上百条缺行差异。
+      const coverage = await ensureInstrumentMonthlyCoverage({ market, instrumentIds: ids, tx: client });
       return {
         ok: true,
         market,
         instruments: ids.length,
         months: 0,
         rows: staleRepair.preListingUpdated + staleRepair.listingMonthUpdated,
+        coverage,
         ...staleRepair,
         ...(staleRepair.preListingUpdated || staleRepair.listingMonthUpdated ? {} : { skipped: 'no_data' }),
       };
@@ -481,12 +523,15 @@ async function syncInstrumentChange({ market, instrumentIds, tx = null } = {}) {
       scopeKey: marketScope(market), datasetCode: 'pb_projection',
       lastSuccessDate: monthRange(last.year, last.month).end,
     }, client);
+    // 估值起点之前的对账窗口月份同样要补齐空月，避免新股历史覆盖天数出现缺口。
+    const coverage = await ensureInstrumentMonthlyCoverage({ market, instrumentIds: ids, tx: client });
     return {
       ok: true,
       market,
       instruments: ids.length,
       months: months.length,
       rows: rows + staleRepair.preListingUpdated,
+      coverage,
       ...staleRepair,
     };
   }, { tx });
@@ -609,6 +654,28 @@ async function repairDirtyMonths({ market, monthKeys, sleepMs = RECONCILE_REPAIR
     if (sleepMs > 0 && index < keys.length - 1) await sleep(sleepMs);
   }
   return keys.length;
+}
+
+/**
+ * 缺行定向补齐：原始口径有、投影表缺行的月份，只为缺失的证券补建该月汇总。
+ * 与"值差异需整月重算"分开：缺行通常只是新股上市前历史空月未生成，量小，
+ * 不能因为缺行月数多就升级成全库重建（pending_full_rebuild）。
+ */
+async function repairMissingSummaryRows({ market, missingByMonth, sleepMs = RECONCILE_REPAIR_SLEEP_MS } = {}) {
+  const entries = Array.from((missingByMonth || new Map()).entries())
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  let rows = 0;
+  for (const [index, [ym, ids]] of entries.entries()) {
+    const [year, month] = String(ym).split('-').map(Number);
+    if (!Number.isFinite(year) || !Number.isFinite(month)) continue;
+    const instrumentIds = Array.from(ids || []).filter(id => Number.isFinite(id));
+    if (!instrumentIds.length) continue;
+    rows += await withTransaction(async client => repository.rebuildMonthlySummaryMonth({
+      market, year, month, instrumentIds,
+    }, client));
+    if (sleepMs > 0 && index < entries.length - 1) await sleep(sleepMs);
+  }
+  return rows;
 }
 
 /**
@@ -755,13 +822,26 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
     const keys = new Set([...rawMap.keys(), ...projectedMap.keys()]);
     const diffs = [];
     const dirty = new Set();
+    // 值差异（两侧都有、字段不一致）与缺行（原始口径有、投影缺行）分开：
+    // 缺行只按证券×月份定向补齐，不占用整月重算上限，也不会把单只新股放大成全库重建。
+    const valueDirty = new Set();
+    const missingByMonth = new Map();
     for (const key of keys) {
-      const item = compareRecords(rawMap.get(key), projectedMap.get(key));
-      if (item.length) {
-        diffs.push({ key, diffs: item });
-        const [, ym] = key.split(':');
-        dirty.add(ym);
+      const rawRow = rawMap.get(key);
+      const projectedRow = projectedMap.get(key);
+      const item = compareRecords(rawRow, projectedRow);
+      if (!item.length) continue;
+      diffs.push({ key, diffs: item });
+      const sep = key.indexOf(':');
+      const instrumentId = Number(key.slice(0, sep));
+      const ym = key.slice(sep + 1);
+      if (rawRow && !projectedRow && Number.isFinite(instrumentId) && /^\d{4}-\d{2}$/.test(ym)) {
+        if (!missingByMonth.has(ym)) missingByMonth.set(ym, new Set());
+        missingByMonth.get(ym).add(instrumentId);
+      } else {
+        valueDirty.add(ym);
       }
+      dirty.add(ym);
     }
 
     // 最新完整月全市场：不只抽样 20 只，确保该月所有证券的 15 项汇总都能被发现漂移。
@@ -776,7 +856,9 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       const item = compareRecords(rawLatestMap.get(key), projectedLatestMap.get(key));
       if (item.length) {
         diffs.push({ key: `latest:${key}`, diffs: item });
-        dirty.add(`${latest.year}-${String(latest.month).padStart(2, '0')}`);
+        const latestYm = `${latest.year}-${String(latest.month).padStart(2, '0')}`;
+        dirty.add(latestYm);
+        valueDirty.add(latestYm);
       }
     }
 
@@ -798,7 +880,9 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
         && Number(left.source_id) === Number(right.source_id);
       if (!same) {
         diffs.push({ key: `picked:${key}`, diffs: [{ field: 'picked', raw: left || null, projected: right || null }] });
-        dirty.add(`${latest.year}-${String(latest.month).padStart(2, '0')}`);
+        const pickedYm = `${latest.year}-${String(latest.month).padStart(2, '0')}`;
+        dirty.add(pickedYm);
+        valueDirty.add(pickedYm);
       }
     }
     const rawDateMap = new Map(rawDates.map(row => [marketDateKey(row), row]));
@@ -808,23 +892,39 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       const right = projectedDateMap.get(key);
       if (!left || !right || Number(left.instrument_count) !== Number(right.instrument_count)) {
         diffs.push({ key: `market_date:${key}`, diffs: [{ field: 'market_date', raw: left || null, projected: right || null }] });
-        dirty.add(`${latest.year}-${String(latest.month).padStart(2, '0')}`);
+        const dateYm = `${latest.year}-${String(latest.month).padStart(2, '0')}`;
+        dirty.add(dateYm);
+        valueDirty.add(dateYm);
       }
     }
 
     if (dirty.size) {
       report.diffCount += diffs.length;
       const dirtyMonths = Array.from(dirty).sort();
-      const pendingFullRebuild = dirtyMonths.length > MAX_RECONCILE_REPAIR_MONTHS;
+      const valueDirtyMonths = Array.from(valueDirty).sort();
+      // 只有真实值差异才受"单次自动修复上限"约束；缺行按月定向补证券，代价小、不升级全库重建。
+      const pendingFullRebuild = valueDirtyMonths.length > MAX_RECONCILE_REPAIR_MONTHS;
       let repaired = 0;
+      let repairedMissing = 0;
       let staleListDateRepair = null;
       let postRepairDiffs = diffs;
       if (pendingFullRebuild) {
         // 超过安全上限时不在凌晨清理任务里连续修几十个月，只标记待全量重建并告警。
         await markPendingFullRebuild(market, 'reconcile_dirty_months_exceeded');
       } else {
-        repaired = await repairDirtyMonths({ market, monthKeys: dirtyMonths });
-        report.repairedMonths += repaired;
+        if (valueDirtyMonths.length) {
+          repaired = await repairDirtyMonths({ market, monthKeys: valueDirtyMonths });
+          report.repairedMonths += repaired;
+        }
+        const pendingMissing = new Map();
+        for (const [ym, ids] of missingByMonth.entries()) {
+          // 已被整月重算覆盖的月份不再重复补
+          if (!valueDirty.has(ym)) pendingMissing.set(ym, ids);
+        }
+        if (pendingMissing.size) {
+          repairedMissing = await repairMissingSummaryRows({ market, missingByMonth: pendingMissing });
+          report.repairedMissingMonths = Number(report.repairedMissingMonths || 0) + repairedMissing;
+        }
         staleListDateRepair = await syncStaleListDateSummaries({ market, instrumentIds: scopedIds });
         // 逐月修复后立即对脏月做一次只读复验：若差异已彻底归零，发布 passed 分区而不再制造无法关闭的残余告警。
         const verifyMonthObjs = dirtyMonths.map(ym => {
@@ -862,6 +962,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
               diff_count: postRepairDiffs.length || diffs.length,
               initial_diff_count: diffs.length,
               repaired_months: repaired,
+              repaired_missing_months: repairedMissing,
               dirty_months: dirtyMonths.length,
               pending_full_rebuild: pendingFullRebuild,
             },
@@ -881,8 +982,8 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
             subject: `PB 投影抽样对账发现 ${remainingCount} 项未收口差异（${market}）`,
             summary: `市场 ${market} 抽样 ${sampleIds.length} 只、${months.length} 个月；初检差异 ${diffs.length} 项，`
               + (pendingFullRebuild
-                ? `脏月 ${dirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
-                : `已逐月标脏重算 ${repaired} 个月，复验仍余 ${postRepairDiffs.length} 项差异。`)
+                ? `值差异脏月 ${valueDirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
+                : `已逐月标脏重算 ${repaired} 个月${repairedMissing ? `、按证券定向补齐缺行 ${repairedMissing} 个月` : ''}，复验仍余 ${postRepairDiffs.length} 项差异。`)
               + `前 10 项：${JSON.stringify((pendingFullRebuild ? diffs : postRepairDiffs).slice(0, 10))}`,
           });
         } catch (error) {
@@ -904,6 +1005,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
               diff_count: 0,
               initial_diff_count: diffs.length,
               repaired_months: repaired,
+              repaired_missing_months: repairedMissing,
               post_repair_diff_count: 0,
               pre_listing_repaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
             },
@@ -925,6 +1027,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
         diffCount: diffs.length,
         postRepairDiffCount: pendingFullRebuild ? diffs.length : postRepairDiffs.length,
         repairedMonths: repaired,
+        repairedMissingMonths: repairedMissing,
         preListingRepaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
         dirtyMonths: dirtyMonths.length,
         pendingFullRebuild,
@@ -1026,6 +1129,8 @@ module.exports = {
   safeSyncSuspendChange,
   syncInstrumentChange,
   safeSyncInstrumentChange,
+  ensureInstrumentMonthlyCoverage,
+  repairMissingSummaryRows,
   syncStaleListDateSummaries,
   safeSyncStaleListDateSummaries,
   fullRebuild,

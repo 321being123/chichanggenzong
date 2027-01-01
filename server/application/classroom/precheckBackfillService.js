@@ -137,6 +137,7 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
   let filledValuations = 0;
   let filledSuspensions = 0;
   const valuationDates = [];
+  const suspensionDates = [];
 
   await crRepo.withTransaction(async (client) => {
     const sources = await proj.sourceIds(client);
@@ -264,11 +265,16 @@ async function backfillSingleStock({ inst, startDate, endDate, fsTableType = nul
     if (suspBatch.length && sources.tushare) {
       await suspRepository.insert_market_stock_suspend_calendar([JSON.stringify(suspBatch), sources.tushare], client);
       filledSuspensions = suspBatch.length;
+      for (const item of suspBatch) suspensionDates.push(item.trade_date);
     }
   });
 
   if (valuationDates.length && pbSync && typeof pbSync.safeSyncValuations === 'function') {
-    await pbSync.safeSyncValuations({ market: 'CN', months: monthsOfDates(valuationDates) }).catch(() => {});
+    // 参数名必须是 dates（服务按实际日期推导受影响月份）；此前误传 months 会被静默跳过。
+    await pbSync.safeSyncValuations({ market: 'CN', dates: Array.from(new Set(valuationDates)).sort() }).catch(() => {});
+  }
+  if (suspensionDates.length && pbSync && typeof pbSync.safeSyncSuspendChange === 'function') {
+    await pbSync.safeSyncSuspendChange({ market: 'CN', months: monthsOfDates(suspensionDates) }).catch(() => {});
   }
 
   return { filledBars, filledFactors, filledValuations, filledSuspensions, errors };

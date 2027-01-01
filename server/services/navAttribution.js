@@ -92,10 +92,38 @@ function isAuthoritativeSnapshot(nav) {
   return nav.snapshotSource === 'imported' || nav.diagnostics?.manualNavOverride === true;
 }
 
+// 导入覆盖口径（唯一来源）：被券商导入历史覆盖的旧系统记录只留作审计，
+// 不参与当前净值链与夜间对账。收益曲线与夜间对账必须共用这一判定，不能各写一套。
+function resolveImportedCoverage(history) {
+  const importedThrough = (history || []).filter(n => n && n.snapshotSource === 'imported')
+    .reduce((latest, n) => { const d = dateKey(n.date); return d > latest ? d : latest; }, '');
+  return {
+    importedThrough,
+    isSuperseded(nav) {
+      if (!importedThrough || !nav) return false;
+      return dateKey(nav.date) < importedThrough && !isAuthoritativeSnapshot(nav);
+    },
+  };
+}
+
+// 空仓账本：没有交易、没有现金流、当前也没有任何持仓。
+// 这种账户的历史快照持仓是唯一事实，不能被"现在的空仓"反向抹掉。
+function isEmptyAccountLedger(data) {
+  if ((data.trades || []).length) return false;
+  if ((data.cashFlows || []).length) return false;
+  return !(data.positions || []).some(p => Number(p && p.quantity) > 0);
+}
+
 function latestImportedPositionAnchor(data, date) {
   // 锚点判定与收盘净值任务、净值重算共用 domain/holdingsTimeline：券商导入快照作底座、人工校准按证券覆盖、
   // 都没有时仅在账本自洽时以首笔交易前空仓为起点。三处不再各自解释「某日持有什么」。
   const shared = HoldingsTimeline.resolvePositionAnchor(data, date);
+  // 空仓账本起点不能取代有据可查的历史快照持仓：账户没有交易/现金流且当前空仓时，
+  // 首页净值快照保存的持仓仍是历史事实，只有完全没有快照持仓时才按空仓起点处理。
+  if (shared && shared.source === 'ledger_genesis' && isEmptyAccountLedger(data)) {
+    const legacy = legacySystemNavAnchor(data, date);
+    if (legacy) return legacy;
+  }
   if (shared) return shared;
   // 仅当没有任何共享锚点时，才退回首页净值记录里保存的当日持仓（homepage-v1）作为展示用基准；
   // 它可能写于盘中、早于当日后续建仓，故不再优先于券商/人工/账本自洽锚点。
@@ -252,8 +280,12 @@ function quantityAsOf(data, date, snapshotAt) {
   // 当前持仓表是现状权威：若某证券当前已不存在，且基准日之后没有交易，
   // 交易历史中的残余数量不能被继续当成基准日持仓（典型是券商数量单位修正后留下的 1 股尾差）。
   const currentIdentities = new Set([...aggregateCurrentPositions(data.positions).keys()]);
+  const emptyLedger = isEmptyAccountLedger(data);
   for (const key of [...map.keys()]) {
     if (currentIdentities.has(key)) continue;
+    // 账户没有任何账本记录、当前全空仓时，历史快照里的持仓是唯一事实，
+    // 不能因为现在的空仓状态把历史持仓抹掉（否则历史净值会被重建成 0）。
+    if (emptyLedger && importedAnchor) continue;
     const row = map.get(key);
     const changedAfter = trades.some((t) => String(t.trade_date || t.date || '').slice(0, 10) > date &&
       String(t.code || '') === (row && row.code) &&
@@ -569,10 +601,9 @@ async function intervalHasGap(data, previous, current) {
 async function buildNavPerformance(data, totals, options = {}) {
   const today = dateKey(new Date());
   const history = (data.navHistory || []).filter(n => dateKey(n.date) <= today);
-  const importedThrough = history.filter(n => n.snapshotSource === 'imported')
-    .reduce((latest, n) => dateKey(n.date) > latest ? dateKey(n.date) : latest, '');
+  const coverage = resolveImportedCoverage(history);
   // 导入覆盖的历史按原记录频率展示；旧系统日记录留作审计，不插入周记录之间制造断点。
-  const navs = history.filter(n => !importedThrough || dateKey(n.date) >= importedThrough || isAuthoritativeSnapshot(n))
+  const navs = history.filter(n => !coverage.isSuperseded(n))
     .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)));
   const live = data.navAttribution;
   // totalAsset 为空表示“估值不完整、没有完整总资产”，不能被当成 0 参与续链。
@@ -1131,4 +1162,4 @@ async function computeNavAttribution(username, accountName, data, currentTotal, 
   };
 }
 
-module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice };
+module.exports = { computeNavAttribution, computeNavHistoryTotals, buildNavPerformance, intervalHasGap, resolveSnapshotFxRate, dateKey, priceRowMarket, manualDelistedPrice, resolveImportedCoverage };

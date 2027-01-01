@@ -1129,6 +1129,33 @@ async function listAnnualCoveredInstrumentIds({ market, year }, tx) {
   return rows.map(row => Number(row.instrument_id));
 }
 
+/**
+ * 列出指定证券在给定月份窗口内缺失的月汇总（投影表没有该行）。
+ * 只读；调用方按月份分组后用 rebuildMonthlySummaryMonth 定向补建，避免整库重建。
+ */
+async function listMissingMonthlySummaryMonths({ market, months, instrumentIds }, tx) {
+  const exec = executorOf(tx);
+  const list = uniqueMonthList(months);
+  const scoped = Array.isArray(instrumentIds)
+    ? Array.from(new Set(instrumentIds.map(id => Number(id)).filter(Number.isFinite)))
+    : [];
+  if (!list.length || !scoped.length) return [];
+  const { rows } = await exec(`
+    SELECT i.instrument_id, m.y::int AS cal_year, m.mo::int AS cal_month
+      FROM core.instruments i
+      CROSS JOIN unnest($3::int[], $4::int[]) AS m(y, mo)
+      LEFT JOIN analytics.instrument_pb_monthly_summary s
+             ON s.instrument_id = i.instrument_id
+            AND s.cal_year = m.y AND s.cal_month = m.mo
+     WHERE i.market = $1 AND i.asset_class = 'stock'
+       AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+       AND i.instrument_id = ANY($2::bigint[])
+       AND s.instrument_id IS NULL
+     ORDER BY i.instrument_id, m.y, m.mo`,
+  [market, scoped, list.map(item => item.year), list.map(item => item.month)]);
+  return rows;
+}
+
 async function latestCompleteMonth({ market }, tx) {
   const exec = executorOf(tx);
   const { rows } = await exec(`
@@ -1472,6 +1499,7 @@ module.exports = {
   saveFrozenReconcileSamples,
   listAnnualCoveredInstrumentIds,
   latestCompleteMonth,
+  listMissingMonthlySummaryMonths,
   loadRawMonthlyAggregates,
   loadProjectedMonthlyRows,
   loadRawPickedRange,

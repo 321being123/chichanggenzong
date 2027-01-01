@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2027-01-01T20:05:00+08:00",
+  "lastReviewed": "2027-01-02T11:10:00+08:00",
   "rules": [
     {
       "id": "PERF-FRONTEND-LAZY-GUARD-001",
@@ -8439,6 +8439,22 @@
         }
       ],
       "owner": "任务治理与选股数据层",
+      "status": "local_verified"
+    },
+    {
+      "id": "NAV-RECONCILE-STAGE-EVIDENCE-001",
+      "title": "夜间净值只读对账（nav_snapshot/reconcile）无数据集发布也无 targetCodes，零差异才算阶段完成：mismatchCount/mismatchAccounts/incompleteAccounts 任一不为零即不得判成功",
+      "implementation": {
+        "file": "server/services/jobDefinitions.js",
+        "symbol": "stageCompletionEvidence"
+      },
+      "tests": [
+        {
+          "file": "server/test/prod-alerts-20270101-regression.test.js",
+          "pattern": "零差异对账必须视为阶段完成"
+        }
+      ],
+      "owner": "后台任务与净值对账",
       "status": "local_verified"
     }
   ]

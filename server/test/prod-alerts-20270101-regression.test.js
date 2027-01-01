@@ -11,6 +11,7 @@ const { computeNavShadowComparison, resolveUncoveredReason } = require('../jobs/
 const { runNavReconcileJob } = require('../jobs/navSnapshot');
 const navReplayRepository = require('../repositories/navReplayRepository');
 const datasetPartitions = require('../services/datasetPartitions');
+const { getJobDefinition, stageCompletionEvidence } = require('../services/jobDefinitions');
 const HoldingsTimeline = require('../domain/holdingsTimeline');
 
 function testImportedCoverageSharedRule() {
@@ -618,6 +619,34 @@ function testUncoveredReasonKeepsCurveReason() {
   }), 'missing_history_basis', '曲线缺价但无持仓依据时仍属缺历史依据');
 }
 
+function testReconcileStageCompletionEvidence() {
+  // 夜间只读对账零差异必须被槽位收尾认可：reconcile 模式不发布数据集、不带 targetCodes，
+  // 原来落进 targetCodes 分支恒为 false，零差异也会被判 failed（告警永远关不掉）。
+  const definition = getJobDefinition('nav_snapshot');
+  const request = { mode: 'reconcile', freshnessGate: false };
+  const ok = {
+    ok: true, mode: 'reconcile', status: 'succeeded', stageComplete: true, error: null,
+    mismatchCount: 0, mismatchAccounts: [], incompleteAccounts: [], clearedAccounts: [],
+    failedDatasets: [], pendingStages: [],
+  };
+  assert.strictEqual(stageCompletionEvidence(definition, ok, request), true, '零差异对账必须视为阶段完成');
+  assert.strictEqual(stageCompletionEvidence(definition, { ...ok, clearedAccounts: ['acct'] }, request), true,
+    '本次解除隔离不影响对账完成');
+  assert.strictEqual(stageCompletionEvidence(definition, {
+    ...ok, mismatchCount: 1, mismatchAccounts: [{ date: '2026-12-04' }],
+  }, request), false, '有差异不得当成完成');
+  assert.strictEqual(stageCompletionEvidence(definition, {
+    ...ok, incompleteAccounts: [{ retryableGap: true }],
+  }, request), false, '有缺口不得当成完成');
+  assert.strictEqual(stageCompletionEvidence(definition, { ...ok, stageComplete: false }, request), false,
+    '阶段未完成不得当成完成');
+  assert.strictEqual(stageCompletionEvidence(definition, { ...ok, error: '任务执行失败' }, request), false,
+    '带 error 不得当成完成');
+  // 夜间对账必须是第 3 个参数里的 mode，core 等其他模式的结果不能被当成对账完成
+  assert.strictEqual(stageCompletionEvidence(definition, { ...ok, mode: 'core' }, request), false,
+    '模式不一致不得当成完成');
+}
+
 async function main() {
   testImportedCoverageSharedRule();
   await testNightlyReconcileIgnoresSupersededLegacyRows();
@@ -628,6 +657,7 @@ async function main() {
   await testReplayCutoffDoesNotBecomeLiveValuationDay();
   await testSameAccountPriceGapRemainsRetryable();
   testUncoveredReasonKeepsCurveReason();
+  testReconcileStageCompletionEvidence();
   await testClassroomBackfillErrorPropagatesToJob();
   console.log('OK prod-alerts-20270101-regression.test.js (all assertions passed)');
 }

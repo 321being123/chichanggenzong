@@ -1,5 +1,7 @@
 # INC-0033：A 股 IPO 行业漏解析与持续补全研发方案
 
+> 2027-01-02 核对（夜间净值对账阶段完成证据，0.9.7.8）：`jobDefinitions.js` 仅给 `nav_snapshot/reconcile` 补阶段完成证据判定，不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。
+
 > 2026-12-24 方案 A 核对（0.9.6.63）：`jobDefinitions.js` 仅停排 `convertible_bond_quotes_refresh`（`disabled: true`），不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。
 
 > 2026-12-24 后台告警热修（0.9.6.62）核对：`jobOrchestrator.js` 仅修正 `hasSkipped` + `skipDatasetPublication` 跳过收尾分流与无数据集成功阶段收尾状态，不改动 `ipo_history_sync` 及 A 股 IPO 行业解析与补全范围。

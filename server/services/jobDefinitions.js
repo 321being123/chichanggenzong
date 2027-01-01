@@ -581,6 +581,14 @@ function stageCompletionEvidence(definition, result = {}, request = {}) {
       && result.results.length === targetSet.length
       && result.results.every(item => item && item.ok === true);
   }
+  // 净值夜间只读对账（nav_snapshot/reconcile）：不发布数据集、不带 targetCodes，
+  // 完成证据是「零差异、无未续跑缺口、阶段完整」。原来落进下方 targetCodes 分支恒为 false，
+  // 对账零差异也会被 completeSlot 判成 failed，告警永远无法恢复。
+  if (requestedMode === 'reconcile') {
+    return Number(result.mismatchCount || 0) === 0
+      && (result.mismatchAccounts || []).length === 0
+      && (result.incompleteAccounts || []).length === 0;
+  }
   const requested = [...new Set((request.targetCodes || []).map(String))].sort();
   const completed = [...new Set((result.codes || []).map(String))].sort();
   const fields = [...new Set(request.targetFields || [])].sort();

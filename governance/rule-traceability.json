@@ -8400,6 +8400,18 @@
         {
           "file": "server/test/pb-reconcile-recovery-20270101.test.js",
           "pattern": "全部确认恢复后才发布通过分区"
+        },
+        {
+          "file": "server/test/pb-projection-failure-evidence-20270101.test.js",
+          "pattern": "二次失败读异常必须保留原分区"
+        },
+        {
+          "file": "server/test/pb-projection-failure-evidence-20270101.test.js",
+          "pattern": "显式空清单和损坏清单均不得缩小或替换范围"
+        },
+        {
+          "file": "server/test/pb-projection-failure-evidence-20270101.test.js",
+          "pattern": "补行后仍须处理旧分区读取失败"
         }
       ],
       "owner": "选股数据层与任务治理",

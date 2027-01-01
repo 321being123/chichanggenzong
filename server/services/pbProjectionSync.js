@@ -734,40 +734,63 @@ async function repairMissingSummaryRows({ market, missingByMonth, sleepMs = RECO
   return rows;
 }
 
-// 原失败范围回溯：优先用分区诊断记录的冻结证券与窗口。
-// 诊断已带任一维（证券清单或月份窗口）时只认这份范围——残缺（只剩一维）不得拿冻结样本补另一维；
-// 两维皆空才视为旧版无清单记录，回溯「原失败分区所在周」的冻结样本（核实周次、截止月与 v1 算法版本）；
-// 跨周、同周多组/歧义或缺失一律不采用，保留失败状态。
-async function resolveRecoveryScope({ market, diagnostics, partitionKey }) {
-  let scope = diagnostics && Array.isArray(diagnostics.scope_instruments)
-    ? Array.from(new Set(diagnostics.scope_instruments.map(Number).filter(Number.isFinite))) : [];
-  let months = diagnostics && Array.isArray(diagnostics.window_months)
-    ? Array.from(new Set(diagnostics.window_months.map(String).filter(ym => /^\d{4}-\d{2}$/.test(ym)))) : [];
-  const hasAnyScopeInfo = scope.length > 0 || months.length > 0;
-  if (!hasAnyScopeInfo && typeof repository.readFrozenReconcileWindowForWeek === 'function') {
-    const originalWeekStart = weekStartMonday(partitionKey);
-    let frozen = null;
-    try {
-      frozen = await repository.readFrozenReconcileWindowForWeek({ market, weekStart: originalWeekStart });
-    } catch (_) {
-      frozen = null;
-    }
-    const usable = frozen && !frozen.ambiguous
-      && String(frozen.weekStart || '') === originalWeekStart
-      && String(frozen.algorithmVersion || '') === 'v1'
-      && /^\d{4}-\d{2}$/.test(String(frozen.cutoffMonth || ''));
-    if (usable && Array.isArray(frozen.instrumentIds) && frozen.instrumentIds.length) {
-      scope = frozen.instrumentIds;
-      const cutoff = String(frozen.cutoffMonth);
-      months = monthsEndingAt(monthRange(Number(cutoff.slice(0, 4)), Number(cutoff.slice(5, 7))).end, 120)
-        .map(item => `${item.year}-${String(item.month).padStart(2, '0')}`);
-    }
-  }
+// 显式清单必须逐项有效。过滤坏值会偷偷缩小要复核的范围。
+function normalizeFailureScope(ids, months) {
+  if (!Array.isArray(ids) || !ids.length || !Array.isArray(months) || !months.length) return null;
+  if (!ids.every(id => (typeof id === 'number' || typeof id === 'string')
+    && /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id)))) return null;
+  if (!months.every(ym => typeof ym === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(ym))) return null;
   return {
-    scope,
-    months,
-    monthObjs: months.map(ym => ({ year: Number(ym.slice(0, 4)), month: Number(ym.slice(5, 7)) })),
+    scope_instruments: [...new Set(ids.map(Number))].sort((a, b) => a - b),
+    window_months: [...new Set(months)].sort(),
   };
+}
+
+// 保留每轮证券和月份的配对。顶层并集供旧调用方和诊断展示使用，不能替代逐轮复核。
+function combineFailureScopes(groups) {
+  if (groups.some(group => !group)) throw new Error('PB 失败范围不完整，拒绝替换分区');
+  const unique = [...new Map(groups.map(group => [JSON.stringify(group), group])).values()];
+  const union = normalizeFailureScope(unique.flatMap(g => g.scope_instruments), unique.flatMap(g => g.window_months));
+  return { ...union, failure_scopes: unique };
+}
+
+async function resolveRecoveryScope({ market, diagnostics, partitionKey }) {
+  if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)) return null;
+  if ('scope_instruments' in diagnostics || 'window_months' in diagnostics || 'failure_scopes' in diagnostics) {
+    const scope = normalizeFailureScope(diagnostics.scope_instruments, diagnostics.window_months);
+    if (!scope) return null;
+    if (!('failure_scopes' in diagnostics)) return combineFailureScopes([scope]);
+    const groups = diagnostics.failure_scopes;
+    if (!Array.isArray(groups) || !groups.length) return null;
+    const normalized = groups.map(g => g && normalizeFailureScope(g.scope_instruments, g.window_months));
+    if (normalized.some(g => !g)) return null;
+    const merged = combineFailureScopes(normalized);
+    if (merged.scope_instruments.join() !== scope.scope_instruments.join()
+      || merged.window_months.join() !== scope.window_months.join()) return null;
+    return merged;
+  }
+
+  // 只有旧版成功读出的无清单诊断可以回查当周唯一冻结批次。查询异常由调用方阻止推进。
+  if (diagnostics.reason !== 'pb_projection_reconcile' || diagnostics.quality_status !== 'failed') return null;
+  const weekStart = weekStartMonday(partitionKey);
+  const frozen = await repository.readFrozenReconcileWindowForWeek({ market, weekStart });
+  if (!frozen || frozen.ambiguous || frozen.weekStart !== weekStart
+    || frozen.algorithmVersion !== RECONCILE_ALGORITHM_VERSION) return null;
+  if (!normalizeFailureScope(frozen.instrumentIds, [frozen.cutoffMonth])) return null;
+  const [year, month] = frozen.cutoffMonth.split('-').map(Number);
+  const months = monthsEndingAt(monthRange(year, month).end, 120)
+    .map(item => `${item.year}-${String(item.month).padStart(2, '0')}`);
+  return combineFailureScopes([normalizeFailureScope(frozen.instrumentIds, months)]);
+}
+
+async function verifyFailureScopes(market, evidence) {
+  if (!evidence) return false;
+  for (const { scope_instruments: scope, window_months: months } of evidence.failure_scopes) {
+    const monthObjs = months.map(ym => ({ year: Number(ym.slice(0, 4)), month: Number(ym.slice(5)) }));
+    const result = await verifyRecoveryScope({ market, scope, months, monthObjs });
+    if (!result.ok) return false;
+  }
+  return true;
 }
 
 // 复验原失败范围是否真的恢复：必须核齐「证券×月份」，并复核月汇总、每日选源与市场估值日。
@@ -781,7 +804,8 @@ async function verifyRecoveryScope({ market, scope, months, monthObjs }) {
   const rawMap = new Map(raw.map(row => [recordKey(row), row]));
   const projectedMap = new Map(projected.map(row => [recordKey(row), row]));
   const expected = scope.length * months.length;
-  if (rawMap.size < expected || projectedMap.size < expected) {
+  if (rawMap.size !== expected || projectedMap.size !== expected
+    || scope.some(id => months.some(ym => !rawMap.has(`${id}:${ym}`) || !projectedMap.has(`${id}:${ym}`)))) {
     return { ok: false, reason: 'coverage_incomplete', rawCount: rawMap.size, projectedCount: projectedMap.size, expected };
   }
   let dataDiffs = 0;
@@ -824,26 +848,18 @@ async function verifyRecoveryScope({ market, scope, months, monthObjs }) {
   return { ok: true };
 }
 
-// 当日分区已有未收口失败记录时，本次要判 passed 之前必须先确认原失败范围真的恢复；
-// 不能用另一个（或更小的）范围的成功覆盖掉旧失败。
-// 读取旧状态失败（抛错/接口不可用）不等于「没有旧失败」：必须保留原分区与诊断，等待下次有效复核。
-async function checkPriorDayFailureCleared({ market, partitionKey }) {
-  if (typeof repository.readPbProjectionPartitionState !== 'function') {
-    return { ok: false, reason: 'prior_state_unavailable' };
-  }
-  let prior = null;
+// 通过和再次失败共用同一读取门禁，读取失败时绝不以本轮清单覆盖旧证据。
+async function readPriorFailure(market, partitionKey) {
   try {
-    prior = await repository.readPbProjectionPartitionState({ market, partitionKey });
+    const prior = await repository.readPbProjectionPartitionState({ market, partitionKey });
+    if (prior === null || (prior && prior.status === 'published' && !prior.isStale
+      && (!prior.qualityStatus || prior.qualityStatus === 'passed'))) return { ok: true, evidence: null };
+    const evidence = await resolveRecoveryScope({ market, partitionKey, diagnostics: prior?.diagnostics });
+    return { ok: Boolean(evidence), evidence };
   } catch (error) {
-    return { ok: false, reason: 'prior_state_read_failed', error: error && error.message };
+    console.warn('[pbProjection] 无法读取当日失败证据，保留原分区：', error.message);
+    return { ok: false };
   }
-  if (!prior) return { ok: true };
-  const pending = prior.status !== 'published' || prior.isStale === true
-    || (prior.qualityStatus && prior.qualityStatus !== 'passed');
-  if (!pending) return { ok: true };
-  const scopeInfo = await resolveRecoveryScope({ market, diagnostics: prior.diagnostics, partitionKey });
-  const verify = await verifyRecoveryScope({ market, ...scopeInfo });
-  return verify.ok ? { ok: true } : { ok: false, reason: verify.reason || 'prior_failure_not_cleared' };
 }
 
 /**
@@ -1022,6 +1038,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
     ]);
     const rawLatestMap = new Map(rawLatest.map(row => [recordKey(row), row]));
     const projectedLatestMap = new Map(projectedLatest.map(row => [recordKey(row), row]));
+    const latestFailures = new Set();
     const latestYm = `${latest.year}-${String(latest.month).padStart(2, '0')}`;
     for (const key of new Set([...rawLatestMap.keys(), ...projectedLatestMap.keys()])) {
       const rawRow = rawLatestMap.get(key);
@@ -1032,6 +1049,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
         dirty.add(latestYm);
         const sep = key.indexOf(':');
         const instrumentId = Number(key.slice(0, sep));
+        latestFailures.add(instrumentId);
         // 最新完整月里也可能只是「新股缺行」：同样走定向补齐，不整月全市场重建。
         if (rawRow && !projectedRow && Number.isFinite(instrumentId)) {
           if (!missingByMonth.has(latestYm)) missingByMonth.set(latestYm, new Set());
@@ -1078,6 +1096,10 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       }
     }
 
+    const partitionKey = report.at;
+    const prior = await readPriorFailure(market, partitionKey);
+    let priorUnconfirmed = !prior.ok;
+    let repairSummary = null;
     if (dirty.size) {
       report.diffCount += diffs.length;
       const dirtyMonths = Array.from(dirty).sort();
@@ -1169,157 +1191,100 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
           }
         }
       }
-      let unresolved = pendingFullRebuild || postRepairDiffs.length > 0;
-      let priorUnconfirmed = false;
-      // 当日分区原本就是失败状态时，本次即使自己（或更小范围）核对通过，也要先确认原失败范围已恢复。
-      if (!unresolved) {
-        const priorCheck = await checkPriorDayFailureCleared({ market, partitionKey: report.at });
-        if (!priorCheck.ok) {
-          unresolved = true;
-          priorUnconfirmed = true;
-        }
-      }
-      const partitionKey = report.at;
-      const datasetScopeKey = `pb_projection:${market}:${partitionKey}`;
-      if (unresolved) {
-        // 原失败范围尚未确认恢复时不改写旧分区与诊断（避免用本次更小的范围覆盖原失败证据）。
-        if (!priorUnconfirmed) {
-        // A-28：同日再次失败时，保留前一次未解决范围的并集（证券与月份）；
-        // 只修好本轮新出现的差异不能把上一次的失败证据一起清掉。
-        let failureScope = sampleIds;
-        let failureMonths = months.map(item => `${item.year}-${String(item.month).padStart(2, '0')}`);
-        try {
-          const prior = await repository.readPbProjectionPartitionState({ market, partitionKey });
-          const priorPending = prior && (prior.status !== 'published' || prior.isStale === true
-            || (prior.qualityStatus && prior.qualityStatus !== 'passed'));
-          const priorDiag = prior && prior.diagnostics ? prior.diagnostics : null;
-          if (priorPending && priorDiag) {
-            const prevScope = Array.isArray(priorDiag.scope_instruments)
-              ? priorDiag.scope_instruments.map(Number).filter(Number.isFinite) : [];
-            const prevMonths = Array.isArray(priorDiag.window_months)
-              ? priorDiag.window_months.map(String).filter(ym => /^\d{4}-\d{2}$/.test(ym)) : [];
-            if (prevScope.length) failureScope = Array.from(new Set([...prevScope, ...failureScope]));
-            if (prevMonths.length) failureMonths = Array.from(new Set([...prevMonths, ...failureMonths])).sort();
-          }
-        } catch (_) { /* 读不到旧失败证据时仍以本轮范围落失败态，不判成功 */ }
-        try {
-          await publishDatasetPartition('pb_projection', market, {
-            partitionKey,
-            dataAsOf: partitionKey,
-            status: 'rejected',
-            isStale: false,
-            rowCount: keys.size,
-            diagnostics: {
-              table: 'analytics.instrument_pb_monthly_summary',
-              reason: 'pb_projection_reconcile',
-              query_status: 'success',
-              quality_status: 'failed',
-              diff_count: postRepairDiffs.length || diffs.length,
-              initial_diff_count: diffs.length,
-              repaired_months: repaired,
-              repaired_missing_months: repairedMissing,
-              dirty_months: dirtyMonths.length,
-              pending_full_rebuild: pendingFullRebuild,
-              // 累计所有未解决对象与窗口：后续恢复必须按同一范围全部复验通过，不能由别的证券/月份代过。
-              scope_instruments: failureScope,
-              window_months: failureMonths,
-            },
-          });
-        } catch (error) {
-          marketPublishFailed = true;
-          console.warn('[pbProjection] 对账失败分区记录失败：', error.message);
-        }
-        try {
-          const remainingCount = pendingFullRebuild ? diffs.length : postRepairDiffs.length;
-          await jobAlertMailer.sendAlert({
-            alertKey: `dataset:${datasetScopeKey}`,
-            alertType: 'data_quality',
-            severity: 'warning',
-            jobCode: 'system_retention',
-            scopeType: 'dataset',
-            scopeKey: datasetScopeKey,
-            subject: `PB 投影抽样对账发现 ${remainingCount} 项未收口差异（${market}）`,
-            summary: `市场 ${market} 抽样 ${sampleIds.length} 只、${months.length} 个月；初检差异 ${diffs.length} 项，`
-              + (pendingFullRebuild
-                ? `值差异脏月 ${valueDirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
-                : `已逐月标脏重算 ${repaired} 个月${repairedMissing ? `、按证券定向补齐缺行 ${repairedMissing} 个月` : ''}，复验仍余 ${postRepairDiffs.length} 项差异。`)
-              + `前 10 项：${JSON.stringify((pendingFullRebuild ? diffs : postRepairDiffs).slice(0, 10))}`,
-          });
-        } catch (error) {
-          console.warn('[pbProjection] 对账告警记录失败：', error.message);
-        }
-        }
-      } else {
-        try {
-          await publishDatasetPartition('pb_projection', market, {
-            partitionKey,
-            dataAsOf: partitionKey,
-            status: 'published',
-            isStale: false,
-            rowCount: keys.size,
-            diagnostics: {
-              table: 'analytics.instrument_pb_monthly_summary',
-              reason: 'pb_projection_reconcile_repaired',
-              query_status: 'success',
-              quality_status: 'passed',
-              diff_count: 0,
-              initial_diff_count: diffs.length,
-              repaired_months: repaired,
-              repaired_missing_months: repairedMissing,
-              post_repair_diff_count: 0,
-              pre_listing_repaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
-            },
-          });
-        } catch (error) {
-          marketPublishFailed = true;
-          console.warn('[pbProjection] 对账自愈分区发布失败：', error.message);
-        }
-      }
-      if (!unresolved && !marketPublishFailed && samplingMeta && samplingMeta.rotationEndCursor != null) {
-        await repository.upsertCursorValue({
-          scopeKey: rotationScopeKey,
-          datasetCode: String(samplingMeta.rotationEndCursor),
-        });
-      }
-      report.markets[market] = {
-        checked: keys.size,
-        latestChecked: rawLatestMap.size,
-        pickedChecked: rawPicked.length,
-        diffCount: diffs.length,
+      const unresolved = pendingFullRebuild || postRepairDiffs.length > 0;
+      repairSummary = {
         postRepairDiffCount: pendingFullRebuild ? diffs.length : postRepairDiffs.length,
         repairedMonths: repaired,
         repairedMissingMonths: repairedMissing,
         preListingRepaired: staleListDateRepair ? staleListDateRepair.preListingUpdated : 0,
         dirtyMonths: dirtyMonths.length,
         pendingFullRebuild,
-        unresolved,
-        priorFailureUnconfirmed: priorUnconfirmed,
-        publishFailed: marketPublishFailed,
-        sampling: samplingMeta,
-        samples: diffs.slice(0, 20),
       };
-      continue;
+      if (unresolved) {
+        const datasetScopeKey = `pb_projection:${market}:${partitionKey}`;
+        if (prior.ok) {
+          const groups = [...(prior.evidence?.failure_scopes || [])];
+          const windowMonths = months.map(item => `${item.year}-${String(item.month).padStart(2, '0')}`);
+          groups.push(normalizeFailureScope(sampleIds, windowMonths));
+          // 最新完整月另查全市场，抽样外发现的差异也必须留在当月证据中。
+          const sampled = new Set(sampleIds.map(Number));
+          const extraIds = [...latestFailures].filter(id => !sampled.has(id) || !windowMonths.includes(latestYm));
+          if (extraIds.length) groups.push(normalizeFailureScope(extraIds, [latestYm]));
+          const evidence = combineFailureScopes(groups);
+          try {
+            await publishDatasetPartition('pb_projection', market, {
+              partitionKey,
+              dataAsOf: partitionKey,
+              status: 'rejected',
+              isStale: false,
+              rowCount: keys.size,
+              diagnostics: {
+                table: 'analytics.instrument_pb_monthly_summary',
+                reason: 'pb_projection_reconcile',
+                query_status: 'success',
+                quality_status: 'failed',
+                diff_count: postRepairDiffs.length || diffs.length,
+                initial_diff_count: diffs.length,
+                repaired_months: repaired,
+                repaired_missing_months: repairedMissing,
+                dirty_months: dirtyMonths.length,
+                pending_full_rebuild: pendingFullRebuild,
+                ...evidence,
+              },
+            });
+          } catch (error) {
+            marketPublishFailed = true;
+            console.warn('[pbProjection] 对账失败分区记录失败：', error.message);
+          }
+          try {
+            const remainingCount = pendingFullRebuild ? diffs.length : postRepairDiffs.length;
+            await jobAlertMailer.sendAlert({
+              alertKey: `dataset:${datasetScopeKey}`,
+              alertType: 'data_quality',
+              severity: 'warning',
+              jobCode: 'system_retention',
+              scopeType: 'dataset',
+              scopeKey: datasetScopeKey,
+              subject: `PB 投影抽样对账发现 ${remainingCount} 项未收口差异（${market}）`,
+              summary: `市场 ${market} 抽样 ${sampleIds.length} 只、${months.length} 个月；初检差异 ${diffs.length} 项，`
+                + (pendingFullRebuild
+                  ? `值差异脏月 ${valueDirtyMonths.length} 个超过单次自动修复上限 ${MAX_RECONCILE_REPAIR_MONTHS}，已标记 pending_full_rebuild，等待全量重建。`
+                  : `已逐月标脏重算 ${repaired} 个月${repairedMissing ? `、按证券定向补齐缺行 ${repairedMissing} 个月` : ''}，复验仍余 ${postRepairDiffs.length} 项差异。`)
+                + `前 10 项：${JSON.stringify((pendingFullRebuild ? diffs : postRepairDiffs).slice(0, 10))}`,
+            });
+          } catch (error) {
+            console.warn('[pbProjection] 对账告警记录失败：', error.message);
+          }
+
+        }
+        report.markets[market] = {
+          checked: keys.size, latestChecked: rawLatestMap.size, pickedChecked: rawPicked.length,
+          diffCount: diffs.length, ...repairSummary, unresolved: true,
+          priorFailureUnconfirmed: priorUnconfirmed, publishFailed: marketPublishFailed,
+          sampling: samplingMeta, samples: diffs.slice(0, 20),
+        };
+        continue;
+      }
     }
-    // 当日分区若原本是失败状态，先确认原失败范围真的恢复，否则不得改成 published。
-    let priorUnconfirmed = false;
-    const priorCheck = await checkPriorDayFailureCleared({ market, partitionKey: report.at });
-    if (!priorCheck.ok) priorUnconfirmed = true;
+
+    // 自愈成功和初检无差异共用旧分区复核、发布与轮换门禁。
+    if (prior.evidence) priorUnconfirmed = !(await verifyFailureScopes(market, prior.evidence));
     if (!priorUnconfirmed) {
       try {
         await publishDatasetPartition('pb_projection', market, {
-          partitionKey: report.at,
-          dataAsOf: report.at,
-          status: 'published',
-          isStale: false,
-          rowCount: keys.size,
+          partitionKey, dataAsOf: partitionKey, status: 'published', isStale: false, rowCount: keys.size,
           diagnostics: {
             table: 'analytics.instrument_pb_monthly_summary',
-            reason: 'pb_projection_reconcile',
-            query_status: 'success',
-            quality_status: 'passed',
-            diff_count: 0,
-            checked: keys.size,
-            latest_checked: rawLatestMap.size,
+            reason: repairSummary ? 'pb_projection_reconcile_repaired' : 'pb_projection_reconcile',
+            query_status: 'success', quality_status: 'passed', diff_count: 0,
+            checked: keys.size, latest_checked: rawLatestMap.size,
+            ...(repairSummary ? {
+              initial_diff_count: diffs.length,
+              repaired_months: repairSummary.repairedMonths,
+              repaired_missing_months: repairSummary.repairedMissingMonths,
+              post_repair_diff_count: 0,
+              pre_listing_repaired: repairSummary.preListingRepaired,
+            } : {}),
           },
         });
       } catch (error) {
@@ -1334,20 +1299,16 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
     if (!marketPublishFailed && !scopedIds && !priorUnconfirmed) {
       const rejectedPartitions = await repository.listRejectedPbProjectionPartitions({ market });
       for (const oldKey of rejectedPartitions) {
-        let diag = null;
-        let diagReadFailed = false;
+        let scopeInfo;
         try {
-          diag = await repository.readPbProjectionPartitionDiagnostics({ market, partitionKey: oldKey });
+          const diagnostics = await repository.readPbProjectionPartitionDiagnostics({ market, partitionKey: oldKey });
+          scopeInfo = await resolveRecoveryScope({ market, diagnostics, partitionKey: oldKey });
+          if (!(await verifyFailureScopes(market, scopeInfo))) continue;
         } catch (error) {
-          // 读取原诊断失败不能当成「无清单」去回退样本：保留失败状态并暂停成功水位与轮换。
-          diagReadFailed = true;
           recoveryReadFailed = true;
-          console.warn('[pbProjection] 历史失败分区诊断读取失败，保留原状态：', error.message);
+          console.warn('[pbProjection] 历史分区复核失败，保留原状态：', error.message);
+          continue;
         }
-        if (diagReadFailed) continue;
-        const scopeInfo = await resolveRecoveryScope({ market, diagnostics: diag, partitionKey: oldKey });
-        const verify = await verifyRecoveryScope({ market, ...scopeInfo });
-        if (!verify.ok) continue;
         try {
           await publishDatasetPartition('pb_projection', market, {
             partitionKey: oldKey,
@@ -1362,8 +1323,8 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
               quality_status: 'passed',
               diff_count: 0,
               reconciled_at: report.at,
-              recovery_scope_instruments: scopeInfo.scope.length,
-              recovery_window_months: scopeInfo.months.length,
+              recovery_scope_instruments: scopeInfo.scope_instruments.length,
+              recovery_window_months: scopeInfo.window_months.length,
             },
           });
           recoveredPartitions.push(oldKey);
@@ -1387,6 +1348,7 @@ async function reconcilePbProjectionSample({ markets = ['CN', 'HK'], sampleSize 
       diffCount: diffs.length,
       postRepairDiffCount: 0,
       repairedMonths: 0,
+      ...repairSummary,
       unresolved: priorUnconfirmed || recoveryReadFailed,
       priorFailureUnconfirmed: priorUnconfirmed,
       recoveryReadFailed,

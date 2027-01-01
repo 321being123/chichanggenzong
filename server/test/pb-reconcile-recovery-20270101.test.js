@@ -358,10 +358,12 @@ async function testHistoricalRecoveryRequiresSameWeekFrozenSamples() {
     return writes;
   };
 
+  // ops.dataset_partitions.diagnostics 为 NOT NULL JSONB，旧版有诊断对象但没有两个范围字段。
+  const legacy = { [rejectedKey]: { quality_status: 'failed', reason: 'pb_projection_reconcile' } };
   // 1) 仅存在更早一周（12-14 周）的冻结样本：即便该范围逐月核对一致，也不是原失败批次的样本
   resetFixture();
   frozenWindow = { weekStart: '2026-12-14', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [101] };
-  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: legacy });
   let report = await runReconcile({});
   assert.strictEqual(report.ok, true, '本轮自身核对干净');
   assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '跨周冻结样本不得用于恢复历史失败分区');
@@ -370,7 +372,7 @@ async function testHistoricalRecoveryRequiresSameWeekFrozenSamples() {
   // 2) 当周无冻结样本 → 缺少原批次范围证据，保留失败
   resetFixture();
   frozenWindow = null;
-  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: legacy });
   report = await runReconcile({});
   assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '当周冻结样本缺失时不得恢复');
   assert.strictEqual(publishCalls.filter((c) => c.partitionKey === rejectedKey).length, 0);
@@ -378,14 +380,20 @@ async function testHistoricalRecoveryRequiresSameWeekFrozenSamples() {
   // 3) 当周样本的算法版本不是 v1 → 不得用来证明恢复
   resetFixture();
   frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v2', instrumentIds: [101] };
-  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: legacy });
   report = await runReconcile({});
   assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [], '非原算法版本样本不得用于恢复');
+
+  // 无法取得诊断对象时，即使有同周样本也不能假设是旧版分区。
+  resetFixture();
+  frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [101] };
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  assert.deepStrictEqual((await runReconcile({})).markets.CN.recoveredPartitions, [], '无诊断对象不能当成旧版清单');
 
   // 4) 补齐当周（12-21 周）v1 样本且原范围（证券 101 × 120 个月）逐月核对一致 → 才允许恢复
   resetFixture();
   frozenWindow = { weekStart: '2026-12-21', cutoffMonth: '2026-11', algorithmVersion: 'v1', instrumentIds: [101] };
-  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: {} });
+  installFullWindow({ rejected: [rejectedKey], partitionDiagnostics: legacy });
   report = await runReconcile({});
   assert.strictEqual(report.ok, true);
   assert.deepStrictEqual(report.markets.CN.recoveredPartitions, [rejectedKey],

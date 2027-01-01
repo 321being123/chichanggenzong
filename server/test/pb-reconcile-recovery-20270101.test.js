@@ -478,14 +478,18 @@ async function testSameDaySecondFailureKeepsEarlierFailureEvidence() {
       const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [instB];
       const list = Array.isArray(months) && months.length ? months : sevenMonths;
       const out = [];
-      for (const id of ids) for (const m of list) out.push(rowOf(id, m));
+      for (const id of ids) {
+        for (const m of list) out.push(rowOf(id, m));
+      }
       return out;
     };
     pbRepo.loadProjectedMonthlyRows = async ({ months, instrumentIds }) => {
       const ids = Array.isArray(instrumentIds) && instrumentIds.length ? instrumentIds.map(Number) : [instB];
       const list = Array.isArray(months) && months.length ? months : sevenMonths;
       const out = [];
-      for (const id of ids) for (const m of list) out.push(isDirty(id, m) ? { ...rowOf(id, m), covered_days: 9 } : rowOf(id, m));
+      for (const id of ids) {
+        for (const m of list) out.push(isDirty(id, m) ? { ...rowOf(id, m), covered_days: 9 } : rowOf(id, m));
+      }
       return out;
     };
   };

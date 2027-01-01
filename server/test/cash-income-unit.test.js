@@ -134,7 +134,7 @@ assert.strictEqual(hkReceiptDate('2026-09-08',calendar).receiptDate,'2026-09-11'
 assert.strictEqual(hkReceiptDate('2026-09-30',calendar).receiptDate,'2026-10-12','国庆及周末顺延，不按自然日+3');
 assert.strictEqual(hkReceiptDate('2026-08-14',calendar).receiptDate,'2026-08-19','派息早于导入基准但到账晚于基准');
 assert.strictEqual(hkReceiptDate('2026-10-16',calendar).receiptDate,'2026-10-22','香港重阳休市顺延');
-assert.strictEqual(hkReceiptDate('2026-12-31',calendar).reason,'missing_hk_dividend_calendar','未知下一年不猜开市');
+assert.strictEqual(hkReceiptDate(`${Math.max(...Object.keys(years).map(Number))}-12-31`,calendar).reason,'missing_hk_dividend_calendar','未知下一年不猜开市');
 assert.strictEqual(estimateHkAnnouncement({actions:[net],quantity:1}).reason,'missing_hk_dividend_calendar','不隐式回退T+0');
 assert.strictEqual(M.isEffectiveFlow({flow_type:'dividend_tax',status:'estimated',quality_status:'authorized_deferred_tax_calculation',evidence:{authorizedPolicy:'cash-income-v1'}}),true);
 assert.strictEqual(M.isEffectiveFlow({flow_type:'dividend_tax',status:'estimated',quality_status:'authorized_deferred_tax_calculation',evidence:{}}),false);

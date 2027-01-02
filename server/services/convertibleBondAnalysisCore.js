@@ -510,9 +510,38 @@ const REVISION_ANNOUNCEMENT_KEYWORDS = ['转股价格', '转股价', '不下修'
 
 const LIFECYCLE_ANNOUNCEMENT_KEYWORDS = ['可转债发行', '可转换公司债券发行', '可转债上市', '可转换公司债券上市'];
 
-const CALL_ANNOUNCEMENT_KEYWORDS = ['强赎', '提前赎回', '不提前赎回', '赎回实施', '赎回结果', '到期兑付', '即将到期', '停止交易', '最后交易日'];
+// 2027-01-02 反馈 #328：原来按固定语序列出「提前赎回 / 不提前赎回 / 赎回实施 / 赎回结果」，
+// 上交所「关于实施“风语转债”赎回暨摘牌的公告」「关于实施…赎回的第一次提示性公告」这类
+// 「实施……赎回」「赎回暨摘牌」语序全部漏采，导致实施日期、停止交易/转股日期长期为空。
+// 改为按「赎回」检索覆盖全部语序（含上述四类），是否可转债相关仍由标题判定过滤，不扩大业务范围。
+const CALL_ANNOUNCEMENT_KEYWORDS = ['强赎', '赎回', '到期兑付', '即将到期', '停止交易', '最后交易日'];
 
 const UNIFIED_ANNOUNCEMENT_KEYWORDS = [...new Set([...REVISION_ANNOUNCEMENT_KEYWORDS, ...LIFECYCLE_ANNOUNCEMENT_KEYWORDS, ...CALL_ANNOUNCEMENT_KEYWORDS])];
+
+/**
+ * 股票日线来源合并（反馈 #342）：
+ * 需求集合（转债正股 / 持仓 / 自选）已带各自优先来源，全市场 Tushare 日线只补这些证券之外的缺口。
+ * 同证券同日只保留一行：需求集合优先，全市场行不覆盖既有来源。
+ */
+function mergeStockDailyRows(demandRows, marketRows) {
+  const byCode = new Map();
+  let demandCount = 0;
+  let marketSupplementCount = 0;
+  const codeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
+  for (const row of demandRows || []) {
+    const code = codeOf(row);
+    if (!code || byCode.has(code)) continue;
+    byCode.set(code, row);
+    demandCount += 1;
+  }
+  for (const row of marketRows || []) {
+    const code = codeOf(row);
+    if (!code || byCode.has(code)) continue;
+    byCode.set(code, row);
+    marketSupplementCount += 1;
+  }
+  return { rows: [...byCode.values()], demandCount, marketSupplementCount };
+}
 
 function revisionDecision(title) {
   const text = String(title || '');
@@ -581,6 +610,7 @@ module.exports = {
   LIFECYCLE_ANNOUNCEMENT_KEYWORDS,
   CALL_ANNOUNCEMENT_KEYWORDS,
   UNIFIED_ANNOUNCEMENT_KEYWORDS,
+  mergeStockDailyRows,
   revisionDecision,
   BOND_GAP_QUEUE_SCHEMA_VERSION,
 };

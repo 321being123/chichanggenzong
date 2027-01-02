@@ -244,6 +244,82 @@ async function loadUniverseRoster({ market, asOfDate }, tx) {
 }
 
 /**
+ * A 股目标日行情/估值覆盖审计（反馈 #342）。
+ * 把「当日应有股票集合」「有当日行情」「有估值无行情」「上一正常交易日」「停牌豁免」放在同一次只读查询，
+ * 供选股就绪检查识别「几百条行情也能发布通过」的严重缺口。停牌（suspend_type='S'）单独计数，不算缺失。
+ */
+async function loadCnDailyCoverage({ asOfDate }, tx) {
+  const empty = {
+    rosterCount: 0, barCount: 0, missingBarCount: 0, suspendedMissingCount: 0,
+    unexplainedMissingCount: 0, valuationCount: 0, valuationWithoutBarCount: 0,
+    previousBarCount: 0, previousTradeDate: null, missingCodes: [],
+  };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) return empty;
+  const config = marketConfig('CN');
+  const exec = executorOf(tx);
+  const { rows } = await exec(`
+    WITH roster AS (
+      SELECT i.instrument_id, i.canonical_code
+        FROM core.instruments i
+       WHERE i.asset_class = 'stock'
+         AND COALESCE(i.raw_data->>'identity_backfill', '') <> 'tencent_quote_fund_etf'
+         AND i.market = 'CN'
+         AND i.exchange_code = ANY($2::text[])
+         AND (i.list_date IS NULL OR i.list_date <= $1::date)
+         AND (i.delist_date IS NULL OR i.delist_date > $1::date)
+    ),
+    bars AS (
+      SELECT DISTINCT b.instrument_id FROM market.daily_bars b
+       WHERE b.trade_date = $1::date AND b.close > 0
+    ),
+    vals AS (
+      SELECT DISTINCT v.instrument_id FROM market.daily_valuations v
+       WHERE v.trade_date = $1::date AND (v.pb IS NOT NULL OR v.pe_ttm IS NOT NULL)
+    ),
+    susp AS (
+      SELECT DISTINCT s.instrument_id FROM market.stock_suspend_calendar s
+       WHERE s.trade_date = $1::date AND s.suspend_type = 'S'
+    ),
+    prev AS (
+      SELECT MAX(t.trade_date) AS trade_date FROM market.trade_calendar t
+       WHERE t.exchange = 'SSE' AND COALESCE(t.is_open, true) = true AND t.trade_date < $1::date
+    )
+    SELECT
+      (SELECT COUNT(*)::int FROM roster) AS roster_count,
+      (SELECT COUNT(*)::int FROM roster r JOIN bars b ON b.instrument_id = r.instrument_id) AS bar_count,
+      (SELECT COUNT(*)::int FROM roster r
+        WHERE NOT EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = r.instrument_id)) AS missing_bar_count,
+      (SELECT COUNT(*)::int FROM roster r JOIN susp s ON s.instrument_id = r.instrument_id
+        WHERE NOT EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = r.instrument_id)) AS suspended_missing_count,
+      (SELECT COUNT(*)::int FROM vals) AS valuation_count,
+      (SELECT COUNT(*)::int FROM roster r JOIN vals v ON v.instrument_id = r.instrument_id
+        WHERE NOT EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = r.instrument_id)) AS valuation_without_bar_count,
+      (SELECT COUNT(*)::int FROM market.daily_bars b WHERE b.trade_date = (SELECT trade_date FROM prev)) AS previous_bar_count,
+      (SELECT trade_date::text FROM prev) AS previous_trade_date,
+      (SELECT COALESCE(json_agg(code), '[]'::json) FROM (
+         SELECT r.canonical_code AS code FROM roster r
+          WHERE NOT EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = r.instrument_id)
+            AND NOT EXISTS (SELECT 1 FROM susp s WHERE s.instrument_id = r.instrument_id)
+          ORDER BY r.canonical_code LIMIT 30) x) AS missing_codes
+  `, [asOfDate, config.exchanges]);
+  const row = rows[0] || {};
+  const missingBarCount = Number(row.missing_bar_count || 0);
+  const suspendedMissingCount = Math.min(Number(row.suspended_missing_count || 0), missingBarCount);
+  return {
+    rosterCount: Number(row.roster_count || 0),
+    barCount: Number(row.bar_count || 0),
+    missingBarCount,
+    suspendedMissingCount,
+    unexplainedMissingCount: Math.max(missingBarCount - suspendedMissingCount, 0),
+    valuationCount: Number(row.valuation_count || 0),
+    valuationWithoutBarCount: Number(row.valuation_without_bar_count || 0),
+    previousBarCount: Number(row.previous_bar_count || 0),
+    previousTradeDate: row.previous_trade_date ? String(row.previous_trade_date).slice(0, 10) : null,
+    missingCodes: Array.isArray(row.missing_codes) ? row.missing_codes.map(String) : [],
+  };
+}
+
+/**
  * 十年 PB 证据：按"上市后应有交易日"逐日核验，不看覆盖率阈值（SSV-09）。
  * - 应有日：本地市场交易日历在窗口内的开市日，且晚于该证券上市日（上市前空白不算缺口）；
  * - 有效日：当天有同口径有效 PB（>0），同一天多来源时按官方优先择一，不跨来源拼值；
@@ -1594,6 +1670,7 @@ module.exports = {
   findUniverseArtifact,
   insertUniverseArtifact,
   loadUniverseRoster,
+  loadCnDailyCoverage,
   loadTtmInputs,
   loadOpenPrices,
   loadClosePrices,

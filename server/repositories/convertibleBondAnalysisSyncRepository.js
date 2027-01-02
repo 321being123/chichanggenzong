@@ -348,11 +348,20 @@ function writeBondGapQueueQuery1(executor, ...args) { return executor(`INSERT IN
        cursor_payload=jsonb_set(COALESCE(ops.sync_cursors.cursor_payload,'{}'::jsonb),'{bond_daily_gap_queue}',$1::jsonb,true),
        last_attempt_at=now(),updated_at=now()`, ...args); }
 
+// 全市场日线补齐时按代码查既有股票主档映射（反馈 #342）：避免不在当日上市快照里的证券被静默丢弃。
+async function selectStockInstrumentIdsByCodes(params, client = pool) {
+  return client.query(
+    `SELECT canonical_code, instrument_id FROM core.instruments WHERE canonical_code = ANY($1::text[])`,
+    params,
+  );
+}
+
 module.exports = {
   readBondGapQueueQuery1, writeBondGapQueueQuery1,
   updateBondLifecycleFacts,
   selectMissingStockBars,
   selectNeededDailyStockSourceCodes,
+  selectStockInstrumentIdsByCodes,
   selectAnnouncementHistoryTargets,
   delete_fundamental_convertible_bond_price_changes,
   insert_fundamental_convertible_bond_no_revision_history,

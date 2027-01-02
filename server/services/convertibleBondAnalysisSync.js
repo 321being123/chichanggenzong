@@ -29,7 +29,7 @@ const { resolveCanonicalCode, ensureInstrumentIdentity } = require('./securityId
 const { childProcessEnv, mergeExternalCallStatsFromStderr } = require('./externalCallGuard');
 const { sendAlert } = require('./jobAlertMailer');
 const { isActiveBond, isPendingListingBond, isDelistedBond, filterPublicBonds } = require('./bondSafetyTushare');
-const { ANNOUNCEMENT_OVERLAP_DAYS, BOND_FIRSTDAY_SCRIPT, BOND_GAP_QUEUE_SCHEMA_VERSION, BOND_ISSUE_RESULT_SCRIPT, BOND_LIQUIDITY_SCRIPT, CN_OFFSET_MS, DAILY_FIELDS, FORMULA_VERSION, PROFILE_FIELDS, STOCK_STATUS_FIELDS, UNIFIED_ANNOUNCEMENT_KEYWORDS, addDays, defaultBondTargetTradeDate, finite, isoDate, normalizeBondCode, revisionDecision } = require('./convertibleBondAnalysisCore.js');
+const { ANNOUNCEMENT_OVERLAP_DAYS, BOND_FIRSTDAY_SCRIPT, BOND_GAP_QUEUE_SCHEMA_VERSION, BOND_ISSUE_RESULT_SCRIPT, BOND_LIQUIDITY_SCRIPT, CN_OFFSET_MS, DAILY_FIELDS, FORMULA_VERSION, PROFILE_FIELDS, STOCK_STATUS_FIELDS, UNIFIED_ANNOUNCEMENT_KEYWORDS, addDays, defaultBondTargetTradeDate, finite, isoDate, mergeStockDailyRows, normalizeBondCode, revisionDecision } = require('./convertibleBondAnalysisCore.js');
 const { announcementSourceId, announcementSourceKey, backfillMissingRatings, ensureStockUniverse, extractNoRevisionPeriods, extractPriceChangeDetails, loadNoRevisionCache, loadPriceChangeCache, loadRevisionEventCache, loadTrackedDelistedStocks, pythonCandidates, saveDailyBar, saveFullStockMarketPartition, saveProfile, saveRevisionEvents, sourceIds } = require('./convertibleBondAnalysisStore.js');
 const txControl = require('../repositories/transactionControl');
 const pbProjectionSync = require('./pbProjectionSync');
@@ -680,12 +680,21 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
     // 正股日线与估值都属于「行情/估值数据集」：只向数据层要，主备来源与口径换算在数据层完成，
     // 返回的每一行自带 source_code，落库时按来源分组写，服务不需要知道来源是谁。
     const neededStockCodes = await selectNeededDailyStockCodes(profiles, profileStockCodes);
-    const { readStockDailyBatch, readStockValuationRows } = require('../dataAccess/marketDatasets');
-    const [stockDailyRows, stockValuationRows, stockAdjustmentData] = await Promise.all([
+    const { readStockDailyBatch, readStockDailyByDate, readStockValuationRows } = require('../dataAccess/marketDatasets');
+    // 反馈 #342：股票筛选需要全市场行情，日线不能只取「转债正股 ∪ 持仓 ∪ 自选」。
+    // 需求集合继续按原链路取（保留既有来源优先级），其余全市场 A 股用 Tushare daily
+    // 按交易日一次批量补齐（单次按日调用，不逐只请求），同证券同日只留一行。
+    const [demandStockDailyRows, marketStockDailyRows, stockValuationRows, stockAdjustmentData] = await Promise.all([
       readStockDailyBatch({ tsCodes: neededStockCodes, tradeDate: targetTradeDate }),
+      readStockDailyByDate({ tradeDate: targetTradeDate }),
       readStockValuationRows({ tradeDate: targetTradeDate }),
       require('../dataAccess/marketDatasets').readAdjustmentFactors({ tradeDate: targetTradeDate }),
     ]);
+    // 需求集合里已有来源的不被全市场行覆盖（持仓/转债保留原有优先来源与既有覆盖口径）。
+    const normalizedCodeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
+    const mergedStockDaily = mergeStockDailyRows(demandStockDailyRows, marketStockDailyRows);
+    const stockDailyRows = mergedStockDaily.rows;
+    const marketSupplementCount = mergedStockDaily.marketSupplementCount;
     // 复权因子仍只有单一来源（官方无因子接口），因此单独按原链路取、按原来源落库。
     const stockAdjustmentRows = tsRows(stockAdjustmentData);
     const rowsBySource = list => {
@@ -699,7 +708,7 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
     };
     const dailyBySource = rowsBySource(stockDailyRows);
     const valuationBySource = rowsBySource(stockValuationRows);
-    console.log(`[主同步] 正股日线 需要=${neededStockCodes.length} 只，按来源：${[...dailyBySource].map(([code, rows]) => `${code}=${rows.length}`).join('，') || '无'}`);
+    console.log(`[主同步] 正股日线 需要=${neededStockCodes.length} 只，全市场补齐=${marketSupplementCount} 只，合计=${stockDailyRows.length} 只，按来源：${[...dailyBySource].map(([code, rows]) => `${code}=${rows.length}`).join('，') || '无'}`);
     console.log(`[可转债分析] 估值 按来源：${[...valuationBySource].map(([code, rows]) => `${code}=${rows.length}`).join('，') || '无'}`);
     const profileByCode = new Map(profiles.map(row => [row.ts_code, row]));
     const stockCloseByCode = new Map(stockDailyRows.map(row => [row.ts_code, finite(row.close)]));
@@ -768,6 +777,18 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
 
       const stockInstrumentMap = await ensureStockUniverse(client, stockStatusRows, sources.tushare);
       await ensureStockUniverse(client, trackedDelistedRows, sources.tushare);
+      // 全市场日线里的证券未必都在「上市主档快照」里（当日仍交易但主档状态不同），
+      // 用库内主档补齐映射，避免补齐的行情在写入时被静默跳过。
+      const unmappedDailyCodes = Array.from(new Set(stockDailyRows
+        .map(row => normalizedCodeOf(row))
+        .filter(code => code && !stockInstrumentMap.has(code))));
+      if (unmappedDailyCodes.length) {
+        const { rows: knownInstruments } = await repository.selectStockInstrumentIdsByCodes([unmappedDailyCodes], client);
+        for (const row of knownInstruments || []) {
+          const code = String((row && row.canonical_code) || '').trim().toUpperCase();
+          if (code && row.instrument_id) stockInstrumentMap.set(code, row.instrument_id);
+        }
+      }
       for (const profile of profiles) {
         const ids = await saveProfile(client, profile, sources);
         const stockCode = profileStockCodes.get(profile.ts_code) || profile.stk_code;
@@ -903,8 +924,9 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
           dataAsOf: daily.tradeDate, rowCount: stockDailyRows.length,
           sourceId: tushareSourceId,
           diagnostics: { targetTradeDate, needed_count: neededStockCodes.length,
+            market_supplement_count: marketSupplementCount,
             by_source: Object.fromEntries([...dailyBySource].map(([code, rows]) => [code, rows.length])),
-            scope: 'demand:underlying+positions+watchlist' },
+            scope: 'market:all+demand:underlying+positions+watchlist' },
         }),
         publishDatasetPartition('stock_valuation', 'CN', {
           dataAsOf: daily.tradeDate, rowCount: stockValuationRows.length,
@@ -1015,8 +1037,9 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
           partition_row_count: stockDailyRows.length, dataAsOf: isoDate(daily.tradeDate),
           query_status: 'success',
           needed_count: neededStockCodes.length,
+          market_supplement_count: marketSupplementCount,
           by_source: Object.fromEntries([...dailyBySource].map(([code, rows]) => [code, rows.length])),
-          scope: 'demand:underlying+positions+watchlist',
+          scope: 'market:all+demand:underlying+positions+watchlist',
         },
         stock_valuation: {
           partition_row_count: stockValuationRows.length, dataAsOf: isoDate(daily.tradeDate),

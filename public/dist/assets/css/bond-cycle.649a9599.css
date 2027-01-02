@@ -32,7 +32,9 @@
   margin-bottom: 14px;
 }
 
-.bond-cycle-status { color: var(--text-muted); font-size: 14px; padding: 20px 0; }
+.bond-cycle-status { color: var(--text-muted); font-size: 14px; margin: 0 0 16px; }
+/* 反馈 #339：状态容器没有内容时必须不占位（数据加载完成后清空文字仍留 40px 空白）。 */
+.bond-cycle-status:empty { display: none; }
 
 /* 概览卡片 */
 .bond-cycle-overview { margin-bottom: 18px; }
@@ -204,6 +206,7 @@
 @media (max-width:760px) {
   .bond-header { top:var(--site-nav-height); }
   .bond-cycle-hero { display: block; padding: 16px; }
+  .bond-cycle-status { margin-bottom: 12px; }
   .bond-cycle-updated { margin-top: 10px; white-space: normal; }
   .bond-cycle-cards, .bond-cycle-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .bond-cycle-chart { max-width:100%; min-width:0; }

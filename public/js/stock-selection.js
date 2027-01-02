@@ -523,21 +523,29 @@ function ssRowActionIcon(kind) {
   if (kind === 'exclude-industry') return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13.5V4.5l4-2v11M6.5 6.5h7v7H2.5M9 9.5h2M9 11.5h2"/><path d="M2 14L14 2"/></svg>';
   return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13.5V4.5l4-2v11M6.5 6.5h7v7H2.5"/><path d="M9.5 9.5l1.5 1.5 2.5-2.5"/></svg>';
 }
-function ssIndustryAction(item) {
-  var industry = item.industry; var attrs = ' data-ss-code="' + ssEsc(item.code) + '" data-ss-name="' + ssEsc(item.name || '') + '" data-ss-instrument-id="' + ssEsc(item.instrumentId) + '"';
+// 2027-01-02（反馈 #341）：行操作按钮的公共浮框文案（走全站 .app-help + data-help 机制）。
+var SS_ROW_ACTION_HELP = {
+  'exclude-instrument': '排除该股票，后续个人筛选结果将不再包含它',
+  'restore-instrument': '取消对该股票的排除',
+  'exclude-industry': '排除该股票所属行业，后续个人筛选结果将排除该行业',
+  'restore-industry': '取消对该行业的排除',
+  'industry-missing': '暂无有效行业信息，无法按行业排除',
+};
+function ssIndustryAction(item) {  var industry = item.industry; var attrs = ' data-ss-code="' + ssEsc(item.code) + '" data-ss-name="' + ssEsc(item.name || '') + '" data-ss-instrument-id="' + ssEsc(item.instrumentId) + '"';
   var industryAttrs = industry ? attrs + ' data-ss-industry-code="' + ssEsc(industry.code) + '" data-ss-industry-name="' + ssEsc(industry.name || '') + '" data-ss-industry-system="' + ssEsc(industry.system || '') + '" data-ss-industry-version="' + ssEsc(industry.version || '') + '"' : attrs;
   var reasons = Array.isArray(item.personalExclusionReasons) ? item.personalExclusionReasons : [];
   var stockLabel = item.name || item.code || '该股票';
   var industryLabel = industry ? (industry.name || industry.code || '该行业') : '';
   // 2026-11-22（#39）/ 2026-12-22（#300）：操作列改为紧凑图标按钮，保留原有点击行为、无障碍标签及已排除高亮。
+  // 2027-01-02（反馈 #341）：操作按钮提示改走全站公共浮框（.app-help + data-help），不再用浏览器原生 title。
   var instrumentAction = reasons.includes('user_excluded_instrument')
-    ? '<button type="button" class="ss-row-action ss-row-action-icon ss-row-action-on" data-ss-action="restore-instrument" aria-label="恢复股票 ' + ssEsc(stockLabel) + '" title="恢复股票 ' + ssEsc(stockLabel) + '"' + attrs + '>' + ssRowActionIcon('restore-instrument') + '</button>'
-    : '<button type="button" class="ss-row-action ss-row-action-icon" data-ss-action="exclude-instrument" aria-label="排除股票 ' + ssEsc(stockLabel) + '" title="排除股票 ' + ssEsc(stockLabel) + '"' + attrs + '>' + ssRowActionIcon('exclude-instrument') + '</button>';
+    ? '<button type="button" class="ss-row-action ss-row-action-icon app-help ss-row-action-on" data-ss-action="restore-instrument" aria-label="恢复股票 ' + ssEsc(stockLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['restore-instrument']) + '"' + attrs + '>' + ssRowActionIcon('restore-instrument') + '</button>'
+    : '<button type="button" class="ss-row-action ss-row-action-icon app-help" data-ss-action="exclude-instrument" aria-label="排除股票 ' + ssEsc(stockLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['exclude-instrument']) + '"' + attrs + '>' + ssRowActionIcon('exclude-instrument') + '</button>';
   var industryAction = !industry
-    ? '<span class="ss-disabled-note" title="行业待核验，不能按行业排除" aria-label="行业待核验">—</span>'
+    ? '<span class="ss-disabled-note app-help" data-help="' + ssEsc(SS_ROW_ACTION_HELP['industry-missing']) + '" aria-label="行业信息缺失">—</span>'
     : reasons.includes('user_excluded_industry')
-      ? '<button type="button" class="ss-row-action ss-row-action-icon ss-row-action-on" data-ss-action="restore-industry" aria-label="恢复行业 ' + ssEsc(industryLabel) + '" title="恢复行业 ' + ssEsc(industryLabel) + '"' + industryAttrs + '>' + ssRowActionIcon('restore-industry') + '</button>'
-      : '<button type="button" class="ss-row-action ss-row-action-icon" data-ss-action="exclude-industry" aria-label="排除行业 ' + ssEsc(industryLabel) + '" title="排除行业 ' + ssEsc(industryLabel) + '"' + industryAttrs + '>' + ssRowActionIcon('exclude-industry') + '</button>';
+      ? '<button type="button" class="ss-row-action ss-row-action-icon app-help ss-row-action-on" data-ss-action="restore-industry" aria-label="恢复行业 ' + ssEsc(industryLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['restore-industry']) + '"' + industryAttrs + '>' + ssRowActionIcon('restore-industry') + '</button>'
+      : '<button type="button" class="ss-row-action ss-row-action-icon app-help" data-ss-action="exclude-industry" aria-label="排除行业 ' + ssEsc(industryLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['exclude-industry']) + '"' + industryAttrs + '>' + ssRowActionIcon('exclude-industry') + '</button>';
   return '<div class="ss-row-actions">' + instrumentAction + industryAction + '</div>';
 }
 

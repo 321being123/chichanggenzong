@@ -210,10 +210,39 @@ async function run() {
     const zeroRowParts = await registry.readDatasetPartitions(CN_DATASETS, CN_PARTITION, { market: 'CN' });
     eq(zeroRowParts.missingCodes.length, 0, '三份分区均已发布时 readDatasetPartitions 不得报缺失');
     eq(zeroRowParts.evidence.length, 3, '必须逐数据集返回真实分区证据');
+    // 反馈 #342：选股就绪新增覆盖审计，这里在真实隔离库里核对「应有股票集合 vs 当日有行情集合」。
+    const covBarA = await insertInstrument(client, { code: '609901.SH', market: 'CN', exchange: 'SSE' });
+    const covBarB = await insertInstrument(client, { code: '009902.SZ', market: 'CN', exchange: 'SZSE' });
+    const covSuspended = await insertInstrument(client, { code: '009903.SZ', market: 'CN', exchange: 'SZSE' });
+    await insertBar(client, covBarA, CN_PARTITION, '12.30');
+    await insertBar(client, covBarB, CN_PARTITION, '8.80');
+    await client.query(
+      `INSERT INTO market.stock_suspend_calendar(instrument_id,trade_date,suspend_type,source_id)
+       VALUES($1,$2::date,'S',${SOURCE_SQL})`,
+      [covSuspended, CN_PARTITION],
+    );
+    const cnCoverage = await repo.loadCnDailyCoverage({ asOfDate: CN_PARTITION }, client);
+    ok(cnCoverage.rosterCount >= 3, '应有股票集合必须包含目标日上市的 A 股（含停牌股）');
+    ok(cnCoverage.barCount >= 2, '当日有行情股票数必须按真实 daily_bars 统计');
+    eq(cnCoverage.missingBarCount, Math.max(cnCoverage.rosterCount - cnCoverage.barCount, 0),
+      '缺行情数必须等于应有股票数减当日有行情数');
+    ok(cnCoverage.missingBarCount >= 1, '没有当日行情的股票必须计入缺口');
+    ok(cnCoverage.suspendedMissingCount >= 1, '停牌股缺口必须单独豁免计数');
+    eq(cnCoverage.unexplainedMissingCount,
+      Math.max(cnCoverage.missingBarCount - cnCoverage.suspendedMissingCount, 0),
+      '未解释缺口 = 缺口 − 停牌豁免');
+    const cnDailyCoverageStub = async () => ({
+      rosterCount: 3, barCount: 2, missingBarCount: 1, suspendedMissingCount: 1,
+      unexplainedMissingCount: 0, valuationCount: 2, valuationWithoutBarCount: 1,
+      previousBarCount: 2, previousTradeDate: null, missingCodes: [],
+    });
     const zeroRowCheck = await readiness.assessPeriodReadiness({
       market: 'CN', periodType: 'day', asOfDate: CN_PARTITION,
       now: new Date('2099-01-16T00:00:00.000Z'),
-      deps: { readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context) },
+      deps: {
+        readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context),
+        cnDailyCoverage: cnDailyCoverageStub,
+      },
     });
     eq(zeroRowCheck.ready, false, '已发布但 partition_row_count=0 的行情分区不得当成就绪');
     eq(zeroRowCheck.emptyDatasets.join(','), 'stock_daily', '零行分区必须单独留证');
@@ -227,9 +256,12 @@ async function run() {
     const readyCheck = await readiness.assessPeriodReadiness({
       market: 'CN', periodType: 'day', asOfDate: CN_PARTITION,
       now: new Date('2099-01-16T00:00:00.000Z'),
-      deps: { readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context) },
+      deps: {
+        readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context),
+        cnDailyCoverage: cnDailyCoverageStub,
+      },
     });
-    eq(readyCheck.ready, true, '三份分区齐备且行情行数 >0 时必须就绪');
+    eq(readyCheck.ready, true, '三份分区齐备且行情覆盖正常时必须就绪');
 
     await insertPartition(client, {
       datasetCode: 'stock_daily', partitionKey: CN_PARTITION_MISSING, rowCount: 500, diagnostics: publishedDiagnostics(500),
@@ -242,7 +274,10 @@ async function run() {
     const missingCheck = await readiness.assessPeriodReadiness({
       market: 'CN', periodType: 'day', asOfDate: CN_PARTITION_MISSING,
       now: new Date('2099-01-17T00:00:00.000Z'),
-      deps: { readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context) },
+      deps: {
+        readDatasetPartitions: async (codes, key, context) => registry.readDatasetPartitions(codes, key, context),
+        cnDailyCoverage: cnDailyCoverageStub,
+      },
     });
     eq(missingCheck.missingDatasets.join(','), 'stock_suspend_calendar', '就绪检查必须回传真实缺失分区');
 

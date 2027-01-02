@@ -104,23 +104,34 @@ async function run() {
 
   // ---------- 2. A 股：三份上游分区全部已发布才 ready ----------
   {
+    // 反馈 #342：就绪检查新增「应有股票集合 vs 当日有行情集合」覆盖审计，
+    // 正常情况只允许少量停牌缺口（此处 100 只停牌 / 5000 只，缺口全部有停牌豁免）。
+    const fullCnCoverage = async () => ({
+      rosterCount: 5000, barCount: 4900, missingBarCount: 100, suspendedMissingCount: 100,
+      unexplainedMissingCount: 0, valuationCount: 5000, valuationWithoutBarCount: 100,
+      previousBarCount: 4920, previousTradeDate: '2026-11-25', missingCodes: [],
+    });
     const ready = await readiness.assessPeriodReadiness({
       market: 'CN', periodType: 'day', asOfDate: '2026-11-26', periodKey: 'D:2026-11-26',
       now: new Date('2026-11-27T10:30:00.000Z'),
       deps: {
         readDatasetPartitions: async () => partitionEvidence(CN_DATASETS, []),
+        cnDailyCoverage: fullCnCoverage,
         loadCalendarEvidence: calendarOf('CN', ['2026-11-27', '2026-11-30', '2026-12-01']),
       },
     });
-    eq(ready.ready, true, '三份上游分区已发布且无陈旧时 A 股必须就绪');
+    eq(ready.ready, true, '三份上游分区已发布且行情覆盖正常时 A 股必须就绪');
     eq(ready.readinessStatus, 'ready', '就绪状态必须是 ready');
     eq(ready.missingDatasets.length, 0, '就绪时缺失清单必须为空');
+    eq(ready.evidence.coverage.rosterCount, 5000, '就绪证据必须带应有股票集合规模');
+    eq(ready.evidence.coverage.barCount, 4900, '就绪证据必须带当日有行情股票数');
 
     const missing = await readiness.assessPeriodReadiness({
       market: 'CN', periodType: 'week', asOfDate: '2026-11-26', periodKey: 'W:2026-11-23',
       now: new Date('2026-11-27T10:30:00.000Z'),
       deps: {
         readDatasetPartitions: async () => partitionEvidence(CN_DATASETS, ['stock_valuation']),
+        cnDailyCoverage: fullCnCoverage,
         loadCalendarEvidence: calendarOf('CN', ['2026-11-27', '2026-11-30', '2026-12-01']),
       },
     });
@@ -136,11 +147,50 @@ async function run() {
       now: new Date('2026-11-27T10:30:00.000Z'),
       deps: {
         readDatasetPartitions: async () => partitionEvidence(CN_DATASETS, [], 0),
+        cnDailyCoverage: fullCnCoverage,
         loadCalendarEvidence: calendarOf('CN', ['2026-11-27', '2026-11-30', '2026-12-01']),
       },
     });
     eq(empty.ready, false, '分区已发布但行数为 0 仍不得当成有基础覆盖');
     eq(empty.emptyDatasets.join(','), 'stock_daily,stock_valuation', '零行分区必须单独留证');
+
+    // 反馈 #342 事故复现：分区照样发布（几千条里有几百条也算非空），但实际只有 395 只有行情。
+    const shrunk = await readiness.assessPeriodReadiness({
+      market: 'CN', periodType: 'day', asOfDate: '2026-12-29',
+      now: new Date('2026-12-30T01:30:00.000Z'),
+      deps: {
+        readDatasetPartitions: async () => partitionEvidence(CN_DATASETS, []),
+        cnDailyCoverage: async () => ({
+          rosterCount: 5752, barCount: 395, missingBarCount: 5357, suspendedMissingCount: 20,
+          unexplainedMissingCount: 5337, valuationCount: 5576, valuationWithoutBarCount: 5222,
+          previousBarCount: 580, previousTradeDate: '2026-12-28',
+          missingCodes: ['000001.SZ', '600000.SH'],
+        }),
+        loadCalendarEvidence: calendarOf('CN', ['2026-12-30', '2026-12-31', '2027-01-04']),
+      },
+    });
+    eq(shrunk.ready, false, '应有股票里大比例没有当日行情时不得当作就绪');
+    eq(shrunk.readinessStatus, 'not_ready', '覆盖缺口必须让选股未就绪');
+    ok(shrunk.missingDomains.includes('cn_daily_bars'), '必须给出 cn_daily_bars 缺失域');
+    eq(shrunk.evidence.coverage.barCount, 395, '证据必须保留实际有行情的股票数');
+    ok(shrunk.evidence.coverage.missingCodes.length > 0, '证据必须带缺口样例供前台说明原因');
+
+    // 当日行情数比上一交易日骤降（即使绝对缺口比例未超限，也代表采集异常缩水）。
+    const dropped = await readiness.assessPeriodReadiness({
+      market: 'CN', periodType: 'day', asOfDate: '2026-12-29',
+      now: new Date('2026-12-30T01:30:00.000Z'),
+      deps: {
+        readDatasetPartitions: async () => partitionEvidence(CN_DATASETS, []),
+        cnDailyCoverage: async () => ({
+          rosterCount: 5000, barCount: 4000, missingBarCount: 1000, suspendedMissingCount: 900,
+          unexplainedMissingCount: 100, valuationCount: 5000, valuationWithoutBarCount: 1000,
+          previousBarCount: 4900, previousTradeDate: '2026-12-28', missingCodes: [],
+        }),
+        loadCalendarEvidence: calendarOf('CN', ['2026-12-30', '2026-12-31', '2027-01-04']),
+      },
+    });
+    eq(dropped.ready, false, '当日行情相对上一交易日异常缩水必须判未就绪');
+    ok(dropped.missingDomains.includes('cn_daily_bars_drop'), '必须给出 cn_daily_bars_drop 缺失域');
   }
 
   // ---------- 3. 港股：独立核验同一证券行情/估值双齐、汇率与官方日历 ----------

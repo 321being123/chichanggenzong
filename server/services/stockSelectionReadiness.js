@@ -23,6 +23,11 @@ const HK_FX_MAX_AGE_DAYS = 10;
 // 港股当日估值缺口容忍比例：少数标的本身没有 PB（负净资产）或数据源当日未更新，
 // 不应让整个市场永久未就绪；超出该比例仍按未就绪处理并给出缺失清单。
 const HK_VALUATION_GAP_TOLERANCE = 0.01;
+// A 股当日行情缺口容忍比例（反馈 #342）：正常停牌、上市首日无成交等少数例外允许存在，
+// 但「应有股票集合」里超过该比例的股票没有任何行情，说明全市场行情没采全，必须阻断选股。
+const CN_DAILY_BAR_GAP_TOLERANCE = 0.05;
+// 与上一正常交易日相比，当日有行情的股票数下降超过该比例，视为行情采集异常缩水。
+const CN_DAILY_BAR_DROP_TOLERANCE = 0.10;
 // 交易时段内被唤醒时的复查节奏（不把"到点"当"数据就绪"）。
 const INTRADAY_RECHECK_MINUTES = 30;
 // 次日默认复查点（上海时间）：位于 CN 08:00 / HK 08:45 采集窗口之后。
@@ -113,8 +118,47 @@ async function assessCnReadiness({ asOfDate, deps = {} }) {
   }
   const missingDomains = [];
   if (missingDatasets.length || emptyDatasets.length) missingDomains.push('cn_required_datasets');
+  // 反馈 #342：分区已发布且非空不代表行情齐全（几百条也曾经通过）。
+  // 逐证券核对「应有股票集合 vs 当日有行情集合」，缺口超出容忍比例或较上一交易日异常缩水时判未就绪，
+  // 从而阻断正式组合生成、归档发布与正常结果缓存，并让前台能显示数据缺失原因。
+  let coverage = null;
+  let coverageGapReason = null;
+  if (!missingDatasets.includes('stock_daily') && !emptyDatasets.includes('stock_daily')) {
+    const loadCoverage = deps.cnDailyCoverage || repo.loadCnDailyCoverage;
+    try {
+      coverage = await loadCoverage({ asOfDate });
+    } catch (error) {
+      coverage = null;
+      coverageGapReason = `coverage_check_error:${String(error && error.message || error).slice(0, 160)}`;
+    }
+  }
+  let coverageDetail = null;
+  if (coverage) {
+    const rosterCount = Number(coverage.rosterCount || 0);
+    const barCount = Number(coverage.barCount || 0);
+    const suspendedMissing = Number(coverage.suspendedMissingCount || 0);
+    const unexplainedMissing = coverage.unexplainedMissingCount !== undefined
+      ? Number(coverage.unexplainedMissingCount)
+      : Math.max(Number(coverage.missingBarCount || 0) - suspendedMissing, 0);
+    const explainedBase = Math.max(rosterCount - suspendedMissing, 0);
+    const gapRatio = explainedBase > 0 ? unexplainedMissing / explainedBase : (unexplainedMissing > 0 ? 1 : 0);
+    const previousBarCount = Number(coverage.previousBarCount || 0);
+    const barDropRatio = previousBarCount > 0 ? Math.max(previousBarCount - barCount, 0) / previousBarCount : 0;
+    coverageDetail = {
+      rosterCount, barCount, suspendedMissing, unexplainedMissing,
+      gapRatio, previousBarCount, previousTradeDate: coverage.previousTradeDate || null,
+      barDropRatio, tolerance: CN_DAILY_BAR_GAP_TOLERANCE, dropTolerance: CN_DAILY_BAR_DROP_TOLERANCE,
+      valuationWithoutBarCount: Number(coverage.valuationWithoutBarCount || 0),
+      missingCodes: coverage.missingCodes || [],
+    };
+    if (rosterCount > 0 && gapRatio > CN_DAILY_BAR_GAP_TOLERANCE) missingDomains.push('cn_daily_bars');
+    if (previousBarCount > 0 && barDropRatio > CN_DAILY_BAR_DROP_TOLERANCE) missingDomains.push('cn_daily_bars_drop');
+  } else if (coverageGapReason) {
+    // 覆盖检查自身失败时按未就绪等待，不能把未知当齐全。
+    missingDomains.push('cn_daily_bars');
+  }
   return {
-    ready: missingDatasets.length === 0 && emptyDatasets.length === 0,
+    ready: missingDomains.length === 0,
     missingDatasets,
     emptyDatasets,
     missingDomains,
@@ -130,6 +174,8 @@ async function assessCnReadiness({ asOfDate, deps = {} }) {
         rowCount: item.row && item.row.diagnostics
           ? Number(item.row.diagnostics.partition_row_count) : null,
       })),
+      coverage: coverageDetail,
+      ...(coverageGapReason ? { coverageGapReason } : {}),
     },
   };
 }

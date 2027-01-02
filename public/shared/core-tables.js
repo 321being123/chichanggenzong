@@ -479,8 +479,10 @@ function renderPnlOverview() {
   // 反馈 F-04（第二轮）：完整收益数据未加载完成前，既不能显示「暂无净值记录」，也不能无入口地停在空白；
   // 加载中显示加载中，加载结束仍未完整（失败或重试耗尽）一律给出可重试提示。
   var pnlIncomplete = !!(data && typeof data === 'object' && data._fullDataLoaded === false);
-  var pnlPriming = pnlIncomplete && data._pnlPrimeLoading === true;
-  var pnlPrimeFailed = pnlIncomplete && !pnlPriming && (data._pnlPrimeFailed === true || data._fullLoadedOnce !== true);
+  // 反馈 F-04（第三轮）：仍在后台重试（存在有效在途补读）时必须按加载中显示，不能因 data 被精简读取替换而提前报失败。
+  var pnlPrimeActive = !!(typeof window !== 'undefined' && typeof window.pnlPrimeInFlight === 'function' && window.pnlPrimeInFlight());
+  var pnlPriming = pnlIncomplete && (data._pnlPrimeLoading === true || pnlPrimeActive);
+  var pnlPrimeFailed = pnlIncomplete && !pnlPriming && data._pnlPrimeFailed === true;
   [
     ['pnl-today', todayResult, pnlTodaySubText(todayResult)],
     ['pnl-month', monthResult, pnlSubText(monthResult)],

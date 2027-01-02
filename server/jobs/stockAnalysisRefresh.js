@@ -199,8 +199,13 @@ async function runSelectionArchiveLight(reason, context = {}) {
             actor: context.actor,
           });
           const { publishDatasetSnapshot } = require('../services/datasetPartitionRegistry');
-          if (result.ok === true) {
-            await publishDatasetSnapshot(snapshotCode, {
+          // 反馈 F-08：季度与日周同一未就绪机制——未就绪不写快照分区（保留原有效分区）、不进完成清单，
+          // 只按等待处理；恢复后用原完成清单续跑时必须重新计算，不能永久漏算季度组合。
+          const quarterNotReady = result.ok === true && (result.readinessStatus === 'not_ready' || result.status === 'not_ready');
+          let snapshotPublished = false;
+          let snapshotError = null;
+          if (result.ok === true && !quarterNotReady) {
+            const publication = await publishDatasetSnapshot(snapshotCode, {
               partitionKey: result.quarterDate || targetDate,
               dataAsOf: result.quarterDate || targetDate,
               rowCount: result.selectedCount || 0,
@@ -211,18 +216,29 @@ async function runSelectionArchiveLight(reason, context = {}) {
                 run_id: result.runId || null, archive_mode: 'light', strategy_code: strategyCode,
               },
               reason: 'job:stock_analysis_refresh:selection_archive_light:quarter',
-            }).catch(error => ({ published: false, error: error.message }));
-            completedKeys.add(quarterKey);
+            }).catch(error => ({ published: false, error: error.message, reason: 'publish_error' }));
+            snapshotPublished = Boolean(publication && publication.published);
+            if (!snapshotPublished) snapshotError = (publication && (publication.error || publication.reason)) || 'publish_failed';
           }
+          const quarterCompleted = result.ok === true && !quarterNotReady && snapshotPublished;
+          if (quarterCompleted) completedKeys.add(quarterKey);
           items.push({
             market, strategyCode, periodType: 'quarter', quarter, mode: 'selection_quarterly',
-            datasetCode: snapshotCode, status: result.status, ok: result.ok === true,
-            runId: result.runId || null, selectedCount: result.selectedCount || 0, reason: result.reason || null,
+            datasetCode: snapshotCode,
+            status: quarterNotReady ? 'not_ready' : result.status,
+            ok: quarterCompleted || (quarterNotReady && result.ok === true),
+            runId: result.runId || null, selectedCount: result.selectedCount || 0,
+            reason: quarterNotReady ? 'selection_not_ready' : (result.reason || snapshotError || null),
+            ...(quarterNotReady ? { readinessStatus: 'not_ready' } : {}),
           });
           anySession = true;
-          if (result.ok !== true) {
+          if (quarterNotReady) {
             partial = true;
-            failedItems.push({ market, periodType: 'quarter', datasetCode: snapshotCode, error: result.reason || result.error || null });
+            markNotReady({ market, periodType: 'quarter', datasetCode: snapshotCode, nextCheckAt: result.nextCheckAt || null });
+          } else if (result.ok !== true || !snapshotPublished) {
+            partial = true;
+            failedItems.push({ market, periodType: 'quarter', datasetCode: snapshotCode,
+              error: snapshotError || result.reason || result.error || 'snapshot_publish_failed' });
           }
         }
       } catch (error) {
@@ -313,6 +329,26 @@ async function runSelectionMode(mode, reason, context) {
     const result = await service.runQuarterly({ market, quarter, requestId: context.requestId });
     if (!result.ok) return Object.assign(result, { publishDatasets: false, mode });
     const { publishDatasetSnapshot } = require('../services/datasetPartitionRegistry');
+    // 反馈 F-08：单季度模式同样沿用日周未就绪分流：不写空分区、不落完成终态，按等待原因续跑。
+    if (result.readinessStatus === 'not_ready' || result.status === 'not_ready') {
+      const quarterSnapshot = selectionDatasetCode(market, 'snapshot');
+      return {
+        ok: false, status: 'partial', mode, market, quarter: result.quarter,
+        readinessStatus: 'not_ready', publishDatasets: false, publishDatasetCodes: [quarterSnapshot],
+        dataAsOf: null, stageComplete: false, stageCompletedKind: 'not_ready',
+        continuationRequired: true, reason: 'selection_not_ready', waitReason: 'selection_not_ready',
+        nextCheckAt: result.nextCheckAt || nextSelectionRecheckAt(),
+        missingDatasets: Array.isArray(result.missingDatasets) && result.missingDatasets.length
+          ? result.missingDatasets : [quarterSnapshot],
+        missingDomains: Array.isArray(result.missingDomains) ? result.missingDomains : [],
+        readinessEvidence: result.readinessEvidence || null,
+        datasetDiagnostics: { [quarterSnapshot]: {
+          query_status: 'not_started', coverage_status: 'not_ready', published: false,
+          stage_completed_kind: 'not_ready', quality_status: null, business_status: null, run_id: null,
+        } },
+        selectionRunId: null, published: false,
+      };
+    }
     // R3-04：明确零合格是有效空仓结果，已正式发布时允许写 0 行分区（分区本身就是"本期无持仓"的证据），
     // 否则它会被当成"没有数据"而永远停在 preview_only、季度反复续跑。
     const publishedZeroSelection = result.published === true && Number(result.selectedCount || 0) === 0;

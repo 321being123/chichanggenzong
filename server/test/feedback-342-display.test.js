@@ -124,3 +124,27 @@ test('F-02（第二轮）数据未就绪：保留真实原始股票数，并按�
   assert.ok(/当日行情未采全/.test(blockedText), '行情缺口必须提示当日行情未采全');
   assert.ok(/暂不生成|不生成组合/.test(blockedText), '必须明确说明本次不生成组合与候选');
 });
+
+
+test('F-02（第三轮）覆盖查询失败/超时：数量显示暂无法获取，不显示 0 只、不误报缺行情', () => {
+  const { dom, context } = loadDom();
+  context.ssRenderRealtimeHeader({
+    asOfDate: '2026-12-31',
+    scheme: 'investment_essentials_adapted_v1',
+    portfolio: { members: [] },
+    realtimeMeta: {
+      asOfDate: '2026-12-31',
+      status: 'not_ready',
+      missingDomains: ['cn_coverage_unavailable'],
+      gate: { eligible: false, status: 'data_not_ready' },
+      summary: { rosterCount: null, coverageKnown: false, missingDomains: ['cn_coverage_unavailable'] },
+      quality: { rosterCount: null, coverageKnown: false, missingDomains: ['cn_coverage_unavailable'] },
+    },
+  });
+  const text = dom.window.document.getElementById('ss-run-header').textContent;
+  assert.ok(/暂无法获取/.test(text), '数量未知时必须显示暂无法获取');
+  assert.ok(!/原始股票\s*0\s*只/.test(text), '数量未知时不得显示 0 只');
+  assert.ok(/完整性检查失败|超时/.test(text), '必须说明是数据完整性检查失败/超时');
+  assert.ok(!/当日行情未采全/.test(text), '覆盖查询失败不得冒充已证实缺行情');
+  assert.ok(!/null|undefined|NaN/.test(text), '渲染文本不得出现 null/undefined/NaN');
+});

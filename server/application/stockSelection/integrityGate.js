@@ -63,8 +63,11 @@ function selectionNotReadyPayload(readiness, { market, asOfDate, periodType } = 
 function screenNotReadyResponse({ market, asOfDate, strategyCode, positionRatio, input = {}, readiness }) {
   const evidence = (readiness && readiness.evidence) || {};
   const coverage = evidence.coverage || null;
-  const rosterCount = coverage ? Number(coverage.rosterCount || 0) : 0;
-  const barCount = coverage && coverage.barCount != null ? Number(coverage.barCount) : null;
+  // 反馈 F-02（第三轮）：覆盖查询失败/超时时数量是未知，不能用 0 冒充真实原始股票数。
+  const coverageKnown = Boolean(coverage);
+  const rosterCount = coverageKnown ? Number(coverage.rosterCount || 0) : null;
+  const barCount = coverageKnown && coverage.barCount != null ? Number(coverage.barCount) : null;
+  const coverageError = coverageKnown ? null : (evidence.coverageGapReason || (evidence.inputChanged ? 'input_changed' : null));
   const missingDomains = (readiness && readiness.missingDomains) || [];
   const missingDatasets = (readiness && readiness.missingDatasets) || [];
   return {
@@ -78,16 +81,18 @@ function screenNotReadyResponse({ market, asOfDate, strategyCode, positionRatio,
     quality: {
       publishable: false, reason: 'data_integrity_incomplete',
       reasons: ['data_integrity_incomplete'].concat(missingDomains),
-      universeCount: 0, rosterCount, barCount, evaluableCount: 0, unavailableCount: rosterCount,
+      universeCount: 0, rosterCount, barCount, coverageKnown, coverageError,
+      evaluableCount: coverageKnown ? 0 : null, unavailableCount: rosterCount,
       unavailableReasons: null, unavailableSample: [],
       missingDomains, missingDatasets,
     },
-    coverage: { universeCount: 0, rosterCount, barCount, missingDomains },
+    coverage: { universeCount: 0, rosterCount, barCount, coverageKnown, coverageError, missingDomains },
     valuation: null,
     gate: { eligible: false, status: 'data_not_ready', reason: 'selection_not_ready' },
     summary: {
       universeCount: 0, passedCount: 0, selectedCount: 0, pendingCount: 0,
-      rosterCount, barCount, evaluableCount: 0, unavailableCount: rosterCount,
+      rosterCount, barCount, coverageKnown, coverageError,
+      evaluableCount: coverageKnown ? 0 : null, unavailableCount: rosterCount,
       unavailableReasons: null, unavailableSample: [],
       missingDomains, missingDatasets,
     },
@@ -186,9 +191,70 @@ function periodicNotReadyFromError(error, { market, periodType, target, shadow, 
   };
 }
 
+/** 读取选股输入版本（事务连接或连接池）：token 由本市场与 ALL 两个作用域版本组成。 */
+async function readSelectionInputVersion({ market }, tx) {
+  const repo = require('../../repositories/stockSelectionRepository');
+  const version = await repo.loadSelectionInputVersions({ market }, tx);
+  return { token: version.token, values: version.values };
+}
+
+/** 输入版本变化时的未就绪视图（保留原覆盖证据，供页面展示真实数量与原因）。 */
+function inputChangedReadiness(readiness) {
+  const evidence = (readiness && readiness.evidence) || {};
+  const missingDomains = Array.from(new Set(['input_changed'].concat((readiness && readiness.missingDomains) || [])));
+  return Object.assign({}, readiness || {}, {
+    ready: false, readinessStatus: 'not_ready', waitReason: 'selection_not_ready',
+    missingDomains, missingDatasets: (readiness && readiness.missingDatasets) || [],
+    evidence: Object.assign({}, evidence, { inputChanged: true }),
+  });
+}
+
+/**
+ * 正式发布提交前的输入版本复核（反馈 F-01）：
+ * 1) 以 FOR SHARE 锁定版本行直到事务提交，期间任何写入的版本递增都会被阻塞到本事务提交之后；
+ * 2) 锁定后版本与计算开始时不一致 → 说明计算期间输入被改写，终止本次结果；
+ * 3) 在锁定保护下再复核一次就绪状态，确保提交的正式结果与输入版本一致。
+ */
+async function validateSelectionInputVersion({ market, asOfDate, periodType = 'day', expectedToken, tx }) {
+  const repo = require('../../repositories/stockSelectionRepository');
+  const locked = await repo.lockSelectionInputVersions({ market }, tx);
+  if (locked.token !== expectedToken) {
+    throw selectionIntegrityError({
+      missingDomains: ['input_changed'], missingDatasets: [],
+      evidence: { inputVersion: { expected: expectedToken, actual: locked.token } },
+    });
+  }
+  const integrity = await assessSelectionIntegrity({ market, asOfDate, periodType });
+  if (integrity.ready !== true) throw selectionIntegrityError(integrity);
+  return locked;
+}
+
+/** 实时筛选响应里的组合摘要形状（从巨石服务拆出，保持行预算）。 */
+function portfolioSummaryOf(portfolio) {
+  return {
+    members: (portfolio && portfolio.members) || [],
+    selectedCount: portfolio && portfolio.members ? portfolio.members.length : 0,
+    slots: portfolio && portfolio.slots !== undefined ? portfolio.slots : null,
+    positionRatio: portfolio && portfolio.positionRatio !== undefined ? portfolio.positionRatio : null,
+    industryLimitRatio: portfolio && portfolio.industryLimitRatio !== undefined ? portfolio.industryLimitRatio : null,
+    industryBreakdown: (portfolio && portfolio.industryBreakdown) || [],
+    equityWeightInMarketBudget: portfolio && portfolio.equityWeightInMarketBudget !== undefined
+      ? portfolio.equityWeightInMarketBudget : null,
+    cashWeightInMarketBudget: portfolio && portfolio.cashWeightInMarketBudget !== undefined
+      ? portfolio.cashWeightInMarketBudget : null,
+    unfilledSlots: portfolio && portfolio.unfilledSlots !== undefined ? portfolio.unfilledSlots : null,
+    excludedCount: portfolio && portfolio.excludedCount !== undefined ? portfolio.excludedCount : 0,
+    skipped: (portfolio && portfolio.skipped) || [],
+    watchlist: (portfolio && portfolio.watchlist) || [],
+    weightBasis: portfolio && portfolio.weightBasis ? portfolio.weightBasis : null,
+  };
+}
+
 module.exports = {
   unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity,
   selectionNotReadyPayload, screenNotReadyResponse, selectionIntegrityError, quarterlyNotReadyResponse,
   assertFormalIntegrity, screenLoadBlocked, notReadyReadinessFromError,
   quarterlyNotReadyFromError, periodicNotReadyFromError,
+  readSelectionInputVersion, inputChangedReadiness, validateSelectionInputVersion,
+  portfolioSummaryOf,
 };

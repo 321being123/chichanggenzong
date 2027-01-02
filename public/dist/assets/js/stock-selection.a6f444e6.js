@@ -152,16 +152,20 @@ function ssRenderRealtimeHeader(state) {
   var universeCount = summary.universeCount != null ? Number(summary.universeCount)
     : (quality.universeCount != null ? Number(quality.universeCount) : Number(state.realtimeTotal || 0));
   // 反馈 #342 第二步：原始股票（目标日名单）/ 可评估（有近期行情、进入计算）/ 符合要求 / 入选 分开显示。
-  var rosterCount = summary.rosterCount != null ? Number(summary.rosterCount)
-    : (quality.rosterCount != null ? Number(quality.rosterCount) : universeCount);
-  var unavailableCount = summary.unavailableCount != null ? Number(summary.unavailableCount)
-    : Math.max(rosterCount - universeCount, 0);
+  // 反馈 F-02（第三轮）：覆盖查询失败/超时时数量未知，页面显示「暂无法获取」而不是 0 只。
+  var rosterRaw = summary.rosterCount != null ? Number(summary.rosterCount)
+    : (quality.rosterCount != null ? Number(quality.rosterCount) : (summary.coverageKnown === false ? null : universeCount));
+  var rosterKnown = rosterRaw != null && isFinite(rosterRaw);
+  var rosterCount = rosterKnown ? rosterRaw : null;
+  var rosterText = rosterKnown ? (ssEsc(rosterCount) + ' 只') : '暂无法获取';
+  var unavailableCount = rosterKnown && summary.unavailableCount != null ? Number(summary.unavailableCount)
+    : (rosterKnown ? Math.max(rosterCount - universeCount, 0) : 0);
   var unavailableReasons = summary.unavailableReasons || quality.unavailableReasons || {};
   var passedCount = summary.passedCount != null ? Number(summary.passedCount)
     : (quality.passed != null ? Number(quality.passed) : (quality.poolSize != null ? Number(quality.poolSize) : null));
   var selectedCount = summary.selectedCount != null ? Number(summary.selectedCount)
     : (state.portfolio && Array.isArray(state.portfolio.members) ? state.portfolio.members.length : 0);
-  var funnelSummary = '筛选原始股票 ' + ssEsc(rosterCount) + ' 只，可评估 ' + ssEsc(universeCount) + ' 只'
+  var funnelSummary = '筛选原始股票 ' + rosterText + '，可评估 ' + ssEsc(universeCount) + ' 只'
     + (passedCount !== null && isFinite(passedCount) ? '，符合要求 ' + ssEsc(passedCount) + ' 只' : '')
     + '，入选 ' + ssEsc(selectedCount) + ' 只。';
   var unavailableNote = '';
@@ -169,11 +173,11 @@ function ssRenderRealtimeHeader(state) {
   // 不再把「暂不可评估」一律解释成缺少近期行情；原始股票名单数照常保留。
   var missingDomains = meta.missingDomains || (meta.summary && meta.summary.missingDomains) || (meta.gate && meta.gate.missingDomains) || [];
   var blocked = meta.status === 'not_ready' || (meta.gate && meta.gate.status === 'data_not_ready') || missingDomains.length > 0;
-  var domainLabels = { cn_daily_bars: '当日行情未采全', cn_daily_bars_drop: '当日行情比上一交易日异常减少', cn_valuation: '当日估值未采全', cn_required_datasets: '当日行情/估值/停牌分区未就绪' };
+  var domainLabels = { cn_daily_bars: '当日行情未采全', cn_daily_bars_drop: '当日行情比上一交易日异常减少', cn_valuation: '当日估值未采全', cn_required_datasets: '当日行情/估值/停牌分区未就绪', cn_coverage_unavailable: '数据完整性检查失败或超时，暂时无法确认行情覆盖', input_changed: '计算期间数据发生变化，本次结果已作废' };
   var blockedReason = missingDomains.map(function (code) { return domainLabels[code] || code; }).join('、');
   if (blocked) {
     unavailableNote = '<div class="ss-run-blocked">数据尚未就绪' + (blockedReason ? '：' + ssEsc(blockedReason) : '')
-      + '，本次不生成组合与候选（原始股票 ' + ssEsc(rosterCount) + ' 只名单仍保留）；补齐数据并重新发布后自动恢复。</div>';
+      + '，本次不生成组合与候选（原始股票 ' + rosterText + '）；补齐数据并重新发布或稍后重试后恢复。</div>';
   } else if (unavailableCount > 0) {
     var reasonParts = [];
     if (Number(unavailableReasons.no_recent_bars || 0) > 0) reasonParts.push('近 60 天没有行情 ' + Number(unavailableReasons.no_recent_bars) + ' 只');
@@ -189,7 +193,7 @@ function ssRenderRealtimeHeader(state) {
   root.innerHTML = '<div class="ss-run-meta"><span class="ss-tag ss-tag-ok">实时按日筛选</span>'
     + '<span>目标日 ' + ssEsc(meta.asOfDate || state.asOfDate) + '</span>'
     + '<span>策略 ' + ssEsc(strategy) + '</span>'
-    + '<span>原始股票 ' + ssEsc(rosterCount) + ' 只</span>'
+    + '<span>原始股票 ' + rosterText + '</span>'
     + '<span>可评估 ' + ssEsc(universeCount) + ' 只</span>'
     + (passedCount !== null && isFinite(passedCount) ? '<span>符合要求 ' + ssEsc(passedCount) + ' 只</span>' : '')
     + '<span>入选 ' + ssEsc(selectedCount) + ' 只</span>'

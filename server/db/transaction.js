@@ -15,12 +15,15 @@ const ISOLATION_LEVELS = new Set(['READ COMMITTED', 'REPEATABLE READ', 'SERIALIZ
 /**
  * @template T
  * @param {(client: import('pg').PoolClient) => Promise<T>} fn
- * @param {{ tx?: import('pg').PoolClient, isolation?: string, readOnly?: boolean }} [options]
+ * @param {{ tx?: import('pg').PoolClient, isolation?: string, readOnly?: boolean, beforeCommit?: (client: import('pg').PoolClient) => Promise<void> }} [options]
  * @returns {Promise<T>}
  */
 async function withTransaction(fn, options = {}) {
   if (typeof fn !== 'function') throw new TypeError('withTransaction 需要事务函数');
-  const { tx, isolation, readOnly } = options || {};
+  const { tx, isolation, readOnly, beforeCommit } = options || {};
+  if (beforeCommit !== undefined && typeof beforeCommit !== 'function') {
+    throw new TypeError('withTransaction 的 beforeCommit 必须是函数');
+  }
   if (isolation !== undefined && !ISOLATION_LEVELS.has(isolation)) {
     throw new TypeError('withTransaction 不支持该隔离级别');
   }
@@ -31,7 +34,10 @@ async function withTransaction(fn, options = {}) {
     if (isolation !== undefined || readOnly !== undefined) {
       throw new TypeError('不能在复用外层事务时改变事务属性');
     }
-    return fn(tx);
+    const reused = await fn(tx);
+    // 复用外层事务时无法控制 COMMIT，但仍在返回前执行提交前复核（回调里抛错由外层事务回滚）。
+    if (beforeCommit) await beforeCommit(tx);
+    return reused;
   }
   const begin = ['BEGIN', isolation && 'ISOLATION LEVEL ' + isolation,
     readOnly === undefined ? '' : (readOnly ? 'READ ONLY' : 'READ WRITE')].filter(Boolean).join(' ');
@@ -41,6 +47,8 @@ async function withTransaction(fn, options = {}) {
   try {
     await client.query(begin);
     const value = await fn(client);
+    // 提交前钩子：在事务内、COMMIT 前执行（用于输入版本锁定复核等必须持续到提交的保护）。
+    if (beforeCommit) await beforeCommit(client);
     await client.query('COMMIT');
     committed = true;
     return value;

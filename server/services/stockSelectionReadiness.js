@@ -165,8 +165,9 @@ async function assessCnReadiness({ asOfDate, deps = {} }) {
     // 有行情但当日估值近乎全缺（F-02）：估值也是选股必要输入，不能只看行情数就放行。
     if (barCount > 0 && valuationGapRatio > CN_VALUATION_GAP_TOLERANCE) missingDomains.push('cn_valuation');
   } else if (coverageGapReason) {
-    // 覆盖检查自身失败时按未就绪等待，不能把未知当齐全。
-    missingDomains.push('cn_daily_bars');
+    // 反馈 F-02（第三轮）：覆盖查询失败/超时是「无法确认」而不是「已证实缺行情」，
+    // 单独归因 cn_coverage_unavailable，前端据此提示数据检查失败而不是显示 0 只/缺行情。
+    missingDomains.push('cn_coverage_unavailable');
   }
   return {
     ready: missingDomains.length === 0,

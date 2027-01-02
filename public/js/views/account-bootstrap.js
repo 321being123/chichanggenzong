@@ -749,7 +749,10 @@ async function loadHoldingsData(accountName, options) {
         };
         data = Object.assign({}, data, received, preserved);
       } else {
-        data = Object.assign({ trades: [], navHistory: [], cashFlows: [], positionSnapshots: [], indexHistory: [], _fullDataLoaded: false }, received);
+        var carriedLoading = !!(data && data._pnlPrimeLoading === true);
+        var carriedFailed = !!(data && data._pnlPrimeFailed === true);
+        data = Object.assign({ trades: [], navHistory: [], cashFlows: [], positionSnapshots: [], indexHistory: [], _fullDataLoaded: false,
+          _pnlPrimeLoading: carriedLoading, _pnlPrimeFailed: carriedFailed }, received);
       }
       dataVersion = (data && typeof data.version === 'number') ? data.version : 0;
       dataPosVersion = (data && typeof data.posVersion === 'number') ? data.posVersion : 0;
@@ -880,6 +883,12 @@ function primePnlOverviewAfterHoldings(accountName) {
     for (var attempt = 0; attempt < PN_PNL_PRIME_MAX_ATTEMPTS; attempt += 1) {
       if (name !== currentAccount) break;
       if (data && data._fullDataLoaded === true && data._fullAccount === name) { lastError = null; break; }
+      // 反馈 F-04（第三轮）：精简持仓读取会替换 data 对象并丢失补读标志；每次尝试前在当前 data 上
+      // 重新挂回「加载中」，避免还有在途重试时提前显示加载失败。
+      if (data && typeof data === 'object' && data._fullDataLoaded !== true) {
+        data._pnlPrimeLoading = true;
+        data._pnlPrimeFailed = false;
+      }
       try {
         await ensureFullAccountData(name);
         lastError = null;
@@ -909,6 +918,12 @@ function primePnlOverviewAfterHoldings(accountName) {
   return entry.promise;
 }
 window.primePnlOverviewAfterHoldings = primePnlOverviewAfterHoldings;
+window.pnlPrimeInFlight = function () {
+  if (!_pnlPrimeInflight) return false;
+  if (typeof currentAccount === 'string' && _pnlPrimeInflight.account !== currentAccount) return false;
+  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  return _pnlPrimeInflight.owner === ownerKey;
+};
 window.retryPnlOverview = function retryPnlOverview() {
   var name = (typeof currentAccount === 'string') ? currentAccount : '';
   if (!name) return;

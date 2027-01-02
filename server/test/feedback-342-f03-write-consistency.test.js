@@ -110,6 +110,34 @@ async function main() {
       '覆盖查询失败（缺口未知）必须 fail-closed 判为未完成');
     ok(core.isStockDailyCollectionComplete({ rosterCount: 0, persistedCount: 10 }) === true,
       '名单为空但确实落库了有效行情时才算完成');
+
+    // 6) 第三轮 F-03：布尔值/数组价格与带后缀日期必须按严格口径拒绝，不得挤掉有效备源。
+    const boolPrice = core.mergeStockDailyRows(
+      [{ ts_code: '990401.SH', trade_date: DAY, close: true, source_code: 'lixinger_official' }],
+      [{ ts_code: '990401.SH', trade_date: DAY, close: 12.5, source_code: 'tushare' }], { expectedTradeDate: DAY });
+    eq(boolPrice.rows.length, 1, '布尔值价格属于无效行，不得占名额挤掉有效备源');
+    eq(boolPrice.rows[0].close, 12.5, '布尔值价格无效时有效备源必须胜出');
+    const arrayPrice = core.mergeStockDailyRows(
+      [{ ts_code: '990402.SH', trade_date: DAY, close: [13], source_code: 'lixinger_official' }],
+      [{ ts_code: '990402.SH', trade_date: DAY, close: 12.5, source_code: 'tushare' }], { expectedTradeDate: DAY });
+    eq(arrayPrice.rows.length, 1, '数组价格属于无效行，不得挤掉有效备源');
+    eq(arrayPrice.rows[0].close, 12.5, '数组价格无效时有效备源必须胜出');
+    const suffixDate = core.mergeStockDailyRows(
+      [{ ts_code: '990403.SH', trade_date: '2099-08-03wrong', close: 14, source_code: 'lixinger_official' }],
+      [{ ts_code: '990403.SH', trade_date: DAY, close: 12.5, source_code: 'tushare' }], { expectedTradeDate: DAY });
+    eq(suffixDate.rows.length, 1, '带错误后缀的日期不得被截成合法日期');
+    eq(suffixDate.rows[0].close, 12.5, '带错误后缀日期的坏行不得挤掉有效备源');
+    const suffixWrite = await store.saveFullStockMarketPartition(client, map, suffixDate.rows, [], tushare, [], { expectedTradeDate: DAY });
+    eq(suffixWrite.bars, 1, '带错误后缀日期的坏行不得被写入');
+    const persistedBackup = await client.query(
+      `SELECT close FROM market.daily_bars WHERE trade_date=$1::date AND instrument_id=$2`,
+      [DAY, inserted.find(item => item.code === '990403.SH').id]);
+    eq(Number(persistedBackup.rows[0] && persistedBackup.rows[0].close), 12.5, '落库价格必须是有效备源 12.5');
+    const directSuffix = await store.saveFullStockMarketPartition(client, map, [
+      { ts_code: '990403.SH', trade_date: '2099-08-03wrong', close: 14, source_code: 'lixinger_official' },
+    ], [], tushare, [], { expectedTradeDate: DAY });
+    eq(directSuffix.bars, 0, '写入函数本身也必须拒绝带后缀日期');
+    ok(directSuffix.skipped.bars.invalidDate >= 1, '带后缀日期必须计入日期不符');
   } finally {
     if (inTx) await client.query('ROLLBACK').catch(() => {});
     await client.end().catch(() => {});

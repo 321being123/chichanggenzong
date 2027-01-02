@@ -195,6 +195,10 @@ async function run() {
       await tick(3);
       await vm.runInContext('loadHoldingsData("本人账户")', ctx);
       if (typeof w.renderAll === 'function') w.renderAll();
+      // 反馈 F-04（第三轮）：后台仍在重试（请求在途）时页面必须显示加载中，不能提前报加载失败。
+      const midText = doc.getElementById('pnl-today-sub').textContent;
+      assert.ok(!/加载失败/.test(midText), '后台重试仍在进行时不得提前显示加载失败');
+      assert.ok(/正在加载收益数据/.test(midText), '后台重试仍在进行时必须显示正在加载收益数据');
     }
     await triplePrime;
     await tick(120);

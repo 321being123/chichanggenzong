@@ -4,6 +4,7 @@ const { tushareQuery, tsRows, tsDateStr } = require('./market');
 const crypto = require('crypto');
 const path = require('path');
 const { normalizeBondRating } = require('../domain/bondRating');
+const { parseStrictPositiveNumber, strictYmd } = require('./tushareFormat');
 
 const BOND_PREFIX = /^(110|111|113|118|123|127|128)\d{3}$/;
 
@@ -523,23 +524,27 @@ const UNIFIED_ANNOUNCEMENT_KEYWORDS = [...new Set([...REVISION_ANNOUNCEMENT_KEYW
  * 需求集合（转债正股 / 持仓 / 自选）已带各自优先来源，全市场 Tushare 日线只补这些证券之外的缺口。
  * 同证券同日只保留一行：需求集合优先，全市场行不覆盖既有来源。
  */
+function strictIsoDate(value) {
+  const ymd = strictYmd(value, { allowIsoTimestamp: true });
+  return ymd ? `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}` : null;
+}
+
 function mergeStockDailyRows(demandRows, marketRows, options = {}) {
   const byCode = new Map();
   let demandCount = 0;
   let marketSupplementCount = 0;
   let invalidCount = 0;
-  const expectedTradeDate = options && options.expectedTradeDate ? isoDate(options.expectedTradeDate) : null;
+  const expectedTradeDate = options && options.expectedTradeDate ? strictIsoDate(options.expectedTradeDate) : null;
   const codeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
   // 合并结果统一写成规范化的证券代码（大写、去空白）与规范交易日：后续按主档映射与落库都用同一写法（反馈 F-03）。
   const normalized = (row, code, date) => Object.assign({}, row, { ts_code: code, trade_date: date });
-  // 反馈 F-03（第二轮）：有效性校验必须先于来源优先级 —— 需求来源里日期错误（非目标交易日）或收盘价非正的坏行
-  // 不能占掉该证券的合并名额，否则会挤掉全市场来源的有效行情，最终落库 0 行。
+  // 反馈 F-03（第二/三轮）：严格校验先于来源优先级 —— 带后缀日期、布尔/数组价格等坏行不得占名额挤掉有效备源。
   const accept = (row, isDemand) => {
     const code = codeOf(row);
-    const date = code ? isoDate(row && row.trade_date) : null;
-    const close = finite(row && row.close);
+    const date = code ? strictIsoDate(row && row.trade_date) : null;
+    const close = parseStrictPositiveNumber(row && row.close);
     const wrongDate = expectedTradeDate && date !== expectedTradeDate;
-    if (!code || !date || wrongDate || close == null || close <= 0) {
+    if (!code || !date || wrongDate || close == null) {
       invalidCount += 1;
       return false;
     }

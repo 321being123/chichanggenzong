@@ -496,6 +496,9 @@ async function loadSelectionService(options = {}, extra = {}) {
     findRun: async () => ({ run_id: 1, quality_status: 'passed', business_status: passedBusiness(state), selected_count: 0, published_at: null }),
     saveInputGapQueue: async () => 1,
     readInputGapQueue: async () => null,
+    // 反馈 F-01（第三轮）：输入版本读取/锁定替身（本用例的事务桩不执行 beforeCommit 钩子）。
+    loadSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
+    lockSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
   });
   stub(path.join(__dirname, '..', 'db', 'transaction.js'), {
     withTransaction: async fn => fn({ query: async () => ({ rows: [] }) }),

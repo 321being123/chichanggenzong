@@ -234,6 +234,10 @@ async function getBondRedemptionOverview({ status = '', query = '', date = '', l
         (row.announcement_details && row.announcement_details.pending_parse === true)
         || (row.official_status === 'implementation' && (!row.last_trade_date || !row.last_conversion_date))
       ),
+      // 反馈 F-06（第三轮）：公告性质（提前强赎/到期兑付/赎回方式待确认）单独透出，
+      // 只有明确提前赎回（early）才能显示「已决定强赎」，不能拿 incomplete 一律当强赎。
+      call_kind: (row.announcement_details && row.announcement_details.call_kind)
+        || row.call_kind || null,
     })),
   };
 }

@@ -64,11 +64,16 @@
   function lifecycleMark(row, now) {
     if (!row) return '';
     var pendingDates = !row.last_trade_date || !row.last_conversion_date;
-    // 反馈 F-06（第二轮）：实施公告已存在但日期未解析时，真实视图状态可能是 incomplete / implementation，
-    // 名称旁也要给「实施公告待解析」，不能因为状态不是 announced 就漏掉。
+    // 反馈 F-06（第二/三轮）：实施公告待解析标记必须同时看公告性质——只有提前赎回显示强赎红标，
+    // 到期兑付与赎回方式待确认保持各自含义，不得误报「已决定强赎」。
     if (row.pending_parse === true && pendingDates
       && (row.call_status === 'announced' || row.call_status === 'incomplete'
         || row.official_status === 'implementation' || row.official_status === 'exercise')) {
+      var kind = row.call_kind || (row.announcement_details && row.announcement_details.call_kind)
+        || (row.decision_details && row.decision_details.call_kind) || null;
+      if (kind === 'maturity') return mark('bond-lifecycle-mark-maturity', '已公告到期兑付（实施公告待解析）');
+      if (kind === 'unconfirmed') return mark('bond-lifecycle-mark-maturity', '赎回方式待确认（实施公告待解析）');
+      if (kind === 'early') return mark('bond-lifecycle-mark-call', '已决定强赎（实施公告待解析）');
       return mark('bond-lifecycle-mark-call', '实施公告待解析（停止交易/转股日期待解析）');
     }
     if (row.call_status === 'announced' && row.official_status === 'exercise' && !row.last_trade_date && !row.last_conversion_date) {

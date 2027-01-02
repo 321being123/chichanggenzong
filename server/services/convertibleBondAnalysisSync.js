@@ -903,12 +903,13 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
         const explainedBase = Math.max(rosterCount - suspendedMissing, 0);
         const gapRatio = coverage
           ? (explainedBase > 0 ? unexplained / explainedBase : (unexplained > 0 ? 1 : 0)) : null;
-        const complete = isStockDailyCollectionComplete({
+        // 覆盖查询失败/未执行时无法证明全市场齐全：fail-closed 判为未完成，不能用输入长度冒充落库与覆盖。
+        const complete = Boolean(coverage) && isStockDailyCollectionComplete({
           rosterCount,
           suspendedMissingCount: suspendedMissing,
           unexplainedMissingCount: unexplained,
-          persistedCount: persistedCount || stockDailyRows.length,
-        }) && (coverage ? true : (marketStockDailyRows.length > 0 || stockDailyRows.length > 0));
+          persistedCount,
+        });
         stockDailyAudit = {
           persistedCount, rosterCount,
           coverageBarCount: coverage ? Number(coverage.barCount || 0) : null,

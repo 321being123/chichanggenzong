@@ -404,6 +404,9 @@ async function test(name, fn) {
       loadCandidatePbPercentiles: async () => [],
       loadCandidateLatestCloses: async () => [],
       loadCandidateLatestMarketCaps: async () => [],
+      // 反馈 F-01（第三轮）：输入版本读取替身，本用例禁止触达数据库。
+      loadSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
+      lockSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
     };
     for (const [k, fn] of Object.entries(stubRepo)) {
       origMethods[k] = repo[k];

@@ -66,6 +66,10 @@ async function main() {
     for (const day of [PREV, TARGET]) {
       await pool.query(`INSERT INTO market.trade_calendar(exchange,trade_date,is_open) VALUES('SSE',$1::date,true)`, [day]);
     }
+    // 市场指数估值：让质量门控可入（否则季度只能得到 market_pb_missing，无法验证「通过时确实会发布」）。
+    await pool.query(
+      `INSERT INTO market.index_valuation_history(index_code,valuation_method,trade_date,close,pe_ttm,pb,source_code)
+       VALUES('000985','market_cap_weighted',$1::date,6000,15,1.5,'lixinger_official') ON CONFLICT DO NOTHING`, [TARGET]);
     const codes = ['990001.SH', '990002.SH', '990003.SH', '990004.SH'];
     const ids = [];
     for (let i = 0; i < codes.length; i += 1) ids.push(await insertStock(pool, codes[i], `门控夹具${i + 1}`));
@@ -313,6 +317,121 @@ async function main() {
       armed = null;
       const recovered = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
       ok(recovered.status !== 'not_ready', '数据恢复完整后实时筛选应能正常计算（不再返回 not_ready）');
+
+      // ---------- 第三轮 F-01：最后一次复核之后、提交等待期间的并发撤回也必须拦截 ----------
+      // 用第二连接对正式发布表取 SHARE 表锁，让发布写入真实等待；等待期间另一事务撤回分区并删行情提交。
+      const breakerPid = Number((await breaker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+      const breakInOpenTx = async () => {
+        await breaker.query(
+          `UPDATE ops.dataset_partitions SET status='partial_published', row_count=2,
+             diagnostics = diagnostics || '{"quality_status":"partial"}'::jsonb
+           WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [TARGET]);
+        await breaker.query('DELETE FROM market.daily_bars WHERE trade_date=$1::date AND instrument_id = ANY($2::bigint[])',
+          [TARGET, [ids[2], ids[3]]]);
+      };
+      const waitBlockedByBreaker = async () => {
+        for (let i = 0; i < 100; i += 1) {
+          const { rows } = await pool.query(
+            `SELECT COUNT(*)::int AS c FROM pg_stat_activity
+              WHERE $1 = ANY(pg_blocking_pids(pid)) AND pid <> pg_backend_pid()`, [breakerPid]);
+          if (Number(rows[0].c) > 0) return true;
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+        return false;
+      };
+      for (const periodType of ['quarter', 'day', 'week']) {
+        for (const [label, strategyCode] of quarterlyPlans) {
+          await resetReady();
+          const runsBefore = await countRuns();
+          const pubsBefore = await countPubs();
+          await breaker.query('BEGIN');
+          await breaker.query('LOCK TABLE analytics.stock_selection_publications IN SHARE MODE');
+          const pending = periodType === 'quarter'
+            ? service.runQuarterly({ market: 'CN', quarter: '2026Q3', strategyCode })
+            : (periodType === 'day'
+              ? service.runPeriodic({ market: 'CN', periodType: 'day', targetDate: TARGET, strategyCode })
+              : service.runPeriodic({ market: 'CN', periodType: 'week', periodKey: 'W:2026-09-28', strategyCode }));
+          const blocked = await waitBlockedByBreaker();
+          ok(blocked, `${label} ${periodType}：正式发布写入必须真实等待到发布表锁`);
+          await breakInOpenTx();
+          await breaker.query('COMMIT');
+          const res = await pending;
+          eq(res.status, 'not_ready', `${label} ${periodType}：提交等待期间被撤回必须判未就绪`);
+          eq(res.published, false, `${label} ${periodType}：提交等待期间被撤回不得发布`);
+          eq(await countRuns(), runsBefore, `${label} ${periodType}：不得留下新季度/日批次`);
+          eq(await countPubs(), pubsBefore, `${label} ${periodType}：正式发布表不得新增记录`);
+        }
+      }
+
+      // ---------- 第三轮 F-01：计算过程中行情被撤回又恢复，仍必须按版本变化作废本次结果 ----------
+      const origLoadUniverse = repo.loadUniverse;
+      let beforeLoadUniverse = null;
+      let afterLoadUniverse = null;
+      repo.loadUniverse = async (...args) => {
+        if (beforeLoadUniverse) { const fn = beforeLoadUniverse; beforeLoadUniverse = null; await fn(); }
+        const rows = await origLoadUniverse.apply(repo, args);
+        if (afterLoadUniverse) { const fn = afterLoadUniverse; afterLoadUniverse = null; await fn(); }
+        return rows;
+      };
+      try {
+        for (const periodType of ['quarter', 'day', 'week']) {
+          for (const [label, strategyCode] of quarterlyPlans) {
+            await resetReady();
+            const runsBefore = await countRuns();
+            const pubsBefore = await countPubs();
+            beforeLoadUniverse = breakData;
+            afterLoadUniverse = resetReady;
+            const res = periodType === 'quarter'
+              ? await service.runQuarterly({ market: 'CN', quarter: '2026Q3', strategyCode })
+              : (periodType === 'day'
+                ? await service.runPeriodic({ market: 'CN', periodType: 'day', targetDate: TARGET, strategyCode })
+                : await service.runPeriodic({ market: 'CN', periodType: 'week', periodKey: 'W:2026-09-28', strategyCode }));
+            eq(res.status, 'not_ready', `${label} ${periodType}：计算中撤回又恢复也必须作废本次结果`);
+            eq(res.published, false, `${label} ${periodType}：不得带着旧版本输入发布`);
+            eq(await countRuns(), runsBefore, `${label} ${periodType}：不得留下批次`);
+            eq(await countPubs(), pubsBefore, `${label} ${periodType}：发布表不得变化`);
+          }
+        }
+
+        // 两个并发实时请求共享一次计算；计算中撤回又恢复时，发起者与等待者都必须收到未就绪，且不写缓存。
+        await resetReady();
+        service.resetScreenStateForTests();
+        beforeLoadUniverse = breakData;
+        afterLoadUniverse = resetReady;
+        const [rtA, rtB] = await Promise.all([
+          service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET }),
+          service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET }),
+        ]);
+        eq(rtA.status, 'not_ready', '并发实时发起者必须收到未就绪');
+        eq(rtB.status, 'not_ready', '并发实时等待者必须同样收到未就绪');
+        eq(rtA.portfolio.members.length + rtB.portfolio.members.length, 0, '失效结果不得返回任何组合成员');
+        ok(rtA.cache.cacheable === false && rtB.cache.cacheable === false, '失效结果不得标记可缓存');
+        const afterRecovery = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+        ok(afterRecovery.status !== 'not_ready', '恢复并重新请求后实时筛选应正常计算（不命中旧缓存）');
+      } finally {
+        repo.loadUniverse = origLoadUniverse;
+        beforeLoadUniverse = null;
+        afterLoadUniverse = null;
+      }
+
+      // ---------- 第三轮 F-02：覆盖查询超时/失败时数量是未知，不得显示 0 只或误报缺行情 ----------
+      await resetReady();
+      service.resetScreenStateForTests();
+      const origCoverage = repo.loadCnDailyCoverage;
+      repo.loadCnDailyCoverage = async () => { throw new Error('statement timeout'); };
+      try {
+        const unavailable = await readiness.assessPeriodReadiness({ market: 'CN', periodType: 'day', asOfDate: TARGET });
+        eq(unavailable.ready, false, '覆盖查询失败必须判未就绪');
+        ok(unavailable.missingDomains.includes('cn_coverage_unavailable'), '必须给出 cn_coverage_unavailable 缺失域');
+        ok(!unavailable.missingDomains.includes('cn_daily_bars'), '覆盖查询失败不得冒充已证实缺行情');
+        const blockedScreen = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+        eq(blockedScreen.status, 'not_ready', '覆盖查询失败时实时筛选必须未就绪');
+        eq(blockedScreen.summary.rosterCount, null, '数量未知时原始股票数必须为 null 而不是 0');
+        eq(blockedScreen.summary.coverageKnown, false, '必须标明覆盖数量未知');
+        ok(blockedScreen.missingDomains.includes('cn_coverage_unavailable'), '响应必须带回真实缺失域');
+      } finally {
+        repo.loadCnDailyCoverage = origCoverage;
+      }
     } finally {
       armed = null;
       readiness.assessPeriodReadiness = realAssess;

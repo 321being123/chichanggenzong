@@ -17,7 +17,7 @@ const requestTiming = require('./requestTiming');
 const { runWithWatermarkFence } = require('../application/stockSelection/watermarkFence');
 const facts = require('../domain/stockSelectionFacts');
 const cacheMod = require('../application/stockSelection/realtimeCache');
-const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, quarterlyNotReadyResponse, assertFormalIntegrity, screenLoadBlocked, quarterlyNotReadyFromError, periodicNotReadyFromError } = require('../application/stockSelection/integrityGate');
+const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, quarterlyNotReadyResponse, assertFormalIntegrity, screenLoadBlocked, quarterlyNotReadyFromError, periodicNotReadyFromError, readSelectionInputVersion, inputChangedReadiness, validateSelectionInputVersion, portfolioSummaryOf } = require('../application/stockSelection/integrityGate');
 const { createSimulationAndSettingsService } = require('../application/stockSelection/simulationAndSettingsService');
 const { createInputAuditService } = require('../application/stockSelection/inputAuditService');
 
@@ -1375,11 +1375,14 @@ async function computeAndPersist(input, options = {}) {
     error.status = 400;
     throw error;
   }
+  const guard = { guarded: !isShadow && ['quarterly', 'daily', 'weekly'].includes(runKind), market: normalizeMarket(input.market), asOfDate: String(input.asOfDate || ''), periodType: input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day' };
+  let inputGuardToken = null;
+  const beforeCommit = guard.guarded ? (tx) => validateSelectionInputVersion({
+    market: guard.market, asOfDate: guard.asOfDate, periodType: guard.periodType, expectedToken: inputGuardToken, tx,
+  }) : undefined;
   return withTransaction(async tx => {
-    const market = normalizeMarket(input.market);
-    const asOfDate = String(input.asOfDate || '');
-    // 反馈 F-01：正式批次的完整性门控贯穿计算前、计算后与移动发布指针前，数据被并发撤回/改写即回滚。
-    const guard = { guarded: !isShadow && ['quarterly', 'daily', 'weekly'].includes(runKind), market, asOfDate, periodType: input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day' };
+    const { market, asOfDate } = guard;
+    if (guard.guarded) inputGuardToken = (await readSelectionInputVersion({ market }, tx)).token;
     await assertFormalIntegrity(guard);
     const resolved = resolveSelectionParams(input);
     const strategyVersion = input.strategyVersion || (resolved.isV2 ? 'v2' : STRATEGY_VERSION);
@@ -1675,7 +1678,7 @@ async function computeAndPersist(input, options = {}) {
     }
     const run = await repo.findRun(runId, tx);
     return { runId, reused: false, run, computed, publish, periodType, periodKey, isShadow, datasetPublication };
-  }, options).then(async result => {
+  }, Object.assign({}, options, beforeCommit ? { beforeCommit } : {})).then(async result => {
     // 提交成功后补"可见确认"时刻：事务内 now() 不能冒称对外可见时间（方案 27.7）。
     // 确认失败不能再被静默吞掉：events.visible_at IS NULL 即持久待补证据，调用方必须能看到。
     if (result.publish && result.publish.eventId) {
@@ -2723,6 +2726,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
     throw error;
   }
   const resolvedStrategy = normalizeStrategyCode(strategyCode);
+  const inputVersion = await readSelectionInputVersion({ market: normalizedMarket });
   const watermark = await requestTiming.measure('screen_watermark', () => repo.loadSelectionPartitionWatermark({
     market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
   }));
@@ -2732,6 +2736,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   if (integrity.ready !== true) return screenLoadBlocked({ readiness: integrity });
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey, normalizedMarket);
+  // 缓存命中前已过完整性门控与水位键；输入版本只随条目留证，避免无关日期写入误伤历史日期缓存。
   if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
   if (screenInflight.has(cacheKey)) {
     const shared = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
@@ -2828,6 +2833,8 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
       // 反馈 F-01（第二轮）：实时结果返回前按最新已提交数据复核输入有效性，不通过既不返回也不写缓存。
       const integrityAfter = await requestTiming.measure('screen_integrity_recheck', () => assessSelectionIntegrity({ market: normalizedMarket, asOfDate: date, periodType: 'day' }));
       if (integrityAfter.ready !== true) return { notReady: true, readiness: integrityAfter };
+      const versionAfterCompute = await readSelectionInputVersion({ market: normalizedMarket });
+      if (versionAfterCompute.token !== inputVersion.token) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
       // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
       let watermarkAfter = null;
@@ -2839,6 +2846,8 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
       } catch (_) {
         watermarkError = 'SCREEN_WATERMARK_RECHECK_FAILED';
       }
+      const versionFinal = await readSelectionInputVersion({ market: normalizedMarket });
+      if (versionFinal.token !== inputVersion.token) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
       const cacheable = !watermarkError && watermarkAfter === watermark;
       if (process.env.DEBUG_SCREEN_WATERMARK === '1') {
         console.error('DEBUG service watermark', JSON.stringify({ watermark, watermarkAfter, watermarkError, cacheable }));
@@ -2858,6 +2867,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         computedAt: computedAtIso,
         cacheKey,
         cacheable,
+        inputVersion: inputVersion.token,
         watermarkError,
         incremental: usedIncremental,
         changedCount: incrementalChangedCount,
@@ -2898,25 +2908,6 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   };
 }
 
-function portfolioSummaryOf(portfolio) {
-  return {
-    members: (portfolio && portfolio.members) || [],
-    selectedCount: portfolio && portfolio.members ? portfolio.members.length : 0,
-    slots: portfolio && portfolio.slots !== undefined ? portfolio.slots : null,
-    positionRatio: portfolio && portfolio.positionRatio !== undefined ? portfolio.positionRatio : null,
-    industryLimitRatio: portfolio && portfolio.industryLimitRatio !== undefined ? portfolio.industryLimitRatio : null,
-    industryBreakdown: (portfolio && portfolio.industryBreakdown) || [],
-    equityWeightInMarketBudget: portfolio && portfolio.equityWeightInMarketBudget !== undefined
-      ? portfolio.equityWeightInMarketBudget : null,
-    cashWeightInMarketBudget: portfolio && portfolio.cashWeightInMarketBudget !== undefined
-      ? portfolio.cashWeightInMarketBudget : null,
-    unfilledSlots: portfolio && portfolio.unfilledSlots !== undefined ? portfolio.unfilledSlots : null,
-    excludedCount: portfolio && portfolio.excludedCount !== undefined ? portfolio.excludedCount : 0,
-    skipped: (portfolio && portfolio.skipped) || [],
-    watchlist: (portfolio && portfolio.watchlist) || [],
-    weightBasis: portfolio && portfolio.weightBasis ? portfolio.weightBasis : null,
-  };
-}
 
 /**
  * 实时组合席位补全（P1-1）：组合成员必须与旧版 getPortfolio 展示字段一致，

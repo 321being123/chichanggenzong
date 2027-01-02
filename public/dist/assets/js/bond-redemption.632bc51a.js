@@ -36,6 +36,13 @@ function bondRedemptionPendingImplementationParse(row) {
   if (!flagged) return false;
   return !row.last_trade_date || !row.last_conversion_date;
 }
+// 反馈 F-06（第三轮）：公告性质单独判断——提前强赎(early)/到期兑付(maturity)/赎回方式待确认(unconfirmed)。
+function bondRedemptionCallKind(row) {
+  if (!row) return null;
+  var details = row.announcement_details || row.decision_details || null;
+  if (details && details.call_kind) return String(details.call_kind);
+  return row.call_kind ? String(row.call_kind) : null;
+}
 function bondRedemptionIsDecidedPendingDates(row) {
   return Boolean(
     row
@@ -48,11 +55,26 @@ function bondRedemptionIsDecidedPendingDates(row) {
 function bondRedemptionStatus(value, row) {
   var labels = { announced: '已公告强赎', maturity_redeem: '已公告到期兑付', redemption_unconfirmed: '赎回方式待确认', met_pending: '已满足待确认', near: '接近触发', maturity_near: '临近到期', tracking: '跟踪中', waived: '不提前赎回', completed: '已完成', inactive: '已失效', not_active: '暂不适用', incomplete: '数据不完整' };
   var cls = String(value || 'incomplete').replace(/[^a-z_]/g, '');
-  var label = value === 'announced' && bondRedemptionIsDecidedPendingDates(row) ? '已决定强赎' : (labels[value] || '数据不完整');
-  // 反馈 F-06（第二轮）：真实视图里实施公告解析未完成时 business_status 是 incomplete，
-  // 不能只显示「数据不完整」而不提示待解析。
-  if (bondRedemptionPendingImplementationParse(row) && (value === 'announced' || value === 'implementation' || value === 'incomplete')) {
-    label = (value === 'incomplete' ? '已决定强赎' : label) + ' · 实施公告待解析';
+  var kind = bondRedemptionCallKind(row);
+  var pendingParse = bondRedemptionPendingImplementationParse(row);
+  var label;
+  if (value === 'maturity_redeem') label = '已公告到期兑付';
+  else if (value === 'redemption_unconfirmed') label = '赎回方式待确认';
+  else if (value === 'incomplete' || value === 'implementation') {
+    // 公告性质与解析进度分别判断：只有提前赎回才能显示「已决定强赎」，到期兑付/待确认保持各自中性名称。
+    if (kind === 'maturity') label = '已公告到期兑付';
+    else if (kind === 'unconfirmed') label = '赎回方式待确认';
+    else if (kind === 'early') label = '已决定强赎';
+    else label = labels[value] || '数据不完整';
+  } else if (value === 'announced') {
+    if (kind === 'maturity') label = '已公告到期兑付';
+    else if (kind === 'unconfirmed') label = '赎回方式待确认';
+    else label = bondRedemptionIsDecidedPendingDates(row) ? '已决定强赎' : labels[value];
+  } else {
+    label = labels[value] || '数据不完整';
+  }
+  if (pendingParse && ['announced', 'implementation', 'incomplete', 'maturity_redeem', 'redemption_unconfirmed'].indexOf(value) >= 0) {
+    label = label + ' · 实施公告待解析';
   }
   var missing = row && row.diagnostics && Array.isArray(row.diagnostics.missing_dates) ? row.diagnostics.missing_dates : [];
   var warning = missing.length
@@ -81,7 +103,8 @@ function bondRedemptionCell(row, key) {
       // 反馈 F-06（第二轮）：名称旁的待解析标记必须拿到 pending_parse，否则 incomplete 状态下不出标记。
       pending_parse: row.pending_parse === true
         || (row.decision_details && row.decision_details.pending_parse === true)
-        || (row.announcement_details && row.announcement_details.pending_parse === true)
+        || (row.announcement_details && row.announcement_details.pending_parse === true),
+      call_kind: bondRedemptionCallKind(row)
     }) : '';
     return '<span class="bond-redemption-link" data-act="bondRedemptionJump" data-arg1="' + escapeHtml(row.ts_code || row.security_code) + '">' + escapeHtml(bondRedemptionText(row[key])) + '</span>' + lifecycle;
   }

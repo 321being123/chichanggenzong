@@ -248,6 +248,42 @@ async function loadUniverseRoster({ market, asOfDate }, tx) {
  * 把「当日应有股票集合」「有当日行情」「有估值无行情」「上一正常交易日」「停牌豁免」放在同一次只读查询，
  * 供选股就绪检查识别「几百条行情也能发布通过」的严重缺口。停牌（suspend_type='S'）单独计数，不算缺失。
  */
+/**
+ * 选股输入版本（反馈 F-01 / 迁移 266）：读取某市场的输入版本快照。
+ * 由触发器在 daily_bars / daily_valuations / stock_suspend_calendar / dataset_partitions 写入时递增。
+ * scopes 固定含本市场与 ALL，用于识别无法归属市场的变化。
+ */
+function selectionInputScopes(market) {
+  const normalized = String(market || '').toUpperCase();
+  return [...new Set([normalized, 'ALL'].filter(Boolean))];
+}
+
+function selectionVersionTokenOf(rows) {
+  const values = {};
+  for (const row of rows || []) values[String(row.scope)] = String(row.version);
+  const token = Object.keys(values).sort().map(scope => `${scope}:${values[scope]}`).join('|');
+  return { values, token };
+}
+
+async function loadSelectionInputVersions({ market, scopes = null } = {}, tx) {
+  const list = Array.isArray(scopes) && scopes.length ? [...new Set(scopes.map(String))] : selectionInputScopes(market);
+  const exec = executorOf(tx);
+  const { rows } = await exec(
+    'SELECT scope, version FROM ops.selection_input_versions WHERE scope = ANY($1::text[]) ORDER BY scope',
+    [list]);
+  return selectionVersionTokenOf(rows);
+}
+
+/** 与 loadSelectionInputVersions 相同，但以 FOR SHARE 锁定版本行直到事务提交（阻止并发写入方提交新版本）。 */
+async function lockSelectionInputVersions({ market, scopes = null } = {}, tx) {
+  const list = Array.isArray(scopes) && scopes.length ? [...new Set(scopes.map(String))] : selectionInputScopes(market);
+  const exec = executorOf(tx);
+  const { rows } = await exec(
+    'SELECT scope, version FROM ops.selection_input_versions WHERE scope = ANY($1::text[]) ORDER BY scope FOR SHARE',
+    [list]);
+  return selectionVersionTokenOf(rows);
+}
+
 async function loadCnDailyCoverage({ asOfDate }, tx) {
   const empty = {
     rosterCount: 0, barCount: 0, missingBarCount: 0, suspendedMissingCount: 0,
@@ -1677,6 +1713,8 @@ module.exports = {
   findUniverseArtifact,
   insertUniverseArtifact,
   loadUniverseRoster,
+  loadSelectionInputVersions,
+  lockSelectionInputVersions,
   loadCnDailyCoverage,
   loadTtmInputs,
   loadOpenPrices,

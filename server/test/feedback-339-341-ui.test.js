@@ -274,3 +274,60 @@ test('F-07（第二轮）支持触摸的电脑使用鼠标点击时，一次点�
   btn.dispatchEvent(mouseEvent);
   assert.deepEqual(calls, [['exclude', 'instrument']], '明确鼠标输入的混合设备必须一次点击即执行排除，不需要点击两次');
 });
+
+test('F-06（第三轮）公告性质与解析进度分开：只有提前赎回才显示「已决定强赎」，到期兑付与待确认不误报', () => {
+  const marks = fs.readFileSync(path.join(ROOT, 'public', 'shared', 'bond-marks.js'), 'utf8');
+  const redemption = fs.readFileSync(path.join(ROOT, 'public', 'js', 'bond-redemption.js'), 'utf8');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
+  const context = {
+    window: dom.window, self: dom.window, document: dom.window.document,
+    escapeHtml: (s) => String(s == null ? '' : s),
+    CoreDate: { todayInZone: () => '2027-01-02', normalizeBusinessDate: (v) => v },
+  };
+  vm.createContext(context);
+  vm.runInContext(marks, context);
+  context.bondLifecycleMark = dom.window.bondLifecycleMark;
+  vm.runInContext(redemption, context);
+  const dateCases = [
+    { last_trade_date: '2026-12-25', last_conversion_date: null },
+    { last_trade_date: null, last_conversion_date: '2026-12-30' },
+    { last_trade_date: null, last_conversion_date: null },
+  ];
+  for (const dates of dateCases) {
+    const early = {
+      business_status: 'incomplete', official_status: 'implementation', pending_parse: true,
+      announcement_details: { call_kind: 'early' }, ...dates,
+    };
+    const earlyStatus = context.bondRedemptionStatus('incomplete', early);
+    assert.ok(/已决定强赎/.test(earlyStatus) && /实施公告待解析/.test(earlyStatus), '提前强赎未解析完整时必须显示已决定强赎 + 待解析');
+    const earlyName = context.bondRedemptionCell(early, 'bond_name');
+    assert.ok(/已决定强赎/.test(earlyName) && /实施公告待解析/.test(earlyName), '提前强赎名称旁也显示已决定强赎待解析');
+
+    const maturity = {
+      business_status: 'incomplete', official_status: 'implementation', pending_parse: true,
+      announcement_details: { call_kind: 'maturity' }, ...dates,
+    };
+    const maturityStatus = context.bondRedemptionStatus('incomplete', maturity);
+    assert.ok(!/已决定强赎/.test(maturityStatus), '正常到期兑付不得显示已决定强赎');
+    assert.ok(/到期兑付/.test(maturityStatus) && /实施公告待解析/.test(maturityStatus), '到期兑付必须显示自身性质 + 待解析');
+    const maturityName = context.bondRedemptionCell(maturity, 'bond_name');
+    assert.ok(!/已决定强赎/.test(maturityName), '到期兑付名称旁不得误报已决定强赎');
+    assert.ok(/到期兑付/.test(maturityName), '到期兑付名称旁必须保留到期兑付提示');
+
+    const unconfirmed = {
+      business_status: 'incomplete', official_status: 'implementation', pending_parse: true,
+      announcement_details: { call_kind: 'unconfirmed' }, ...dates,
+    };
+    const unconfirmedStatus = context.bondRedemptionStatus('incomplete', unconfirmed);
+    assert.ok(!/已决定强赎/.test(unconfirmedStatus), '赎回方式未确认不得显示已决定强赎');
+    assert.ok(/赎回方式待确认/.test(unconfirmedStatus) && /实施公告待解析/.test(unconfirmedStatus), '未确认必须显示赎回方式待确认 + 待解析');
+    const unconfirmedName = context.bondRedemptionCell(unconfirmed, 'bond_name');
+    assert.ok(!/已决定强赎/.test(unconfirmedName), '未确认名称旁不得误报已决定强赎');
+    assert.ok(/赎回方式待确认/.test(unconfirmedName), '未确认名称旁必须显示赎回方式待确认');
+  }
+  // 日期齐全后的终态保持各自名称。
+  const maturityDone = { business_status: 'maturity_redeem', official_status: 'implementation', announcement_details: { call_kind: 'maturity' }, last_trade_date: '2026-12-25', last_conversion_date: '2026-12-30' };
+  assert.ok(/已公告到期兑付/.test(context.bondRedemptionStatus('maturity_redeem', maturityDone)), '到期兑付完成态必须是已公告到期兑付');
+  const unconfirmedDone = { business_status: 'redemption_unconfirmed', official_status: 'implementation', announcement_details: { call_kind: 'unconfirmed' }, last_trade_date: '2026-12-25', last_conversion_date: '2026-12-30' };
+  assert.ok(/赎回方式待确认/.test(context.bondRedemptionStatus('redemption_unconfirmed', unconfirmedDone)), '未确认完成态必须是赎回方式待确认');
+});

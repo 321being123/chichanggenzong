@@ -284,6 +284,29 @@ async function lockSelectionInputVersions({ market, scopes = null } = {}, tx) {
   return selectionVersionTokenOf(rows);
 }
 
+/**
+ * 目标日（含历史窗口）的按日输入版本（反馈 F-01 / 迁移 267）：
+ * 聚合 scope ∈ {市场, ALL} 且 trade_date <= 目标日 的版本行数与版本总和。
+ * 目标日及其更早交易的任何行情/估值/停牌/分区写入都会改变 token；更晚日期的写入不影响。
+ */
+async function loadSelectionInputDateVersions({ market, asOfDate, scopes = null } = {}, tx) {
+  const list = Array.isArray(scopes) && scopes.length ? [...new Set(scopes.map(String))] : selectionInputScopes(market);
+  const exec = executorOf(tx);
+  const { rows } = await exec(
+    `SELECT COUNT(*)::int AS row_count, COALESCE(SUM(version), 0)::bigint AS total_version
+       FROM ops.selection_input_date_versions
+      WHERE scope = ANY($1::text[]) AND trade_date <= $2::date`,
+    [list, String(asOfDate)]);
+  const row = rows[0] || {};
+  const rowCount = Number(row.row_count || 0);
+  const totalVersion = String(row.total_version || '0');
+  return {
+    token: `${list.slice().sort().join(',')}|${rowCount}|${totalVersion}`,
+    rowCount,
+    totalVersion,
+  };
+}
+
 async function loadCnDailyCoverage({ asOfDate }, tx) {
   const empty = {
     rosterCount: 0, barCount: 0, missingBarCount: 0, suspendedMissingCount: 0,
@@ -1715,6 +1738,7 @@ module.exports = {
   loadUniverseRoster,
   loadSelectionInputVersions,
   lockSelectionInputVersions,
+  loadSelectionInputDateVersions,
   loadCnDailyCoverage,
   loadTtmInputs,
   loadOpenPrices,

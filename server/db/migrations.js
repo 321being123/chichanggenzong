@@ -308,6 +308,7 @@ const MIGRATIONS = [
   { version: '264_stock_daily_pb_picked_covering_index', up: () => require('./migrations/era32StockDailyPbPickedIndex').migration264StockDailyPbPickedCoveringIndex(pool) },
   { version: '265_perf_revision_and_nav_replay_meta', up: () => require('./migrations/era33PerfRevisionAndNavReplay').migration265PerfRevisionAndNavReplayMeta(pool) },
   { version: '266_selection_input_version_guard', up: () => require('./migrations/era34SelectionInputVersion').migration266SelectionInputVersion(pool) },
+  { version: '267_selection_input_date_version', up: () => require('./migrations/era35SelectionInputDateVersion').migration267SelectionInputDateVersion(pool) },
 ];
 
 async function ensureMigrationsTable() {

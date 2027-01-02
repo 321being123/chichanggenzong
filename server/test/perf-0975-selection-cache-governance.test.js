@@ -89,7 +89,14 @@ async function testOversizedWriteRejectedAndSurfaced() {
     const origLatestRun = repo.loadLatestRun;
     const origStrategyByCode = repo.findStrategyByCode;
     const origPrevEnv = process.env.SCREEN_PREWARM_ENABLED;
+    // 纯测试不连库（PGPORT=1）：输入版本读取与锁定按无变化 mock 掉，避免触达数据库。
+    const origVersionGet = repo.loadSelectionInputVersions;
+    const origVersionLock = repo.lockSelectionInputVersions;
+    const origDateVersion = repo.loadSelectionInputDateVersions;
     try {
+      repo.loadSelectionInputVersions = async () => ({ token: 'pure-version', values: {} });
+      repo.lockSelectionInputVersions = async () => ({ token: 'pure-version', values: {} });
+      repo.loadSelectionInputDateVersions = async () => ({ token: 'pure-date-version', rowCount: 0, totalVersion: '0' });
       repo.loadSelectionPartitionWatermark = async () => 'wm-prewarm-reject';
       repo.loadMarketValuation = async () => ({ pb: 1.5, pe: 12, benchmark_code: '000300.SH', trade_date: '2026-12-04' });
       repo.findUniverseArtifact = async () => null;
@@ -131,6 +138,9 @@ async function testOversizedWriteRejectedAndSurfaced() {
       if (origLatestOverview) repo.loadLatestMarketValuation = origLatestOverview;
       if (origLatestRun) repo.loadLatestRun = origLatestRun;
       if (origStrategyByCode) repo.findStrategyByCode = origStrategyByCode;
+      repo.loadSelectionInputVersions = origVersionGet;
+      repo.lockSelectionInputVersions = origVersionLock;
+      repo.loadSelectionInputDateVersions = origDateVersion;
       if (origPrevEnv === undefined) delete process.env.SCREEN_PREWARM_ENABLED;
       else process.env.SCREEN_PREWARM_ENABLED = origPrevEnv;
     }
@@ -154,7 +164,11 @@ async function testIncrementalFlagDefaultOffWithWatermarkRecheck() {
     findUniverseArtifact: repo.findUniverseArtifact,
     loadUniverseRoster: repo.loadUniverseRoster,
     loadUniverse: repo.loadUniverse,
+    loadSelectionInputVersions: repo.loadSelectionInputVersions,
+    loadSelectionInputDateVersions: repo.loadSelectionInputDateVersions,
   };
+  repo.loadSelectionInputVersions = async () => ({ token: 'pure-version', values: {} });
+  repo.loadSelectionInputDateVersions = async () => ({ token: 'pure-date-version', rowCount: 0, totalVersion: '0' });
   delete process.env.SCREEN_INCREMENTAL_ENABLED;
   realtimeCache.clearUnifiedScreenCache();
 
@@ -368,11 +382,21 @@ async function testFrontendTimezoneDataGapRaceAndApiSignal() {
 }
 
 async function main() {
-  await testMarketNamespaceIsolation();
-  await testOversizedWriteRejectedAndSurfaced();
-  await testIncrementalFlagDefaultOffWithWatermarkRecheck();
-  await testHkSyncRevisionBumpOnlyOnActualRowCount();
-  await testFrontendTimezoneDataGapRaceAndApiSignal();
+  // 纯测试不连库（PGPORT=1）：数据完整性门控在本文件按就绪处理；门控与覆盖口径由独立库回归验证。
+  const readinessSvc = require('../services/stockSelectionReadiness');
+  const origAssess = readinessSvc.assessPeriodReadiness;
+  readinessSvc.assessPeriodReadiness = async () => ({
+    ready: true, readinessStatus: 'ready', waitReason: null, missingDatasets: [], missingDomains: [], evidence: {},
+  });
+  try {
+    await testMarketNamespaceIsolation();
+    await testOversizedWriteRejectedAndSurfaced();
+    await testIncrementalFlagDefaultOffWithWatermarkRecheck();
+    await testHkSyncRevisionBumpOnlyOnActualRowCount();
+    await testFrontendTimezoneDataGapRaceAndApiSignal();
+  } finally {
+    readinessSvc.assessPeriodReadiness = origAssess;
+  }
   console.log('OK perf-0975-selection-cache-governance.test.js (all assertions passed)');
 }
 

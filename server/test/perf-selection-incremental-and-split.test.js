@@ -138,7 +138,12 @@ async function testF06RealLoadScreenIncrementalPath() {
     loadMarketValuation: repo.loadMarketValuation,
     findUniverseArtifact: repo.findUniverseArtifact,
     loadUniverse: repo.loadUniverse,
+    loadSelectionInputVersions: repo.loadSelectionInputVersions,
+    loadSelectionInputDateVersions: repo.loadSelectionInputDateVersions,
   };
+  // 纯测试不连库（PGPORT=1）：输入版本读取按无变化 mock 掉，避免触达数据库。
+  repo.loadSelectionInputVersions = async () => ({ token: 'pure-version', values: {} });
+  repo.loadSelectionInputDateVersions = async () => ({ token: 'pure-date-version', rowCount: 0, totalVersion: '0' });
   const origIncrementalEnv = process.env.SCREEN_INCREMENTAL_ENABLED;
   process.env.SCREEN_INCREMENTAL_ENABLED = '1';
   realtimeCache.clearUnifiedScreenCache();
@@ -234,6 +239,8 @@ async function testF06RealLoadScreenIncrementalPath() {
     repo.loadMarketValuation = orig.loadMarketValuation;
     repo.findUniverseArtifact = orig.findUniverseArtifact;
     repo.loadUniverse = orig.loadUniverse;
+    repo.loadSelectionInputVersions = orig.loadSelectionInputVersions;
+    repo.loadSelectionInputDateVersions = orig.loadSelectionInputDateVersions;
     if (origIncrementalEnv === undefined) delete process.env.SCREEN_INCREMENTAL_ENABLED;
     else process.env.SCREEN_INCREMENTAL_ENABLED = origIncrementalEnv;
     realtimeCache.clearUnifiedScreenCache();
@@ -241,9 +248,19 @@ async function testF06RealLoadScreenIncrementalPath() {
 }
 
 async function main() {
-  await testSelectionCacheAndIncrementalMerge();
-  await testDomainSplitsEquivalence();
-  await testF06RealLoadScreenIncrementalPath();
+  // 纯测试不连库（PGPORT=1）：数据完整性门控在本文件按就绪处理；门控与覆盖口径由独立库回归验证。
+  const readinessSvc = require('../services/stockSelectionReadiness');
+  const origAssess = readinessSvc.assessPeriodReadiness;
+  readinessSvc.assessPeriodReadiness = async () => ({
+    ready: true, readinessStatus: 'ready', waitReason: null, missingDatasets: [], missingDomains: [], evidence: {},
+  });
+  try {
+    await testSelectionCacheAndIncrementalMerge();
+    await testDomainSplitsEquivalence();
+    await testF06RealLoadScreenIncrementalPath();
+  } finally {
+    readinessSvc.assessPeriodReadiness = origAssess;
+  }
   console.log('OK perf-selection-incremental-and-split.test.js (all assertions passed)');
 }
 

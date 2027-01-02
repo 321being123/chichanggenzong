@@ -198,6 +198,12 @@ async function readSelectionInputVersion({ market }, tx) {
   return { token: version.token, values: version.values };
 }
 
+/** 目标日（含历史窗口）按日期的输入版本：目标日及更早输入被改写时 token 变化。 */
+async function readSelectionInputDateToken({ market, asOfDate }, tx) {
+  const repo = require('../../repositories/stockSelectionRepository');
+  return repo.loadSelectionInputDateVersions({ market, asOfDate }, tx);
+}
+
 /** 输入版本变化时的未就绪视图（保留原覆盖证据，供页面展示真实数量与原因）。 */
 function inputChangedReadiness(readiness) {
   const evidence = (readiness && readiness.evidence) || {};
@@ -229,6 +235,12 @@ async function validateSelectionInputVersion({ market, asOfDate, periodType = 'd
   return locked;
 }
 
+/** 实时筛选缓存/单飞共用的目标日输入版本 token（反馈 F-01 第四轮）：目标日及更早输入改写即变化。 */
+async function readScreenDateToken({ market, asOfDate }) {
+  const repo = require('../../repositories/stockSelectionRepository');
+  return (await repo.loadSelectionInputDateVersions({ market, asOfDate })).token;
+}
+
 /** 实时筛选响应里的组合摘要形状（从巨石服务拆出，保持行预算）。 */
 function portfolioSummaryOf(portfolio) {
   return {
@@ -255,6 +267,6 @@ module.exports = {
   selectionNotReadyPayload, screenNotReadyResponse, selectionIntegrityError, quarterlyNotReadyResponse,
   assertFormalIntegrity, screenLoadBlocked, notReadyReadinessFromError,
   quarterlyNotReadyFromError, periodicNotReadyFromError,
-  readSelectionInputVersion, inputChangedReadiness, validateSelectionInputVersion,
+  readSelectionInputVersion, readSelectionInputDateToken, readScreenDateToken, inputChangedReadiness, validateSelectionInputVersion,
   portfolioSummaryOf,
 };

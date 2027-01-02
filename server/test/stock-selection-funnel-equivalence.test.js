@@ -18,6 +18,12 @@ const { testDatabaseConfig } = require('./lib/testDatabase');
 const repo = require('../repositories/stockSelectionRepository');
 const pbProjectionRepository = require('../repositories/pbProjectionRepository');
 const service = require('../services/stockSelectionService');
+// 反馈 F-01：本文件验证漏斗/全市场零差异与边界合同，不构造全市场覆盖数据；数据完整性门控在此替身为就绪，
+// 门控本身由专门的覆盖回归用例验证（feedback-342-f01-f02-integrity）。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };

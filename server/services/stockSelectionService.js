@@ -17,7 +17,7 @@ const requestTiming = require('./requestTiming');
 const { runWithWatermarkFence } = require('../application/stockSelection/watermarkFence');
 const facts = require('../domain/stockSelectionFacts');
 const cacheMod = require('../application/stockSelection/realtimeCache');
-const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, quarterlyNotReadyResponse, assertFormalIntegrity, screenLoadBlocked, quarterlyNotReadyFromError, periodicNotReadyFromError, readSelectionInputVersion, inputChangedReadiness, validateSelectionInputVersion, portfolioSummaryOf } = require('../application/stockSelection/integrityGate');
+const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, quarterlyNotReadyResponse, assertFormalIntegrity, screenLoadBlocked, quarterlyNotReadyFromError, periodicNotReadyFromError, readSelectionInputVersion, readScreenDateToken, inputChangedReadiness, validateSelectionInputVersion, portfolioSummaryOf } = require('../application/stockSelection/integrityGate');
 const { createSimulationAndSettingsService } = require('../application/stockSelection/simulationAndSettingsService');
 const { createInputAuditService } = require('../application/stockSelection/inputAuditService');
 
@@ -2734,14 +2734,16 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   // 数据缺失时既不返回正常组合、也不写正常缓存；已缓存的旧结果同样按当前数据重新校验。
   const integrity = await requestTiming.measure('screen_integrity', () => assessSelectionIntegrity({ market: normalizedMarket, asOfDate: date, periodType: 'day' }));
   if (integrity.ready !== true) return screenLoadBlocked({ readiness: integrity });
+  // 反馈 F-01（第四轮）：缓存与单飞结果都绑定目标日输入版本，命中前按最新数据核对；失效即重算或判未就绪，不给旧条目续期。
+  const dateToken = await readScreenDateToken({ market: normalizedMarket, asOfDate: date });
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey, normalizedMarket);
-  // 缓存命中前已过完整性门控与水位键；输入版本只随条目留证，避免无关日期写入误伤历史日期缓存。
-  if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
+  if (cached && cached.inputVersion === dateToken) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
   if (screenInflight.has(cacheKey)) {
     const shared = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
     if (shared && shared.notReady) return screenLoadBlocked({ readiness: shared.readiness, singleFlight: true });
     const entry = shared && shared.entry ? shared.entry : shared;
+    if (entry && entry.inputVersion !== (await readScreenDateToken({ market: normalizedMarket, asOfDate: date }))) return screenLoadBlocked({ readiness: inputChangedReadiness(integrity), singleFlight: true });
     const cacheWrite = shared && Object.prototype.hasOwnProperty.call(shared, 'cacheWrite') ? shared.cacheWrite : null;
     return {
       entry, cacheKey, cacheHit: false, singleFlight: true,
@@ -2835,6 +2837,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
       if (integrityAfter.ready !== true) return { notReady: true, readiness: integrityAfter };
       const versionAfterCompute = await readSelectionInputVersion({ market: normalizedMarket });
       if (versionAfterCompute.token !== inputVersion.token) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
+      if ((await readScreenDateToken({ market: normalizedMarket, asOfDate: date })) !== dateToken) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
       // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
       let watermarkAfter = null;
@@ -2848,6 +2851,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
       }
       const versionFinal = await readSelectionInputVersion({ market: normalizedMarket });
       if (versionFinal.token !== inputVersion.token) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
+      if ((await readScreenDateToken({ market: normalizedMarket, asOfDate: date })) !== dateToken) return { notReady: true, readiness: inputChangedReadiness(integrityAfter) };
       const cacheable = !watermarkError && watermarkAfter === watermark;
       if (process.env.DEBUG_SCREEN_WATERMARK === '1') {
         console.error('DEBUG service watermark', JSON.stringify({ watermark, watermarkAfter, watermarkError, cacheable }));
@@ -2867,7 +2871,7 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
         computedAt: computedAtIso,
         cacheKey,
         cacheable,
-        inputVersion: inputVersion.token,
+        inputVersion: dateToken,
         watermarkError,
         incremental: usedIncremental,
         changedCount: incrementalChangedCount,

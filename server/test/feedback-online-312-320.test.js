@@ -404,9 +404,10 @@ async function test(name, fn) {
       loadCandidatePbPercentiles: async () => [],
       loadCandidateLatestCloses: async () => [],
       loadCandidateLatestMarketCaps: async () => [],
-      // 反馈 F-01（第三轮）：输入版本读取替身，本用例禁止触达数据库。
+      // 反馈 F-01（第三/四轮）：输入版本与目标日版本读取替身，本用例禁止触达数据库。
       loadSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
       lockSelectionInputVersions: async () => ({ token: 'stub-input-version', values: {} }),
+      loadSelectionInputDateVersions: async () => ({ token: 'stub-date-version', rowCount: 0, totalVersion: '0' }),
     };
     for (const [k, fn] of Object.entries(stubRepo)) {
       origMethods[k] = repo[k];

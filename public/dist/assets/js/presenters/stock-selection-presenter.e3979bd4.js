@@ -542,6 +542,9 @@ function ssApplyRealtimeScreen(screen, append) {
     valuation: screen.valuation || null,
     gate: screen.gate || null,
     summary: screen.summary || null,
+    // 反馈 F-02（第二轮）：未就绪时把状态与真实缺失域带到结果头，避免把估值缺口解释成缺行情。
+    status: screen.status || null,
+    missingDomains: screen.missingDomains || (screen.summary && screen.summary.missingDomains) || null,
     computedAt: screen.computedAt || null,
     cache: screen.cache || null,
   };

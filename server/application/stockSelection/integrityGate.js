@@ -59,33 +59,37 @@ function selectionNotReadyPayload(readiness, { market, asOfDate, periodType } = 
   };
 }
 
-/** 实时筛选的数据不完整响应：不返回任何正常组合与候选，不写缓存；仍回传原始股票数与缺口原因。 */
+/** 实时筛选的数据不完整响应：不返回任何正常组合与候选，不写缓存；仍回传原始股票数、实有数量与真实缺失域。 */
 function screenNotReadyResponse({ market, asOfDate, strategyCode, positionRatio, input = {}, readiness }) {
   const evidence = (readiness && readiness.evidence) || {};
   const coverage = evidence.coverage || null;
   const rosterCount = coverage ? Number(coverage.rosterCount || 0) : 0;
+  const barCount = coverage && coverage.barCount != null ? Number(coverage.barCount) : null;
   const missingDomains = (readiness && readiness.missingDomains) || [];
+  const missingDatasets = (readiness && readiness.missingDatasets) || [];
   return {
     status: 'not_ready',
     reason: 'selection_not_ready',
     readinessStatus: 'not_ready',
     missingDomains,
-    missingDatasets: (readiness && readiness.missingDatasets) || [],
+    missingDatasets,
     readinessEvidence: evidence,
     market, asOfDate, strategyCode, positionRatio,
     quality: {
-      publishable: false, reason: 'data_integrity_incomplete', reasons: ['data_integrity_incomplete'],
-      universeCount: 0, rosterCount, evaluableCount: 0, unavailableCount: rosterCount,
+      publishable: false, reason: 'data_integrity_incomplete',
+      reasons: ['data_integrity_incomplete'].concat(missingDomains),
+      universeCount: 0, rosterCount, barCount, evaluableCount: 0, unavailableCount: rosterCount,
       unavailableReasons: null, unavailableSample: [],
-      missingDomains,
+      missingDomains, missingDatasets,
     },
-    coverage: { universeCount: 0, rosterCount },
+    coverage: { universeCount: 0, rosterCount, barCount, missingDomains },
     valuation: null,
     gate: { eligible: false, status: 'data_not_ready', reason: 'selection_not_ready' },
     summary: {
       universeCount: 0, passedCount: 0, selectedCount: 0, pendingCount: 0,
-      rosterCount, evaluableCount: 0, unavailableCount: rosterCount,
+      rosterCount, barCount, evaluableCount: 0, unavailableCount: rosterCount,
       unavailableReasons: null, unavailableSample: [],
+      missingDomains, missingDatasets,
     },
     industryIdentityCounts: [],
     portfolio: {
@@ -111,6 +115,15 @@ function selectionIntegrityError(integrity) {
   return error;
 }
 
+function notReadyReadinessFromError(error) {
+  return {
+    missingDomains: (error && error.missingDomains) || [],
+    missingDatasets: (error && error.missingDatasets) || [],
+    evidence: (error && error.readinessEvidence) || {},
+    nextCheckAt: null,
+  };
+}
+
 function quarterlyNotReadyResponse(readiness, { market, quarter, asOfDate }) {
   return Object.assign({
     ok: true, status: 'not_ready', reason: 'selection_not_ready',
@@ -120,7 +133,62 @@ function quarterlyNotReadyResponse(readiness, { market, quarter, asOfDate }) {
   }, selectionNotReadyPayload(readiness, { market, asOfDate, periodType: 'quarter' }));
 }
 
+/** 正式批次（非影子）的数据完整性断言：计算前、计算后、发布指针前各调用一次，不通过即抛错回滚。 */
+async function assertFormalIntegrity({ guarded, market, asOfDate, periodType }) {
+  if (!guarded) return;
+  const integrity = await assessSelectionIntegrity({ market, asOfDate, periodType });
+  if (integrity.ready !== true) throw selectionIntegrityError(integrity);
+}
+
+/** 实时筛选加载结果：数据不完整（门控或计算后复核未通过）统一返回此形状，不带 entry 也不可缓存。 */
+function screenLoadBlocked({ readiness, singleFlight = false }) {
+  return {
+    entry: null, cacheKey: null, cacheHit: false, singleFlight,
+    cacheable: false, watermarkError: null, cacheWrite: null, notReady: true, readiness,
+  };
+}
+
+/** 季度：门控在计算后/发布前发现数据变化时，转成标准 not_ready 响应（不暴露为正常发布）。 */
+function quarterlyNotReadyFromError(error, context) {
+  return quarterlyNotReadyResponse(notReadyReadinessFromError(error), context);
+}
+
+/** 日/周：同上，转成 runPeriodic 口径的 not_ready 结果。 */
+function periodicNotReadyFromError(error, { market, periodType, target, shadow, strategyCode }) {
+  const blocked = notReadyReadinessFromError(error);
+  return {
+    ok: true, status: 'not_ready', reason: 'selection_not_ready',
+    readinessStatus: 'not_ready', waitReason: 'selection_not_ready',
+    market, periodType, periodKey: target.periodKey, periodStart: target.periodStart, periodEnd: target.periodEnd,
+    asOfDate: target.asOfDate, shadow, runId: null, reused: false,
+    qualityStatus: null, businessStatus: null, published: false, selectedCount: 0, pendingCount: 0, qualityReasons: [],
+    missingDatasets: blocked.missingDatasets, missingDomains: blocked.missingDomains,
+    readinessEvidence: blocked.evidence, strategyCode, datasetPublication: null,
+  };
+}
+
+/** 季度：门控在计算后/发布前发现数据变化时，转成标准 not_ready 响应（不暴露为正常发布）。 */
+function quarterlyNotReadyFromError(error, context) {
+  return quarterlyNotReadyResponse(notReadyReadinessFromError(error), context);
+}
+
+/** 日/周：同上，转成 runPeriodic 口径的 not_ready 结果。 */
+function periodicNotReadyFromError(error, { market, periodType, target, shadow, strategyCode }) {
+  const blocked = notReadyReadinessFromError(error);
+  return {
+    ok: true, status: 'not_ready', reason: 'selection_not_ready',
+    readinessStatus: 'not_ready', waitReason: 'selection_not_ready',
+    market, periodType, periodKey: target.periodKey, periodStart: target.periodStart, periodEnd: target.periodEnd,
+    asOfDate: target.asOfDate, shadow, runId: null, reused: false,
+    qualityStatus: null, businessStatus: null, published: false, selectedCount: 0, pendingCount: 0, qualityReasons: [],
+    missingDatasets: blocked.missingDatasets, missingDomains: blocked.missingDomains,
+    readinessEvidence: blocked.evidence, strategyCode, datasetPublication: null,
+  };
+}
+
 module.exports = {
   unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity,
   selectionNotReadyPayload, screenNotReadyResponse, selectionIntegrityError, quarterlyNotReadyResponse,
+  assertFormalIntegrity, screenLoadBlocked, notReadyReadinessFromError,
+  quarterlyNotReadyFromError, periodicNotReadyFromError,
 };

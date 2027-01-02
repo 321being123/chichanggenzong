@@ -79,6 +79,46 @@ async function run() {
     eq(byType.type, '无实际控制人', '无实际控制人的类型必须归一');
     eq(mapCnActualController({ actualControllerName: '', actualControllerTypes: [] }), null,
       '既无名称也无无实际控制人类型的空记录才应丢弃');
+    // 反馈 F-05（第二轮）：官方枚举 none 与中文同判据；历史 raw_data 只有类型没有姓名也要识别为明确无实际控制人。
+    const noneType = mapCnActualController({ actualControllerName: '', actualControllerTypes: ['none'] });
+    ok(noneType, '只给类型 none、名称为空时也必须产出明确无实际控制人事实');
+    eq(noneType.name, '无实际控制人', 'none 类型必须归一为无实际控制人');
+    const rawTypeOnly = analysisOf({
+      ts_code: '600003.SH', name: '示例公司',
+      data: { actual_controller: { name: '', type: '无实际控制人' } },
+    }).actual_controller;
+    eq(rawTypeOnly.status, 'no_controller', '历史 raw_data 只有无实际控制人类型无姓名时必须判为明确无实际控制人');
+    const rawNone = analysisOf({
+      ts_code: '600004.SH', name: '示例公司',
+      data: { actual_controller: { name: '', controller_types: ['none'] } },
+    }).actual_controller;
+    eq(rawNone.status, 'no_controller', '历史 raw_data 类型为 none 且无姓名时必须判为明确无实际控制人');
+
+    // 7) 反馈 F-05（第二轮）：只有股票代码的空壳画像不能证明未披露；批量解析必须跳过它。
+    const lxPath = require.resolve('../services/lixingerOfficial');
+    const adPath = require.resolve('../dataAccess/adapters/lixingerDatasetAdapter');
+    const origLx = require.cache[lxPath];
+    const origAd = require.cache[adPath];
+    const lxReal = require('../services/lixingerOfficial');
+    require.cache[lxPath] = { id: lxPath, filename: lxPath, loaded: true, exports: { ...lxReal,
+      callEndpoint: async () => ({ rows: [
+        { stockCode: '600000' }, // 仅代码：不足以判定未披露
+        { stockCode: '600001', companyName: '某某股份', actualControllerName: '张三', actualControllerTypes: ['individual'] },
+        { stockCode: '600002', companyName: '无主股份', actualControllerTypes: ['none'] },
+      ], rawRecordId: 7 }) } };
+    delete require.cache[adPath];
+    try {
+      const adapter = require('../dataAccess/adapters/lixingerDatasetAdapter');
+      const rows = await adapter.resolveCnActualControllers({ codes: ['600000.SH', '600001.SH', '600002.SH'] });
+      const shellRow = rows.find(row => row.code === '600000.SH');
+      eq(shellRow === undefined, true, '只有股票代码的空壳画像不得产出「尚未披露」记录');
+      const noneRow = rows.find(row => row.code === '600002.SH');
+      ok(noneRow && noneRow.name === '无实际控制人', '类型 none 无名称必须产出明确无实际控制人事实');
+      ok(!rows.some(row => row.status === 'not_disclosed'), '这些画像都带公司名之外的确定证据，不得误判成尚未披露');
+    } finally {
+      if (origLx) require.cache[lxPath] = origLx; else delete require.cache[lxPath];
+      if (origAd) require.cache[adPath] = origAd; else delete require.cache[adPath];
+    }
   }
 
   // ---------- 一（续）、解析结果六态（不连库：按缓存替换方式注入上游返回） ----------
@@ -94,6 +134,7 @@ async function run() {
       readActualControllers: async () => {
         if (mode === 'not_disclosed') return [{ code: '603466.SH', name: '', type: '', status: 'not_disclosed' }];
         if (mode === 'type_only') return [{ code: '603466.SH', name: '', type: '无实际控制人', source_code: 'lixinger_official' }];
+        if (mode === 'none_type') return [{ code: '603466.SH', name: '', type: 'none', controller_types: ['none'], source_code: 'lixinger_official' }];
         if (mode === 'failed') throw new Error('upstream 502');
         return [];
       } } };
@@ -112,6 +153,10 @@ async function run() {
       const byType = await sa.resolveActualControllerOutcome('603466.SH', null);
       eq(byType.status, 'no_controller', '只给无实际控制人类型、名称为空时必须判为明确无实际控制人');
       eq(byType.controller.name, '无实际控制人', '缺名称时按无实际控制人补齐名称');
+      mode = 'none_type';
+      const byNone = await sa.resolveActualControllerOutcome('603466.SH', null);
+      eq(byNone.status, 'no_controller', '只给类型 none、名称为空时也必须判为明确无实际控制人');
+      eq(byNone.controller.name, '无实际控制人', 'none 类型缺名称时按无实际控制人补齐');
     } finally {
       if (orig.md) require.cache[mdPath] = orig.md; else delete require.cache[mdPath];
       if (orig.ann) require.cache[annPath] = orig.ann; else delete require.cache[annPath];

@@ -69,6 +69,47 @@ async function main() {
       [DAY, inserted.map(item => item.id)]);
     eq(written.rows.length, 3, '真实数据库里必须有 3 只证券的行情（合并成功不等于写入成功）');
     ok(written.rows.every(row => row.source_id === tushare), '全市场补齐行必须来自本次写入来源');
+
+    // 3) 第二轮 F-03：需求来源的坏行（错日期 / 零价格）不得挤掉全市场来源的有效行情。
+    const badDemand = core.mergeStockDailyRows(
+      [{ ts_code: '990401.SH', trade_date: OTHER_DAY, close: 11.5, source_code: 'lixinger_official' }],
+      [{ ts_code: '990401.SH', trade_date: DAY, close: 12.5, source_code: 'tushare' }],
+      { expectedTradeDate: DAY });
+    eq(badDemand.rows.length, 1, '需求行日期错误时全市场有效行必须进入合并结果');
+    eq(badDemand.rows[0].close, 12.5, '有效全市场行的价格必须保留');
+    eq(badDemand.invalidCount, 1, '被丢弃的坏需求行必须计数');
+    const zeroDemand = core.mergeStockDailyRows(
+      [{ ts_code: '990402.SH', trade_date: DAY, close: 0, source_code: 'lixinger_official' }],
+      [{ ts_code: '990402.SH', trade_date: DAY, close: 22.5, source_code: 'tushare' }],
+      { expectedTradeDate: DAY });
+    eq(zeroDemand.rows.length, 1, '需求行零价格时全市场有效行必须进入合并结果');
+    eq(zeroDemand.rows[0].close, 22.5, '有效备源价格必须保留');
+    const zeroWrite = await store.saveFullStockMarketPartition(
+      client, map, zeroDemand.rows, [], tushare, [], { expectedTradeDate: DAY });
+    eq(zeroWrite.bars, 1, '坏需求行不得导致落库 0 行');
+
+    // 4) 第二轮 F-03：非法估值必须计入 skipped.valuations，不能静默丢弃。
+    const badValuation = await store.saveFullStockMarketPartition(client, map, [], [
+      { ts_code: '990401.SH', trade_date: DAY, pb: 'not-a-number', total_mv: 1000 },
+      { ts_code: '990402.SH', trade_date: DAY, pb: 1.2, total_mv: -5 },
+      { ts_code: '990403.SH', trade_date: DAY, pb: null, pe: null, total_mv: null },
+    ], tushare, [], { expectedTradeDate: DAY });
+    eq(badValuation.valuations, 0, '三条非法估值都不应落库');
+    eq(badValuation.skipped.valuations.invalidValue, 3, '非法估值必须全部计入 skipped.valuations.invalidValue');
+
+    // 5) 第二轮 F-03：采集完成度与选股就绪使用同一缺口比例（不能用 Math.ceil 放行 4 只缺 1 只）。
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 4, suspendedMissingCount: 0, unexplainedMissingCount: 1 }) === false,
+      '4 只缺 1 只（25%）不得判为采集完成');
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 4, suspendedMissingCount: 1, unexplainedMissingCount: 0 }) === true,
+      '停牌豁免后无未解释缺口才算完成');
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 100, suspendedMissingCount: 0, unexplainedMissingCount: 5 }) === true,
+      '缺口比例恰为 5% 允许完成');
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 100, suspendedMissingCount: 0, unexplainedMissingCount: 6 }) === false,
+      '缺口比例超过 5% 必须判为未完成');
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 4, unexplainedMissingCount: null }) === false,
+      '覆盖查询失败（缺口未知）必须 fail-closed 判为未完成');
+    ok(core.isStockDailyCollectionComplete({ rosterCount: 0, persistedCount: 10 }) === true,
+      '名单为空但确实落库了有效行情时才算完成');
   } finally {
     if (inTx) await client.query('ROLLBACK').catch(() => {});
     await client.end().catch(() => {});

@@ -124,9 +124,11 @@ async function assessCnReadiness({ asOfDate, deps = {} }) {
   // 反馈 #342：分区已发布且非空不代表行情齐全（几百条也曾经通过）。
   // 逐证券核对「应有股票集合 vs 当日有行情集合」，缺口超出容忍比例或较上一交易日异常缩水时判未就绪，
   // 从而阻断正式组合生成、归档发布与正常结果缓存，并让前台能显示数据缺失原因。
+  // 反馈 F-02（第二轮）：分区缺失/为空/部分发布时也照常查覆盖，
+  // 否则证据里没有 coverage，页面拿不到真实「原始股票数」与缺口，会把「计划未就绪」误报成 0 只。
   let coverage = null;
   let coverageGapReason = null;
-  if (!missingDatasets.includes('stock_daily') && !emptyDatasets.includes('stock_daily')) {
+  {
     const loadCoverage = deps.cnDailyCoverage || repo.loadCnDailyCoverage;
     try {
       coverage = await loadCoverage({ asOfDate });

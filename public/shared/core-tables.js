@@ -476,8 +476,11 @@ function renderPnlOverview() {
     : { amount: null, pct: null };
   // 反馈 #340：精简持仓首屏没有净值/现金流，盈亏概览先显示「正在加载」；读取失败可重试；
   // 不行把「还没加载」误报成「暂无净值记录」。
-  var pnlPriming = !!(data && typeof data === 'object' && data._fullDataLoaded !== true && data._pnlPrimeLoading === true);
-  var pnlPrimeFailed = !!(data && typeof data === 'object' && data._fullDataLoaded !== true && data._pnlPrimeFailed === true);
+  // 反馈 F-04（第二轮）：完整收益数据未加载完成前，既不能显示「暂无净值记录」，也不能无入口地停在空白；
+  // 加载中显示加载中，加载结束仍未完整（失败或重试耗尽）一律给出可重试提示。
+  var pnlIncomplete = !!(data && typeof data === 'object' && data._fullDataLoaded === false);
+  var pnlPriming = pnlIncomplete && data._pnlPrimeLoading === true;
+  var pnlPrimeFailed = pnlIncomplete && !pnlPriming && (data._pnlPrimeFailed === true || data._fullLoadedOnce !== true);
   [
     ['pnl-today', todayResult, pnlTodaySubText(todayResult)],
     ['pnl-month', monthResult, pnlSubText(monthResult)],

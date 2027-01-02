@@ -182,6 +182,39 @@ async function run() {
       '交错刷新重读成功不得标记为失败');
     assert.ok(!/正在加载收益数据/.test(doc.getElementById('pnl-today-sub').textContent),
       '交错刷新结束后页面不得残留「正在加载收益数据…」');
+
+    // 6) 反馈 F-04（第二轮）：连续三次打断完整读取（重试耗尽）后，不得退回「暂无净值记录」且无入口，
+    //    必须给出可点击的重试入口，重试后恢复真实收益。
+    vm.runInContext('data = { positions: [], trades: [], navHistory: [], cashFlows: [], version: 5, _fullDataLoaded: false };', ctx);
+    fullMode = 'pending';
+    fullRequests = 0;
+    const triplePrime = w.primePnlOverviewAfterHoldings('本人账户');
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      let waited = 0;
+      while (fullRequests < attempt && waited < 500) { await tick(2); waited += 2; }
+      await tick(3);
+      await vm.runInContext('loadHoldingsData("本人账户")', ctx);
+      if (typeof w.renderAll === 'function') w.renderAll();
+    }
+    await triplePrime;
+    await tick(120);
+    assert.strictEqual(vm.runInContext('data._fullDataLoaded === true', ctx) || vm.runInContext('(data.navHistory||[]).length > 0', ctx), false,
+      '连续打断后仍未取得完整收益数据时，不得假装已加载');
+    assert.notStrictEqual(vm.runInContext('String(data._pnlPrimeLoading)', ctx), 'true',
+      '连续打断结束后不得仍标记为加载中');
+    const exhaustedSub = doc.getElementById('pnl-today-sub');
+    assert.ok(!/暂无净值记录/.test(exhaustedSub.textContent),
+      '完整读取尚未成功时不得显示「暂无净值记录」（只有完整读取确认无记录时才算真没有）');
+    assert.ok(/收益数据加载失败|尚未加载/.test(exhaustedSub.textContent), '重试耗尽必须给出失败/未完成提示');
+    const exhaustedRetry = exhaustedSub.querySelector('button[data-act="retryPnlOverview"]');
+    assert.ok(exhaustedRetry, '重试耗尽必须保留可点击的重试按钮');
+    fullMode = 'ok';
+    exhaustedRetry.click();
+    await tick(120);
+    assert.strictEqual(doc.getElementById('pnl-today-sub').querySelector('button[data-act="retryPnlOverview"]'), null,
+      '点击重试成功后不再显示失败入口');
+    assert.strictEqual(vm.runInContext('data._fullDataLoaded === true', ctx), true, '点击重试后应完成完整收益读取');
+    assert.strictEqual(vm.runInContext('(data.navHistory||[]).length', ctx), 2, '重试成功后净值历史必须补齐');
     fullMode = 'ok';
   } finally {
     w.close();

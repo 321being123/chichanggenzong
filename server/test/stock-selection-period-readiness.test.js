@@ -463,7 +463,7 @@ async function run() {
   {
     const source = fs.readFileSync(path.join(__dirname, '..', 'services', 'stockSelectionService.js'), 'utf8');
     const readinessIndex = source.indexOf('await readinessService.assessPeriodReadiness(');
-    const computeIndex = source.indexOf('const result = await computeAndPersist({', readinessIndex);
+    const computeIndex = source.indexOf('result = await computeAndPersist(', readinessIndex);
     ok(readinessIndex > 0, 'runPeriodic 必须调用前置就绪检查');
     ok(computeIndex > readinessIndex, '就绪检查必须位于 computeAndPersist 之前');
     ok(/if \(readiness\.ready !== true\)[\s\S]{0,600}?runId: null/.test(source),

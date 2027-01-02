@@ -49,7 +49,11 @@ function bondRedemptionStatus(value, row) {
   var labels = { announced: '已公告强赎', maturity_redeem: '已公告到期兑付', redemption_unconfirmed: '赎回方式待确认', met_pending: '已满足待确认', near: '接近触发', maturity_near: '临近到期', tracking: '跟踪中', waived: '不提前赎回', completed: '已完成', inactive: '已失效', not_active: '暂不适用', incomplete: '数据不完整' };
   var cls = String(value || 'incomplete').replace(/[^a-z_]/g, '');
   var label = value === 'announced' && bondRedemptionIsDecidedPendingDates(row) ? '已决定强赎' : (labels[value] || '数据不完整');
-  if (bondRedemptionPendingImplementationParse(row) && (value === 'announced' || value === 'implementation')) label = label + ' · 实施公告待解析';
+  // 反馈 F-06（第二轮）：真实视图里实施公告解析未完成时 business_status 是 incomplete，
+  // 不能只显示「数据不完整」而不提示待解析。
+  if (bondRedemptionPendingImplementationParse(row) && (value === 'announced' || value === 'implementation' || value === 'incomplete')) {
+    label = (value === 'incomplete' ? '已决定强赎' : label) + ' · 实施公告待解析';
+  }
   var missing = row && row.diagnostics && Array.isArray(row.diagnostics.missing_dates) ? row.diagnostics.missing_dates : [];
   var warning = missing.length
     ? '<span class="bond-redemption-data-warning" title="' + escapeHtml('行情/停牌证据缺失：' + missing.join('、')) + '">行情/停牌证据缺失：' + escapeHtml(missing.join('、')) + '</span>'
@@ -73,7 +77,11 @@ function bondRedemptionCell(row, key) {
       maturity_date: row.maturity_date,
       official_status: row.official_status,
       last_trade_date: row.last_trade_date,
-      last_conversion_date: row.last_conversion_date
+      last_conversion_date: row.last_conversion_date,
+      // 反馈 F-06（第二轮）：名称旁的待解析标记必须拿到 pending_parse，否则 incomplete 状态下不出标记。
+      pending_parse: row.pending_parse === true
+        || (row.decision_details && row.decision_details.pending_parse === true)
+        || (row.announcement_details && row.announcement_details.pending_parse === true)
     }) : '';
     return '<span class="bond-redemption-link" data-act="bondRedemptionJump" data-arg1="' + escapeHtml(row.ts_code || row.security_code) + '">' + escapeHtml(bondRedemptionText(row[key])) + '</span>' + lifecycle;
   }

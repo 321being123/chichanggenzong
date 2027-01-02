@@ -897,8 +897,9 @@ function primePnlOverviewAfterHoldings(accountName) {
     var fullReady = Boolean(data && data._fullDataLoaded === true && data._fullAccount === name);
     if (data && typeof data === 'object') {
       data._pnlPrimeLoading = false;
-      // 只有真实失败才标记失败态；被取代但已无在途请求时按当前数据重新渲染（下次渲染仍会再检查）。
-      data._pnlPrimeFailed = !fullReady && Boolean(lastError) && !(lastError && (lastError.staleAccountLoad || lastError.holdingsSuperseded));
+      // 反馈 F-04（第二轮）：重试耗尽仍没拿到完整数据（含连续被精简持仓刷新打断）时也必须进入可重试的失败态，
+      // 不能退回「暂无净值记录」这种误导空态；只有完整读取确认无记录才算真的没有净值。
+      data._pnlPrimeFailed = !fullReady;
     }
     if (typeof renderPnlOverview === 'function') renderPnlOverview();
     if (typeof renderStats === 'function') renderStats();

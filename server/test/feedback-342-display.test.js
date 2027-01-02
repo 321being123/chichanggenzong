@@ -80,3 +80,47 @@ test('#342 全部股票可评估时不显示缺口说明', () => {
   assert.equal(header.querySelector('details.ss-unavailable-detail'), null, '没有缺口时不得渲染缺口说明');
   assert.ok(/原始股票\s*5000\s*只/.test(header.textContent) && /可评估\s*5000\s*只/.test(header.textContent));
 });
+
+test('F-02（第二轮）数据未就绪：保留真实原始股票数，并按真实缺失域说明（估值缺口不冒充缺行情）', () => {
+  const { dom, context } = loadDom();
+  context.ssRenderRealtimeHeader({
+    asOfDate: '2026-12-31',
+    scheme: 'investment_essentials_adapted_v1',
+    portfolio: { members: [] },
+    realtimeMeta: {
+      asOfDate: '2026-12-31',
+      status: 'not_ready',
+      missingDomains: ['cn_valuation'],
+      gate: { eligible: false, status: 'data_not_ready' },
+      summary: {
+        rosterCount: 5752, barCount: 5752, universeCount: 0, unavailableCount: 5752, passedCount: 0, selectedCount: 0,
+        missingDomains: ['cn_valuation'],
+      },
+      quality: { missingDomains: ['cn_valuation'] },
+    },
+  });
+  const text = dom.window.document.getElementById('ss-run-header').textContent;
+  assert.ok(/原始股票\s*5752\s*只/.test(text), '未就绪时仍必须显示真实原始股票数，不得显示 0 只');
+  assert.ok(/估值未采全/.test(text), '必须按真实缺失域提示当日估值未采全');
+  assert.ok(!/缺少近期行情/.test(text), '估值缺口不得被解释成缺少近期行情');
+  assert.ok(!/undefined|NaN|\[object/.test(text), '渲染文本不得出现 undefined/NaN/[object');
+
+  const { dom: dom2, context: context2 } = loadDom();
+  context2.ssRenderRealtimeHeader({
+    asOfDate: '2026-12-31',
+    scheme: 'investment_essentials_adapted_v2',
+    portfolio: { members: [] },
+    realtimeMeta: {
+      asOfDate: '2026-12-31',
+      status: 'not_ready',
+      missingDomains: ['cn_daily_bars', 'cn_required_datasets'],
+      gate: { eligible: false, status: 'data_not_ready' },
+      summary: { rosterCount: 5752, universeCount: 0, unavailableCount: 5752, selectedCount: 0, missingDomains: ['cn_daily_bars', 'cn_required_datasets'] },
+      quality: {},
+    },
+  });
+  const blockedText = dom2.window.document.getElementById('ss-run-header').textContent;
+  assert.ok(/原始股票\s*5752\s*只/.test(blockedText), '分区未就绪时同样保留原始股票数');
+  assert.ok(/当日行情未采全/.test(blockedText), '行情缺口必须提示当日行情未采全');
+  assert.ok(/暂不生成|不生成组合/.test(blockedText), '必须明确说明本次不生成组合与候选');
+});

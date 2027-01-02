@@ -17,7 +17,7 @@ const requestTiming = require('./requestTiming');
 const { runWithWatermarkFence } = require('../application/stockSelection/watermarkFence');
 const facts = require('../domain/stockSelectionFacts');
 const cacheMod = require('../application/stockSelection/realtimeCache');
-const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, selectionIntegrityError, quarterlyNotReadyResponse } = require('../application/stockSelection/integrityGate');
+const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, quarterlyNotReadyResponse, assertFormalIntegrity, screenLoadBlocked, quarterlyNotReadyFromError, periodicNotReadyFromError } = require('../application/stockSelection/integrityGate');
 const { createSimulationAndSettingsService } = require('../application/stockSelection/simulationAndSettingsService');
 const { createInputAuditService } = require('../application/stockSelection/inputAuditService');
 
@@ -1378,14 +1378,9 @@ async function computeAndPersist(input, options = {}) {
   return withTransaction(async tx => {
     const market = normalizeMarket(input.market);
     const asOfDate = String(input.asOfDate || '');
-    // 反馈 F-01：正式批次（季度/每日/每周，非影子）在计算前再次校验数据完整性，
-    // 任何绕过上游入口的直接调用都不得生成或发布正式组合、不得写入正常缓存。
-    if (!isShadow && ['quarterly', 'daily', 'weekly'].includes(runKind)) {
-      const integrity = await assessSelectionIntegrity({
-        market, asOfDate, periodType: input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day',
-      });
-      if (integrity.ready !== true) throw selectionIntegrityError(integrity);
-    }
+    // 反馈 F-01：正式批次的完整性门控贯穿计算前、计算后与移动发布指针前，数据被并发撤回/改写即回滚。
+    const guard = { guarded: !isShadow && ['quarterly', 'daily', 'weekly'].includes(runKind), market, asOfDate, periodType: input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day' };
+    await assertFormalIntegrity(guard);
     const resolved = resolveSelectionParams(input);
     const strategyVersion = input.strategyVersion || (resolved.isV2 ? 'v2' : STRATEGY_VERSION);
     const positionRatio = PORTFOLIO.clampRatio(input.positionRatio, 1);
@@ -1405,6 +1400,7 @@ async function computeAndPersist(input, options = {}) {
         market, asOfDate, strategyCode: resolved.strategyCode, params: resolved.params, positionRatio,
       })
       : await computeSelection(Object.assign({}, input, { allowUniverseDrift: true }), tx);
+    await assertFormalIntegrity(guard); // 计算完成后复核：期间并发撤回/删数不得带着旧结果落库或发布
     const isV2 = computed.strategyCode === RULES_V2.STRATEGY_CODE_V2;
     const isGraham = computed.strategyCode === GRAHAM_RULES.STRATEGY_CODE_GRAHAM;
     const strategyId = reusePlan.matched
@@ -1651,6 +1647,7 @@ async function computeAndPersist(input, options = {}) {
     }
     let publish = null;
     if (publishable) {
+      await assertFormalIntegrity(guard); // 移动发布指针前最后复核，写入期间数据变化就整批回滚
       // 指针 CAS：先读当前渠道指针并声明期望值；指针已被别的批次改写就拒绝，不能盲写（AC-04）。
       // 历史季度可能已发布但迁移前没有指针行，此时不声明期望值，仍由 revision 比较与唯一键保护。
       const pointer = await repo.findPublication({
@@ -1791,11 +1788,17 @@ async function runQuarterly({ market, quarter, requestId, strategyVersion, strat
   // 反馈 F-01：季度正式发布与日/周共用同一份数据完整性门控，数据不齐时不得生成正式组合。
   const readiness = await assessSelectionIntegrity({ market: normalized, asOfDate: target.asOfDate, periodType: 'quarter' });
   if (readiness.ready !== true) return quarterlyNotReadyResponse(readiness, { market: normalized, quarter: resolvedQuarter, asOfDate: target.asOfDate });
-  const result = await computeAndPersist({
-    market: normalized, asOfDate: target.asOfDate, quarter: resolvedQuarter, runKind: 'quarterly',
-    requestId, strategyVersion, strategyCode, positionRatio: 1,
-    actor, slotId, executionToken,
-  });
+  let result;
+  try {
+    result = await computeAndPersist({
+      market: normalized, asOfDate: target.asOfDate, quarter: resolvedQuarter, runKind: 'quarterly',
+      requestId, strategyVersion, strategyCode, positionRatio: 1,
+      actor, slotId, executionToken,
+    });
+  } catch (error) {
+    if (error && error.code === 'SELECTION_DATA_NOT_READY') return quarterlyNotReadyFromError(error, { market: normalized, quarter: resolvedQuarter, asOfDate: target.asOfDate });
+    throw error;
+  }
   return {
     ok: true,
     market: normalized,
@@ -1948,25 +1951,21 @@ async function runPeriodic(input) {
       datasetPublication: null,
     };
   }
-  const result = await computeAndPersist({
-    market,
-    asOfDate: target.asOfDate,
-    runKind,
-    periodType,
-    periodKey: target.periodKey,
-    shadow,
-    strategyCode,
-    requestId: input.requestId,
-    actor: input.actor || null,
-    slotId: input.slotId || null,
-    executionToken: input.executionToken || null,
-    positionRatio: 1,
-    sourceDailyRunId: input.sourceDailyRunId || null,
-    // 质量分区回调必须原样下沉到 computeAndPersist：否则 Runner 传进来的 datasetPublication
-    // 在日/周路径被静默丢弃，指针已提交但分区缺失（B01）。
-    datasetPublication: input.datasetPublication || null,
-    ownerSubjectId: input.ownerSubjectId || null,
-  });
+  let result;
+  try {
+    result = await computeAndPersist({
+      market, asOfDate: target.asOfDate, runKind, periodType, periodKey: target.periodKey, shadow, strategyCode,
+      requestId: input.requestId, actor: input.actor || null, slotId: input.slotId || null,
+      executionToken: input.executionToken || null, positionRatio: 1,
+      sourceDailyRunId: input.sourceDailyRunId || null,
+      // 质量分区回调必须原样下沉到 computeAndPersist（否则 Runner 传入的 datasetPublication 被丢弃，B01）。
+      datasetPublication: input.datasetPublication || null,
+      ownerSubjectId: input.ownerSubjectId || null,
+    });
+  } catch (error) {
+    if (error && error.code === 'SELECTION_DATA_NOT_READY') return periodicNotReadyFromError(error, { market, periodType, target, shadow, strategyCode });
+    throw error;
+  }
   const quality = (result.run && result.run.input_manifest && result.run.input_manifest.quality) || {};
   const readinessStatus = result.run && result.run.quality_status === 'passed' ? 'ready' : 'not_ready';
   return {
@@ -2730,12 +2729,13 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   // 反馈 F-01：实时筛选与已存在缓存都先过同一份数据完整性门控。
   // 数据缺失时既不返回正常组合、也不写正常缓存；已缓存的旧结果同样按当前数据重新校验。
   const integrity = await requestTiming.measure('screen_integrity', () => assessSelectionIntegrity({ market: normalizedMarket, asOfDate: date, periodType: 'day' }));
-  if (integrity.ready !== true) return { entry: null, cacheKey: null, cacheHit: false, singleFlight: false, cacheable: false, watermarkError: null, cacheWrite: null, notReady: true, readiness: integrity };
+  if (integrity.ready !== true) return screenLoadBlocked({ readiness: integrity });
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey, normalizedMarket);
   if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
   if (screenInflight.has(cacheKey)) {
     const shared = await requestTiming.measure('screen_singleflight_wait', () => screenInflight.get(cacheKey));
+    if (shared && shared.notReady) return screenLoadBlocked({ readiness: shared.readiness, singleFlight: true });
     const entry = shared && shared.entry ? shared.entry : shared;
     const cacheWrite = shared && Object.prototype.hasOwnProperty.call(shared, 'cacheWrite') ? shared.cacheWrite : null;
     return {
@@ -2825,6 +2825,9 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
           funnelMode: screenFunnelEnabled() ? 'realtime' : 'off',
         }, readExecutor));
       }
+      // 反馈 F-01（第二轮）：实时结果返回前按最新已提交数据复核输入有效性，不通过既不返回也不写缓存。
+      const integrityAfter = await requestTiming.measure('screen_integrity_recheck', () => assessSelectionIntegrity({ market: normalizedMarket, asOfDate: date, periodType: 'day' }));
+      if (integrityAfter.ready !== true) return { notReady: true, readiness: integrityAfter };
       // 计算期间若发生分区发布/补数，结果可以返回但不能写入长缓存，避免锁进混合快照。
       // 复读走同一个受控只读执行器，保留 statement_timeout 与并发槽/连接释放。
       let watermarkAfter = null;
@@ -2885,7 +2888,9 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
     }
   })().finally(() => { screenInflight.delete(cacheKey); });
   screenInflight.set(cacheKey, promise);
-  const { entry, cacheWrite } = await promise;
+  const settled = await promise;
+  if (settled && settled.notReady) return screenLoadBlocked({ readiness: settled.readiness });
+  const { entry, cacheWrite } = settled;
   return {
     entry, cacheKey, cacheHit: false, singleFlight: false,
     cacheable: entry.cacheable !== false, watermarkError: entry.watermarkError || null,

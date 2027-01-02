@@ -256,17 +256,25 @@ function financialAverage(rows, field, count) {
 function actualControllerForDisplay(meta) {
   const raw = (meta && meta.data && meta.data.actual_controller) || null;
   const rawName = String((raw && raw.name) || '').trim();
-  if (rawName) {
-    const noController = /无实际控制人|no_actual_controller/i.test(`${rawName} ${String((raw && raw.type) || '')}`);
-    return Object.assign({}, raw, {
+  // 反馈 F-05（第二轮）：历史 raw_data 只有「无实际控制人」类型（含官方枚举 none）、没有姓名时，
+  // 也必须识别为明确无实际控制人，不能落入 never_collected。
+  const rawTypes = [].concat(
+    (raw && raw.controller_types) || [], (raw && raw.controllerTypes) || [], (raw && raw.type) || []
+  ).map(t => String(t || '').trim()).filter(Boolean);
+  const rawTypeSaysNoController = rawTypes.some(t => /^(无实际控制人|no_actual_controller|none)$/i.test(t))
+    || (rawTypes.length > 0 && /无实际控制人|no_actual_controller/i.test(String((raw && raw.type) || '')));
+  if (rawName || rawTypeSaysNoController) {
+    const noController = rawTypeSaysNoController || /无实际控制人|no_actual_controller/i.test(`${rawName} ${String((raw && raw.type) || '')}`);
+    return Object.assign({}, raw || {}, {
       name: noController ? '无实际控制人' : rawName,
-      type: noController ? '无实际控制人' : (raw.type || ''),
-      status: raw.status || (noController ? 'no_controller' : 'fetched'),
+      type: noController ? '无实际控制人' : ((raw && raw.type) || ''),
+      source: (raw && raw.source) || '',
+      status: (raw && raw.status) || (noController ? 'no_controller' : 'fetched'),
     });
   }
   const name = String((meta && meta.controller_name) || '').trim();
   const type = String((meta && meta.controller_type) || '').trim();
-  const typeSaysNoController = /无实际控制人|no_actual_controller/i.test(type);
+  const typeSaysNoController = /无实际控制人|no_actual_controller/i.test(type) || /^none$/i.test(type);
   if (name || typeSaysNoController) {
     const noController = typeSaysNoController || /无实际控制人|no_actual_controller/i.test(name) || name === '无';
     return {

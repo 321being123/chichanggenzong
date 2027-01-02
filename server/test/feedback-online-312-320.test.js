@@ -378,6 +378,12 @@ async function test(name, fn) {
     const origRequireLogin = authMw.requireLogin;
     const origInfo = console.info;
     const origMethods = {};
+    // 反馈 F-01：本用例验证路由分阶段耗时与脱敏，不构造全市场覆盖数据；完整性门控在此替身为就绪。
+    const readinessMod = require('../services/stockSelectionReadiness');
+    const origAssessPeriodReadiness = readinessMod.assessPeriodReadiness;
+    readinessMod.assessPeriodReadiness = async () => ({
+      ready: true, readinessStatus: 'ready', missingDatasets: [], missingDomains: [], evidence: {},
+    });
     const stubRepo = {
       loadSelectionPartitionWatermark: async () => 'wm-test-1',
       loadMarketValuation: async () => ({ trade_date: '2026-12-24', pe: 12.5, pb: 1.4 }),
@@ -472,6 +478,7 @@ async function test(name, fn) {
       assert.ok(!slowLog.includes(TOXIC_FIXTURES.HEX64_ACCOUNT_ID), '慢请求日志不得泄露账号标识');
       assert.ok(!slowLog.includes(secretExcludedCode), '慢请求日志不得泄露用户排除清单');
     } finally {
+      readinessMod.assessPeriodReadiness = origAssessPeriodReadiness;
       svc.getSettings = origGetSettings;
       txMod.createReadOnlyTimeoutExecutor = origCreateExec;
       authMw.requireLogin = origRequireLogin;

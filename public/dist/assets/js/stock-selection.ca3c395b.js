@@ -165,7 +165,16 @@ function ssRenderRealtimeHeader(state) {
     + (passedCount !== null && isFinite(passedCount) ? '，符合要求 ' + ssEsc(passedCount) + ' 只' : '')
     + '，入选 ' + ssEsc(selectedCount) + ' 只。';
   var unavailableNote = '';
-  if (unavailableCount > 0) {
+  // 反馈 F-02（第二轮）：数据未就绪时按真实缺失域说明（行情未采全 / 估值未采全 / 分区未就绪），
+  // 不再把「暂不可评估」一律解释成缺少近期行情；原始股票名单数照常保留。
+  var missingDomains = meta.missingDomains || (meta.summary && meta.summary.missingDomains) || (meta.gate && meta.gate.missingDomains) || [];
+  var blocked = meta.status === 'not_ready' || (meta.gate && meta.gate.status === 'data_not_ready') || missingDomains.length > 0;
+  var domainLabels = { cn_daily_bars: '当日行情未采全', cn_daily_bars_drop: '当日行情比上一交易日异常减少', cn_valuation: '当日估值未采全', cn_required_datasets: '当日行情/估值/停牌分区未就绪' };
+  var blockedReason = missingDomains.map(function (code) { return domainLabels[code] || code; }).join('、');
+  if (blocked) {
+    unavailableNote = '<div class="ss-run-blocked">数据尚未就绪' + (blockedReason ? '：' + ssEsc(blockedReason) : '')
+      + '，本次不生成组合与候选（原始股票 ' + ssEsc(rosterCount) + ' 只名单仍保留）；补齐数据并重新发布后自动恢复。</div>';
+  } else if (unavailableCount > 0) {
     var reasonParts = [];
     if (Number(unavailableReasons.no_recent_bars || 0) > 0) reasonParts.push('近 60 天没有行情 ' + Number(unavailableReasons.no_recent_bars) + ' 只');
     if (Number(unavailableReasons.never_had_market_data || 0) > 0) reasonParts.push('从未有过行情 ' + Number(unavailableReasons.never_had_market_data) + ' 只');
@@ -224,9 +233,11 @@ function ssInitView() {
         // 反馈 F-07：触屏上第一次点按只显示操作说明，不执行排除/恢复；再次点按才落实动作，
         // 避免用户想看提示时误改个人排除偏好。鼠标环境保持原有一次点击生效。
         var actionHelp = action.getAttribute('data-help');
-        var touchLike = event.pointerType === 'touch'
-          || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
-          || (typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints || 0) > 0);
+        // 反馈 F-07（第二轮）：按本次输入类型区分——明确 pointerType=mouse 时即使设备支持触摸也一次点击生效；
+        // 只有触摸输入或未标明鼠标且主指针为 coarse 的环境才走「首次仅提示」。
+        var pointerType = event.pointerType || '';
+        var touchLike = pointerType === 'touch'
+          || (pointerType !== 'mouse' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
         if (actionHelp && touchLike && action.getAttribute('data-ss-help-armed') !== '1') {
           action.setAttribute('data-ss-help-armed', '1');
           event.preventDefault(); event.stopPropagation();
@@ -323,7 +334,7 @@ function ssInitView() {
 
 function ssRenderMarketTabs(state) { document.querySelectorAll('[data-ss-market]').forEach(function (button) { button.classList.toggle('active', button.dataset.ssMarket === state.market); }); }
 var SS_STATUS_TEXT = { execution: { succeeded: '执行成功', pending: '待执行', failed: '执行失败', blocked: '已阻断' }, quality: { passed: '数据完整', partial: '数据待补', failed: '质量未通过', pending: '未判定' }, business: { eligible: '可投资', market_closed: '市场暂不配置', insufficient_candidates: '合格股不足', no_eligible_member: '本期无合格股票（空仓）', insufficient_data: '数据不足以发布正式组合', market_data_missing: '市场估值缺失', personal_simulation: '个人组合' } };
-var SS_GATE_TEXT = { eligible: '准入通过（指数 PB < 2）', market_closed: '本轮不配置（指数 PB ≥ 2）', data_missing: '指数 PB 缺失，数据故障', not_required: '指数仅参考（V2 不设门槛）' };
+var SS_GATE_TEXT = { eligible: '准入通过（指数 PB < 2）', market_closed: '本轮不配置（指数 PB ≥ 2）', data_missing: '指数 PB 缺失，数据故障', not_required: '指数仅参考（V2 不设门槛）', data_not_ready: '数据未就绪，暂不筛选' };
 var SS_RUN_KIND_TEXT = { quarterly: '正式季度', daily: '每日动态', weekly: '每周正式', preview: '预览', personal: '个人组合' };
 function ssRenderPeriodTabs(state) { document.querySelectorAll('[data-ss-period]').forEach(function (button) { button.classList.toggle('active', button.dataset.ssPeriod === state.periodType); }); }
 function ssIsV2(state) {

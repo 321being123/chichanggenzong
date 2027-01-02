@@ -24,8 +24,10 @@ async function resolveActualControllerOutcome(tsCode, prevController = null) {
   // 上游只给「无实际控制人」类型、名称为空时也算明确无实际控制人，不能当空值丢掉。
   const isNoController = (item) => {
     if (!item) return false;
-    const types = [].concat(item.controllerTypes || [], item.controller_types || [], item.type || []);
-    const text = `${String(item.name || '')} ${String(item.type || '')} ${types.map(t => String(t || '')).join(' ')}`;
+    const types = [].concat(item.controllerTypes || [], item.controller_types || [], item.type || [], item.name || []);
+    // 反馈 F-05（第二轮）：官方枚举 none 与中文「无实际控制人」同判据，且逐项精确匹配，避免误伤含 none 的普通名称。
+    if (types.some(t => /^(无实际控制人|no_actual_controller|none)$/i.test(String(t || '').trim()))) return true;
+    const text = `${String(item.name || '')} ${String(item.type || '')}`;
     return /无实际控制人|no_actual_controller/i.test(text);
   };
   let hadError = false;

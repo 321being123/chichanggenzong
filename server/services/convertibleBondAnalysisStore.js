@@ -1067,12 +1067,13 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
     const tradeDate = isoDate(row.trade_date);
     if (!instrumentId) { skipped.valuations.unmapped += 1; unmapped.valuations.add(codeOf(row) || '(empty)'); return null; }
     if (!matchesScope(row, tradeDate)) { skipped.valuations.invalidDate += 1; return null; }
-    if (hasMalformed(row.pb) || hasMalformed(row.total_mv)) return null;
+    // 反馈 F-03（第二轮）：非法估值同样必须计数，不能静默丢弃（此前 skipped.valuations 各项恒为 0）。
+    if (hasMalformed(row.pb) || hasMalformed(row.total_mv)) { skipped.valuations.invalidValue += 1; return null; }
     const mv = finite(row.total_mv);
     const circMv = finite(row.circ_mv);
     const dv = finite(row.dv_ttm);
-    if (mv !== null && mv <= 0) return null;
-    return {
+    if (mv !== null && mv <= 0) { skipped.valuations.invalidValue += 1; return null; }
+    const item = {
       instrument_id: instrumentId, trade_date: tradeDate,
       pe_static: finite(row.pe), pe_ttm: finite(row.pe_ttm), pb: finite(row.pb),
       // Tushare daily_basic.dv_ttm 是百分数点（5 表示 5%），标准层统一存小数（0.05）。
@@ -1080,9 +1081,13 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
       total_market_cap: mv == null ? null : mv * 10000,
       circulating_market_cap: circMv == null ? null : circMv * 10000,
     };
-  }).filter(row => row && [
-    row.pe_static, row.pe_ttm, row.pb, row.dividend_yield_ttm, row.total_market_cap, row.circulating_market_cap,
-  ].some(value => value != null));
+    if (![item.pe_static, item.pe_ttm, item.pb, item.dividend_yield_ttm, item.total_market_cap, item.circulating_market_cap]
+      .some(value => value != null)) {
+      skipped.valuations.invalidValue += 1;
+      return null;
+    }
+    return item;
+  }).filter(Boolean);
   const valuations = dedupePartitionRows(rawValuations, r => `${r.instrument_id}|${r.trade_date}`, [
     'pe_static', 'pe_ttm', 'pb', 'dividend_yield_ttm', 'total_market_cap', 'circulating_market_cap',
   ]);

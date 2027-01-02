@@ -523,26 +523,52 @@ const UNIFIED_ANNOUNCEMENT_KEYWORDS = [...new Set([...REVISION_ANNOUNCEMENT_KEYW
  * 需求集合（转债正股 / 持仓 / 自选）已带各自优先来源，全市场 Tushare 日线只补这些证券之外的缺口。
  * 同证券同日只保留一行：需求集合优先，全市场行不覆盖既有来源。
  */
-function mergeStockDailyRows(demandRows, marketRows) {
+function mergeStockDailyRows(demandRows, marketRows, options = {}) {
   const byCode = new Map();
   let demandCount = 0;
   let marketSupplementCount = 0;
+  let invalidCount = 0;
+  const expectedTradeDate = options && options.expectedTradeDate ? isoDate(options.expectedTradeDate) : null;
   const codeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
-  // 合并结果统一写成规范化的证券代码（大写、去空白）：后续按主档映射与落库都用同一写法（反馈 F-03）。
-  const normalized = (row, code) => Object.assign({}, row, { ts_code: code });
-  for (const row of demandRows || []) {
+  // 合并结果统一写成规范化的证券代码（大写、去空白）与规范交易日：后续按主档映射与落库都用同一写法（反馈 F-03）。
+  const normalized = (row, code, date) => Object.assign({}, row, { ts_code: code, trade_date: date });
+  // 反馈 F-03（第二轮）：有效性校验必须先于来源优先级 —— 需求来源里日期错误（非目标交易日）或收盘价非正的坏行
+  // 不能占掉该证券的合并名额，否则会挤掉全市场来源的有效行情，最终落库 0 行。
+  const accept = (row, isDemand) => {
     const code = codeOf(row);
-    if (!code || byCode.has(code)) continue;
-    byCode.set(code, normalized(row, code));
-    demandCount += 1;
-  }
-  for (const row of marketRows || []) {
-    const code = codeOf(row);
-    if (!code || byCode.has(code)) continue;
-    byCode.set(code, normalized(row, code));
-    marketSupplementCount += 1;
-  }
-  return { rows: [...byCode.values()], demandCount, marketSupplementCount };
+    const date = code ? isoDate(row && row.trade_date) : null;
+    const close = finite(row && row.close);
+    const wrongDate = expectedTradeDate && date !== expectedTradeDate;
+    if (!code || !date || wrongDate || close == null || close <= 0) {
+      invalidCount += 1;
+      return false;
+    }
+    if (byCode.has(code)) return false;
+    byCode.set(code, normalized(row, code, date));
+    if (isDemand) demandCount += 1;
+    else marketSupplementCount += 1;
+    return true;
+  };
+  for (const row of demandRows || []) accept(row, true);
+  for (const row of marketRows || []) accept(row, false);
+  return { rows: [...byCode.values()], demandCount, marketSupplementCount, invalidCount };
+}
+
+/**
+ * 全市场日线采集完成度判定（反馈 F-03）：与选股就绪检查同一缺口口径——
+ * 剔除当日停牌豁免后，未解释缺口比例 ≤ 5% 才算采集完成；不能用 Math.ceil(名单数×5%)
+ * 把「4 只缺 1 只」当成完成。覆盖查询失败时按未完成处理（fail-closed）。
+ */
+function isStockDailyCollectionComplete({ rosterCount, suspendedMissingCount = 0, unexplainedMissingCount = null, persistedCount = 0 } = {}) {
+  const roster = Number(rosterCount || 0);
+  if (!Number.isFinite(roster) || roster < 0) return false;
+  if (roster === 0) return Number(persistedCount || 0) > 0;
+  if (unexplainedMissingCount === null || unexplainedMissingCount === undefined) return false;
+  const suspended = Math.max(0, Number(suspendedMissingCount || 0));
+  const explainedBase = Math.max(roster - suspended, 0);
+  const missing = Math.max(0, Number(unexplainedMissingCount || 0));
+  if (explainedBase <= 0) return missing === 0;
+  return missing / explainedBase <= 0.05;
 }
 
 function revisionDecision(title) {
@@ -613,6 +639,7 @@ module.exports = {
   CALL_ANNOUNCEMENT_KEYWORDS,
   UNIFIED_ANNOUNCEMENT_KEYWORDS,
   mergeStockDailyRows,
+  isStockDailyCollectionComplete,
   revisionDecision,
   BOND_GAP_QUEUE_SCHEMA_VERSION,
 };

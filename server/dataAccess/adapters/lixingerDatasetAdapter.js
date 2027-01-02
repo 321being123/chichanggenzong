@@ -1451,9 +1451,9 @@ function mapCnActualController(item, { canonicalCode = null, rawRecordId = null 
     : (item && item.actualControllerTypes ? [item.actualControllerTypes] : []))
     .map(t => String(t || '').trim())
     .filter(Boolean);
-  // 反馈 F-05：上游只给「无实际控制人」类型、名称为空时也要作为有效事实产出，
+  // 反馈 F-05：上游只给「无实际控制人」类型（含官方枚举 none）、名称为空时也要作为有效事实产出，
   // 不能因为名称为空当成没有数据而丢弃。
-  const noControllerByType = controllerTypes.some(t => /无实际控制人|no_actual_controller/i.test(t));
+  const noControllerByType = controllerTypes.some(t => /^(无实际控制人|no_actual_controller|none)$/i.test(String(t).trim()));
   const name = rawName || (noControllerByType ? '无实际控制人' : '');
   if (!name) return null;
   return {
@@ -1502,8 +1502,9 @@ async function resolveCnActualControllers({ codes = [], maxAgeMs = 24 * 60 * 60 
         rawRecordId: result.rawRecordId || null,
       });
       if (mapped) rows.push(mapped);
-      else if (item && (item.stockCode || item.companyName || item.name)) {
-        // 反馈 F-05：上游画像存在但没有实际控制人字段 —— 明确标成「尚未披露」，与「没有返回记录」分开。
+      else if (item && (item.companyName || item.name)) {
+        // 反馈 F-05（第二轮）：只有画像本身有公司信息（公司名）时，「没有控制人字段」才算明确尚未披露；
+        // 只有股票代码的空壳记录不足以证明已披露或未披露，不得据此标 not_disclosed。
         rows.push({
           code: matchedCodes[0], name: '', type: '', controller_types: [], hold_ratio: null,
           source: '理杏仁官方', source_code: SOURCE, status: 'not_disclosed',

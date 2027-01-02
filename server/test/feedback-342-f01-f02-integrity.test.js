@@ -50,6 +50,8 @@ async function main() {
     process.env.PGDATABASE = tmpDb;
     delete process.env.DATABASE_URL;
     process.env.STOCK_SELECTION_REALTIME = '1';
+    // 本夹具不构造 PB 月度投影数据，走原始估值表查询（与生产投影路径同一覆盖语义）。
+    process.env.PB_PROJECTION_READ_ENABLED = '0';
     const { pool } = require('../db');
     const readiness = require('../services/stockSelectionReadiness');
     const service = require('../services/stockSelectionService');
@@ -177,6 +179,145 @@ async function main() {
     eq(Number(emptyComputed.quality.rosterCount), 4, '无行情时空池也必须保留真实原始股票数');
     eq(Number(emptyComputed.quality.unavailableCount), 4, '无行情时暂不可评估数必须等于原始股票数');
     eq(Number(emptyComputed.coverage.rosterCount), 4, '覆盖摘要也必须保留原始股票数');
+
+    // ---------- 第二轮 F-01/F-02：并发撤回分区/删行情时，所有正式入口必须在提交前终止 ----------
+    // 周度目标日解析需要整周交易日历（10-01、10-02 休市，使本周最后开市日 = TARGET）。
+    for (const [day, isOpen] of [['2026-09-28', true], ['2026-10-01', false], ['2026-10-02', false], ['2026-10-03', false], ['2026-10-04', false]]) {
+      await pool.query(
+        `INSERT INTO market.trade_calendar(exchange,trade_date,is_open) VALUES('SSE',$1::date,$2)
+         ON CONFLICT (exchange,trade_date) DO UPDATE SET is_open=EXCLUDED.is_open`, [day, isOpen]);
+    }
+    const resetReady = async () => {
+      await pool.query('DELETE FROM market.daily_bars WHERE trade_date = $1::date', [TARGET]);
+      await pool.query(
+        `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,close,volume)
+         SELECT x, $2::date, $3, 10, 1000 FROM unnest($1::bigint[]) AS x`, [ids, TARGET, tushare]);
+      await pool.query('DELETE FROM market.daily_valuations WHERE trade_date = $1::date', [TARGET]);
+      await pool.query(
+        `INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_ttm,pb,total_market_cap,currency_code)
+         SELECT x, $2::date, $3, 8.5, 1.2, 10000000000, 'CNY' FROM unnest($1::bigint[]) AS x`, [ids, TARGET, tushare]);
+      await pool.query(
+        `UPDATE ops.dataset_partitions SET status='published', is_stale=false, row_count=4,
+           diagnostics=jsonb_build_object('quality_status','passed','query_status','success','partition_row_count',4)
+         WHERE scope_key='CN' AND partition_key=$1::date AND dataset_code = ANY($2::text[])`,
+        [TARGET, ['stock_daily', 'stock_valuation']]);
+    };
+    const breaker = new Client({ ...adminConfig(), database: tmpDb });
+    await breaker.connect();
+    // 另一个数据库连接提交：分区撤回为 partial_published 并删除后两只股票当日行情（真实并发场景）。
+    const breakData = async () => {
+      await breaker.query('BEGIN');
+      await breaker.query(
+        `UPDATE ops.dataset_partitions SET status='partial_published', row_count=2,
+           diagnostics = diagnostics || '{"quality_status":"partial"}'::jsonb
+         WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [TARGET]);
+      await breaker.query('DELETE FROM market.daily_bars WHERE trade_date=$1::date AND instrument_id = ANY($2::bigint[])',
+        [TARGET, [ids[2], ids[3]]]);
+      await breaker.query('COMMIT');
+    };
+    const breakPartitionOnly = async () => {
+      await breaker.query(
+        `UPDATE ops.dataset_partitions SET status='partial_published',
+           diagnostics = diagnostics || '{"quality_status":"partial"}'::jsonb
+         WHERE dataset_code='stock_daily' AND scope_key='CN' AND partition_key=$1::date`, [TARGET]);
+    };
+    const realAssess = readiness.assessPeriodReadiness;
+    let assessCalls = 0;
+    let armed = null;
+    readiness.assessPeriodReadiness = async (args) => {
+      const result = await realAssess(args);
+      assessCalls += 1;
+      if (armed && assessCalls === armed.at) {
+        const fn = armed.fn;
+        armed = null;
+        await fn();
+      }
+      return result;
+    };
+    const armBreak = (at, fn) => { assessCalls = 0; armed = { at, fn }; };
+    const countRuns = async () => Number((await pool.query('SELECT COUNT(*)::int AS c FROM analytics.stock_selection_runs')).rows[0].c);
+    const countPubs = async () => Number((await pool.query('SELECT COUNT(*)::int AS c FROM analytics.stock_selection_publications')).rows[0].c);
+    try {
+      // 1) 季度三策略：第 2 次检查返回 ready 后另一连接撤回并删行情 → 必须在提交前终止，发布表不动。
+      for (const [label, strategyCode] of quarterlyPlans) {
+        await resetReady();
+        const runsBefore = await countRuns();
+        const pubsBefore = await countPubs();
+        armBreak(2, breakData);
+        const res = await service.runQuarterly({ market: 'CN', quarter: '2026Q3', strategyCode });
+        eq(res.status, 'not_ready', `${label}：计算期间数据被撤回后季度选股必须返回 not_ready`);
+        eq(res.published, false, `${label}：不得发布正式组合`);
+        eq(res.runId, null, `${label}：不得留下正式批次`);
+        ok(assessCalls >= 3, `${label}：必须在计算后/发布前再次复核数据完整性`);
+        eq(await countRuns(), runsBefore, `${label}：并发撤回后不得新增季度批次`);
+        eq(await countPubs(), pubsBefore, `${label}：并发撤回后正式发布指针不得变化`);
+      }
+
+      // 2) 日度/周度三策略：同样在计算期间被撤回 → not_ready、无新批次、无发布指针变化。
+      for (const periodType of ['day', 'week']) {
+        for (const [label, strategyCode] of quarterlyPlans) {
+          await resetReady();
+          const runsBefore = await countRuns();
+          const pubsBefore = await countPubs();
+          armBreak(2, breakData);
+          const input = periodType === 'day'
+            ? { market: 'CN', periodType: 'day', targetDate: TARGET, strategyCode }
+            : { market: 'CN', periodType: 'week', periodKey: 'W:2026-09-28', strategyCode };
+          const res = await service.runPeriodic(input);
+          eq(res.status, 'not_ready', `${label} ${periodType}：计算期间数据被撤回后必须返回 not_ready`);
+          eq(res.published, false, `${label} ${periodType}：不得发布正式组合`);
+          eq(res.runId, null, `${label} ${periodType}：不得留下正式批次`);
+          eq(await countRuns(), runsBefore, `${label} ${periodType}：不得新增批次`);
+          eq(await countPubs(), pubsBefore, `${label} ${periodType}：发布指针不得变化`);
+        }
+      }
+
+      // 3) 对照组：只把分区撤回为 partial_published（行情仍在）同样必须拦截。
+      await resetReady();
+      {
+        const runsBefore = await countRuns();
+        armBreak(2, breakPartitionOnly);
+        const res = await service.runPeriodic({ market: 'CN', periodType: 'day', targetDate: TARGET, strategyCode: undefined });
+        eq(res.status, 'not_ready', '只撤回分区（不删行情）也必须拦截发布');
+        eq(await countRuns(), runsBefore, '只撤回分区时不得新增批次');
+      }
+
+      // 4) 实时筛选：第 1 次检查后数据被撤回 → 不返回组合/候选、不写缓存；并保留真实原始股票数（F-02）。
+      await resetReady();
+      service.resetScreenStateForTests();
+      armBreak(1, breakData);
+      const rt = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+      eq(rt.status, 'not_ready', '实时筛选计算期间数据被撤回必须返回 not_ready');
+      eq(rt.candidates.length, 0, '实时筛选不得返回候选股票');
+      eq(rt.portfolio.members.length, 0, '实时筛选不得返回正常组合');
+      eq(rt.summary.rosterCount, 4, '分区撤回为 partial_published 后仍必须保留真实原始股票数（不能报 0）');
+      eq(rt.coverage.rosterCount, 4, '覆盖摘要也必须保留原始股票数');
+      ok(rt.summary.missingDomains.length > 0, '必须回传真实缺失域');
+      ok(rt.cache.cacheable === false, '失效结果不得写入正常缓存');
+      const rtAgain = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+      eq(rtAgain.cache.hit, false, '失效结果不得命中长缓存');
+
+      // 5) F-02：估值缺失（行情齐全）必须单独归因 cn_valuation，不能解释成缺行情。
+      await resetReady();
+      await pool.query('DELETE FROM market.daily_valuations WHERE trade_date=$1::date AND instrument_id = ANY($2::bigint[])',
+        [TARGET, ids.slice(1)]);
+      service.resetScreenStateForTests();
+      const valuationBlocked = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+      eq(valuationBlocked.status, 'not_ready', '估值缺口超限时实时筛选必须未就绪');
+      ok(valuationBlocked.missingDomains.includes('cn_valuation'), '必须明确给出 cn_valuation 缺失域');
+      ok(!valuationBlocked.missingDomains.includes('cn_daily_bars'), '行情齐全时不得误报缺行情');
+      eq(valuationBlocked.summary.rosterCount, 4, '估值缺口时仍保留真实原始股票数');
+
+      // 6) 数据恢复后，门控放行且正常发布（证明拦截只针对失效窗口）。
+      await resetReady();
+      armed = null;
+      const recovered = await service.screenStocksRealtime({ market: 'CN', asOfDate: TARGET });
+      ok(recovered.status !== 'not_ready', '数据恢复完整后实时筛选应能正常计算（不再返回 not_ready）');
+    } finally {
+      armed = null;
+      readiness.assessPeriodReadiness = realAssess;
+      await breaker.end().catch(() => {});
+    }
   } finally {
     await admin.query(`DROP DATABASE IF EXISTS "${tmpDb}"`).catch(() => {});
     await admin.end().catch(() => {});

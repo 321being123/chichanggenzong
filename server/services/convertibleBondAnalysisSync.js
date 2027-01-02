@@ -29,7 +29,7 @@ const { resolveCanonicalCode, ensureInstrumentIdentity } = require('./securityId
 const { childProcessEnv, mergeExternalCallStatsFromStderr } = require('./externalCallGuard');
 const { sendAlert } = require('./jobAlertMailer');
 const { isActiveBond, isPendingListingBond, isDelistedBond, filterPublicBonds } = require('./bondSafetyTushare');
-const { ANNOUNCEMENT_OVERLAP_DAYS, BOND_FIRSTDAY_SCRIPT, BOND_GAP_QUEUE_SCHEMA_VERSION, BOND_ISSUE_RESULT_SCRIPT, BOND_LIQUIDITY_SCRIPT, CN_OFFSET_MS, DAILY_FIELDS, FORMULA_VERSION, PROFILE_FIELDS, STOCK_STATUS_FIELDS, UNIFIED_ANNOUNCEMENT_KEYWORDS, addDays, defaultBondTargetTradeDate, finite, isoDate, mergeStockDailyRows, normalizeBondCode, revisionDecision } = require('./convertibleBondAnalysisCore.js');
+const { ANNOUNCEMENT_OVERLAP_DAYS, BOND_FIRSTDAY_SCRIPT, BOND_GAP_QUEUE_SCHEMA_VERSION, BOND_ISSUE_RESULT_SCRIPT, BOND_LIQUIDITY_SCRIPT, CN_OFFSET_MS, DAILY_FIELDS, FORMULA_VERSION, PROFILE_FIELDS, STOCK_STATUS_FIELDS, UNIFIED_ANNOUNCEMENT_KEYWORDS, addDays, defaultBondTargetTradeDate, finite, isoDate, mergeStockDailyRows, normalizeBondCode, revisionDecision , isStockDailyCollectionComplete} = require('./convertibleBondAnalysisCore.js');
 const { announcementSourceId, announcementSourceKey, backfillMissingRatings, ensureStockUniverse, extractNoRevisionPeriods, extractPriceChangeDetails, loadNoRevisionCache, loadPriceChangeCache, loadRevisionEventCache, loadTrackedDelistedStocks, pythonCandidates, saveDailyBar, saveFullStockMarketPartition, saveProfile, saveRevisionEvents, sourceIds } = require('./convertibleBondAnalysisStore.js');
 const txControl = require('../repositories/transactionControl');
 const pbProjectionSync = require('./pbProjectionSync');
@@ -712,7 +712,7 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
     ]);
     // 需求集合里已有来源的不被全市场行覆盖（持仓/转债保留原有优先来源与既有覆盖口径）。
     const normalizedCodeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
-    const mergedStockDaily = mergeStockDailyRows(demandStockDailyRows, marketStockDailyRows);
+    const mergedStockDaily = mergeStockDailyRows(demandStockDailyRows, marketStockDailyRows, { expectedTradeDate: targetTradeDate });
     const stockDailyRows = mergedStockDaily.rows;
     const marketSupplementCount = mergedStockDaily.marketSupplementCount;
     // 复权因子仍只有单一来源（官方无因子接口），因此单独按原链路取、按原来源落库。
@@ -896,14 +896,25 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
           coverage = await loadCnDailyCoverage({ asOfDate: targetTradeDate }, client);
         } catch (coverageError) { coverage = null; }
         const rosterCount = coverage ? Number(coverage.rosterCount || 0) : 0;
+        const suspendedMissing = coverage ? Number(coverage.suspendedMissingCount || 0) : 0;
         const unexplained = coverage ? Number(coverage.unexplainedMissingCount || 0) : null;
-        const complete = coverage
-          ? (rosterCount === 0 ? persistedCount > 0 || stockDailyRows.length > 0 : unexplained <= Math.ceil(rosterCount * 0.05))
-          : (marketStockDailyRows.length > 0 || stockDailyRows.length > 0);
+        // 反馈 F-03（第二轮）：缺口比例与选股就绪检查同一口径（剔除停牌后，未解释缺口 / 应有数 ≤ 5%），
+        // 不再用 Math.ceil(名单数×5%)——4 只缺 1 只（25%）曾被当成采集完成。
+        const explainedBase = Math.max(rosterCount - suspendedMissing, 0);
+        const gapRatio = coverage
+          ? (explainedBase > 0 ? unexplained / explainedBase : (unexplained > 0 ? 1 : 0)) : null;
+        const complete = isStockDailyCollectionComplete({
+          rosterCount,
+          suspendedMissingCount: suspendedMissing,
+          unexplainedMissingCount: unexplained,
+          persistedCount: persistedCount || stockDailyRows.length,
+        }) && (coverage ? true : (marketStockDailyRows.length > 0 || stockDailyRows.length > 0));
         stockDailyAudit = {
           persistedCount, rosterCount,
           coverageBarCount: coverage ? Number(coverage.barCount || 0) : null,
           unexplainedMissingCount: unexplained,
+          suspendedMissingCount: suspendedMissing,
+          gapRatio,
           complete,
           missingCodes: coverage ? (coverage.missingCodes || []).slice(0, 20) : [],
           unmappedCodes: [...stockWriteAudit.unmappedCodes],

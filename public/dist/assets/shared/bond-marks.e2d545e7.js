@@ -63,9 +63,15 @@
   // 列表名称旁统一入口：强赎类状态优先，其次到期提醒。
   function lifecycleMark(row, now) {
     if (!row) return '';
+    var pendingDates = !row.last_trade_date || !row.last_conversion_date;
+    // 反馈 F-06（第二轮）：实施公告已存在但日期未解析时，真实视图状态可能是 incomplete / implementation，
+    // 名称旁也要给「实施公告待解析」，不能因为状态不是 announced 就漏掉。
+    if (row.pending_parse === true && pendingDates
+      && (row.call_status === 'announced' || row.call_status === 'incomplete'
+        || row.official_status === 'implementation' || row.official_status === 'exercise')) {
+      return mark('bond-lifecycle-mark-call', '实施公告待解析（停止交易/转股日期待解析）');
+    }
     if (row.call_status === 'announced' && row.official_status === 'exercise' && !row.last_trade_date && !row.last_conversion_date) {
-      // 反馈 F-06：已存在实施公告但日期尚未解析时，提示与「等待实施公告披露」区分。
-      if (row.pending_parse === true) return mark('bond-lifecycle-mark-call', '实施公告待解析（停止交易/转股日期待解析）');
       return mark('bond-lifecycle-mark-call', '已决定强赎（待实施公告披露）');
     }
     var status = STATUS_MARKS[row.call_status];

@@ -214,3 +214,63 @@ test('F-06 强赎日期单元格：实施公告已存在但日期待解析时显
   assert.ok(/实施公告待解析/.test(context.bondRedemptionCell(ddl, 'last_trade_date')),
     '后端 announcement_details.pending_parse 也必须被识别');
 });
+
+test('F-06（第二轮）真实视图状态为 incomplete 时，状态列与名称旁都必须提示「实施公告待解析」', () => {
+  const marks = fs.readFileSync(path.join(ROOT, 'public', 'shared', 'bond-marks.js'), 'utf8');
+  const redemption = fs.readFileSync(path.join(ROOT, 'public', 'js', 'bond-redemption.js'), 'utf8');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
+  const context = {
+    window: dom.window, self: dom.window, document: dom.window.document,
+    escapeHtml: (s) => String(s == null ? '' : s),
+    CoreDate: { todayInZone: () => '2027-01-02', normalizeBusinessDate: (v) => v },
+  };
+  vm.createContext(context);
+  vm.runInContext(marks, context);
+  // bond-marks 挂在 self（DOM window）上；redemption 里按全局函数名 bare 调用，这里同步到全局。
+  context.bondLifecycleMark = dom.window.bondLifecycleMark;
+  vm.runInContext(redemption, context);
+  // 真实数据库视图：实施公告事件存在但解析未完成 → business_status=incomplete、official_status=implementation，
+  // 只有停止交易日、缺停止转股日。
+  const row = {
+    business_status: 'incomplete', official_status: 'implementation',
+    last_trade_date: '2026-12-25', last_conversion_date: null, pending_parse: true,
+  };
+  const statusHtml = context.bondRedemptionStatus('incomplete', row);
+  assert.ok(/实施公告待解析/.test(statusHtml), 'incomplete 状态列必须提示实施公告待解析，不能只说数据不完整');
+  const nameHtml = context.bondRedemptionCell(row, 'bond_name');
+  assert.ok(/bond-lifecycle-mark/.test(nameHtml), '债券名称旁必须出现生命周期标记');
+  assert.ok(/实施公告待解析/.test(nameHtml), '债券名称旁的标记必须提示实施公告待解析');
+  // 已知日期仍正常显示，缺失的那一列显示待解析提示。
+  assert.ok(/2026年12月25日/.test(context.bondRedemptionCell(row, 'last_trade_date')), '已知的停止交易日必须照常显示');
+  assert.ok(/实施公告待解析/.test(context.bondRedemptionCell(row, 'last_conversion_date')), '缺失的停止转股日必须显示实施公告待解析');
+  // 补齐日期后提示自动消失并恢复正常状态。
+  const recovered = {
+    business_status: 'announced', official_status: 'implementation',
+    last_trade_date: '2026-12-25', last_conversion_date: '2026-12-30', pending_parse: false,
+  };
+  assert.ok(!/实施公告待解析/.test(context.bondRedemptionStatus('announced', recovered)), '日期补齐后状态列不再提示待解析');
+  assert.ok(!/实施公告待解析/.test(context.bondRedemptionCell(recovered, 'bond_name')), '日期补齐后名称旁不再提示待解析');
+});
+
+test('F-07（第二轮）支持触摸的电脑使用鼠标点击时，一次点击即执行排除（混合设备）', () => {
+  const { dom, context } = loadStockSelectionDom();
+  const calls = [];
+  context.window.StockSelectionPresenter = {
+    excludeTarget: (kind) => calls.push(['exclude', kind]),
+    restoreExclusion: () => {},
+  };
+  // 设备支持触摸（maxTouchPoints > 0、主指针 coarse），但本次输入明确是鼠标。
+  context.window.matchMedia = () => ({ matches: true, addListener() {}, removeListener() {} });
+  Object.defineProperty(context.window.navigator, 'maxTouchPoints', { value: 5, configurable: true });
+  context.ssInitView();
+  context.ssRenderCandidates({
+    viewMode: 'realtime', strategyCode: 'investment_essentials_adapted_v2',
+    candidates: [{ ...baseCandidate }], candidateTotal: 1,
+  });
+  const btn = dom.window.document.querySelector('[data-ss-action="exclude-instrument"]');
+  assert.ok(btn, '必须渲染排除股票按钮');
+  const mouseEvent = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+  Object.defineProperty(mouseEvent, 'pointerType', { value: 'mouse', configurable: true });
+  btn.dispatchEvent(mouseEvent);
+  assert.deepEqual(calls, [['exclude', 'instrument']], '明确鼠标输入的混合设备必须一次点击即执行排除，不需要点击两次');
+});

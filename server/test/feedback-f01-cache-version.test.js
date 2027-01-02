@@ -10,8 +10,8 @@ let checks = 0;
 const ok = (condition, message) => { assert.ok(condition, message); checks += 1; };
 const eq = (actual, expected, message) => { assert.strictEqual(actual, expected, message); checks += 1; };
 
-const AS_OF = '2026-11-18';
-const PREV = '2026-11-17';
+const AS_OF = '2026-09-30';
+const PREV = '2026-09-29';
 const CODES = ['699101.SH', '699102.SH', '699103.SH', '699104.SH'];
 const V1 = 'investment_essentials_adapted_v1';
 const V2 = 'investment_essentials_adapted_v2';
@@ -27,10 +27,11 @@ function adminConfig() {
 }
 
 async function seedCalendar(client) {
-  for (const day of ['2025-12-01', PREV, AS_OF]) {
+  // 目标日 2026-09-30 为季度末与周最后交易日：09-28~09-30 开市，10-01/10-02 休市（周与季度目标日都落在 09-30）。
+  for (const [day, isOpen] of [['2026-09-28', true], ['2026-09-29', true], ['2026-09-30', true], ['2026-10-01', false], ['2026-10-02', false], ['2026-10-03', false], ['2026-10-04', false]]) {
     await client.query(
-      `INSERT INTO market.trade_calendar(exchange,trade_date,is_open) VALUES('SSE',$1::date,true)
-       ON CONFLICT(exchange,trade_date) DO NOTHING`, [day]);
+      `INSERT INTO market.trade_calendar(exchange,trade_date,is_open) VALUES('SSE',$1::date,$2)
+       ON CONFLICT(exchange,trade_date) DO UPDATE SET is_open = EXCLUDED.is_open`, [day, isOpen]);
   }
 }
 
@@ -152,8 +153,8 @@ async function main() {
     // 十年 PB 窗口走月度投影（与生产同一读取路径）。
     const pbProjectionRepository = require('../repositories/pbProjectionRepository');
     await pbProjectionRepository.rebuildProjectionRange({
-      market: 'CN', fromDate: '2016-11-18', toDate: AS_OF,
-      months: pbProjectionRepository.monthsBetween('2016-11-18', AS_OF), instrumentIds: ids,
+      market: 'CN', fromDate: '2016-09-30', toDate: AS_OF,
+      months: pbProjectionRepository.monthsBetween('2016-09-30', AS_OF), instrumentIds: ids,
     }, pool);
 
     // 估值写入（同源同日覆盖）：走真实写入函数，触发器会递增目标日输入版本。
@@ -346,6 +347,123 @@ async function main() {
     const recovered = await screenV2();
     eq(recovered.cache.hit, false, '恢复后首次重新计算');
     eq(recovered.portfolio.members.length, 4, '恢复后必须回到 4 只入选');
+
+    // ---------- 8) 第五轮 A-02g：把原交易日估值改到未来日期，旧日期版本与缓存都必须失效 ----------
+    const moveDate = async (fromDate, toDate) => {
+      const r = await pool.query(
+        `UPDATE market.daily_valuations SET trade_date=$4::date
+          WHERE instrument_id=$1 AND trade_date=$2::date AND source_id=$3`,
+        [targetId, fromDate, sourceId, toDate]);
+      eq(r.rowCount, 1, `改移交易日期必须命中目标行（${fromDate} → ${toDate}）`);
+    };
+    await writeValuation(1.1, 7);
+    service.resetScreenStateForTests();
+    eq((await screenV2()).cache.hit, false, '日期改移场景基线必须冷计算');
+    const dateHitBase = await screenV2();
+    eq(dateHitBase.cache.hit, true, '日期改移场景基线第二次必须命中缓存');
+    eq(dateHitBase.portfolio.members.length, 4, '日期改移场景基线为 4 只');
+    const tokenBeforeDateMove = await dateVersionOf();
+    await moveDate(AS_OF, '2027-01-15');
+    ok((await dateVersionOf()) !== tokenBeforeDateMove, '把估值改到未来日期必须推进原交易日（OLD 归属）版本');
+    const afterDateMove = await screenV2();
+    eq(afterDateMove.cache.hit, false, '改走交易日期后旧缓存不得命中');
+    ok(!(memberCodes(afterDateMove).includes('699101.SH') && afterDateMove.portfolio.members.length === 4),
+      '改走交易日期后不得返回旧的 4 只组合');
+    if (afterDateMove.status === 'not_ready') ok(afterDateMove.cache.cacheable === false, '改走交易日期后的未就绪结果不得缓存');
+    await moveDate('2027-01-15', AS_OF);
+    const afterDateBack = await screenV2();
+    eq(afterDateBack.cache.hit, false, '改回原交易日后旧缓存不得命中');
+    eq(afterDateBack.portfolio.members.length, 4, '改回原交易日后必须回到 4 只');
+
+    // ---------- 9) 跨市场归属更改（估值从 A 股证券改挂到港股证券）：缓存不得返回旧结果 ----------
+    const hkRow = await pool.query(
+      `INSERT INTO core.instruments(canonical_code,name,asset_class,market,exchange_code,currency_code,list_date,status,raw_data)
+       VALUES('09901.HK','CACHE09901.HK','stock','HK','HKEX','HKD',DATE '2010-01-01','listed','{}'::jsonb) RETURNING instrument_id`);
+    const hkId = Number(hkRow.rows[0].instrument_id);
+    const moveMarket = async (toInstrumentId, fromInstrumentId = targetId) => {
+      const r = await pool.query(
+        `UPDATE market.daily_valuations SET instrument_id=$4
+          WHERE instrument_id=$1 AND trade_date=$2::date AND source_id=$3`,
+        [fromInstrumentId, AS_OF, sourceId, toInstrumentId]);
+      eq(r.rowCount, 1, `跨市场改挂必须命中目标行（${fromInstrumentId} → ${toInstrumentId}）`);
+    };
+    service.resetScreenStateForTests();
+    eq((await screenV2()).cache.hit, false, '跨市场场景基线必须冷计算');
+    const marketHitBase = await screenV2();
+    eq(marketHitBase.cache.hit, true, '跨市场场景基线第二次必须命中缓存');
+    const tokenBeforeMarketMove = await dateVersionOf();
+    await moveMarket(hkId);
+    ok((await dateVersionOf()) !== tokenBeforeMarketMove, '估值改挂港股必须推进原市场与日期（OLD 归属）版本');
+    const afterMarketMove = await screenV2();
+    eq(afterMarketMove.cache.hit, false, '估值改挂港股后旧缓存不得命中');
+    ok(!(memberCodes(afterMarketMove).includes('699101.SH') && afterMarketMove.portfolio.members.length === 4),
+      '估值改挂港股后不得返回旧的 4 只组合');
+    if (afterMarketMove.status === 'not_ready') ok(afterMarketMove.cache.cacheable === false, '跨市场改挂后的未就绪结果不得缓存');
+    await moveMarket(targetId, hkId);
+
+    // ---------- 10) 仅新增更晚日期的行情：不得推进目标日版本，历史日期缓存仍须命中 ----------
+    await writeValuation(1.1, 7);
+    service.resetScreenStateForTests();
+    eq((await screenV2()).cache.hit, false, '未来日期场景基线必须冷计算');
+    const futureBase = await screenV2();
+    eq(futureBase.cache.hit, true, '未来日期场景基线第二次必须命中缓存');
+    const tokenBeforeFuture = await dateVersionOf();
+    await pool.query(
+      `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,open,high,low,close,volume,amount,bar_status,price_adjust,quality_status)
+       VALUES($1, DATE '2027-01-15', $2, 10, 10, 10, 10, 1000, 10000, 'terminal', 'none', 'passed')`,
+      [targetId, sourceId]);
+    eq(await dateVersionOf(), tokenBeforeFuture, '仅新增更晚日期的行情不得推进目标日及历史窗口版本');
+    const futureHit = await screenV2();
+    eq(futureHit.cache.hit, true, '更晚日期写入后历史日期缓存仍必须命中');
+    eq(futureHit.portfolio.members.length, 4, '未来日期写入后历史日期结果仍为 4 只');
+
+    // ---------- 11) 并发跨市场归属更改：投资要义 V1/V2 × 日/周/季共 6 个正式批次都不得发布 ----------
+    const readinessSvc = require('../services/stockSelectionReadiness');
+    const realAssess = readinessSvc.assessPeriodReadiness;
+    let assessCalls = 0;
+    let armed = null;
+    readinessSvc.assessPeriodReadiness = async (args) => {
+      const result = await realAssess(args);
+      assessCalls += 1;
+      if (armed && assessCalls === armed.at) {
+        const fn = armed.fn;
+        armed = null;
+        await fn();
+      }
+      return result;
+    };
+    const countRuns = async () => Number((await pool.query(
+      'SELECT COUNT(*)::int AS c FROM analytics.stock_selection_runs')).rows[0].c);
+    const restoreTargetValuation = async () => {
+      const moved = await pool.query(
+        `SELECT 1 FROM market.daily_valuations WHERE instrument_id=$1 AND trade_date=$2::date AND source_id=$3`,
+        [hkId, AS_OF, sourceId]);
+      if (moved.rowCount > 0) await moveMarket(targetId, hkId);
+      await writeValuation(1.1, 7);
+    };
+    try {
+      for (const [label, strategyCode] of [['投资要义 V1', V1], ['投资要义 V2', V2]]) {
+        for (const period of ['day', 'week', 'quarter']) {
+          await restoreTargetValuation();
+          const runsBefore = await countRuns();
+          const pubsBeforeCase = await publicationCount();
+          assessCalls = 0;
+          armed = { at: 2, fn: () => moveMarket(hkId) };
+          let res;
+          if (period === 'quarter') res = await service.runQuarterly({ market: 'CN', quarter: '2026Q3', strategyCode });
+          else if (period === 'day') res = await service.runPeriodic({ market: 'CN', periodType: 'day', targetDate: AS_OF, strategyCode });
+          else res = await service.runPeriodic({ market: 'CN', periodType: 'week', periodKey: 'W:2026-09-28', strategyCode });
+          eq(res.status, 'not_ready', `${label} ${period}：计算期间跨市场改挂必须判未就绪`);
+          eq(res.published, false, `${label} ${period}：不得发布正式组合`);
+          eq(await countRuns(), runsBefore, `${label} ${period}：不得新增正式批次`);
+          eq(await publicationCount(), pubsBeforeCase, `${label} ${period}：正式发布指针不得变化`);
+        }
+      }
+    } finally {
+      armed = null;
+      readinessSvc.assessPeriodReadiness = realAssess;
+      await restoreTargetValuation();
+    }
 
     eq(await publicationCount(), pubsBefore, '全程实时筛选与缓存失效不得改动正式发布指针');
     ok(ids.length === 4, '夹具 4 只股票完整');

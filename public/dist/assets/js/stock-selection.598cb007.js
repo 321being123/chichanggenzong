@@ -221,6 +221,23 @@ function ssInitView() {
     root.addEventListener('click', function (event) {
       var action = event.target.closest('[data-ss-action]');
       if (action && window.StockSelectionPresenter) {
+        // 反馈 F-07：触屏上第一次点按只显示操作说明，不执行排除/恢复；再次点按才落实动作，
+        // 避免用户想看提示时误改个人排除偏好。鼠标环境保持原有一次点击生效。
+        var actionHelp = action.getAttribute('data-help');
+        var touchLike = event.pointerType === 'touch'
+          || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+          || (typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints || 0) > 0);
+        if (actionHelp && touchLike && action.getAttribute('data-ss-help-armed') !== '1') {
+          action.setAttribute('data-ss-help-armed', '1');
+          event.preventDefault(); event.stopPropagation();
+          var helpRect = action.getBoundingClientRect ? action.getBoundingClientRect() : null;
+          if (window.AppTooltip && typeof window.AppTooltip.show === 'function') {
+            window.AppTooltip.show(action, helpRect ? helpRect.left : 12, helpRect ? helpRect.top : 12);
+          }
+          if (window.setTimeout) window.setTimeout(function () { action.removeAttribute('data-ss-help-armed'); }, 5000);
+          return;
+        }
+        if (action.hasAttribute('data-ss-help-armed')) action.removeAttribute('data-ss-help-armed');
         event.preventDefault(); event.stopPropagation();
         var target = ssTargetFromNode(action); var kind = action.getAttribute('data-ss-action');
         if (kind === 'exclude-instrument') window.StockSelectionPresenter.excludeTarget('instrument', target);
@@ -566,7 +583,12 @@ function ssIndustryAction(item) {  var industry = item.industry; var attrs = ' d
     : reasons.includes('user_excluded_industry')
       ? '<button type="button" class="ss-row-action ss-row-action-icon app-help ss-row-action-on" data-ss-action="restore-industry" aria-label="恢复行业 ' + ssEsc(industryLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['restore-industry']) + '"' + industryAttrs + '>' + ssRowActionIcon('restore-industry') + '</button>'
       : '<button type="button" class="ss-row-action ss-row-action-icon app-help" data-ss-action="exclude-industry" aria-label="排除行业 ' + ssEsc(industryLabel) + '" data-help="' + ssEsc(SS_ROW_ACTION_HELP['exclude-industry']) + '"' + industryAttrs + '>' + ssRowActionIcon('exclude-industry') + '</button>';
-  return '<div class="ss-row-actions">' + instrumentAction + industryAction + '</div>';
+  // 反馈 F-07：独立可触摸的操作说明入口（点它只看说明，不会触发排除/恢复）。
+  var rowHelpText = '排除股票：' + SS_ROW_ACTION_HELP['exclude-instrument'] + '\n'
+    + '排除行业：' + SS_ROW_ACTION_HELP['exclude-industry'] + '\n'
+    + '修正/恢复：' + SS_ROW_ACTION_HELP['restore-instrument'] + '；' + SS_ROW_ACTION_HELP['restore-industry'];
+  var rowHelp = '<button type="button" class="ss-row-help app-help" aria-label="查看操作说明" data-help="' + ssEsc(rowHelpText) + '">?</button>';
+  return '<div class="ss-row-actions">' + instrumentAction + industryAction + rowHelp + '</div>';
 }
 
 function ssActionFamily(action) {

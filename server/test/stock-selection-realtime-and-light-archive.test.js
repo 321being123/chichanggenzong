@@ -3,6 +3,13 @@
 // listCandidates/findCandidate 实时还原、调度开关与新旧模式切换。
 // 运行：npm.cmd run test:file -- server/test/stock-selection-realtime-and-light-archive.test.js
 'use strict';
+// 反馈 F-01：本文件验证算法/归档/审查合同，不构造全市场行情覆盖数据；
+// 数据完整性门控在此替身为「就绪」，门控本身由专门的覆盖回归用例验证。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
+
 const assert = require('assert');
 const path = require('path');
 const http = require('http');

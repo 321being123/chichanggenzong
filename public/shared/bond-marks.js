@@ -64,6 +64,8 @@
   function lifecycleMark(row, now) {
     if (!row) return '';
     if (row.call_status === 'announced' && row.official_status === 'exercise' && !row.last_trade_date && !row.last_conversion_date) {
+      // 反馈 F-06：已存在实施公告但日期尚未解析时，提示与「等待实施公告披露」区分。
+      if (row.pending_parse === true) return mark('bond-lifecycle-mark-call', '实施公告待解析（停止交易/转股日期待解析）');
       return mark('bond-lifecycle-mark-call', '已决定强赎（待实施公告披露）');
     }
     var status = STATUS_MARKS[row.call_status];

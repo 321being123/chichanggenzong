@@ -27,6 +27,15 @@ function bondRedemptionDate(value) {
   parts.forEach(function (part) { values[part.type] = part.value; });
   return values.year + '年' + values.month + '月' + values.day + '日';
 }
+// 反馈 F-06：实施公告已存在但日期未解析 ≠ 没有实施公告。这两种要分开显示。
+function bondRedemptionPendingImplementationParse(row) {
+  if (!row) return false;
+  var flagged = row.pending_parse === true
+    || (row.diagnostics && row.diagnostics.pending_parse === true)
+    || (row.announcement_details && row.announcement_details.pending_parse === true);
+  if (!flagged) return false;
+  return !row.last_trade_date || !row.last_conversion_date;
+}
 function bondRedemptionIsDecidedPendingDates(row) {
   return Boolean(
     row
@@ -40,6 +49,7 @@ function bondRedemptionStatus(value, row) {
   var labels = { announced: '已公告强赎', maturity_redeem: '已公告到期兑付', redemption_unconfirmed: '赎回方式待确认', met_pending: '已满足待确认', near: '接近触发', maturity_near: '临近到期', tracking: '跟踪中', waived: '不提前赎回', completed: '已完成', inactive: '已失效', not_active: '暂不适用', incomplete: '数据不完整' };
   var cls = String(value || 'incomplete').replace(/[^a-z_]/g, '');
   var label = value === 'announced' && bondRedemptionIsDecidedPendingDates(row) ? '已决定强赎' : (labels[value] || '数据不完整');
+  if (bondRedemptionPendingImplementationParse(row) && (value === 'announced' || value === 'implementation')) label = label + ' · 实施公告待解析';
   var missing = row && row.diagnostics && Array.isArray(row.diagnostics.missing_dates) ? row.diagnostics.missing_dates : [];
   var warning = missing.length
     ? '<span class="bond-redemption-data-warning" title="' + escapeHtml('行情/停牌证据缺失：' + missing.join('、')) + '">行情/停牌证据缺失：' + escapeHtml(missing.join('、')) + '</span>'
@@ -79,8 +89,13 @@ function bondRedemptionCell(row, key) {
   }
   if (key === 'bond_close' || key === 'stock_close' || key === 'current_conv_price' || key === 'trigger_price') return escapeHtml(bondRedemptionNum(row[key], 2));
   if (key === 'remain_size') return escapeHtml(bondRedemptionNum(row[key], 3));
-  if ((key === 'last_trade_date' || key === 'last_conversion_date') && !row[key] && row.business_status === 'announced' && row.official_status === 'exercise') {
-    return '<span class="bond-redemption-date-pending">待实施公告披露</span>';
+  if ((key === 'last_trade_date' || key === 'last_conversion_date') && !row[key]) {
+    if (bondRedemptionPendingImplementationParse(row)) {
+      return '<span class="bond-redemption-date-pending bond-redemption-date-pending-parse">实施公告待解析</span>';
+    }
+    if (row.business_status === 'announced' && row.official_status === 'exercise') {
+      return '<span class="bond-redemption-date-pending">待实施公告披露</span>';
+    }
   }
   if (key.indexOf('date') >= 0 || key === 'trade_date') return escapeHtml(bondRedemptionDate(row[key]));
   if (key === 'matched_days') {

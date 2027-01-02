@@ -854,6 +854,7 @@ window.loadHoldingsData = loadHoldingsData;
 // 盈亏概览首屏因此只显示 —。这里在首屏渲染后后台异步复用同一完整账户读取（与进入收益页同一口径）
 // 补齐所需数据；切换账户/被更新请求取代时丢弃迟到响应，失败可重试。
 var _pnlPrimeInflight = null;
+var PN_PNL_PRIME_MAX_ATTEMPTS = 3;
 function primePnlOverviewAfterHoldings(accountName) {
   var name = accountName || currentAccount;
   if (!name || name !== currentAccount) return Promise.resolve(data);
@@ -861,42 +862,48 @@ function primePnlOverviewAfterHoldings(accountName) {
     if (typeof renderPnlOverview === 'function') renderPnlOverview();
     return Promise.resolve(data);
   }
+  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  var hasLiveInflight = Boolean(_pnlPrimeInflight && _pnlPrimeInflight.account === name && _pnlPrimeInflight.owner === ownerKey);
   if (data && typeof data === 'object') {
-    if (data._pnlPrimeLoading === true && !data._pnlPrimeFailed) {
-      // 已在加载中：只刷新提示，不重复发请求。
-      if (typeof renderPnlOverview === 'function') renderPnlOverview();
-    } else {
+    // 反馈 F-04：只有存在有效在途请求时才保留「加载中」；没有在途请求（上一次已被新请求取代）必须重新发起，
+    // 不能永远停在「正在加载收益数据…」。
+    if (!hasLiveInflight) {
       data._pnlPrimeLoading = true;
       data._pnlPrimeFailed = false;
-      if (typeof renderPnlOverview === 'function') renderPnlOverview();
     }
   }
-  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
-  if (_pnlPrimeInflight && _pnlPrimeInflight.account === name && _pnlPrimeInflight.owner === ownerKey) {
-    return _pnlPrimeInflight.promise;
-  }
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
+  if (hasLiveInflight) return _pnlPrimeInflight.promise;
   var entry = { account: name, owner: ownerKey, promise: null };
-  entry.promise = Promise.resolve().then(function () {
-    return ensureFullAccountData(name);
-  }).then(function (loaded) {
+  entry.promise = (async function () {
+    var lastError = null;
+    for (var attempt = 0; attempt < PN_PNL_PRIME_MAX_ATTEMPTS; attempt += 1) {
+      if (name !== currentAccount) break;
+      if (data && data._fullDataLoaded === true && data._fullAccount === name) { lastError = null; break; }
+      try {
+        await ensureFullAccountData(name);
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (name !== currentAccount) break;
+        // 被更新的精简持仓读取/账户切换等新请求取代：按当前请求代次重新拉起一次完整读取（有限次，防空转）。
+        var superseded = Boolean(error && (error.staleAccountLoad || error.holdingsSuperseded));
+        if (!superseded) break;
+      }
+    }
     if (_pnlPrimeInflight === entry) _pnlPrimeInflight = null;
-    if (name !== currentAccount) return loaded; // 已切换账户：丢弃迟到响应
-    if (data && typeof data === 'object') { data._pnlPrimeLoading = false; data._pnlPrimeFailed = false; }
+    if (name !== currentAccount) return data;
+    var fullReady = Boolean(data && data._fullDataLoaded === true && data._fullAccount === name);
+    if (data && typeof data === 'object') {
+      data._pnlPrimeLoading = false;
+      // 只有真实失败才标记失败态；被取代但已无在途请求时按当前数据重新渲染（下次渲染仍会再检查）。
+      data._pnlPrimeFailed = !fullReady && Boolean(lastError) && !(lastError && (lastError.staleAccountLoad || lastError.holdingsSuperseded));
+    }
     if (typeof renderPnlOverview === 'function') renderPnlOverview();
     if (typeof renderStats === 'function') renderStats();
-    return loaded;
-  }, function (error) {
-    if (_pnlPrimeInflight === entry) _pnlPrimeInflight = null;
-    if (name !== currentAccount) return null;
-    // 被更新请求取代不算失败（新请求会自行收敛结果）。
-    if (error && (error.staleAccountLoad || error.holdingsSuperseded)) return null;
-    if (data && typeof data === 'object' && data._fullDataLoaded !== true) {
-      data._pnlPrimeLoading = false;
-      data._pnlPrimeFailed = true;
-    }
-    if (typeof renderPnlOverview === 'function') renderPnlOverview();
-    return null;
-  });
+    return data;
+  })();
   _pnlPrimeInflight = entry;
   return entry.promise;
 }

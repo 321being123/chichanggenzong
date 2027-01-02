@@ -230,6 +230,10 @@ async function testF02PrewarmWatermarkAndCnRevisionPg() {
 
   // 2) 直接调用 prewarmRealtimeScreenOnce 验证：水位漂移时有界重试且严禁报告成功；稳定后回读确认命中；再次预热续期 TTL
   const svc = require('../services/stockSelectionService');
+  // 反馈 F-01：本用例验证预热缓存与水位协议，数据完整性门控在此替身为「就绪」。
+  const readinessSvc = require('../services/stockSelectionReadiness');
+  const origAssessPeriodReadiness = readinessSvc.assessPeriodReadiness;
+  readinessSvc.assessPeriodReadiness = async () => ({ ready: true, readinessStatus: 'ready', missingDatasets: [], missingDomains: [], evidence: {} });
   const { readScreenCache, clearUnifiedScreenCache } = require('../application/stockSelection/realtimeCache');
   const repo = require('../repositories/stockSelectionRepository');
   const saved = {
@@ -288,6 +292,7 @@ async function testF02PrewarmWatermarkAndCnRevisionPg() {
       assert.strictEqual(r.cacheHitConfirmed, true);
     }
   } finally {
+    readinessSvc.assessPeriodReadiness = origAssessPeriodReadiness;
     Object.assign(repo, saved);
     clearUnifiedScreenCache();
   }

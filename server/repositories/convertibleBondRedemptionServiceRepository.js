@@ -192,7 +192,7 @@ async function listCallOverviewRows(params, client = pool) {
               c.announced_at,c.decision_date,c.lock_start_date,c.no_call_until,c.validity_basis,
               c.next_count_start_date,c.calendar_status,c.data_quality_reason,c.redemption_record_date,c.last_trade_date,
               c.last_conversion_date,c.redemption_price,c.source_url,c.announcement_title,
-              c.announcement_parse_status,c.remain_size,c.maturity_date,c.conv_start_date,c.conv_end_date,
+              c.announcement_parse_status,c.announcement_details,c.remain_size,c.maturity_date,c.conv_start_date,c.conv_end_date,
               c.calculated_at
          ${base}
         ORDER BY CASE c.business_status WHEN 'announced' THEN 1 WHEN 'maturity_redeem' THEN 2 WHEN 'maturity_near' THEN 3

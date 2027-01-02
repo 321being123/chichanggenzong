@@ -528,16 +528,18 @@ function mergeStockDailyRows(demandRows, marketRows) {
   let demandCount = 0;
   let marketSupplementCount = 0;
   const codeOf = row => String((row && (row.ts_code || row.code)) || '').trim().toUpperCase();
+  // 合并结果统一写成规范化的证券代码（大写、去空白）：后续按主档映射与落库都用同一写法（反馈 F-03）。
+  const normalized = (row, code) => Object.assign({}, row, { ts_code: code });
   for (const row of demandRows || []) {
     const code = codeOf(row);
     if (!code || byCode.has(code)) continue;
-    byCode.set(code, row);
+    byCode.set(code, normalized(row, code));
     demandCount += 1;
   }
   for (const row of marketRows || []) {
     const code = codeOf(row);
     if (!code || byCode.has(code)) continue;
-    byCode.set(code, row);
+    byCode.set(code, normalized(row, code));
     marketSupplementCount += 1;
   }
   return { rows: [...byCode.values()], demandCount, marketSupplementCount };

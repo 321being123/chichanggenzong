@@ -20,20 +20,31 @@ const CoreDate = require('../../public/shared/core-date.js');
  * 禁止将上游失败或沿用旧值伪装成已完整更新。
  */
 async function resolveActualControllerOutcome(tsCode, prevController = null) {
+  // 反馈 F-05：明确区分 已披露 / 明确无实际控制人 / 尚未披露 / 空响应 / 失败 / 沿用旧值。
+  // 上游只给「无实际控制人」类型、名称为空时也算明确无实际控制人，不能当空值丢掉。
   const isNoController = (item) => {
     if (!item) return false;
-    const text = `${String(item.name || '')} ${String(item.type || '')}`;
+    const types = [].concat(item.controllerTypes || [], item.controller_types || [], item.type || []);
+    const text = `${String(item.name || '')} ${String(item.type || '')} ${types.map(t => String(t || '')).join(' ')}`;
     return /无实际控制人|no_actual_controller/i.test(text);
   };
   let hadError = false;
   let lastError = null;
+  let notDisclosed = false;
   try {
     const rows = await readActualControllers({ codes: [tsCode] });
-    const hit = Array.isArray(rows) ? rows.find(item => item && String(item.name || '').trim()) : null;
+    const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
+    const hit = list.find(item => String(item.name || '').trim() || isNoController(item));
     if (hit) {
       const status = isNoController(hit) ? 'no_controller' : 'fetched';
-      return { status, controller: { ...hit, status, updated_at: hit.updated_at || new Date().toISOString() }, error: null };
+      const name = String(hit.name || '').trim() || (status === 'no_controller' ? '无实际控制人' : '');
+      return {
+        status,
+        controller: { ...hit, name, type: status === 'no_controller' ? '无实际控制人' : (hit.type || ''), status, updated_at: hit.updated_at || new Date().toISOString() },
+        error: null,
+      };
     }
+    notDisclosed = list.some(item => item && item.status === 'not_disclosed');
   } catch (error) {
     hadError = true;
     lastError = error && error.message ? error.message : String(error);
@@ -41,9 +52,14 @@ async function resolveActualControllerOutcome(tsCode, prevController = null) {
   }
   try {
     const em = await fetchActualController(tsCode);
-    if (em && String(em.name || '').trim()) {
+    if (em && (String(em.name || '').trim() || isNoController(em))) {
       const status = isNoController(em) ? 'no_controller' : 'fetched';
-      return { status, controller: { ...em, source_code: em.source_code || 'eastmoney', status, updated_at: em.updated_at || new Date().toISOString() }, error: null };
+      const name = String(em.name || '').trim() || (status === 'no_controller' ? '无实际控制人' : '');
+      return {
+        status,
+        controller: { ...em, name, type: status === 'no_controller' ? '无实际控制人' : (em.type || ''), source_code: em.source_code || 'eastmoney', status, updated_at: em.updated_at || new Date().toISOString() },
+        error: null,
+      };
     }
   } catch (error) {
     hadError = true;
@@ -57,10 +73,18 @@ async function resolveActualControllerOutcome(tsCode, prevController = null) {
       error: lastError || (hadError ? 'upstream_failed' : 'upstream_empty'),
     };
   }
+  if (!hadError && notDisclosed) {
+    return {
+      status: 'not_disclosed',
+      controller: { name: '', type: '', source: '', status: 'not_disclosed', updated_at: new Date().toISOString() },
+      error: null,
+    };
+  }
   return {
-    status: 'failed',
+    // 有报错 → failed；接口正常但没有任何记录 → empty_response（与「明确尚未披露」分开）。
+    status: hadError ? 'failed' : 'empty_response',
     controller: null,
-    error: lastError || (hadError ? 'upstream_failed' : 'upstream_empty'),
+    error: lastError || 'upstream_empty',
   };
 }
 

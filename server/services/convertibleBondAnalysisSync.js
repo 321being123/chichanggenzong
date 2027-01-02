@@ -168,6 +168,26 @@ function eventsForAnnouncementProfile(events, profile, startDate) {
 // 需要正股日线的证券集合：转债正股 ∪ 持仓股票 ∪ 自选股票。
 // 数据量远小于全市场（几百只），因此日终按需取而不做全市场刷新；
 // 库内两类范围的 SQL 在仓储，代码归一走统一身份映射。
+// 反馈 F-03：汇总各来源写入函数的落库与跳过统计，供分区发布按实际结果计数并留痕缺口。
+function accumulateStockWrite(audit, part) {
+  if (!part) return;
+  audit.barsWritten += Number(part.bars || 0);
+  audit.valuationsWritten += Number(part.valuations || 0);
+  const skipped = (part && part.skipped) || {};
+  for (const key of ['unmapped', 'invalidDate', 'invalidValue', 'dropped']) {
+    audit.skipped[key] = (audit.skipped[key] || 0) + Number((skipped.bars && skipped.bars[key]) || 0)
+      + Number((skipped.valuations && skipped.valuations[key]) || 0)
+      + Number((skipped.factors && skipped.factors[key]) || 0);
+  }
+  const unmappedCodes = (part && part.unmappedCodes) || {};
+  for (const key of ['bars', 'valuations', 'factors']) {
+    for (const code of (unmappedCodes[key] || [])) {
+      if (audit.unmappedCodes.size < 50) audit.unmappedCodes.add(String(code));
+    }
+  }
+  for (const id of (part && part.persistedInstrumentIds) || []) audit.persistedInstrumentIds.add(String(id));
+}
+
 async function selectNeededDailyStockCodes(profiles, profileStockCodes) {
   const codes = new Set();
   for (const profile of profiles || []) {
@@ -765,6 +785,13 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
     const convPriceChanges = [];
     // 触发面 1：本事务实际写入的估值交易日，提交后同步 PB 投影（只重算涉及月份）。
     const projectionValuationDates = new Set();
+    // 反馈 F-03：写入审计（实际落库/跳过/未映射/覆盖结论），分区发布按它计数而不是按输入数组长度。
+    const stockWriteAudit = {
+      barsWritten: 0, valuationsWritten: 0, unmappedCodes: new Set(),
+      skipped: { unmapped: 0, invalidDate: 0, invalidValue: 0, dropped: 0 },
+      persistedInstrumentIds: new Set(),
+    };
+    let stockDailyAudit = null;
     try {
       await txControl.begin(client);
       const sources = await sourceIds(client);
@@ -814,12 +841,14 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
         const valuations = valuationBySource.get(code) || [];
         const sourceId = sources[code];
         if (!sourceId || (!bars.length && !valuations.length)) continue;
-        const part = await saveFullStockMarketPartition(client, stockInstrumentMap, bars, valuations, sourceId, []);
+        const part = await saveFullStockMarketPartition(client, stockInstrumentMap, bars, valuations, sourceId, [], { expectedTradeDate: targetTradeDate });
+        accumulateStockWrite(stockWriteAudit, part);
         for (const day of part.valuationDates || []) projectionValuationDates.add(day);
       }
       const adjustmentSourceId = sources.tushare;
       if (adjustmentSourceId && stockAdjustmentRows.length) {
-        await saveFullStockMarketPartition(client, stockInstrumentMap, [], [], adjustmentSourceId, stockAdjustmentRows);
+        const factorPart = await saveFullStockMarketPartition(client, stockInstrumentMap, [], [], adjustmentSourceId, stockAdjustmentRows, { expectedTradeDate: targetTradeDate });
+        accumulateStockWrite(stockWriteAudit, factorPart);
       }
       // 待上市新债主档补全：isActiveBond 只收已上市债，导致新债在上市前一直是
       // 「有占位档、无正股/无转股价」的状态，日报（上市前一交易日生成）只能降级为
@@ -851,6 +880,43 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
         })).filter(item => item.ts_code);
         const lifecycleFixed = await repository.updateBondLifecycleFacts([JSON.stringify(lifecycleFacts), targetTradeDate], client);
         console.log(`[主同步] 已退市债生命周期回写 ${lifecycleFixed.rowCount || 0} 只（候选 ${lifecycleFacts.length} 只）`);
+      }
+      // 反馈 F-03：分区数量以实际落库结果为准；按应有股票名单核对覆盖，缺口超出容忍时标 partial_published，
+      // 空的/部分的全市场响应不得用少量持仓行情冒充全市场采集完成。
+      try {
+        const persistedResult = await client.query(
+          `SELECT COUNT(DISTINCT b.instrument_id)::int AS count
+             FROM market.daily_bars b JOIN core.instruments i ON i.instrument_id = b.instrument_id
+            WHERE b.trade_date = $1::date AND i.asset_class = 'stock' AND i.market = 'CN' AND b.close > 0`,
+          [targetTradeDate]);
+        const persistedCount = Number((persistedResult.rows[0] || {}).count || 0);
+        let coverage = null;
+        try {
+          const { loadCnDailyCoverage } = require('../repositories/stockSelectionRepository');
+          coverage = await loadCnDailyCoverage({ asOfDate: targetTradeDate }, client);
+        } catch (coverageError) { coverage = null; }
+        const rosterCount = coverage ? Number(coverage.rosterCount || 0) : 0;
+        const unexplained = coverage ? Number(coverage.unexplainedMissingCount || 0) : null;
+        const complete = coverage
+          ? (rosterCount === 0 ? persistedCount > 0 || stockDailyRows.length > 0 : unexplained <= Math.ceil(rosterCount * 0.05))
+          : (marketStockDailyRows.length > 0 || stockDailyRows.length > 0);
+        stockDailyAudit = {
+          persistedCount, rosterCount,
+          coverageBarCount: coverage ? Number(coverage.barCount || 0) : null,
+          unexplainedMissingCount: unexplained,
+          complete,
+          missingCodes: coverage ? (coverage.missingCodes || []).slice(0, 20) : [],
+          unmappedCodes: [...stockWriteAudit.unmappedCodes],
+          skipped: Object.assign({}, stockWriteAudit.skipped),
+          marketRowsEmpty: marketStockDailyRows.length === 0,
+          barsWritten: stockWriteAudit.barsWritten,
+        };
+      } catch (auditError) {
+        stockDailyAudit = {
+          persistedCount: null, complete: false, auditError: String(auditError && auditError.message || auditError).slice(0, 200),
+          unmappedCodes: [...stockWriteAudit.unmappedCodes], skipped: Object.assign({}, stockWriteAudit.skipped),
+          marketRowsEmpty: marketStockDailyRows.length === 0, barsWritten: stockWriteAudit.barsWritten,
+        };
       }
       await repository.insert_ops_sync_cursors([unresolvedCodes.length ? null : isoDate(daily.tradeDate)], client);
       await writeBondGapQueue(client.query.bind(client), gapQueue);
@@ -921,12 +987,16 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
           },
         }),
         publishDatasetPartition('stock_daily', 'CN', {
-          dataAsOf: daily.tradeDate, rowCount: stockDailyRows.length,
+          dataAsOf: daily.tradeDate,
+          rowCount: stockDailyAudit && stockDailyAudit.persistedCount != null ? stockDailyAudit.persistedCount : stockDailyRows.length,
+          status: stockDailyAudit && stockDailyAudit.complete === false ? 'partial_published' : 'published',
           sourceId: tushareSourceId,
           diagnostics: { targetTradeDate, needed_count: neededStockCodes.length,
             market_supplement_count: marketSupplementCount,
             by_source: Object.fromEntries([...dailyBySource].map(([code, rows]) => [code, rows.length])),
-            scope: 'market:all+demand:underlying+positions+watchlist' },
+            scope: 'market:all+demand:underlying+positions+watchlist',
+            quality_status: stockDailyAudit && stockDailyAudit.complete === false ? 'partial' : 'passed',
+            audit: stockDailyAudit || null },
         }),
         publishDatasetPartition('stock_valuation', 'CN', {
           dataAsOf: daily.tradeDate, rowCount: stockValuationRows.length,
@@ -1034,12 +1104,14 @@ async function syncConvertibleBondUniverse(reason = 'scheduled', options = {}) {
           valuation_quality: valuationMissingCodes.length ? 'partial' : 'passed',
         },
         stock_daily: {
-          partition_row_count: stockDailyRows.length, dataAsOf: isoDate(daily.tradeDate),
+          partition_row_count: stockDailyAudit && stockDailyAudit.persistedCount != null ? stockDailyAudit.persistedCount : stockDailyRows.length,
+          dataAsOf: isoDate(daily.tradeDate),
           query_status: 'success',
           needed_count: neededStockCodes.length,
           market_supplement_count: marketSupplementCount,
           by_source: Object.fromEntries([...dailyBySource].map(([code, rows]) => [code, rows.length])),
           scope: 'market:all+demand:underlying+positions+watchlist',
+          audit: stockDailyAudit || null,
         },
         stock_valuation: {
           partition_row_count: stockValuationRows.length, dataAsOf: isoDate(daily.tradeDate),

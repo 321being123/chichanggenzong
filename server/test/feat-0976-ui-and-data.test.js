@@ -181,11 +181,18 @@ async function test330ActualController() {
     assert.strictEqual(calls[0].options.dataset, 'stock_actual_controller');
     assert.strictEqual(calls[0].params.stockCodes.length, 100);
     assert.strictEqual(calls[1].params.stockCodes.length, 5);
-    assert.strictEqual(fetched.length, 2, '应仅保留有 actualControllerName 的记录');
-    assert.strictEqual(fetched[0].code, '600519.SH');
-    assert.strictEqual(fetched[0].source_code, 'lixinger_official');
-    assert.strictEqual(fetched[1].code, '000002.SZ');
-    assert.strictEqual(fetched[1].type, '无实际控制人');
+    // 反馈 F-05：画像存在但无控制人字段的代码也要产出「尚未披露」记录，不能整条丢弃，
+    // 也不能和「接口没返回记录」（空响应）混为一谈。
+    assert.strictEqual(fetched.length, 105, '每个查询代码都必须有一行结果：有控制人、明确无实际控制人或明确尚未披露');
+    const moutaiRow = fetched.find(row => row.code === '600519.SH');
+    assert.strictEqual(moutaiRow.name, '贵州省人民政府国有资产监督管理委员会');
+    assert.strictEqual(moutaiRow.source_code, 'lixinger_official');
+    assert.strictEqual(moutaiRow.type, '国资');
+    const wankeRow = fetched.find(row => row.code === '000002.SZ');
+    assert.strictEqual(wankeRow.type, '无实际控制人');
+    const undisclosedRows = fetched.filter(row => row.status === 'not_disclosed');
+    assert.strictEqual(undisclosedRows.length, 103, '无控制人字段的画像必须标为尚未披露并保留');
+    assert.ok(undisclosedRows.every(row => row.name === ''), '尚未披露记录不得编造实际控制人名称');
 
     // 验证 stockProjectionRepository.ensureMaster 使用 sources.lixinger_official 且正确处理 null valid_from
     const sqlLog = [];

@@ -3,6 +3,13 @@
 // 断言"整改之后"的精确行为；真实 Runner、真实 sync 与真实槽位门禁都被直接调用，
 // 只替换数据库记账、外采结果与审计持久化介质，不连数据库、不调外部源、不发 HTTP。
 'use strict';
+// 反馈 F-01：本文件验证算法/归档/审查合同，不构造全市场行情覆盖数据；
+// 数据完整性门控在此替身为「就绪」，门控本身由专门的覆盖回归用例验证。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
+
 const assert = require('assert');
 const path = require('path');
 

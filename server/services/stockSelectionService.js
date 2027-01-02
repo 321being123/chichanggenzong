@@ -17,6 +17,7 @@ const requestTiming = require('./requestTiming');
 const { runWithWatermarkFence } = require('../application/stockSelection/watermarkFence');
 const facts = require('../domain/stockSelectionFacts');
 const cacheMod = require('../application/stockSelection/realtimeCache');
+const { unavailableSummaryOf, universeAvailabilityOf, assessSelectionIntegrity, screenNotReadyResponse, selectionIntegrityError, quarterlyNotReadyResponse } = require('../application/stockSelection/integrityGate');
 const { createSimulationAndSettingsService } = require('../application/stockSelection/simulationAndSettingsService');
 const { createInputAuditService } = require('../application/stockSelection/inputAuditService');
 
@@ -92,41 +93,6 @@ const {
  *   绝不用今天的主档替换已经固化的历史名单，也不把重建说成"当时真实可见"；
  * - 固化成员在新主档里完全找不到（或取不到任何行）时返回 universe_not_recoverable，回测据此判不可还原。
  */
-/**
- * 反馈 #342 第二步：把「原始股票 / 可评估 / 暂不可评估」分开计数。
- * 原始股票 = 目标日生命周期准入名单（artifact 成员数）；可评估 = 近 60 天有行情、能进入计算的证券；
- * 差额为暂不可评估，按原因分开统计并附样例代码，供页面直接说明缺口原因（不再把可评估数当原始数）。
- */
-function unavailableSummaryOf(excluded) {
-  const counts = { no_recent_bars: 0, never_had_market_data: 0 };
-  for (const item of excluded || []) {
-    if (item && item.reason === 'never_had_market_data') counts.never_had_market_data += 1;
-    else counts.no_recent_bars += 1;
-  }
-  return counts;
-}
-
-function universeAvailabilityOf(universeLoad) {
-  const evidence = (universeLoad && universeLoad.evidence) || {};
-  const evaluableCount = Array.isArray(universeLoad && universeLoad.rows) ? universeLoad.rows.length : 0;
-  const rosterCount = Number(evidence.memberCount != null ? evidence.memberCount : evaluableCount);
-  const counts = evidence.excludedCounts || unavailableSummaryOf(evidence.excluded);
-  const sample = (evidence.excluded || []).slice(0, 20).map(item => ({
-    code: item && item.code ? item.code : null,
-    reason: item && item.reason ? item.reason : null,
-  }));
-  return {
-    rosterCount,
-    evaluableCount,
-    unavailableCount: Math.max(rosterCount - evaluableCount, 0),
-    unavailableReasons: {
-      no_recent_bars: Number(counts.no_recent_bars || 0),
-      never_had_market_data: Number(counts.never_had_market_data || 0),
-    },
-    unavailableSample: sample,
-  };
-}
-
 async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true, restrictCodes = null, queryConcurrency = undefined }, tx) {
   // 续批定点复核（B1-1）：只重读本批对象，不读/不写当日 artifact。
   // artifact 是"全市场冻结名单"的证据，用 20 只子集读写它会把名单偷换成子集。
@@ -904,8 +870,14 @@ async function computeSelection(input, tx) {
       quality: {
         publishable: false, reason: emptyReason, reasons: [emptyReason],
         universeCount: 0, pendingCount: 0, poolSize: 0,
+        // 反馈 F-02：行情全部缺失时也必须保留真实原始股票数与暂不可评估口径，不能全报 0。
+        ...universeAvailabilityOf(universeLoad),
       },
-      coverage: { universeCount: 0 },
+      coverage: {
+        universeCount: 0,
+        rosterCount: universeAvailabilityOf(universeLoad).rosterCount,
+        evaluableCount: 0,
+      },
       universeEvidence: universeLoad.evidence,
     };
   }
@@ -1406,6 +1378,14 @@ async function computeAndPersist(input, options = {}) {
   return withTransaction(async tx => {
     const market = normalizeMarket(input.market);
     const asOfDate = String(input.asOfDate || '');
+    // 反馈 F-01：正式批次（季度/每日/每周，非影子）在计算前再次校验数据完整性，
+    // 任何绕过上游入口的直接调用都不得生成或发布正式组合、不得写入正常缓存。
+    if (!isShadow && ['quarterly', 'daily', 'weekly'].includes(runKind)) {
+      const integrity = await assessSelectionIntegrity({
+        market, asOfDate, periodType: input.periodType || PERIOD_TYPE_OF_KIND[runKind] || 'day',
+      });
+      if (integrity.ready !== true) throw selectionIntegrityError(integrity);
+    }
     const resolved = resolveSelectionParams(input);
     const strategyVersion = input.strategyVersion || (resolved.isV2 ? 'v2' : STRATEGY_VERSION);
     const positionRatio = PORTFOLIO.clampRatio(input.positionRatio, 1);
@@ -1808,6 +1788,9 @@ async function runQuarterly({ market, quarter, requestId, strategyVersion, strat
   if (!target.asOfDate) {
     return { ok: false, status: 'blocked', reason: target.reason, market: normalized, quarter };
   }
+  // 反馈 F-01：季度正式发布与日/周共用同一份数据完整性门控，数据不齐时不得生成正式组合。
+  const readiness = await assessSelectionIntegrity({ market: normalized, asOfDate: target.asOfDate, periodType: 'quarter' });
+  if (readiness.ready !== true) return quarterlyNotReadyResponse(readiness, { market: normalized, quarter: resolvedQuarter, asOfDate: target.asOfDate });
   const result = await computeAndPersist({
     market: normalized, asOfDate: target.asOfDate, quarter: resolvedQuarter, runKind: 'quarterly',
     requestId, strategyVersion, strategyCode, positionRatio: 1,
@@ -2744,6 +2727,10 @@ async function loadScreenDataset({ market, asOfDate, strategyCode, waitMs, maxCo
   const watermark = await requestTiming.measure('screen_watermark', () => repo.loadSelectionPartitionWatermark({
     market: normalizedMarket, asOfDate: date, datasetCodes: SCREEN_PARTITION_DATASETS[normalizedMarket],
   }));
+  // 反馈 F-01：实时筛选与已存在缓存都先过同一份数据完整性门控。
+  // 数据缺失时既不返回正常组合、也不写正常缓存；已缓存的旧结果同样按当前数据重新校验。
+  const integrity = await requestTiming.measure('screen_integrity', () => assessSelectionIntegrity({ market: normalizedMarket, asOfDate: date, periodType: 'day' }));
+  if (integrity.ready !== true) return { entry: null, cacheKey: null, cacheHit: false, singleFlight: false, cacheable: false, watermarkError: null, cacheWrite: null, notReady: true, readiness: integrity };
   const cacheKey = `${normalizedMarket}:${resolvedStrategy}:${date}:${watermark}`;
   const cached = readScreenCache(cacheKey, normalizedMarket);
   if (cached) return { entry: cached, cacheKey, cacheHit: true, singleFlight: false, cacheable: true, watermarkError: null, cacheWrite: null };
@@ -2984,6 +2971,9 @@ async function screenStocksRealtime(input = {}, options = {}) {
   const load = await loadScreenDataset({
     market, asOfDate, strategyCode, waitMs: options.waitMs, maxConcurrent: options.maxConcurrent,
   });
+  if (load.notReady) {
+    return screenNotReadyResponse({ market, asOfDate, strategyCode, positionRatio, input, readiness: load.readiness });
+  }
   const entry = load.entry;
   const portfolio = portfolioOfEntry(entry, exclusion, positionRatio);
   const page = paginateScreenEntry(entry, {
@@ -3174,6 +3164,7 @@ async function screenStockRealtime({ market, asOfDate, strategyCode, code, run =
   const load = await loadScreenDataset({
     market, asOfDate, strategyCode: resolvedStrategy, waitMs: options.waitMs, maxConcurrent: options.maxConcurrent,
   });
+  if (load.notReady) return null;
   const entry = load.entry;
   const targetCode = String(code || '').trim();
   let row = entry.rows.find(item => String(item.code || '').toUpperCase() === targetCode.toUpperCase());
@@ -3206,6 +3197,7 @@ async function getCandidates(query) {
     const load = await loadScreenDataset({
       market: run.market, strategyCode: run.strategy_code, asOfDate: run.as_of_date_text,
     });
+    if (load.notReady) return { rows: [], total: 0 };
     const page = paginateScreenEntry(load.entry, query);
     let rows = page.rows;
     await hydrateProjectionRows(load.entry, rows);
@@ -3563,6 +3555,7 @@ async function prewarmRealtimeScreenOnce(options = {}) {
           let writeRes = null;
           let attempts = 0;
           let confirmedHit = false;
+          let dataNotReady = false;
           while (attempts < maxAttempts) {
             attempts += 1;
             load = await loadScreenDataset({
@@ -3571,6 +3564,12 @@ async function prewarmRealtimeScreenOnce(options = {}) {
               strategyCode,
               waitMs: 1000,
             });
+            if (load && load.notReady) {
+              // 数据完整性未通过：预热不计算、不写缓存。
+              dataNotReady = true;
+              load = null;
+              break;
+            }
             writeRes = load && load.cacheWrite ? load.cacheWrite : null;
             if (load && load.cacheHit && load.cacheKey && load.entry) {
               // 数据水位未变化时原地续期，防止冷过期后让下一位访问用户承担全量冷计算。
@@ -3586,22 +3585,24 @@ async function prewarmRealtimeScreenOnce(options = {}) {
             }
             break;
           }
-          const watermarkChanged = Boolean(load && load.cacheable === false);
-          const rejected = Boolean(writeRes && !writeRes.stored);
-          let status = 'warmed';
-          if (watermarkChanged) status = 'watermark_changed';
-          else if (rejected) status = 'cache_rejected';
-          else if (!confirmedHit) status = 'cache_missing_after_write';
-          else if (load && load.cacheHit) status = 'refreshed_ttl';
+          const watermarkChanged = Boolean(!dataNotReady && load && load.cacheable === false);
+          const rejected = Boolean(!dataNotReady && writeRes && !writeRes.stored);
+          let status = dataNotReady ? 'data_not_ready' : 'warmed';
+          if (!dataNotReady) {
+            if (watermarkChanged) status = 'watermark_changed';
+            else if (rejected) status = 'cache_rejected';
+            else if (!confirmedHit) status = 'cache_missing_after_write';
+            else if (load && load.cacheHit) status = 'refreshed_ttl';
+          }
           results.push({
             market,
             asOfDate,
             strategyCode,
             status,
             attempts,
-            cacheHitConfirmed: confirmedHit && !rejected && !watermarkChanged,
-            ...(rejected ? { cacheWriteReason: writeRes.reason || 'unknown', cacheWriteBytes: writeRes.bytes || 0 } : {}),
-            ...(watermarkChanged && load && load.watermarkError ? { watermarkError: load.watermarkError } : {}),
+            cacheHitConfirmed: !dataNotReady && confirmedHit && !rejected && !watermarkChanged,
+            ...(!dataNotReady && rejected ? { cacheWriteReason: writeRes.reason || 'unknown', cacheWriteBytes: writeRes.bytes || 0 } : {}),
+            ...(!dataNotReady && watermarkChanged && load && load.watermarkError ? { watermarkError: load.watermarkError } : {}),
             elapsedMs: Date.now() - startedAt,
           });
         } catch (error) {

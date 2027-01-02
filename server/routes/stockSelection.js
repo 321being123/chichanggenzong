@@ -172,6 +172,9 @@ router.get('/readiness', requireLogin, asyncHandler(async (req, res) => {
     valuationGapTolerated: evidence.valuationGapTolerated === true,
     unpricedCodes: Array.isArray(evidence.unpricedCodes) ? evidence.unpricedCodes : [],
     missingPbCodes: Array.isArray(evidence.missingPbCodes) ? evidence.missingPbCodes : [],
+    // 反馈 F-02：A 股覆盖审计必须原样透出嵌套明细，供页面与验收核对四项统计与原因合计。
+    coverage: evidence.coverage || null,
+    datasets: Array.isArray(evidence.datasets) ? evidence.datasets : [],
   });
 }));
 

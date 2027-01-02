@@ -256,17 +256,24 @@ function stockAnalysisRender(d) {
   if (isHk && v.return_start_mode === 'range') returnTags.push({ text: '区间年化', kind: 'note', help: returnNote });
   var controllerTags = (controller.name && controller.type) ? [{ text: controller.type, kind: 'note' }] : [];
   // 反馈 #330：明确区分「尚未披露」「获取或解析失败」，不能把空字段直接当成没有实际控制人。
+  // 反馈 F-05：空值按证据区分「从未采集 / 空响应 / 获取失败 / 明确尚未披露」，不能混成一个待核实。
   var controllerStatus = controller.status || '';
-  var controllerMissingLabel = controllerStatus === 'not_disclosed'
-    ? '尚未披露'
-    : (controllerStatus === 'failed' ? '待核实' : '待核实');
+  var controllerMissingLabels = {
+    not_disclosed: '尚未披露',
+    never_collected: '尚未采集',
+    empty_response: '暂无记录',
+    failed: '获取失败',
+  };
+  var controllerMissingNotes = {
+    not_disclosed: '公开资料明确尚未披露实际控制人，披露后会自动更新',
+    never_collected: '该股实际控制人尚未采集，后续刷新会自动补齐',
+    empty_response: '上游资料源未返回该股实际控制人信息，后续刷新会自动重试',
+    failed: '实际控制人数据获取或解析失败，后续刷新会自动重试',
+  };
+  var controllerMissingLabel = controllerMissingLabels[controllerStatus] || '待核实';
   var controllerNote = controller.name
     ? [controller.type || '类型待核实', controller.source ? '来源：' + controller.source : '', (controller.updated_at || d.refreshed_at) ? '更新：' + stockAnalysisDate(controller.updated_at || d.refreshed_at) : ''].filter(Boolean).join(' · ')
-    : (controllerStatus === 'failed'
-      ? '实际控制人数据获取或解析失败，后续刷新会自动重试'
-      : (controllerStatus === 'not_disclosed'
-        ? '公开资料尚未披露实际控制人，披露后会自动更新'
-        : '暂无可靠实际控制人数据（待核实或上游未披露）'));
+    : (controllerMissingNotes[controllerStatus] || '暂无可靠实际控制人数据（待核实或上游未披露）');
   var reportText = (stockAnalysisDate(report.end_date) + ' ' + (report.type || '')).trim();
   var forecastTags = (forecast && forecast.end_date) ? [{ text: stockAnalysisDate(forecast.end_date), kind: 'note', help: forecastNote }] : [];
   var marketCapTags = [];

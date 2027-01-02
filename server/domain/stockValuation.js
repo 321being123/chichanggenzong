@@ -266,8 +266,9 @@ function actualControllerForDisplay(meta) {
   }
   const name = String((meta && meta.controller_name) || '').trim();
   const type = String((meta && meta.controller_type) || '').trim();
-  if (name) {
-    const noController = /无实际控制人|no_actual_controller/i.test(`${name} ${type}`) || name === '无';
+  const typeSaysNoController = /无实际控制人|no_actual_controller/i.test(type);
+  if (name || typeSaysNoController) {
+    const noController = typeSaysNoController || /无实际控制人|no_actual_controller/i.test(name) || name === '无';
     return {
       name: noController ? '无实际控制人' : name,
       type: noController ? '无实际控制人' : (type || ''),
@@ -276,7 +277,10 @@ function actualControllerForDisplay(meta) {
       updated_at: (meta && meta.controller_updated_at) || null,
     };
   }
-  return { name: '', type: '', source: '', status: (raw && raw.status) || 'not_disclosed' };
+  // 反馈 F-05：空值必须按证据区分——上游失败/空响应/明确尚未披露/从未采集，不能一律当「尚未披露」。
+  if (raw && raw.status) return { name: '', type: '', source: '', status: raw.status };
+  if (raw && typeof raw === 'object') return { name: '', type: '', source: '', status: 'never_collected' };
+  return { name: '', type: '', source: '', status: 'never_collected' };
 }
 
 function buildAnalysis(data, options = {}) {

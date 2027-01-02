@@ -54,20 +54,69 @@ async function run() {
     eq(noController.name, '无实际控制人', '「无」必须展示为「无实际控制人」');
     eq(noController.type, '无实际控制人', '无实际控制人的类型必须归一');
 
-    // 4) 两边都为空 → 尚未披露（不能当成无实际控制人）
-    const missing = analysisOf({
+    // 4) 两边都为空且没有任何采集状态 → 从未采集（不能当成无实际控制人，也不冒充尚未披露）
+    const neverCollected = analysisOf({
       ts_code: '600000.SH', name: '示例公司', data: {},
     }).actual_controller;
-    eq(missing.name, '', '尚未披露时名称必须留空');
-    eq(missing.status, 'not_disclosed', '空字段必须标记为尚未披露而不是无实际控制人');
-    ok(missing.status !== 'no_controller', '空值不得被直接解释为无实际控制人');
+    eq(neverCollected.name, '', '未采集时名称必须留空');
+    eq(neverCollected.status, 'never_collected', '没有采集痕迹的空字段必须标为从未采集');
+    ok(neverCollected.status !== 'no_controller', '空值不得被直接解释为无实际控制人');
 
-    // 5) 上游失败标记必须传递到展示
-    const failed = analysisOf({
-      ts_code: '600001.SH', name: '示例公司',
-      data: { actual_controller: { name: '', type: '', source: '', status: 'failed' } },
-    }).actual_controller;
-    eq(failed.status, 'failed', '上游获取失败的状态必须如实传递');
+    // 5) 明确尚未披露 / 空响应 / 上游失败必须各归其类（反馈 F-05：不能再一律按尚未披露）
+    for (const status of ['not_disclosed', 'empty_response', 'failed']) {
+      const row = analysisOf({
+        ts_code: '600001.SH', name: '示例公司',
+        data: { actual_controller: { name: '', type: '', source: '', status } },
+      }).actual_controller;
+      eq(row.status, status, `上游状态 ${status} 必须原样传递到展示`);
+    }
+
+    // 6) 上游只给「无实际控制人」类型、名称为空时：适配器不能丢事实
+    const { mapCnActualController } = require('../dataAccess/adapters/lixingerDatasetAdapter');
+    const byType = mapCnActualController({ actualControllerName: '', actualControllerTypes: ['无实际控制人'] });
+    ok(byType, '只有无实际控制人类型、名称为空时也必须产出事实，不能当空丢弃');
+    eq(byType.name, '无实际控制人', '缺名称时按类型归一为无实际控制人');
+    eq(byType.type, '无实际控制人', '无实际控制人的类型必须归一');
+    eq(mapCnActualController({ actualControllerName: '', actualControllerTypes: [] }), null,
+      '既无名称也无无实际控制人类型的空记录才应丢弃');
+  }
+
+  // ---------- 一（续）、解析结果六态（不连库：按缓存替换方式注入上游返回） ----------
+  {
+    const mdPath = require.resolve('../dataAccess/marketDatasets');
+    const annPath = require.resolve('../dataAccess/adapters/announcementSourceAdapter');
+    const saPath = require.resolve('../services/stockAnalysis');
+    const orig = { md: require.cache[mdPath], ann: require.cache[annPath], sa: require.cache[saPath] };
+    let mode = 'not_disclosed';
+    const mdReal = require('../dataAccess/marketDatasets');
+    const annReal = require('../dataAccess/adapters/announcementSourceAdapter');
+    require.cache[mdPath] = { id: mdPath, filename: mdPath, loaded: true, exports: { ...mdReal,
+      readActualControllers: async () => {
+        if (mode === 'not_disclosed') return [{ code: '603466.SH', name: '', type: '', status: 'not_disclosed' }];
+        if (mode === 'type_only') return [{ code: '603466.SH', name: '', type: '无实际控制人', source_code: 'lixinger_official' }];
+        if (mode === 'failed') throw new Error('upstream 502');
+        return [];
+      } } };
+    require.cache[annPath] = { id: annPath, filename: annPath, loaded: true, exports: { ...annReal,
+      fetchActualController: async () => null } };
+    delete require.cache[saPath];
+    try {
+      const sa = require('../services/stockAnalysis');
+      mode = 'not_disclosed';
+      eq((await sa.resolveActualControllerOutcome('603466.SH', null)).status, 'not_disclosed', '画像存在但无控制人字段必须判为明确尚未披露');
+      mode = 'empty';
+      eq((await sa.resolveActualControllerOutcome('603466.SH', null)).status, 'empty_response', '接口正常但无任何记录必须判为空响应，不能冒充尚未披露');
+      mode = 'failed';
+      eq((await sa.resolveActualControllerOutcome('603466.SH', null)).status, 'failed', '上游报错必须判为失败');
+      mode = 'type_only';
+      const byType = await sa.resolveActualControllerOutcome('603466.SH', null);
+      eq(byType.status, 'no_controller', '只给无实际控制人类型、名称为空时必须判为明确无实际控制人');
+      eq(byType.controller.name, '无实际控制人', '缺名称时按无实际控制人补齐名称');
+    } finally {
+      if (orig.md) require.cache[mdPath] = orig.md; else delete require.cache[mdPath];
+      if (orig.ann) require.cache[annPath] = orig.ann; else delete require.cache[annPath];
+      if (orig.sa) require.cache[saPath] = orig.sa; else delete require.cache[saPath];
+    }
   }
 
   // ---------- 二、隔离库：分析输入查询带回公司事实库控制人 ----------

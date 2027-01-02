@@ -1010,6 +1010,20 @@ function dedupePartitionRows(rows, keyFn, compareFields) {
 }
 
 async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, valuationRows, sourceId, adjustmentRows = [], options = {}) {
+  // 反馈 F-03：映射键与待写证券代码都统一成大写去空白，避免合并阶段识别为同一证券、写入阶段却查不到主档。
+  const normalizedMap = new Map();
+  for (const [key, value] of instrumentMap || []) {
+    const code = String(key || '').trim().toUpperCase();
+    if (code) normalizedMap.set(code, value);
+  }
+  const instrumentIdOf = row => {
+    const raw = row && (row.ts_code !== undefined && row.ts_code !== null ? row.ts_code : row.code);
+    const code = String(raw || '').trim().toUpperCase();
+    return code ? normalizedMap.get(code) : undefined;
+  };
+  const unmapped = { bars: new Set(), valuations: new Set(), factors: new Set() };
+  const skipped = { bars: { unmapped: 0, invalidDate: 0, invalidValue: 0, dropped: 0 }, valuations: { unmapped: 0, invalidDate: 0, invalidValue: 0, dropped: 0 }, factors: { unmapped: 0, invalidDate: 0, invalidValue: 0, dropped: 0 } };
+  const codeOf = row => String(row && (row.ts_code !== undefined && row.ts_code !== null ? row.ts_code : row.code) || '').trim().toUpperCase();
   const expectedTradeDate = options && options.expectedTradeDate ? isoDate(options.expectedTradeDate) : null;
   const expectedStartDate = options && options.expectedStartDate ? isoDate(options.expectedStartDate) : null;
   const expectedEndDate = options && options.expectedEndDate ? isoDate(options.expectedEndDate) : null;
@@ -1023,10 +1037,12 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
     return true;
   };
   const rawBars = (dailyRows || []).map(row => {
-    const instrumentId = instrumentMap.get(row.ts_code);
+    const instrumentId = instrumentIdOf(row);
     const tradeDate = isoDate(row.trade_date);
     const close = parseStrictPositiveNumber(row.close);
-    if (!instrumentId || !matchesScope(row, tradeDate) || close == null) return null;
+    if (!instrumentId) { skipped.bars.unmapped += 1; unmapped.bars.add(codeOf(row) || '(empty)'); return null; }
+    if (!matchesScope(row, tradeDate)) { skipped.bars.invalidDate += 1; return null; }
+    if (close == null) { skipped.bars.invalidValue += 1; return null; }
     return {
       instrument_id: instrumentId, trade_date: tradeDate,
       open: finite(row.open), high: finite(row.high), low: finite(row.low), close,
@@ -1034,6 +1050,7 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
     };
   }).filter(Boolean);
   const bars = dedupePartitionRows(rawBars, r => `${r.instrument_id}|${r.trade_date}`, ['open', 'high', 'low', 'close', 'volume', 'amount']);
+  skipped.bars.dropped = Math.max(rawBars.length - bars.length, 0);
   if (bars.length) {
     await client.query(
       `INSERT INTO market.daily_bars(instrument_id,trade_date,source_id,open,high,low,close,volume,amount)
@@ -1046,9 +1063,10 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
   }
   const hasMalformed = value => value !== null && value !== undefined && finite(value) === null;
   const rawValuations = (valuationRows || []).map(row => {
-    const instrumentId = instrumentMap.get(row.ts_code);
+    const instrumentId = instrumentIdOf(row);
     const tradeDate = isoDate(row.trade_date);
-    if (!instrumentId || !matchesScope(row, tradeDate)) return null;
+    if (!instrumentId) { skipped.valuations.unmapped += 1; unmapped.valuations.add(codeOf(row) || '(empty)'); return null; }
+    if (!matchesScope(row, tradeDate)) { skipped.valuations.invalidDate += 1; return null; }
     if (hasMalformed(row.pb) || hasMalformed(row.total_mv)) return null;
     const mv = finite(row.total_mv);
     const circMv = finite(row.circ_mv);
@@ -1068,6 +1086,7 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
   const valuations = dedupePartitionRows(rawValuations, r => `${r.instrument_id}|${r.trade_date}`, [
     'pe_static', 'pe_ttm', 'pb', 'dividend_yield_ttm', 'total_market_cap', 'circulating_market_cap',
   ]);
+  skipped.valuations.dropped = Math.max(rawValuations.length - valuations.length, 0);
   if (valuations.length) {
     await client.query(
       `INSERT INTO market.daily_valuations(instrument_id,trade_date,source_id,pe_static,pe_ttm,pb,dividend_yield_ttm,total_market_cap,circulating_market_cap)
@@ -1080,13 +1099,16 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
     );
   }
   const rawFactors = (adjustmentRows || []).map(row => {
-    const instrumentId = instrumentMap.get(row.ts_code);
+    const instrumentId = instrumentIdOf(row);
     const tradeDate = isoDate(row.trade_date);
     const factor = parseStrictPositiveNumber(row.adj_factor);
-    if (!instrumentId || !matchesScope(row, tradeDate) || factor == null) return null;
+    if (!instrumentId) { skipped.factors.unmapped += 1; unmapped.factors.add(codeOf(row) || '(empty)'); return null; }
+    if (!matchesScope(row, tradeDate)) { skipped.factors.invalidDate += 1; return null; }
+    if (factor == null) { skipped.factors.invalidValue += 1; return null; }
     return { instrument_id: instrumentId, trade_date: tradeDate, adj_factor: factor };
   }).filter(Boolean);
   const factors = dedupePartitionRows(rawFactors, r => `${r.instrument_id}|${r.trade_date}`, ['adj_factor']);
+  skipped.factors.dropped = Math.max(rawFactors.length - factors.length, 0);
   if (factors.length) {
     await client.query(
       `INSERT INTO market.adjustment_factors(instrument_id,trade_date,source_id,adj_factor)
@@ -1096,8 +1118,16 @@ async function saveFullStockMarketPartition(client, instrumentMap, dailyRows, va
       [JSON.stringify(factors), sourceId]
     );
   }
-  return { bars: bars.length, valuations: valuations.length, factors: factors.length,
-    valuationDates: Array.from(new Set(valuations.map(row => row.trade_date).filter(Boolean))).sort() };
+  return {
+    bars: bars.length, valuations: valuations.length, factors: factors.length,
+    valuationDates: Array.from(new Set(valuations.map(row => row.trade_date).filter(Boolean))).sort(),
+    // 未映射、日期不符、无效数值与冲突丢弃都如实回传，供分区发布与缺口审计核对（反馈 F-03）。
+    skipped,
+    unmappedCodes: {
+      bars: [...unmapped.bars].slice(0, 50), valuations: [...unmapped.valuations].slice(0, 50), factors: [...unmapped.factors].slice(0, 50),
+    },
+    persistedInstrumentIds: Array.from(new Set(bars.map(row => String(row.instrument_id)))),
+  };
 }
 
 function mergeDailyRows(cachedRows, freshRows) {

@@ -252,7 +252,7 @@ async function loadCnDailyCoverage({ asOfDate }, tx) {
   const empty = {
     rosterCount: 0, barCount: 0, missingBarCount: 0, suspendedMissingCount: 0,
     unexplainedMissingCount: 0, valuationCount: 0, valuationWithoutBarCount: 0,
-    previousBarCount: 0, previousTradeDate: null, missingCodes: [],
+    barWithoutValuationCount: 0, previousBarCount: 0, previousTradeDate: null, missingCodes: [],
   };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate || ''))) return empty;
   const config = marketConfig('CN');
@@ -294,7 +294,13 @@ async function loadCnDailyCoverage({ asOfDate }, tx) {
       (SELECT COUNT(*)::int FROM vals) AS valuation_count,
       (SELECT COUNT(*)::int FROM roster r JOIN vals v ON v.instrument_id = r.instrument_id
         WHERE NOT EXISTS (SELECT 1 FROM bars b WHERE b.instrument_id = r.instrument_id)) AS valuation_without_bar_count,
-      (SELECT COUNT(*)::int FROM market.daily_bars b WHERE b.trade_date = (SELECT trade_date FROM prev)) AS previous_bar_count,
+      -- 有当日行情、但当日没有有效估值的应有股票数（反馈 F-02：估值缺口必须参与就绪判断）
+      (SELECT COUNT(*)::int FROM roster r JOIN bars b ON b.instrument_id = r.instrument_id
+        WHERE NOT EXISTS (SELECT 1 FROM vals v WHERE v.instrument_id = r.instrument_id)) AS bar_without_valuation_count,
+      -- 前一交易日行情数必须与当日同口径：同一「应有股票名单」内、按证券去重（反馈 F-02：不再统计整张表混入港股/转债/多来源）。
+      (SELECT COUNT(DISTINCT b.instrument_id)::int FROM roster r
+        JOIN market.daily_bars b ON b.instrument_id = r.instrument_id
+        WHERE b.trade_date = (SELECT trade_date FROM prev) AND b.close > 0) AS previous_bar_count,
       (SELECT trade_date::text FROM prev) AS previous_trade_date,
       (SELECT COALESCE(json_agg(code), '[]'::json) FROM (
          SELECT r.canonical_code AS code FROM roster r
@@ -313,6 +319,7 @@ async function loadCnDailyCoverage({ asOfDate }, tx) {
     unexplainedMissingCount: Math.max(missingBarCount - suspendedMissingCount, 0),
     valuationCount: Number(row.valuation_count || 0),
     valuationWithoutBarCount: Number(row.valuation_without_bar_count || 0),
+    barWithoutValuationCount: Number(row.bar_without_valuation_count || 0),
     previousBarCount: Number(row.previous_bar_count || 0),
     previousTradeDate: row.previous_trade_date ? String(row.previous_trade_date).slice(0, 10) : null,
     missingCodes: Array.isArray(row.missing_codes) ? row.missing_codes.map(String) : [],

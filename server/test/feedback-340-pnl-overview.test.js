@@ -162,6 +162,27 @@ async function run() {
     await tick(10);
     assert.strictEqual(vm.runInContext('data._fullDataLoaded === true', ctx), false,
       '切换账户后旧账户的补齐响应不得被当成当前账户的完整数据');
+
+    // 5) 反馈 F-04：完整补读进行中时精简持仓读取完成（使原请求过期），页面不得永久卡在「正在加载收益数据…」。
+    vm.runInContext('currentAccount = "本人账户";', ctx);
+    vm.runInContext('data = { positions: [], trades: [], navHistory: [], cashFlows: [], version: 5, _fullDataLoaded: false };', ctx);
+    fullMode = 'pending';
+    const interleavedPrime = w.primePnlOverviewAfterHoldings('本人账户');
+    await tick(5);
+    // 精简持仓读取插队并完成 → accountLoadSequence 前进，原完整读取被判过期。
+    await vm.runInContext('loadHoldingsData("本人账户")', ctx);
+    if (typeof w.renderAll === 'function') w.renderAll();
+    await interleavedPrime;
+    await tick(60);
+    assert.strictEqual(vm.runInContext('data._fullDataLoaded === true', ctx), true,
+      '被精简读取取代后必须自动按当前代次重读完整数据，最终补齐收益数据');
+    assert.notStrictEqual(vm.runInContext('String(data._pnlPrimeLoading)', ctx), 'true',
+      '交错刷新结束后不得仍标记为加载中');
+    assert.notStrictEqual(vm.runInContext('String(data._pnlPrimeFailed)', ctx), 'true',
+      '交错刷新重读成功不得标记为失败');
+    assert.ok(!/正在加载收益数据/.test(doc.getElementById('pnl-today-sub').textContent),
+      '交错刷新结束后页面不得残留「正在加载收益数据…」');
+    fullMode = 'ok';
   } finally {
     w.close();
   }

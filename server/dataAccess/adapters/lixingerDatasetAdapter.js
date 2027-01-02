@@ -1445,17 +1445,21 @@ function mapCnActualControllerType(name, types) {
 }
 
 function mapCnActualController(item, { canonicalCode = null, rawRecordId = null } = {}) {
-  const name = String((item && item.actualControllerName) || '').trim();
-  if (!name) return null;
+  const rawName = String((item && item.actualControllerName) || '').trim();
   const controllerTypes = (Array.isArray(item && item.actualControllerTypes)
     ? item.actualControllerTypes
     : (item && item.actualControllerTypes ? [item.actualControllerTypes] : []))
     .map(t => String(t || '').trim())
     .filter(Boolean);
+  // 反馈 F-05：上游只给「无实际控制人」类型、名称为空时也要作为有效事实产出，
+  // 不能因为名称为空当成没有数据而丢弃。
+  const noControllerByType = controllerTypes.some(t => /无实际控制人|no_actual_controller/i.test(t));
+  const name = rawName || (noControllerByType ? '无实际控制人' : '');
+  if (!name) return null;
   return {
     code: canonicalCode || null,
     name,
-    type: mapCnActualControllerType(name, controllerTypes),
+    type: noControllerByType ? '无实际控制人' : mapCnActualControllerType(name, controllerTypes),
     controller_types: controllerTypes,
     hold_ratio: null,
     source: '理杏仁官方',
@@ -1498,6 +1502,15 @@ async function resolveCnActualControllers({ codes = [], maxAgeMs = 24 * 60 * 60 
         rawRecordId: result.rawRecordId || null,
       });
       if (mapped) rows.push(mapped);
+      else if (item && (item.stockCode || item.companyName || item.name)) {
+        // 反馈 F-05：上游画像存在但没有实际控制人字段 —— 明确标成「尚未披露」，与「没有返回记录」分开。
+        rows.push({
+          code: matchedCodes[0], name: '', type: '', controller_types: [], hold_ratio: null,
+          source: '理杏仁官方', source_code: SOURCE, status: 'not_disclosed',
+          province: (item && item.province) || null, city: (item && item.city) || null,
+          company_name: (item && item.companyName) || null, raw_record_id: result.rawRecordId || null,
+        });
+      }
     }
   }
   return rows;

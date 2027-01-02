@@ -3,6 +3,13 @@
 // 并证明数据不完整时不会发布正式可投资组合（方案 7.3、9.3、10.5）。
 // 夹具全部使用 ZZTEST 前缀并在 finally 清理，不触碰真实证券与历史数据。
 'use strict';
+// 反馈 F-01：本文件验证算法/归档/审查合同，不构造全市场行情覆盖数据；
+// 数据完整性门控在此替身为「就绪」，门控本身由专门的覆盖回归用例验证。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
+
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');

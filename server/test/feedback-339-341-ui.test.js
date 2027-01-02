@@ -116,4 +116,101 @@ test('#339 可转债周期状态容器为空时隐藏占位，标题与指标卡
   assert.ok(/margin:\s*0 0 16px/.test(css), '状态容器与下方指标卡片的间距统一为 16px（不再上下各 20px）');
   assert.ok(/@media \(max-width:760px\)[\s\S]*\.bond-cycle-status\s*\{[^}]*margin-bottom:\s*12px/.test(css),
     '手机端状态容器间距统一为 12px');
+  assert.ok(/@media \(max-width:760px\)[\s\S]*\.bond-cycle-hero\s*\{[^}]*margin-bottom:\s*12px/.test(css),
+    '手机端空态隐藏状态容器时，标题区与下方指标卡的实际间距也必须为 12px');
+});
+
+test('F-07 触屏首次点按只显示操作说明不改偏好，且提供独立说明入口', () => {
+  const { dom, context } = loadStockSelectionDom();
+  const calls = [];
+  const shows = [];
+  context.window.StockSelectionPresenter = {
+    excludeTarget: (kind) => calls.push(['exclude', kind]),
+    restoreExclusion: (kind) => calls.push(['restore', kind]),
+    excludeTargetByNode: () => {},
+  };
+  context.window.AppTooltip = { show: (target) => shows.push(target && target.getAttribute && target.getAttribute('data-ss-action')), hide() {} };
+  context.window.matchMedia = () => ({ matches: true, addListener() {}, removeListener() {} });
+  context.ssInitView();
+  context.ssRenderCandidates({
+    viewMode: 'realtime',
+    strategyCode: 'investment_essentials_adapted_v2',
+    candidates: [{ ...baseCandidate }],
+    candidateTotal: 1,
+  });
+  const doc = dom.window.document;
+  const btn = doc.querySelector('[data-ss-action="exclude-instrument"]');
+  assert.ok(btn, '必须渲染排除股票按钮');
+
+  // 触屏第一次点按：只显示说明，不执行排除
+  btn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(calls.length, 0, '触屏首次点按查看说明不得触发排除');
+  assert.deepEqual(shows, ['exclude-instrument'], '触屏首次点按必须显示说明浮框');
+
+  // 触屏第二次点按：才真正执行
+  btn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(calls, [['exclude', 'instrument']], '触屏第二次点按才执行排除');
+
+  // 独立说明入口：点它只显示说明，没有业务动作属性
+  const help = doc.querySelector('.ss-row-help');
+  assert.ok(help, '每行必须提供独立的操作说明入口');
+  assert.ok(help.classList.contains('app-help'), '说明入口必须接入公共浮框');
+  assert.ok(help.getAttribute('data-help'), '说明入口必须带说明文案');
+  assert.equal(help.hasAttribute('data-ss-action'), false, '说明入口不得带业务动作');
+  assert.equal(calls.length, 1, '触及说明入口不得产生新的排除动作');
+
+  // 鼠标环境：一次点击即生效（保持原有桌面体验）
+  const desktop = loadStockSelectionDom();
+  const deskCalls = [];
+  desktop.context.window.StockSelectionPresenter = {
+    excludeTarget: (kind) => deskCalls.push(['exclude', kind]),
+    restoreExclusion: () => {},
+  };
+  desktop.context.window.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {} });
+  desktop.context.ssInitView();
+  desktop.context.ssRenderCandidates({
+    viewMode: 'realtime', strategyCode: 'investment_essentials_adapted_v2',
+    candidates: [{ ...baseCandidate }], candidateTotal: 1,
+  });
+  desktop.dom.window.document.querySelector('[data-ss-action="exclude-instrument"]')
+    .dispatchEvent(new desktop.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(deskCalls, [['exclude', 'instrument']], '鼠标环境一次点击即应执行排除');
+});
+
+test('F-06 强赎日期单元格：实施公告已存在但日期待解析时显示「实施公告待解析」', () => {
+  const rm = fs.readFileSync(path.join(ROOT, 'public', 'js', 'bond-redemption.js'), 'utf8');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
+  const context = {
+    window: dom.window, document: dom.window.document,
+    escapeHtml: (s) => String(s == null ? '' : s), bondLifecycleMark: () => '',
+  };
+  vm.createContext(context);
+  vm.runInContext(rm, context);
+  const pendingRow = {
+    business_status: 'announced', official_status: 'exercise',
+    last_trade_date: null, last_conversion_date: null, pending_parse: true,
+  };
+  const pendingImpl = {
+    business_status: 'announced', official_status: 'implementation',
+    last_trade_date: null, last_conversion_date: null, pending_parse: true,
+  };
+  assert.ok(/实施公告待解析/.test(context.bondRedemptionCell(pendingRow, 'last_trade_date')),
+    '已决定强赎且标记待解析时，停止交易日必须显示「实施公告待解析」');
+  assert.ok(/实施公告待解析/.test(context.bondRedemptionCell(pendingImpl, 'last_conversion_date')),
+    '已进入实施阶段且标记待解析时，停止转股日必须显示「实施公告待解析」');
+  const plainPending = {
+    business_status: 'announced', official_status: 'exercise',
+    last_trade_date: null, last_conversion_date: null,
+  };
+  assert.ok(/待实施公告披露/.test(context.bondRedemptionCell(plainPending, 'last_trade_date')),
+    '没有实施公告时仍显示「待实施公告披露」');
+  const statusHtml = context.bondRedemptionStatus('announced', pendingImpl);
+  assert.ok(/实施公告待解析/.test(statusHtml), '状态列也要提示实施公告待解析');
+  const ddl = {
+    business_status: 'announced', official_status: 'implementation',
+    last_trade_date: null, last_conversion_date: null,
+    announcement_details: { pending_parse: true },
+  };
+  assert.ok(/实施公告待解析/.test(context.bondRedemptionCell(ddl, 'last_trade_date')),
+    '后端 announcement_details.pending_parse 也必须被识别');
 });

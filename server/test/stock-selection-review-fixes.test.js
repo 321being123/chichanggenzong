@@ -2,6 +2,13 @@
 // 每个用例对应验收记录第 16.2/16.3 节的一条反例，断言"修好之后"的精确行为；
 // 服务层用例在进程内替换仓储与事务，不连数据库、不调外部源（与验收方同一手法）。
 'use strict';
+// 反馈 F-01：本文件验证算法/归档/审查合同，不构造全市场行情覆盖数据；
+// 数据完整性门控在此替身为「就绪」，门控本身由专门的覆盖回归用例验证。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
+
 const assert = require('assert');
 const path = require('path');
 

@@ -28,6 +28,9 @@ const HK_VALUATION_GAP_TOLERANCE = 0.01;
 const CN_DAILY_BAR_GAP_TOLERANCE = 0.05;
 // 与上一正常交易日相比，当日有行情的股票数下降超过该比例，视为行情采集异常缩水。
 const CN_DAILY_BAR_DROP_TOLERANCE = 0.10;
+// 有当日行情的股票中，缺当日有效估值（PB 与 PE_TTM 均为空）的比例超过该值，视为估值未采全（反馈 F-02）。
+// 少量正常无有效估值（如负净资产且无正 PE）允许存在。
+const CN_VALUATION_GAP_TOLERANCE = 0.10;
 // 交易时段内被唤醒时的复查节奏（不把"到点"当"数据就绪"）。
 const INTRADAY_RECHECK_MINUTES = 30;
 // 次日默认复查点（上海时间）：位于 CN 08:00 / HK 08:45 采集窗口之后。
@@ -144,15 +147,21 @@ async function assessCnReadiness({ asOfDate, deps = {} }) {
     const gapRatio = explainedBase > 0 ? unexplainedMissing / explainedBase : (unexplainedMissing > 0 ? 1 : 0);
     const previousBarCount = Number(coverage.previousBarCount || 0);
     const barDropRatio = previousBarCount > 0 ? Math.max(previousBarCount - barCount, 0) / previousBarCount : 0;
+    const barWithoutValuation = Number(coverage.barWithoutValuationCount || 0);
+    const valuationGapRatio = barCount > 0 ? Math.min(barWithoutValuation / barCount, 1) : 0;
     coverageDetail = {
       rosterCount, barCount, suspendedMissing, unexplainedMissing,
       gapRatio, previousBarCount, previousTradeDate: coverage.previousTradeDate || null,
       barDropRatio, tolerance: CN_DAILY_BAR_GAP_TOLERANCE, dropTolerance: CN_DAILY_BAR_DROP_TOLERANCE,
       valuationWithoutBarCount: Number(coverage.valuationWithoutBarCount || 0),
+      barWithoutValuationCount: barWithoutValuation,
+      valuationGapRatio, valuationGapTolerance: CN_VALUATION_GAP_TOLERANCE,
       missingCodes: coverage.missingCodes || [],
     };
     if (rosterCount > 0 && gapRatio > CN_DAILY_BAR_GAP_TOLERANCE) missingDomains.push('cn_daily_bars');
     if (previousBarCount > 0 && barDropRatio > CN_DAILY_BAR_DROP_TOLERANCE) missingDomains.push('cn_daily_bars_drop');
+    // 有行情但当日估值近乎全缺（F-02）：估值也是选股必要输入，不能只看行情数就放行。
+    if (barCount > 0 && valuationGapRatio > CN_VALUATION_GAP_TOLERANCE) missingDomains.push('cn_valuation');
   } else if (coverageGapReason) {
     // 覆盖检查自身失败时按未就绪等待，不能把未知当齐全。
     missingDomains.push('cn_daily_bars');
@@ -357,6 +366,9 @@ async function assessPeriodReadiness({ market, periodType, asOfDate, periodKey =
 
 module.exports = {
   CN_READINESS_DATASETS,
+  CN_DAILY_BAR_GAP_TOLERANCE,
+  CN_DAILY_BAR_DROP_TOLERANCE,
+  CN_VALUATION_GAP_TOLERANCE,
   HK_FX_MAX_AGE_DAYS,
   DEFAULT_RECHECK_CLOCK,
   nextDailyRecheckAt,

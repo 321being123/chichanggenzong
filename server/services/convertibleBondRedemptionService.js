@@ -228,6 +228,12 @@ async function getBondRedemptionOverview({ status = '', query = '', date = '', l
       conv_end_date: dateText(row.conv_end_date),
       calculated_at: row.calculated_at,
       remain_size: numberOrNull(row.remain_size) == null ? null : numberOrNull(row.remain_size) / 100000000,
+      // 反馈 F-06：实施公告已存在但停止交易/转股日期尚未解析时，明确标注「实施公告待解析」，
+      // 与「还没有实施公告」区分；前台据此显示提示而不是横杠或待披露。
+      pending_parse: Boolean(
+        (row.announcement_details && row.announcement_details.pending_parse === true)
+        || (row.official_status === 'implementation' && (!row.last_trade_date || !row.last_conversion_date))
+      ),
     })),
   };
 }

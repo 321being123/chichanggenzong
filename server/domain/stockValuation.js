@@ -249,6 +249,36 @@ function financialAverage(rows, field, count) {
  * @param {object} data 仓储返回的分析输入（meta/income/balance/cashflow/indicators/dividends/forecasts/valuations/events）
  * @param {{today: string, rawQuote?: object|null}} options today 为 YYYYMMDD 业务日期；rawQuote 由编排层按需取数后传入
  */
+// 反馈 #330：实际控制人状态四分类 + 公司事实库回退。
+// 优先用主档 raw_data 上一次采集到的控制人（带来源与状态）；没有时回退公司事实库
+// core.company_controllers 的当前有效控制人（2026-12-31 已补齐 5580 家）。
+// 空值一律标为「尚未披露」，不得把空字段直接当成「无实际控制人」。
+function actualControllerForDisplay(meta) {
+  const raw = (meta && meta.data && meta.data.actual_controller) || null;
+  const rawName = String((raw && raw.name) || '').trim();
+  if (rawName) {
+    const noController = /无实际控制人|no_actual_controller/i.test(`${rawName} ${String((raw && raw.type) || '')}`);
+    return Object.assign({}, raw, {
+      name: noController ? '无实际控制人' : rawName,
+      type: noController ? '无实际控制人' : (raw.type || ''),
+      status: raw.status || (noController ? 'no_controller' : 'fetched'),
+    });
+  }
+  const name = String((meta && meta.controller_name) || '').trim();
+  const type = String((meta && meta.controller_type) || '').trim();
+  if (name) {
+    const noController = /无实际控制人|no_actual_controller/i.test(`${name} ${type}`) || name === '无';
+    return {
+      name: noController ? '无实际控制人' : name,
+      type: noController ? '无实际控制人' : (type || ''),
+      source: '公司事实库',
+      status: noController ? 'no_controller' : 'fetched',
+      updated_at: (meta && meta.controller_updated_at) || null,
+    };
+  }
+  return { name: '', type: '', source: '', status: (raw && raw.status) || 'not_disclosed' };
+}
+
 function buildAnalysis(data, options = {}) {
   const today = options.today;
   const rawQuote = options.rawQuote || null;
@@ -412,7 +442,7 @@ function buildAnalysis(data, options = {}) {
   return {
     ts_code: data.meta.ts_code, name: data.meta.name, industry: data.meta.industry, list_date: data.meta.list_date,
     industry_info: { name: data.meta.industry, system: data.meta.data?.industry_system || 'Tushare基础行业', level: data.meta.data?.industry_level || '未标注级别', path: data.meta.data?.industry_path || [] },
-    actual_controller: data.meta.data?.actual_controller || { name: '', type: '', source: '' },
+    actual_controller: actualControllerForDisplay(data.meta),
     latest_report: { end_date: latestIncome?.end_date || '', ann_date: dateText(latestIncome?.f_ann_date || latestIncome?.ann_date), type: latestIncome?.end_date?.endsWith('1231') ? '年报' : (latestIncome?.end_date?.endsWith('0630') ? '半年报' : '季报') },
     performance_forecast: forecast ? { ann_date: dateText(forecast.ann_date), end_date: dateText(forecast.end_date), type: forecast.type || '', profit_min: finite(forecast.net_profit_min) == null ? null : finite(forecast.net_profit_min) * 10000, profit_max: finite(forecast.net_profit_max) == null ? null : finite(forecast.net_profit_max) * 10000, change_min: finite(forecast.p_change_min), change_max: finite(forecast.p_change_max), summary: forecast.summary || '' } : null,
     as_of: isoDate(today), latest_market_trade_date: isoDate(latestValuation && latestValuation.trade_date) || null, quote: { price: currentPrice, currency: 'CNY', currency_name: '人民币', unit: '元', quote_time: quote && quote.quote_time, source: quote ? 'tencent' : 'tushare_close' },

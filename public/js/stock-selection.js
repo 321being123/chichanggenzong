@@ -151,23 +151,43 @@ function ssRenderRealtimeHeader(state) {
   var quality = meta.quality || {};
   var universeCount = summary.universeCount != null ? Number(summary.universeCount)
     : (quality.universeCount != null ? Number(quality.universeCount) : Number(state.realtimeTotal || 0));
+  // 反馈 #342 第二步：原始股票（目标日名单）/ 可评估（有近期行情、进入计算）/ 符合要求 / 入选 分开显示。
+  var rosterCount = summary.rosterCount != null ? Number(summary.rosterCount)
+    : (quality.rosterCount != null ? Number(quality.rosterCount) : universeCount);
+  var unavailableCount = summary.unavailableCount != null ? Number(summary.unavailableCount)
+    : Math.max(rosterCount - universeCount, 0);
+  var unavailableReasons = summary.unavailableReasons || quality.unavailableReasons || {};
   var passedCount = summary.passedCount != null ? Number(summary.passedCount)
     : (quality.passed != null ? Number(quality.passed) : (quality.poolSize != null ? Number(quality.poolSize) : null));
   var selectedCount = summary.selectedCount != null ? Number(summary.selectedCount)
     : (state.portfolio && Array.isArray(state.portfolio.members) ? state.portfolio.members.length : 0);
-  var funnelSummary = '筛选原始股票 ' + ssEsc(universeCount) + ' 只'
+  var funnelSummary = '筛选原始股票 ' + ssEsc(rosterCount) + ' 只，可评估 ' + ssEsc(universeCount) + ' 只'
     + (passedCount !== null && isFinite(passedCount) ? '，符合要求 ' + ssEsc(passedCount) + ' 只' : '')
     + '，入选 ' + ssEsc(selectedCount) + ' 只。';
+  var unavailableNote = '';
+  if (unavailableCount > 0) {
+    var reasonParts = [];
+    if (Number(unavailableReasons.no_recent_bars || 0) > 0) reasonParts.push('近 60 天没有行情 ' + Number(unavailableReasons.no_recent_bars) + ' 只');
+    if (Number(unavailableReasons.never_had_market_data || 0) > 0) reasonParts.push('从未有过行情 ' + Number(unavailableReasons.never_had_market_data) + ' 只');
+    var samples = (summary.unavailableSample || []).map(function (item) { return item && item.code ? item.code : ''; })
+      .filter(Boolean).slice(0, 10);
+    unavailableNote = '<details class="ss-unavailable-detail"><summary>另有 ' + ssEsc(unavailableCount) + ' 只暂不可评估，点击查看原因</summary>'
+      + '<div class="ss-unavailable-body">'
+      + (reasonParts.length ? reasonParts.join('、') + '；多为长期停牌、退市整理或从未有成交，暂不参与本次筛选。' : '多因缺少近期行情（长期停牌、退市整理或从未有成交），暂不参与本次筛选。')
+      + (samples.length ? '样例：' + samples.map(ssEsc).join('、') : '')
+      + '</div></details>';
+  }
   root.innerHTML = '<div class="ss-run-meta"><span class="ss-tag ss-tag-ok">实时按日筛选</span>'
     + '<span>目标日 ' + ssEsc(meta.asOfDate || state.asOfDate) + '</span>'
     + '<span>策略 ' + ssEsc(strategy) + '</span>'
-    + '<span>原始股票 ' + ssEsc(universeCount) + ' 只</span>'
+    + '<span>原始股票 ' + ssEsc(rosterCount) + ' 只</span>'
+    + '<span>可评估 ' + ssEsc(universeCount) + ' 只</span>'
     + (passedCount !== null && isFinite(passedCount) ? '<span>符合要求 ' + ssEsc(passedCount) + ' 只</span>' : '')
     + '<span>入选 ' + ssEsc(selectedCount) + ' 只</span>'
     + (gate ? '<span>' + ssEsc(gate) + '</span>' : '')
     + (computedAt ? '<span>计算于 ' + ssEsc(computedAt) + '</span>' : '')
     + '</div><div class="ss-run-note">' + funnelSummary + '按目标日实时计算全市场结果，只读数据库、不写入归档；组合与候选随日期、市场、策略和个人排除实时变化。'
-    + durationText + '</div>';
+    + durationText + '</div>' + unavailableNote;
 }
 
 function ssInitView() {

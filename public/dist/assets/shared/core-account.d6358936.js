@@ -324,6 +324,12 @@ function renderAll() {
   try { renderEarnings(); } catch(e) {}
   // 仓位对比控件（公开状态 + 对比按钮）：账户切换后同步刷新
   try { if (window.PositionComparison && typeof window.PositionComparison.initPositionControls === 'function') window.PositionComparison.initPositionControls(); } catch(e) {}
+  // 反馈 #340：精简持仓首屏渲染后，后台异步补齐盈亏概览所需净值/现金流/归因数据（加载中与失败分别提示）。
+  try {
+    if (typeof window.primePnlOverviewAfterHoldings === 'function' && typeof currentAccount === 'string' && currentAccount) {
+      window.primePnlOverviewAfterHoldings(currentAccount);
+    }
+  } catch(e) {}
 }
 
 // ===================== 自动刷新 =====================

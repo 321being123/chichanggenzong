@@ -474,6 +474,10 @@ function renderPnlOverview() {
   var customResult = manualRange
     ? computePnlBetween(manualRange.start, manualRange.end)
     : { amount: null, pct: null };
+  // 反馈 #340：精简持仓首屏没有净值/现金流，盈亏概览先显示「正在加载」；读取失败可重试；
+  // 不行把「还没加载」误报成「暂无净值记录」。
+  var pnlPriming = !!(data && typeof data === 'object' && data._fullDataLoaded !== true && data._pnlPrimeLoading === true);
+  var pnlPrimeFailed = !!(data && typeof data === 'object' && data._fullDataLoaded !== true && data._pnlPrimeFailed === true);
   [
     ['pnl-today', todayResult, pnlTodaySubText(todayResult)],
     ['pnl-month', monthResult, pnlSubText(monthResult)],
@@ -483,11 +487,15 @@ function renderPnlOverview() {
     var valueEl = document.getElementById(item[0]);
     var subEl = document.getElementById(item[0] + '-sub');
     if (valueEl) {
-      valueEl.textContent = pnlValueText(item[1]);
-      valueEl.style.color = pnlColor(item[1]);
+      valueEl.textContent = pnlPriming && item[0] !== 'pnl-custom' ? '…' : pnlValueText(item[1]);
+      valueEl.style.color = pnlPriming && item[0] !== 'pnl-custom' ? '' : pnlColor(item[1]);
     }
     if (subEl) {
-      if (item[0] === 'pnl-today' && data && data.navAttribution && data.navAttribution.reason === 'attribution_refresh_failed') {
+      if (pnlPriming && item[0] !== 'pnl-custom') {
+        subEl.textContent = '正在加载收益数据…';
+      } else if (pnlPrimeFailed && item[0] !== 'pnl-custom') {
+        subEl.innerHTML = '收益数据加载失败 <button type="button" class="btn btn-outline btn-xs" data-act="retryPnlOverview">重试</button>';
+      } else if (item[0] === 'pnl-today' && data && data.navAttribution && data.navAttribution.reason === 'attribution_refresh_failed') {
         subEl.innerHTML = valuationEsc(item[2]) + ' <button type="button" class="btn btn-outline btn-xs" data-act="retryNavAttribution">重试</button>';
       } else {
         subEl.textContent = item[2];
@@ -1520,5 +1528,6 @@ function retryNavAttribution() {
     else if (act === 'promptDeleteAccount') promptDeleteAccount(name);
     else if (act === 'openNavEdit') openNavEdit(date);
     else if (act === 'deleteNav') deleteNav(date);
+    else if (act === 'retryPnlOverview') { if (typeof window.retryPnlOverview === 'function') window.retryPnlOverview(); }
   });
 })();

@@ -255,9 +255,18 @@ function stockAnalysisRender(d) {
   var returnTags = [];
   if (isHk && v.return_start_mode === 'range') returnTags.push({ text: '区间年化', kind: 'note', help: returnNote });
   var controllerTags = (controller.name && controller.type) ? [{ text: controller.type, kind: 'note' }] : [];
+  // 反馈 #330：明确区分「尚未披露」「获取或解析失败」，不能把空字段直接当成没有实际控制人。
+  var controllerStatus = controller.status || '';
+  var controllerMissingLabel = controllerStatus === 'not_disclosed'
+    ? '尚未披露'
+    : (controllerStatus === 'failed' ? '待核实' : '待核实');
   var controllerNote = controller.name
     ? [controller.type || '类型待核实', controller.source ? '来源：' + controller.source : '', (controller.updated_at || d.refreshed_at) ? '更新：' + stockAnalysisDate(controller.updated_at || d.refreshed_at) : ''].filter(Boolean).join(' · ')
-    : '暂无可靠实际控制人数据（待核实或上游未披露）';
+    : (controllerStatus === 'failed'
+      ? '实际控制人数据获取或解析失败，后续刷新会自动重试'
+      : (controllerStatus === 'not_disclosed'
+        ? '公开资料尚未披露实际控制人，披露后会自动更新'
+        : '暂无可靠实际控制人数据（待核实或上游未披露）'));
   var reportText = (stockAnalysisDate(report.end_date) + ' ' + (report.type || '')).trim();
   var forecastTags = (forecast && forecast.end_date) ? [{ text: stockAnalysisDate(forecast.end_date), kind: 'note', help: forecastNote }] : [];
   var marketCapTags = [];
@@ -266,7 +275,7 @@ function stockAnalysisRender(d) {
     infoGroup('公司资料',[
       infoItem('所属行业', industryLabel, '行业体系与级别以数据源为准'),
       infoItem('上市日期', stockAnalysisDate(d.list_date), '年-月-日'),
-      infoItem('实际控制人', controller.name || '待核实', controllerNote, { tags: controllerTags })
+      infoItem('实际控制人', controller.name || controllerMissingLabel, controllerNote, { tags: controllerTags })
     ].concat(isHk ? [
       infoItem('交易币种', display.currency_label || stockAnalysisCurrencyLabel(display.currency) || '--', '金额卡片与图表按交易币种展示'),
       infoItem('财报币种', display.report_currency_label || stockAnalysisCurrencyLabel(display.report_currency) || '--', '利润/净资产原币；跨币种比值按已落库汇率折算')

@@ -850,6 +850,65 @@ async function ensureFullAccountData(accountName) {
 window.ensureFullAccountData = ensureFullAccountData;
 window.loadHoldingsData = loadHoldingsData;
 
+// 反馈 #340：精简持仓首屏（scope=holdings）不含净值历史、现金流与完整归因，
+// 盈亏概览首屏因此只显示 —。这里在首屏渲染后后台异步复用同一完整账户读取（与进入收益页同一口径）
+// 补齐所需数据；切换账户/被更新请求取代时丢弃迟到响应，失败可重试。
+var _pnlPrimeInflight = null;
+function primePnlOverviewAfterHoldings(accountName) {
+  var name = accountName || currentAccount;
+  if (!name || name !== currentAccount) return Promise.resolve(data);
+  if (data && data._fullDataLoaded === true && data._fullAccount === name) {
+    if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    return Promise.resolve(data);
+  }
+  if (data && typeof data === 'object') {
+    if (data._pnlPrimeLoading === true && !data._pnlPrimeFailed) {
+      // 已在加载中：只刷新提示，不重复发请求。
+      if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    } else {
+      data._pnlPrimeLoading = true;
+      data._pnlPrimeFailed = false;
+      if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    }
+  }
+  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  if (_pnlPrimeInflight && _pnlPrimeInflight.account === name && _pnlPrimeInflight.owner === ownerKey) {
+    return _pnlPrimeInflight.promise;
+  }
+  var entry = { account: name, owner: ownerKey, promise: null };
+  entry.promise = Promise.resolve().then(function () {
+    return ensureFullAccountData(name);
+  }).then(function (loaded) {
+    if (_pnlPrimeInflight === entry) _pnlPrimeInflight = null;
+    if (name !== currentAccount) return loaded; // 已切换账户：丢弃迟到响应
+    if (data && typeof data === 'object') { data._pnlPrimeLoading = false; data._pnlPrimeFailed = false; }
+    if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    if (typeof renderStats === 'function') renderStats();
+    return loaded;
+  }, function (error) {
+    if (_pnlPrimeInflight === entry) _pnlPrimeInflight = null;
+    if (name !== currentAccount) return null;
+    // 被更新请求取代不算失败（新请求会自行收敛结果）。
+    if (error && (error.staleAccountLoad || error.holdingsSuperseded)) return null;
+    if (data && typeof data === 'object' && data._fullDataLoaded !== true) {
+      data._pnlPrimeLoading = false;
+      data._pnlPrimeFailed = true;
+    }
+    if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    return null;
+  });
+  _pnlPrimeInflight = entry;
+  return entry.promise;
+}
+window.primePnlOverviewAfterHoldings = primePnlOverviewAfterHoldings;
+window.retryPnlOverview = function retryPnlOverview() {
+  var name = (typeof currentAccount === 'string') ? currentAccount : '';
+  if (!name) return;
+  if (data && typeof data === 'object') { data._pnlPrimeFailed = false; data._pnlPrimeLoading = true; }
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
+  primePnlOverviewAfterHoldings(name);
+};
+
 var dataVersion = 0; // 乐观锁：加载时记下的账户版本号，保存时带回供服务端冲突检测
 var dataPosVersion = 0, dataTradeVersion = 0, dataNavVersion = 0, dataCashVersion = 0; // 数据集级版本（8.2 并发验收）
 

@@ -355,6 +355,10 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
         dates.noCallUntil = dates.noCallUntil || (profile && isoDate(profile.maturity_date));
       }
       const parserErrors = Array.isArray(parsed.errors) ? parsed.errors : [];
+      // 反馈 #328：实施公告已入库、但停止交易/停止转股日期尚未解析时要明确标注「实施公告待解析」，
+      // 而不是只给一条笼统的 parse_partial，方便后台告警与人工定位。
+      const pendingImplementationParse = eventType === 'implementation'
+        && !(dates.lastTradeDate && dates.lastConversionDate);
       const parseStatus = eventParseComplete(eventType, dates) && parsed.parse_status !== 'failed' && !parserErrors.length ? 'complete' : 'partial';
       if (parseStatus === 'complete') stats.parse_complete++;
       else {
@@ -368,7 +372,9 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
         lock_start_date: dates.lockStartDate || (eventType === 'waive' ? dates.decisionDate : null),
         next_count_start_date: dates.nextCountStartDate || null,
         evidence: parsed.evidence || {}, errors: parserErrors,
-        quality_reason: parserErrors.length ? parserErrors.join(',') : null,
+        quality_reason: parserErrors.length ? parserErrors.join(',')
+          : (pendingImplementationParse ? '实施公告待解析：实施公告已存在但停止交易/停止转股日期尚未解析' : null),
+        ...(pendingImplementationParse ? { pending_parse: true } : {}),
       };
       if (!instrumentId) {
         stats.unmatched++;
@@ -391,7 +397,7 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
           stats.matched++;
           await resolveCallQuality(client, item, instrumentId, 'unmatched_security');
           if (parseStatus === 'complete') await resolveCallQuality(client, item, instrumentId, 'event_parse_partial');
-          else await recordCallQuality(client, item, instrumentId, 'event_parse_partial', { errors: parserErrors, title: item.title }, 'warning');
+          else await recordCallQuality(client, item, instrumentId, 'event_parse_partial', { errors: parserErrors, title: item.title, ...(pendingImplementationParse ? { pending_parse: true, pending_parse_label: '实施公告待解析：实施公告已存在但停止交易/停止转股日期尚未解析' } : {}) }, 'warning');
         } else if (parserUpgraded && parsed.parse_status !== 'failed') {
           const oldDetails = old.details && typeof old.details === 'object' ? old.details : {};
           const parseHistory = Array.isArray(oldDetails.parse_history) ? oldDetails.parse_history : [];
@@ -413,7 +419,7 @@ async function syncConvertibleBondCallAnnouncements({ fromDate, toDate, exchange
           await repository.update_event_convertible_bond_call_events([PARSER_VERSION, parseStatus, documentId, JSON.stringify(preservedDetails), sourceId, item.sourceKey], client);
           stats.matched++;
           await resolveCallQuality(client, item, instrumentId, 'unmatched_security');
-          await recordCallQuality(client, item, instrumentId, 'event_parse_partial', { errors: parserErrors, title: item.title }, 'warning');
+          await recordCallQuality(client, item, instrumentId, 'event_parse_partial', { errors: parserErrors, title: item.title, ...(pendingImplementationParse ? { pending_parse: true, pending_parse_label: '实施公告待解析：实施公告已存在但停止交易/停止转股日期尚未解析' } : {}) }, 'warning');
         }
       }
       if (parsed.parse_status === 'failed' || parsed.errors && parsed.errors.includes('DOCUMENT_CACHE_MISS')) {

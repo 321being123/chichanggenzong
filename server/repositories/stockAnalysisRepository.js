@@ -77,7 +77,18 @@ async function loadAnalysisInputs(params, tx) {
   const tsCode = params.tsCode;
   const [meta, income, balance, cashflow, indicators, dividends, forecasts, valuations, events] = await Promise.all([
     runner.query(`SELECT i.canonical_code ts_code,i.name,i.market,to_char(i.list_date,'YYYYMMDD') list_date,
-      COALESCE(n.industry_name,'') industry,i.raw_data data FROM core.instruments i
+      COALESCE(n.industry_name,'') industry,i.raw_data data,
+      -- 反馈 #330：实际控制人以公司事实库当前有效记录为准的回退字段（raw_data 采集值优先）。
+      (SELECT c.controller_name FROM core.company_controllers c
+        WHERE c.company_id=ci.company_id AND c.is_current=true
+        ORDER BY c.announced_at DESC NULLS LAST, c.controller_id DESC LIMIT 1) AS controller_name,
+      (SELECT c.controller_type FROM core.company_controllers c
+        WHERE c.company_id=ci.company_id AND c.is_current=true
+        ORDER BY c.announced_at DESC NULLS LAST, c.controller_id DESC LIMIT 1) AS controller_type,
+      (SELECT to_char(c.announced_at,'YYYY-MM-DD') FROM core.company_controllers c
+        WHERE c.company_id=ci.company_id AND c.is_current=true
+        ORDER BY c.announced_at DESC NULLS LAST, c.controller_id DESC LIMIT 1) AS controller_updated_at
+      FROM core.instruments i
       JOIN core.company_instruments ci ON ci.instrument_id=i.instrument_id
       LEFT JOIN core.company_industry_memberships m ON m.company_id=ci.company_id AND m.is_current
       LEFT JOIN core.industry_nodes n ON n.industry_node_id=m.industry_node_id WHERE i.canonical_code=$1 LIMIT 1`, [tsCode]),

@@ -92,6 +92,41 @@ const {
  *   绝不用今天的主档替换已经固化的历史名单，也不把重建说成"当时真实可见"；
  * - 固化成员在新主档里完全找不到（或取不到任何行）时返回 universe_not_recoverable，回测据此判不可还原。
  */
+/**
+ * 反馈 #342 第二步：把「原始股票 / 可评估 / 暂不可评估」分开计数。
+ * 原始股票 = 目标日生命周期准入名单（artifact 成员数）；可评估 = 近 60 天有行情、能进入计算的证券；
+ * 差额为暂不可评估，按原因分开统计并附样例代码，供页面直接说明缺口原因（不再把可评估数当原始数）。
+ */
+function unavailableSummaryOf(excluded) {
+  const counts = { no_recent_bars: 0, never_had_market_data: 0 };
+  for (const item of excluded || []) {
+    if (item && item.reason === 'never_had_market_data') counts.never_had_market_data += 1;
+    else counts.no_recent_bars += 1;
+  }
+  return counts;
+}
+
+function universeAvailabilityOf(universeLoad) {
+  const evidence = (universeLoad && universeLoad.evidence) || {};
+  const evaluableCount = Array.isArray(universeLoad && universeLoad.rows) ? universeLoad.rows.length : 0;
+  const rosterCount = Number(evidence.memberCount != null ? evidence.memberCount : evaluableCount);
+  const counts = evidence.excludedCounts || unavailableSummaryOf(evidence.excluded);
+  const sample = (evidence.excluded || []).slice(0, 20).map(item => ({
+    code: item && item.code ? item.code : null,
+    reason: item && item.reason ? item.reason : null,
+  }));
+  return {
+    rosterCount,
+    evaluableCount,
+    unavailableCount: Math.max(rosterCount - evaluableCount, 0),
+    unavailableReasons: {
+      no_recent_bars: Number(counts.no_recent_bars || 0),
+      never_had_market_data: Number(counts.never_had_market_data || 0),
+    },
+    unavailableSample: sample,
+  };
+}
+
 async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, writeArtifact = true, restrictCodes = null, queryConcurrency = undefined }, tx) {
   // 续批定点复核（B1-1）：只重读本批对象，不读/不写当日 artifact。
   // artifact 是"全市场冻结名单"的证据，用 20 只子集读写它会把名单偷换成子集。
@@ -171,6 +206,7 @@ async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, wri
         replayType,
         created: true,
         excluded: excluded.slice(0, 200),
+        excludedCounts: unavailableSummaryOf(excluded),
       },
     };
   }
@@ -195,6 +231,7 @@ async function loadUniverseWithArtifact({ market, asOfDate, knowledgeCutoff, wri
     created: false,
     drift,
     excluded: excluded.slice(0, 200),
+    excludedCounts: unavailableSummaryOf(excluded),
   };
   // 名单成员是否"还在主档"才是不可恢复的判据：
   // 全部成员都查不到（主档重建、证券合并/删除）才是历史池不可还原；
@@ -381,6 +418,7 @@ async function computeGrahamSelection(input, { market, asOfDate, strategyCode, p
     reason: reasons[0] || null,
     reasons,
     universeCount: universe.length,
+    ...universeAvailabilityOf(universeLoad),
     poolSize: ranked.length,
     passed: evaluated.filter(item => item.filterStatus === RULES.STATUS.PASS).length,
     pendingCount,
@@ -772,6 +810,7 @@ async function computeSelectionFunnel(input, {
     reason: reasons[0] || null,
     reasons,
     universeCount: universe.length,
+    ...universeAvailabilityOf(universeLoad),
     poolSize,
     pendingCount,
     anomalyPendingCount: anomalyPending.length,
@@ -1005,6 +1044,7 @@ async function computeSelection(input, tx) {
     reason: reasons[0] || null,
     reasons,
     universeCount: universe.length,
+    ...universeAvailabilityOf(universeLoad),
     poolSize,
     pendingCount,
     anomalyPendingCount: anomalyPending.length,
@@ -3041,6 +3081,14 @@ async function screenStocksRealtime(input = {}, options = {}) {
       passedCount: summaryPassedCount,
       selectedCount: summarySelectedCount,
       pendingCount: summaryPendingCount,
+      // 反馈 #342 第二步：原始股票（生命周期准入名单）/ 可评估（近 60 天有行情）/ 暂不可评估口径分列。
+      rosterCount: entry.quality && entry.quality.rosterCount != null ? Number(entry.quality.rosterCount) : summaryUniverseCount,
+      evaluableCount: summaryUniverseCount,
+      unavailableCount: entry.quality && entry.quality.unavailableCount != null
+        ? Number(entry.quality.unavailableCount)
+        : Math.max(Number(entry.quality && entry.quality.rosterCount != null ? entry.quality.rosterCount : summaryUniverseCount) - summaryUniverseCount, 0),
+      unavailableReasons: (entry.quality && entry.quality.unavailableReasons) || null,
+      unavailableSample: (entry.quality && entry.quality.unavailableSample) || [],
     },
     industryIdentityCounts: entry.industryIdentityCounts,
     portfolio: portfolioSummaryOf(portfolio),

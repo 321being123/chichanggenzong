@@ -1536,3 +1536,82 @@ function retryNavAttribution() {
     else if (act === 'retryPnlOverview') { if (typeof window.retryPnlOverview === 'function') window.retryPnlOverview(); }
   });
 })();
+
+// 反馈 #340：精简持仓首屏（scope=holdings）不含净值历史、现金流与完整归因，
+// 盈亏概览首屏因此只显示 —。这里在首屏渲染后后台异步复用同一完整账户读取（与进入收益页同一口径）
+// 补齐所需数据；切换账户/被更新请求取代时丢弃迟到响应，失败可重试。
+var _pnlPrimeInflight = null;
+var PN_PNL_PRIME_MAX_ATTEMPTS = 3;
+function primePnlOverviewAfterHoldings(accountName) {
+  var name = accountName || currentAccount;
+  if (!name || name !== currentAccount) return Promise.resolve(data);
+  if (data && data._fullDataLoaded === true && data._fullAccount === name) {
+    if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    return Promise.resolve(data);
+  }
+  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  var hasLiveInflight = Boolean(_pnlPrimeInflight && _pnlPrimeInflight.account === name && _pnlPrimeInflight.owner === ownerKey);
+  if (data && typeof data === 'object') {
+    // 反馈 F-04：只有存在有效在途请求时才保留「加载中」；没有在途请求（上一次已被新请求取代）必须重新发起，
+    // 不能永远停在「正在加载收益数据…」。
+    if (!hasLiveInflight) {
+      data._pnlPrimeLoading = true;
+      data._pnlPrimeFailed = false;
+    }
+  }
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
+  if (hasLiveInflight) return _pnlPrimeInflight.promise;
+  var entry = { account: name, owner: ownerKey, promise: null };
+  entry.promise = (async function () {
+    var lastError = null;
+    for (var attempt = 0; attempt < PN_PNL_PRIME_MAX_ATTEMPTS; attempt += 1) {
+      if (name !== currentAccount) break;
+      if (data && data._fullDataLoaded === true && data._fullAccount === name) { lastError = null; break; }
+      // 反馈 F-04（第三轮）：精简持仓读取会替换 data 对象并丢失补读标志；每次尝试前在当前 data 上
+      // 重新挂回「加载中」，避免还有在途重试时提前显示加载失败。
+      if (data && typeof data === 'object' && data._fullDataLoaded !== true) {
+        data._pnlPrimeLoading = true;
+        data._pnlPrimeFailed = false;
+      }
+      try {
+        await ensureFullAccountData(name);
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (name !== currentAccount) break;
+        // 被更新的精简持仓读取/账户切换等新请求取代：按当前请求代次重新拉起一次完整读取（有限次，防空转）。
+        var superseded = Boolean(error && (error.staleAccountLoad || error.holdingsSuperseded));
+        if (!superseded) break;
+      }
+    }
+    if (_pnlPrimeInflight === entry) _pnlPrimeInflight = null;
+    if (name !== currentAccount) return data;
+    var fullReady = Boolean(data && data._fullDataLoaded === true && data._fullAccount === name);
+    if (data && typeof data === 'object') {
+      data._pnlPrimeLoading = false;
+      // 反馈 F-04（第二轮）：重试耗尽仍没拿到完整数据（含连续被精简持仓刷新打断）时也必须进入可重试的失败态，
+      // 不能退回「暂无净值记录」这种误导空态；只有完整读取确认无记录才算真的没有净值。
+      data._pnlPrimeFailed = !fullReady;
+    }
+    if (typeof renderPnlOverview === 'function') renderPnlOverview();
+    if (typeof renderStats === 'function') renderStats();
+    return data;
+  })();
+  _pnlPrimeInflight = entry;
+  return entry.promise;
+}
+window.primePnlOverviewAfterHoldings = primePnlOverviewAfterHoldings;
+window.pnlPrimeInFlight = function () {
+  if (!_pnlPrimeInflight) return false;
+  if (typeof currentAccount === 'string' && _pnlPrimeInflight.account !== currentAccount) return false;
+  var ownerKey = (typeof username === 'string' ? username : '') + '|' + (typeof accountIdentity === 'string' ? accountIdentity : '');
+  return _pnlPrimeInflight.owner === ownerKey;
+};
+window.retryPnlOverview = function retryPnlOverview() {
+  var name = (typeof currentAccount === 'string') ? currentAccount : '';
+  if (!name) return;
+  if (data && typeof data === 'object') { data._pnlPrimeFailed = false; data._pnlPrimeLoading = true; }
+  if (typeof renderPnlOverview === 'function') renderPnlOverview();
+  primePnlOverviewAfterHoldings(name);
+};

@@ -1,5 +1,5 @@
 {
-  "version": "0.9.7.8",
+  "version": "0.9.7.9",
   "assets": {
     "/css/admin-notifications.css": "/dist/assets/css/admin-notifications.e2c9c628.css",
     "/css/admin-shell.css": "/dist/assets/css/admin-shell.94879a98.css",
@@ -105,7 +105,7 @@
     "/js/stock-analysis.js": "/dist/assets/js/stock-analysis.b7043ead.js",
     "/js/stock-selection.js": "/dist/assets/js/stock-selection.a6f444e6.js",
     "/js/utils.js": "/dist/assets/js/utils.a1f7de7b.js",
-    "/js/views/account-bootstrap.js": "/dist/assets/js/views/account-bootstrap.890690ad.js",
+    "/js/views/account-bootstrap.js": "/dist/assets/js/views/account-bootstrap.6ed88a6a.js",
     "/js/views/admin-courses-view.js": "/dist/assets/js/views/admin-courses-view.ba92a8d0.js",
     "/js/views/admin-jobs-view.js": "/dist/assets/js/views/admin-jobs-view.68690963.js",
     "/js/views/admin-settings-content-view.js": "/dist/assets/js/views/admin-settings-content-view.1f9c7f03.js",
@@ -127,7 +127,7 @@
     "/shared/core-fees.js": "/dist/assets/shared/core-fees.91cb1135.js",
     "/shared/core-quote.js": "/dist/assets/shared/core-quote.f9baaebe.js",
     "/shared/core-returns.js": "/dist/assets/shared/core-returns.06f9d8e9.js",
-    "/shared/core-tables.js": "/dist/assets/shared/core-tables.346cc427.js",
+    "/shared/core-tables.js": "/dist/assets/shared/core-tables.1ebf73e4.js",
     "/shared/core-trade.js": "/dist/assets/shared/core-trade.50210035.js",
     "/shared/course-editor-adapter.js": "/dist/assets/shared/course-editor-adapter.f56f3dc0.js",
     "/shared/date-range-control.js": "/dist/assets/shared/date-range-control.25cc6272.js",

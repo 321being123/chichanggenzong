@@ -21,6 +21,12 @@ const datasetPartitions = require('../services/datasetPartitions');
 const accountsRouter = require('../routes/accounts');
 const { testSession } = require('./helpers/session-subject');
 const { buildNavPerformance } = require('../services/navAttribution');
+// 反馈 F-01（2027-01-02）：本文件验证数据库迁移回放与选股查询性能合同，不构造全市场行情覆盖数据；
+// 数据完整性门控在此替身为「就绪」，门控与覆盖口径由专门的反馈回归用例验证。
+require('../services/stockSelectionReadiness').assessPeriodReadiness = async () => ({
+  ready: true, readinessStatus: 'ready', waitReason: null,
+  missingDatasets: [], missingDomains: [], evidence: {},
+});
 
 const RealDate = Date;
 const FIXED_TIME = '2026-09-24T15:30:00+08:00';
